@@ -1909,3 +1909,8 @@
 "hours" = "時間";
 "day" = "日";
 "days" = "日";
+
+/* Sidebar thread status */
+"Working" = "作業中";
+"Pending Approval" = "承認待ち";
+"Awaiting Input" = "入力待ち";

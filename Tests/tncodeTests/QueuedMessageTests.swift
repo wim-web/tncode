@@ -207,8 +207,6 @@ final class QueuedMessageTests: XCTestCase {
         let active = try oldWorker.start("Active", in: XCTUnwrap(model))
         fixture.append(["Same text", "Same text", "Worker never recorded this"], in: try XCTUnwrap(model))
         let ids = try XCTUnwrap(model).queuedMessages.map(\.id)
-        model?.selectConversation(fixture.other, in: fixture.project)
-        XCTAssertEqual(model?.conversation?.id, fixture.thread)
         oldWorker.finish(active)
         let first = try XCTUnwrap(oldWorker.prompts.last)
         XCTAssertEqual(first.queuedID, ids[0])
@@ -436,6 +434,176 @@ final class QueuedMessageTests: XCTestCase {
         XCTAssertEqual(model.queuedMessages, [item])
         XCTAssertEqual(worker.prompts.count, 1)
     }
+
+    /// T3 Code switches model, effort and permissions in place; Pi restarts behind the open thread instead.
+    @MainActor
+    func testChoosingAModelReopensPiBehindTheOpenThread() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let first = fixture.worker
+        first.finish(try first.start("Earlier turn", in: model))
+        XCTAssertEqual(model.phase, .ready)
+        let history = model.messages
+        let revision = model.repositoryRevision
+        let scope = try XCTUnwrap(model.draftProjectScope)
+        func choose(_ id: String) -> ModelSettings {
+            var settings = model.effectiveModel
+            settings.model = id
+            XCTAssertTrue(model.chooseComposerModel(.init(settings: settings, name: id, unavailableReason: nil), in: scope))
+            return settings
+        }
+
+        _ = choose("next-model")
+        let second = fixture.worker
+        XCTAssertFalse(second === first)
+        XCTAssertEqual(model.phase, .connecting)
+        XCTAssertTrue(model.isReopeningForSettings)
+        XCTAssertTrue(model.canChooseComposerModel)
+        XCTAssertEqual(model.messages.map(\.id), history.map(\.id))
+        XCTAssertEqual(model.repositoryRevision, revision)
+
+        // A send while Pi reopens waits for it, even across another pick.
+        model.draft = "Send after switching"
+        XCTAssertTrue(model.canSend)
+        model.send()
+        XCTAssertTrue(second.prompts.isEmpty)
+        XCTAssertEqual(model.draft, "Send after switching")
+        let last = choose("last-model")
+        let third = fixture.worker
+        XCTAssertFalse(third === second)
+        XCTAssertEqual(third.commands.compactMap { $0 as? OpenConversation }.first?.config, last)
+        XCTAssertTrue(model.isReopeningForSettings)
+        third.emit(.ready(history))
+        XCTAssertFalse(model.isReopeningForSettings)
+        let sent = try XCTUnwrap(third.prompts.first)
+        XCTAssertEqual(third.prompts.map(\.text), ["Send after switching"])
+        third.finish(sent)
+        XCTAssertEqual(model.phase, .ready)
+
+        let afterTurn = model.repositoryRevision
+        let messages = model.messages.map(\.id)
+        model.setToolPermission(.shellAndEdits)
+        XCTAssertFalse(fixture.worker === third)
+        XCTAssertTrue(model.isReopeningForSettings)
+        XCTAssertEqual(model.messages.map(\.id), messages)
+        XCTAssertEqual(model.repositoryRevision, afterTurn)
+    }
+
+    /// The open picker keeps its rows in place when a pick changes the model in use.
+    @MainActor
+    func testPickingAModelKeepsThePickerOrder() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        fixture.worker.emit(.modelCatalog([.local: ["fixture": "Fixture", "beta": "Beta", "alpha": "Alpha"]]))
+        func rows() -> [String] { model.composerModelProviders().flatMap { $0.options.map(\.accessibilityID) } }
+        let before = rows()
+        let local = try XCTUnwrap(model.composerModelProviders().first { $0.provider == .local })
+        XCTAssertEqual(local.options.map(\.settings.model), ["alpha", "beta", "fixture"])
+        let beta = try XCTUnwrap(local.options.first { $0.settings.model == "beta" })
+        XCTAssertTrue(model.chooseComposerModel(beta, in: try XCTUnwrap(model.draftProjectScope)))
+        XCTAssertEqual(model.effectiveModel.model, "beta")
+        XCTAssertEqual(rows(), before)
+    }
+
+    /// T3 Code lets you switch threads while one works; the turn keeps going and the sidebar shows it.
+    @MainActor
+    func testLeavingARunningThreadKeepsItsTurnGoing() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let first = fixture.worker
+        let active = try first.start("Long turn", in: model)
+        XCTAssertFalse(model.blocksLeavingThread)
+        model.selectConversation(fixture.other, in: fixture.project)
+        XCTAssertEqual(model.conversation?.id, fixture.other)
+        let second = fixture.worker
+        XCTAssertFalse(second === first)
+        XCTAssertFalse(first.closed)
+        XCTAssertEqual(model.turnStatus(of: fixture.thread), .working)
+        XCTAssertFalse(model.canChangeArchive(for: fixture.thread))
+        second.emit(.ready([]))
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertNil(model.turnStatus(of: fixture.other))
+
+        // Progress and an approval request while away.
+        first.emit(.partial("Halfway"))
+        let approval = ToolApproval(requestID: "write-1", threadID: fixture.thread, turnID: active.turnID,
+                                    tool: "write", details: "{}")
+        first.emit(.toolApproval(approval))
+        XCTAssertEqual(model.turnStatus(of: fixture.thread), .pendingApproval)
+        XCTAssertNil(model.pendingToolApproval)
+
+        // Coming back picks the turn up on the same worker.
+        model.selectConversation(fixture.thread, in: fixture.project)
+        XCTAssertTrue(second.closed)
+        XCTAssertTrue(fixture.worker === second)
+        XCTAssertEqual(model.phase, .running)
+        XCTAssertEqual(model.partial, "Halfway")
+        XCTAssertEqual(model.messages.map(\.text), ["Long turn"])
+        XCTAssertEqual(model.pendingToolApproval?.requestID, "write-1")
+        XCTAssertTrue(model.backgroundTurns.isEmpty)
+        XCTAssertEqual(model.turnStatus(of: fixture.thread), .pendingApproval)
+        model.respond(to: "write-1", with: .approve)
+        XCTAssertEqual(first.commands.compactMap { $0 as? ToolApprovalResult }.map(\.requestID), ["write-1"])
+        first.finish(active)
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertNil(model.turnStatus(of: fixture.thread))
+    }
+
+    @MainActor
+    func testATurnThatEndsInTheBackgroundReopensWithItsError() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let first = fixture.worker
+        let active = try first.start("Background turn", in: model)
+        model.selectConversation(fixture.other, in: fixture.project)
+        fixture.worker.emit(.ready([]))
+        let revision = model.repositoryRevision
+        first.finish(active, error: "The model request failed.")
+        XCTAssertTrue(first.closed)
+        XCTAssertTrue(model.backgroundTurns.isEmpty)
+        XCTAssertEqual(model.repositoryRevision, revision + 1)
+        XCTAssertNil(model.error)
+
+        model.selectConversation(fixture.thread, in: fixture.project)
+        let reopened = fixture.worker
+        XCTAssertFalse(reopened === first)
+        XCTAssertEqual(model.phase, .connecting)
+        XCTAssertEqual(model.error, "The model request failed.")
+        reopened.emit(.ready([ChatMessage(id: active.turnID.uuidString, role: .user, text: "Background turn")]))
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.messages.map(\.text), ["Background turn"])
+    }
+
+    @MainActor
+    func testFailedReopenDropsTheWaitingSend() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        var next = model.effectiveModel
+        next.model = "next-model"
+        XCTAssertTrue(model.chooseComposerModel(.init(settings: next, name: next.model, unavailableReason: nil),
+                                                in: try XCTUnwrap(model.draftProjectScope)))
+        model.draft = "Keep this draft"
+        model.send()
+        let failed = fixture.worker
+        failed.onClose?()
+        XCTAssertEqual(model.phase, .closed)
+        XCTAssertFalse(model.isReopeningForSettings)
+        XCTAssertEqual(model.draft, "Keep this draft")
+        model.connect()
+        fixture.worker.emit(.ready([]))
+        XCTAssertTrue(fixture.worker.prompts.isEmpty)
+        XCTAssertEqual(model.draft, "Keep this draft")
+    }
 }
 
 @MainActor
@@ -497,8 +665,11 @@ private final class QueueWorker: PiConnection {
     var prompts: [SendPrompt] { commands.compactMap { $0 as? SendPrompt } }
     var queuedInputs: [SendQueuedInput] { commands.compactMap { $0 as? SendQueuedInput } }
 
+    private(set) var closed = false
+
     func send(_ command: any Encodable) throws { commands.append(command) }
     func close() {
+        closed = true
         onEvent = nil
         onClose = nil
     }

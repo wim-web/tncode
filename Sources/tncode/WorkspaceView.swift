@@ -523,7 +523,7 @@ struct WorkspaceView: View {
         case .commandPalette: openCommandPalette()
         case .newThread, .newScratchThread:
             guard let window = NSApp.mainWindow, acceptsWorkspaceKeys(in: window),
-                  !model.operationsInProgress else { return }
+                  !model.blocksLeavingThread else { return }
             if command == .newThread {
                 openNewThread(in: window)
             } else {
@@ -761,7 +761,7 @@ struct WorkspaceView: View {
                     .buttonStyle(T3ButtonStyle(kind: .outline))
                     .focused($welcomeFocus, equals: .addProject)
                     .accessibilityIdentifier("welcome-add-project")
-                    .disabled(model.operationsInProgress)
+                    .disabled(model.blocksLeavingThread)
             }
             WelcomeProjectsSection(model: model)
             if !returning, let error = model.error { Text(error).foregroundStyle(palette.destructive) }
@@ -821,7 +821,7 @@ struct WorkspaceView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("tncode home")
                 .accessibilityIdentifier("sidebar-home")
-                .disabled(model.operationsInProgress || model.editingQueuedMessageID != nil)
+                .disabled(model.blocksLeavingThread || model.editingQueuedMessageID != nil)
                 .padding(.trailing, 4)
                 navigationButton(.back)
                 navigationButton(.forward)
@@ -918,7 +918,7 @@ struct WorkspaceView: View {
                                         .padding(.vertical, 2)
                                     }
                                     .buttonStyle(.plain)
-                                    .disabled(model.operationsInProgress && model.conversation?.id != result.thread.id)
+                                    .disabled(model.blocksLeavingThread && model.conversation?.id != result.thread.id)
                                     .accessibilityIdentifier("message-search-result-\(result.thread.id)-\(match.messageID)")
                                     .contextMenu { threadActions(result.thread.thread, project: result.thread.project, fromSidebar: true) }
                                 } else {
@@ -983,7 +983,7 @@ struct WorkspaceView: View {
                 .help("Add Project")
                 .accessibilityLabel("Add Project")
                 .accessibilityIdentifier("open-project")
-                .disabled(model.operationsInProgress)
+                .disabled(model.blocksLeavingThread)
             }
             .padding(.horizontal, 8)
             .padding(.top, 4)
@@ -1008,7 +1008,7 @@ struct WorkspaceView: View {
         }
         .contentShape(Rectangle())
         .overlay {
-            if targetingProjectDrop && targetingAttachmentRow == nil && !model.operationsInProgress {
+            if targetingProjectDrop && targetingAttachmentRow == nil && !model.blocksLeavingThread {
                 Label("Drop folders to add projects", systemImage: "folder.badge.plus")
                     .font(.callout.weight(.medium))
                     .multilineTextAlignment(.center)
@@ -1059,7 +1059,7 @@ struct WorkspaceView: View {
             }
             .buttonStyle(T3SidebarOutlineButtonStyle())
             .accessibilityIdentifier("sidebar-add-project")
-            .disabled(model.operationsInProgress)
+            .disabled(model.blocksLeavingThread)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
@@ -1131,7 +1131,7 @@ struct WorkspaceView: View {
             .help("New Thread")
             .accessibilityLabel("New Thread")
             .accessibilityIdentifier("new-conversation")
-            .disabled(model.operationsInProgress)
+            .disabled(model.blocksLeavingThread)
         }
         .padding(8)
     }
@@ -1342,7 +1342,7 @@ struct WorkspaceView: View {
                     .help("New Thread in \(project.title)")
                     .accessibilityLabel("New Thread in \(project.title)")
                     .accessibilityIdentifier("project-new-thread-\(project.id)")
-                    .disabled(model.operationsInProgress)
+                    .disabled(model.blocksLeavingThread)
             }
             .foregroundStyle(palette.sidebarMuted)
             .padding(.trailing, 4)
@@ -1359,7 +1359,7 @@ struct WorkspaceView: View {
         let selected = model.conversation?.id == link.id
         let emphasized = searchTerm.isEmpty ? selected : highlighted
         let acceptsAttachments = !link.thread.archived && link.thread.importedPiSessionID == nil && link.thread.worktreeLaunch == nil &&
-            link.thread.composerSubmission == nil && (!model.operationsInProgress || selected)
+            link.thread.composerSubmission == nil && (!model.blocksLeavingThread || selected)
         return HStack(spacing: 5) {
             threadSelectionButton(link, showProject: showProject, emphasized: emphasized,
                                   acceptsAttachments: acceptsAttachments, reorder: reorder)
@@ -1382,6 +1382,7 @@ struct WorkspaceView: View {
         }
         let draft = link.thread.isDraft == true
         let time = link.thread.lastActiveAt.map { SidebarTimeLabel.compact($0, now: model.snoozeClock) }
+        let turnStatus = model.turnStatus(of: link.id)
         return Button {
             openThread(link)
         } label: {
@@ -1413,12 +1414,15 @@ struct WorkspaceView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(palette.secondaryLabel)
                         .frame(height: 20)
-                        Text(link.thread.displayTitle)
-                            .font(.system(size: 14, weight: selected || draft ? .medium : .regular))
-                            .foregroundStyle(palette.sidebarForeground.opacity(selected || draft ? (draft ? 0.9 : 1) : 0.75))
-                            .lineLimit(1)
-                            .frame(height: 20)
-                            .padding(.top, 4)
+                        HStack(spacing: 6) {
+                            if let turnStatus { ThreadTurnStatusLabel(status: turnStatus) }
+                            Text(link.thread.displayTitle)
+                                .font(.system(size: 14, weight: selected || draft ? .medium : .regular))
+                                .foregroundStyle(palette.sidebarForeground.opacity(selected || draft ? (draft ? 0.9 : 1) : 0.75))
+                                .lineLimit(1)
+                        }
+                        .frame(height: 20)
+                        .padding(.top, 4)
                         HStack(spacing: 6) {
                             Image(systemName: link.thread.workingLocation.needsWorktree || link.thread.workingLocation != .project
                                   ? "arrow.triangle.branch" : "laptopcomputer")
@@ -1437,10 +1441,13 @@ struct WorkspaceView: View {
                     .frame(height: 78)
                 } else {
                     HStack(spacing: 10) {
-                        Text(link.thread.displayTitle)
-                            .font(.system(size: 14, weight: selected ? .medium : .regular))
-                            .foregroundStyle(selected ? palette.sidebarForeground : palette.secondaryLabel)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            if let turnStatus { ThreadTurnStatusLabel(status: turnStatus) }
+                            Text(link.thread.displayTitle)
+                                .font(.system(size: 14, weight: selected ? .medium : .regular))
+                                .foregroundStyle(selected ? palette.sidebarForeground : palette.secondaryLabel)
+                                .lineLimit(1)
+                        }
                         Spacer(minLength: 0)
                         if let time {
                             Text(time).font(.system(size: 12)).monospacedDigit()
@@ -1461,7 +1468,7 @@ struct WorkspaceView: View {
         .padding(.vertical, showProject ? 2 : 0)
         .accessibilityIdentifier("thread-row-\(link.id)")
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(model.operationsInProgress && !selected)
+        .disabled(model.blocksLeavingThread && !selected)
         .contextMenu { threadActions(link.thread, project: link.project, fromSidebar: true) }
         .overlay(alignment: .topLeading) {
             if let drop, let insertion = sidebarThreadDrag.insertion, insertion.placement == drop.placement {
@@ -1474,10 +1481,10 @@ struct WorkspaceView: View {
                 .accessibilityHidden(true)
             }
         }
-        .attachmentDropDestination(canDrop: acceptsAttachments || !model.operationsInProgress,
+        .attachmentDropDestination(canDrop: acceptsAttachments || !model.blocksLeavingThread,
                                    threadSource: source, threadDrop: drop) { items in
             let urls = items.compactMap(ComposerAttachmentInput.fileURL(from:))
-            if !model.operationsInProgress && urls.count == items.count &&
+            if !model.blocksLeavingThread && urls.count == items.count &&
                 urls.allSatisfy({ (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }) {
                 return openDroppedProjects(urls)
             }
@@ -1535,7 +1542,7 @@ struct WorkspaceView: View {
     @ViewBuilder
     private func projectActions(_ project: Project) -> some View {
         Button("New Thread") { startThread(in: project.id) }
-            .disabled(model.operationsInProgress)
+            .disabled(model.blocksLeavingThread)
         projectFolderActions(project)
         Button("Rename Project…") { beginRename(.project(project.id), title: project.title) }
         Button("Relink Folder…") { model.openFolder(relinking: project.id) }
@@ -1576,7 +1583,7 @@ struct WorkspaceView: View {
                 if model.threadFindScope == scope { openFind(in: scope) }
             }
             .accessibilityIdentifier("find-in-thread")
-            .disabled(model.operationsInProgress && model.conversation?.id != thread.id)
+            .disabled(model.blocksLeavingThread && model.conversation?.id != thread.id)
             submittedThreadActions(thread, project: project, fromSidebar: fromSidebar)
         }
     }
@@ -2070,7 +2077,7 @@ struct WorkspaceView: View {
                 Text(project.displayTitle).font(.system(size: 30, weight: .semibold)).lineLimit(1)
                 Button("New Thread") { newThread() }
                     .buttonStyle(T3ButtonStyle(kind: .primary))
-                    .disabled(model.operationsInProgress)
+                    .disabled(model.blocksLeavingThread)
                 Menu("Project Actions") { projectActions(project) }
                     .fixedSize()
                     .accessibilityIdentifier("project-actions")
@@ -2102,7 +2109,7 @@ struct WorkspaceView: View {
                 VStack(spacing: 8) { emptyHomeActions }
             }
             .padding(.top, 20)
-            .disabled(model.operationsInProgress)
+            .disabled(model.blocksLeavingThread)
             if let error = model.error {
                 Text(error)
                     .foregroundStyle(.red)
@@ -2162,7 +2169,7 @@ struct WorkspaceView: View {
                 .help("New thread in \(project.title)")
                 .accessibilityLabel("New thread in \(project.title)")
                 .accessibilityIdentifier("thread-project-new-thread")
-                .disabled(model.operationsInProgress)
+                .disabled(model.blocksLeavingThread)
             }
             if canSwitchProject || !project.isScratch {
                 Menu {
@@ -2265,7 +2272,8 @@ struct WorkspaceView: View {
 
     private func conversation(_ project: Project, _ thread: Conversation, layout: WorkspaceLayout) -> some View {
         let find = model.activeThreadFind
-        let legacyDraft = model.phase == .ready && model.messages.isEmpty && thread.worktreeLaunch == nil
+        let legacyDraft = (model.phase == .ready || model.isReopeningForSettings) && model.messages.isEmpty &&
+            thread.worktreeLaunch == nil
         let drafting = !thread.archived && (thread.isDraft ?? legacyDraft)
         return VStack(spacing: 0) {
             if let find {
@@ -3314,7 +3322,7 @@ struct WorkspaceView: View {
             if compact { branchButton }
             Spacer(minLength: 0)
             Group {
-                if model.phase == .connecting && thread.worktreeLaunch == nil {
+                if model.phase == .connecting && thread.worktreeLaunch == nil && !model.isReopeningForSettings {
                     Text("Opening thread…")
                 }
                 if model.phase == .stopping { Text("Stopping…") }
@@ -3734,7 +3742,7 @@ struct WorkspaceView: View {
     }
 
     private func handleNewThreadKey(_ event: NSEvent, in window: NSWindow) -> Bool {
-        guard acceptsWorkspaceKeys(in: window), !model.operationsInProgress,
+        guard acceptsWorkspaceKeys(in: window), !model.blocksLeavingThread,
               (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
@@ -3781,7 +3789,7 @@ struct WorkspaceView: View {
         guard acceptsWorkspaceKeys(in: window, allowsTerminalFocus: allowsTerminalFocus),
               !showingSidebarFilters, !showingComposerStash,
               customSnooze == nil, model.promptLinkReview == nil,
-              !model.operationsInProgress, model.editingQueuedMessageID == nil,
+              !model.blocksLeavingThread, model.editingQueuedMessageID == nil,
               (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
         let searching = !searchTerm.isEmpty
         let rows = searching ? searchRows.map(\.thread) : shelves.pinned + shelves.active + shelves.groups.flatMap(\.rows)
@@ -4023,7 +4031,7 @@ struct WorkspaceView: View {
 
     @discardableResult
     private func startThread(in projectID: UUID) -> DraftProjectScope? {
-        guard !model.operationsInProgress, model.projects.contains(where: { $0.id == projectID }) else { return nil }
+        guard !model.blocksLeavingThread, model.projects.contains(where: { $0.id == projectID }) else { return nil }
         model.addConversation(in: projectID)
         guard model.project?.id == projectID, model.editingQueuedMessageID == nil else { return nil }
         revealOpenedProject()

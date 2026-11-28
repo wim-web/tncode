@@ -236,15 +236,15 @@ private struct WorkspaceSidebarCommands: Commands {
             Button("Add Project…") { model.openFolder() }
                 .keyboardShortcut("o")
                 .accessibilityIdentifier("add-project-menu")
-                .disabled(model.startupFailure != nil || model.operationsInProgress || model.showingCommandPalette
+                .disabled(model.startupFailure != nil || model.blocksLeavingThread || model.showingCommandPalette
                           || model.showingSettings || model.projectPicker != nil)
             Button("New Thread") { model.sidebarCommand.send(.newThread) }
                 .accessibilityIdentifier("new-thread-menu")
-                .disabled(!workspaceOpen || model.operationsInProgress)
+                .disabled(!workspaceOpen || model.blocksLeavingThread)
             if model.canStartScratchThread {
                 Button("New Thread Without a Project") { model.sidebarCommand.send(.newScratchThread) }
                     .accessibilityIdentifier("new-thread-without-project-menu")
-                    .disabled(!workspaceOpen || model.operationsInProgress)
+                    .disabled(!workspaceOpen || model.blocksLeavingThread)
             }
         }
         CommandGroup(after: .pasteboard) {
