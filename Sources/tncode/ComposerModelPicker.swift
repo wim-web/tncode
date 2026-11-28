@@ -521,14 +521,14 @@ struct ComposerModelPicker: View {
     }
 }
 
-/// Stand-in for the provider logo.
+/// The provider's logo, as T3 Code's picker shows it.
 private struct ProviderGlyph: View {
     let provider: Provider
     let size: CGFloat
 
     var body: some View {
-        Image(systemName: provider.symbolName)
-            .font(.system(size: size * 0.8))
+        ProviderLogoMark(provider: provider)
+            .frame(width: size * 0.8, height: size * 0.8)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }

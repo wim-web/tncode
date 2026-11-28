@@ -49,7 +49,6 @@ async function verify() {
     PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
     HOME: root,
     PI_CODING_AGENT_DIR: join(root, "pi-agent"),
-    CODEX_HOME: join(root, "codex-home"),
     TMPDIR: root,
     SHELL: "/bin/sh",
     LC_ALL: "C",
@@ -85,7 +84,6 @@ async function verify() {
   assert(desktopSkip, "Tests/tncodeTests/TestDesktop.swift must define testDesktopSkipMessage.");
   // These tests run only from their own setup.
   const optIn = new Set([
-    "CodexAgentTests/testCodexSessionSearchToolsAndHistoryFromSwift", // verify-codex-agent.mjs with PI_CODEX_XCTEST
     "DesignSnapshotTests/testRenderDesignSnapshots", // TNCODE_DESIGN_SNAPSHOTS
   ]);
 
@@ -93,9 +91,9 @@ async function verify() {
     for (const fixture of ["sidecar", "queued-sidecar", "conversation-fork"]) {
       await run(`Pi ${fixture} fixture`, process.execPath, [`scripts/verify-${fixture}.mjs`]);
     }
-    const tap = await run("Codex sessions and sign-in, Pi logins, tool approvals and questions", process.execPath,
-      ["--test", "--test-reporter=tap", "Sidecar/codex-rpc.test.mjs", "Sidecar/codex-agent.test.mjs",
-        "Sidecar/login.test.mjs", "Sidecar/saved-login.test.mjs", "Sidecar/tool-approval.test.mjs", "Sidecar/agent-questions.test.mjs"]);
+    const tap = await run("Pi logins, tool approvals and questions", process.execPath,
+      ["--test", "--test-reporter=tap", "Sidecar/login.test.mjs", "Sidecar/saved-login.test.mjs",
+        "Sidecar/tool-approval.test.mjs", "Sidecar/agent-questions.test.mjs"]);
     assert.match(tap, /^# pass [1-9]\d*$/m, "The Node test runner reported no passes.");
     assert.match(tap, /^# skipped 0$/m, "The Node test runner must report zero skips.");
     assert.match(tap, /^# todo 0$/m, "The Node test runner must report zero pending tests.");

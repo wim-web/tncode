@@ -3,7 +3,6 @@ import CryptoKit
 import Darwin
 
 enum Provider: String, Codable, CaseIterable, Identifiable {
-    case codexAgent = "codex-app-server"
     case openai, anthropic, local
     case piAnthropic = "pi:anthropic"
     case piOpenAI = "pi:openai"
@@ -15,40 +14,32 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         rawValue.hasPrefix("pi:") ? String(rawValue.dropFirst(3)) : nil
     }
     var missingCredentialMessage: String {
-        if self == .codexAgent { return String(localized: "Connect your Codex account in Settings › Providers.") }
+        if isRetired { return String(localized: "Sign in with ChatGPT in Settings › Providers.") }
         return piProviderID == nil ? String(localized: "Save an API key for this provider in Settings.")
             : String(localized: "Sign in to this account in Settings › Providers.")
     }
+    /// The Providers instance that signs in for this provider's account.
     var signInProvider: Self? {
         switch self {
-        case .openai: .piCodex
+        case .openai, .piOpenAI: .piCodex
         case .anthropic: .piAnthropic
         case .local: nil
         default: self
         }
     }
-    var signInLabel: String {
-        switch self {
-        case .anthropic, .piAnthropic: String(localized: "Sign in with Claude")
-        case .piCopilot: String(localized: "Sign in with GitHub")
-        default: String(localized: "Sign in with ChatGPT")
-        }
-    }
     var label: String {
         switch self {
-        case .codexAgent: "Codex"
         case .openai: String(localized: "OpenAI (API key)")
         case .anthropic: String(localized: "Anthropic (API key)")
-        case .local: "Local OpenAI-compatible"
+        case .local: String(localized: "Local OpenAI-compatible")
         case .piAnthropic: "Claude"
         case .piOpenAI: String(localized: "OpenAI models (ChatGPT sign-in)")
-        case .piCodex: String(localized: "Codex models in Pi")
+        case .piCodex: "ChatGPT"
         case .piCopilot: "GitHub Copilot"
         }
     }
     var defaultModel: String {
         switch self {
-        case .codexAgent: "auto"
         case .openai: "gpt-5-mini"
         case .anthropic: "claude-sonnet-4-6"
         case .local: "smollm2:135m"
@@ -60,7 +51,8 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
 }
 
 struct ModelSettings: Codable, Equatable {
-    static let codex = ModelSettings(provider: .codexAgent, model: Provider.codexAgent.defaultModel)
+    /// A new workspace starts on ChatGPT through Pi.
+    static let chatGPT = ModelSettings(provider: .piCodex, model: Provider.piCodex.defaultModel)
     enum ThinkingLevel: String, Codable, CaseIterable, Identifiable {
         case off, minimal, low, medium, high, xhigh, max
 
@@ -87,6 +79,10 @@ struct ModelSettings: Codable, Equatable {
     var thinkingLevel: ThinkingLevel?
     var piLoginProfile: String?
 
+    enum CodingKeys: String, CodingKey {
+        case provider, model, endpoint, contextWindow, localTools, localImages, thinkingLevel, piLoginProfile
+    }
+
     var supportsTools: Bool { provider != .local || localTools == true }
 
     var account: String {
@@ -101,9 +97,7 @@ struct ModelSettings: Codable, Equatable {
     }
 
     var identity: Identity { Identity(account: account, model: model) }
-    var displayModel: String {
-        provider == .codexAgent && model == Provider.codexAgent.defaultModel ? String(localized: "Codex default") : model
-    }
+    var displayModel: String { model }
 
     func validated() throws -> Self {
         var settings = self
@@ -129,6 +123,28 @@ struct ModelSettings: Codable, Equatable {
         settings.endpoint = endpoint
         settings.thinkingLevel = nil
         return settings
+    }
+}
+
+extension ModelSettings {
+    /// The Codex app-server route tncode ran before every conversation moved to Pi.
+    static let retiredCodexProvider = "codex-app-server"
+
+    /// Settings saved with the Codex route open on ChatGPT through Pi; Codex's "auto" model becomes
+    /// Pi's default ChatGPT model.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = ModelSettings()
+        let codex = try values.decodeIfPresent(String.self, forKey: .provider) == Self.retiredCodexProvider
+        provider = codex ? .piCodex : try values.decodeIfPresent(Provider.self, forKey: .provider) ?? fallback.provider
+        let model = try values.decodeIfPresent(String.self, forKey: .model) ?? fallback.model
+        self.model = codex && model == "auto" ? Provider.piCodex.defaultModel : model
+        endpoint = try values.decodeIfPresent(String.self, forKey: .endpoint) ?? fallback.endpoint
+        contextWindow = try values.decodeIfPresent(Int.self, forKey: .contextWindow) ?? fallback.contextWindow
+        localTools = try values.decodeIfPresent(Bool.self, forKey: .localTools)
+        localImages = try values.decodeIfPresent(Bool.self, forKey: .localImages)
+        thinkingLevel = try values.decodeIfPresent(ThinkingLevel.self, forKey: .thinkingLevel)
+        piLoginProfile = try values.decodeIfPresent(String.self, forKey: .piLoginProfile)
     }
 }
 

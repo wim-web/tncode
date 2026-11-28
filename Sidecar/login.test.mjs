@@ -8,10 +8,9 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import {
-  authorizationCode, callbackURL, codexCredential, codexDeviceCode, copilotDeviceCode, copilotDeviceToken, openaiClient, rejection,
+  authorizationCode, callbackURL, codexCredential, codexDeviceCode, copilotDeviceCode, copilotDeviceToken, rejection,
 } from "./fixtures/login-upstream.mjs";
 
-const deviceID = "27EC1D81-E169-442D-8E5C-7A9BC0CFA3A1";
 const existing = { "other-provider": { type: "api_key", key: "fixture-existing-key" } };
 
 function fixture(t) {
@@ -26,7 +25,7 @@ function fixture(t) {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function start(provider, { method, env, id = deviceID } = {}) {
+  function start(provider, { method, env } = {}) {
     const child = spawn(process.execPath, ["--import", "./fixtures/login-upstream.mjs", "./login.mjs"], {
       cwd: import.meta.dirname,
       env: {
@@ -51,8 +50,7 @@ function fixture(t) {
       const { value, done } = await events.next();
       assert(!done, `Expected login step ${step}. ${stderr}`);
       for (const secret of [authorizationCode, codexCredential().access, codexCredential().refresh,
-        rejection, copilotDeviceToken, "fixture-existing-key", "fixture-openai-access", "fixture-openai-refresh",
-        "fixture-claude-access", "fixture-claude-refresh", "fixture-copilot-access", "fixture-github-access"]) {
+        rejection, copilotDeviceToken, "fixture-existing-key", "fixture-claude-access", "fixture-claude-refresh", "fixture-copilot-access", "fixture-github-access"]) {
         assert(!value.includes(secret), "A private login value crossed IPC");
       }
       const event = JSON.parse(value);
@@ -67,7 +65,7 @@ function fixture(t) {
       assert.equal(stderr, "");
       assert((await events.next()).done, "Unexpected IPC after terminal login event");
     }
-    send({ type: "login", provider, deviceID: id, method });
+    send({ type: "login", provider, method });
     return { receive, finish, send, eof: () => child.stdin.end() };
   }
 
@@ -87,7 +85,7 @@ function loopback(callback) {
   return fetch(callback, { signal: AbortSignal.timeout(3_000), redirect: "error" });
 }
 
-test("Codex defaults to browser login and saves only its provider after the SDK callback", async (t) => {
+test("ChatGPT sign-in defaults to browser login and saves only its provider after the SDK callback", async (t) => {
   const pi = fixture(t);
   pi.seed(existing);
   const child = pi.start("openai-codex");
@@ -116,24 +114,6 @@ test("Codex defaults to browser login and saves only its provider after the SDK 
   assert.deepEqual(pi.auth()["other-provider"], existing["other-provider"]);
 });
 
-test("OpenAI passes the stable installation ID and accepts a full manual redirect URL", async (t) => {
-  const pi = fixture(t);
-  const child = pi.start("openai");
-  const { url } = await child.receive("browser");
-  const authorize = new URL(url);
-  assert.equal(authorize.searchParams.get("agent_name_hint"), "tncode");
-  assert.equal(authorize.searchParams.get("ext_agent_host_id"), `urn:uuid:${deviceID.toLowerCase()}`);
-  const { id, kind } = await child.receive("prompt");
-  assert.equal(kind, "manual_code");
-  child.send({ type: "answer", id, value: callbackURL(url).href });
-  assert.equal((await child.receive("dismissPrompt")).id, id);
-  await child.receive("progress");
-  await child.finish();
-  assert.equal(pi.auth().openai.clientId, openaiClient);
-  assert.equal(statSync(pi.authPath).mode & 0o777, 0o600);
-  assert.equal(statSync(pi.loginDir).mode & 0o777, 0o700);
-});
-
 test("Claude browser sign-in completes on the default path without entering a code", async (t) => {
   const pi = fixture(t);
   const child = pi.start("anthropic");
@@ -147,6 +127,9 @@ test("Claude browser sign-in completes on the default path without entering a co
   await child.receive("progress");
   await child.finish();
   assert.equal(pi.auth().anthropic.access, "fixture-claude-access");
+  // A first sign-in creates a private credential store.
+  assert.equal(statSync(pi.authPath).mode & 0o777, 0o600);
+  assert.equal(statSync(pi.loginDir).mode & 0o777, 0o700);
 });
 
 test("Anthropic uses its copy-code flow when requested", async (t) => {
@@ -179,7 +162,7 @@ test("GitHub Copilot prompts for an enterprise domain and emits only the public 
   assert.equal(pi.auth()["github-copilot"].refresh, "fixture-github-access");
 });
 
-test("Codex cancellation during token exchange preserves the file and permits a device-code retry", async (t) => {
+test("ChatGPT cancellation during token exchange preserves the file and permits a device-code retry", async (t) => {
   const pi = fixture(t);
   const previous = { ...existing, "openai-codex": codexCredential() };
   pi.seed(previous);
@@ -227,7 +210,7 @@ test("Unknown providers and untrusted login paths fail before initiating OAuth",
   const pi = fixture(t);
   await pi.start("radius").finish("unsupported_provider");
   await pi.start("openai-codex", { env: { TNCODE_LOGIN_DIR: "relative" } }).finish("missing_login_directory");
-  await pi.start("openai", { id: "invalid" }).finish("invalid_request");
+  await pi.start("github-copilot", { method: "code" }).finish("invalid_request");
   assert(!existsSync(pi.loginDir));
   assert(!existsSync(pi.requests));
 });

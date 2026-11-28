@@ -94,7 +94,7 @@ struct DefaultModelRow: View {
 
     private func statusLine(_ option: ComposerModelOption?) -> String? {
         let preferences = model.workspace.preferences(for: current.provider)
-        let name = preferences.displayName ?? current.provider.instanceLabel
+        let name = preferences.displayName ?? current.provider.label
         if !preferences.isEnabled { return String(localized: "\(name) is turned off.") }
         return option?.unavailableReason
     }
@@ -253,32 +253,40 @@ struct SettingsPickerTriggerStyle: ButtonStyle {
 }
 
 /// Text input that saves on Return or when focus leaves, like T3 Code's DraftInput.
+/// `secure` hides what is typed, like T3 Code's SecretInput.
 struct SettingsDraftField: View {
     let title: String
     let value: String
     var placeholder: String = ""
     var width: CGFloat = 224
+    var secure = false
     /// Settings search lands on this field.
     var target: (anchor: SettingsAnchor, focus: FocusState<SettingsFocus?>.Binding)?
     let commit: (String) -> Void
     @State private var draft: String?
     @FocusState private var focused: Bool
 
-    init(_ title: String, value: String, placeholder: String = "", width: CGFloat = 224,
+    init(_ title: String, value: String, placeholder: String = "", width: CGFloat = 224, secure: Bool = false,
          target: (anchor: SettingsAnchor, focus: FocusState<SettingsFocus?>.Binding)? = nil,
          commit: @escaping (String) -> Void) {
         self.title = title
         self.value = value
         self.placeholder = placeholder
         self.width = width
+        self.secure = secure
         self.target = target
         self.commit = commit
     }
 
     var body: some View {
-        TextField(text: Binding(get: { draft ?? value }, set: { draft = $0 }),
-                  prompt: placeholder.isEmpty ? nil : Text(verbatim: placeholder)) {
-            Text(localized: title)
+        let text = Binding(get: { draft ?? value }, set: { draft = $0 })
+        let prompt = placeholder.isEmpty ? nil : Text(verbatim: placeholder)
+        Group {
+            if secure {
+                SecureField(text: text, prompt: prompt) { Text(localized: title) }
+            } else {
+                TextField(text: text, prompt: prompt) { Text(localized: title) }
+            }
         }
         .labelsHidden()
         .frame(width: width)
@@ -303,7 +311,6 @@ struct SettingsModelPickerButton: View {
     @ObservedObject var model: WorkspaceModel
     let title: String
     let current: ModelSettings
-    var excluded: Set<Provider> = []
     let choose: (ComposerModelOption) -> Void
     var chooseLevel: ((ModelSettings.ThinkingLevel) -> Void)?
     @State private var picking = false
@@ -324,7 +331,7 @@ struct SettingsModelPickerButton: View {
         .accessibilityLabel(Text("\(NSLocalizedString(title, comment: "")): \(name)"))
         .popover(isPresented: $picking, arrowEdge: .bottom) {
             ComposerModelPicker(
-                providers: model.defaultModelProviders(current: current, excluding: excluded),
+                providers: model.defaultModelProviders(current: current),
                 favorites: model.favoriteModels, current: current, currentName: name, disabled: false,
                 permission: nil, permissionDisabled: true,
                 choose: { option in

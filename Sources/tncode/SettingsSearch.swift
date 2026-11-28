@@ -325,7 +325,7 @@ struct SettingsSearch {
         .init(page: .diffs, anchor: .hideWhitespaceChanges, title: "Hide whitespace changes",
               keywords: "diff ignore spaces edits default"),
         .init(page: .model, title: "Providers",
-              keywords: "provider codex pi claude chatgpt copilot openai anthropic local endpoint models favorites"),
+              keywords: "provider pi claude chatgpt copilot openai anthropic local endpoint models favorites"),
         .init(page: .model, anchor: .apiKey, title: "API key", keywords: "provider credentials authentication keychain"),
         .init(page: .threads, title: "Threads", keywords: "new projects new threads snooze"),
         .init(page: .threads, anchor: .addProjectStartsIn, title: "Add project starts in",

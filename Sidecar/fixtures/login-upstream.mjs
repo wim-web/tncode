@@ -10,7 +10,6 @@ export const rejection = "fixture-private-token-response";
 export const codexDeviceCode = "FCDE-X1234";
 export const copilotDeviceCode = "FGHB-1234";
 export const copilotDeviceToken = "fixture-private-device-token";
-export const openaiClient = "fixture-openai-registration";
 
 export function codexCredential() {
   // Match the saved-login upstream fixture so its first-message path accepts this sign-in.
@@ -27,7 +26,6 @@ export function callbackURL(authorizationUrl) {
   const callback = new URL(authorize.searchParams.get("redirect_uri"));
   callback.searchParams.set("state", authorize.searchParams.get("state"));
   callback.searchParams.set("code", authorizationCode);
-  if (authorize.pathname === "/api/accounts/authorize") callback.searchParams.set("client_id", openaiClient);
   return callback;
 }
 
@@ -78,13 +76,6 @@ function install() {
         const { access, refresh } = codexCredential();
         return Response.json({ access_token: access, refresh_token: refresh, expires_in: 3600 });
       }
-      case "https://auth.openai.com/api/accounts/oauth/token":
-        assert.equal(init.body.get("code"), authorizationCode);
-        assert.equal(init.body.get("client_id"), openaiClient);
-        return Response.json({
-          access_token: "fixture-openai-access", refresh_token: "fixture-openai-refresh",
-          id_token: "fixture-openai-id", expires_in: 3600, scope: "chatgpt.tokens.use.direct",
-        });
       case "https://platform.claude.com/v1/oauth/token": {
         const body = JSON.parse(init.body);
         assert.equal(body.code, authorizationCode);

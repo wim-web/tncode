@@ -15,7 +15,6 @@ struct ChatMessage: Decodable, Identifiable {
 }
 
 enum PiEvent: Decodable {
-    case codexCapabilities(CodexCapabilities)
     case credential(id: String, read: Bool)
     case modelCatalog([Provider: [String: String]])
     case ready([ChatMessage], supportsImages: Bool = false)
@@ -40,7 +39,7 @@ enum PiEvent: Decodable {
     }
     private enum Capability: String, CodingKey { case supportsImages }
     private enum Kind: String, Decodable {
-        case credential, modelCatalog, codexCapabilities, ready, history, sentImage, sentFile, partial, activity, toolApproval, finished, fatal
+        case credential, modelCatalog, ready, history, sentImage, sentFile, partial, activity, toolApproval, finished, fatal
         case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage
         case inputMode, queueRejected, compactionSkipped, forked
     }
@@ -50,7 +49,6 @@ enum PiEvent: Decodable {
         let fields = try decoder.container(keyedBy: Field.self)
         let kind = try fields.decode(Kind.self, forKey: .type)
         switch kind {
-        case .codexCapabilities: self = .codexCapabilities(try CodexCapabilities(from: decoder))
         case .credential:
             self = .credential(id: try fields.decode(String.self, forKey: .requestID),
                                read: try fields.decode(Operation.self, forKey: .operation) == .read)
@@ -191,13 +189,11 @@ final class PiJSONProcess<Event: Decodable> {
         try self.init(
             config: config, cwd: cwd,
             executable: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/node"),
-            arguments: [sidecar.appendingPathComponent(script).path], loginDirectory: loginDirectory,
-            codexEnvironment: script.hasPrefix("codex-") ? ProcessInfo.processInfo.environment : nil
+            arguments: [sidecar.appendingPathComponent(script).path], loginDirectory: loginDirectory
         )
     }
 
-    init(config: URL, cwd: String, executable: URL, arguments: [String], loginDirectory: URL? = nil,
-         codexEnvironment: [String: String]? = nil) throws {
+    init(config: URL, cwd: String, executable: URL, arguments: [String], loginDirectory: URL? = nil) throws {
         try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         child.executableURL = executable
@@ -209,14 +205,7 @@ final class PiJSONProcess<Event: Decodable> {
             "PI_OFFLINE": "1",
             "PI_TELEMETRY": "0"
         ]
-        if let codexEnvironment {
-            var environment = codexEnvironment
-            environment.removeValue(forKey: "NODE_OPTIONS")
-            environment.removeValue(forKey: "PI_CODING_AGENT_DIR")
-            environment.removeValue(forKey: "TNCODE_LOGIN_DIR")
-            CodexRuntimeEnvironment.apply(to: &environment)
-            child.environment = environment
-        } else if let loginDirectory {
+        if let loginDirectory {
             child.environment?["TNCODE_LOGIN_DIR"] = loginDirectory.path
         }
         child.standardInput = input

@@ -772,9 +772,6 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier(returning ? "welcome-close" : "start-workspace")
         }
         .defaultFocus($welcomeFocus, .finish)
-        .task(id: model.workspace.model.provider) {
-            if model.workspace.model.provider == .codexAgent { model.refreshCodexAccount() }
-        }
         .padding(32)
         .frame(maxWidth: 560, alignment: .leading)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2407,12 +2404,6 @@ struct WorkspaceView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(model.effectiveModel.model)
                     .accessibilityIdentifier("thread-model")
-                if model.effectiveModel.provider == .codexAgent, let tools = model.codexCapabilities {
-                    DetailsRow(icon: "magnifyingglass", title: String(localized: "Web search") + " · " + tools.webSearch.label, interactive: false)
-                        .accessibilityIdentifier("thread-codex-web-search")
-                    DetailsRow(icon: "desktopcomputer", title: "Computer Use · " + tools.computerUseLabel, interactive: false)
-                        .accessibilityIdentifier("thread-codex-computer-use")
-                }
             }
             if let chats = thread.sideChats, !chats.isEmpty {
                 detailsSection(separated: true) {
@@ -3054,7 +3045,7 @@ struct WorkspaceView: View {
         if model.pendingAgentQuestion != nil { return String(localized: "Waiting for answers…") }
         if model.canSkipCompaction { return String(localized: "Compacting conversation…") }
         if !model.activity.isEmpty { return String(localized: "Running \(model.activity)…") }
-        return model.effectiveModel.provider == .codexAgent ? String(localized: "Codex is responding…") : String(localized: "Pi is responding…")
+        return String(localized: "Pi is responding…")
     }
 
     /// "Working…" row closing a running turn (MessagesTimeline working row).
@@ -3456,7 +3447,7 @@ struct WorkspaceView: View {
         return ComposerAttachmentsView(model: model, threadID: threadID, previewFocus: $focusedAttachmentOpener,
                                        openPreview: openImagePreview, openFilePreview: openFilePreview) {
             ComposerTextField(target: target, placeholder: model.editingQueuedMessageID == nil
-                              ? (model.effectiveModel.provider == .codexAgent ? String(localized: "Ask Codex") : String(localized: "Ask Pi anything"))
+                              ? String(localized: "Ask Pi anything")
                               : String(localized: "Edit queued message"), text: Binding(
                 get: { ownsComposer() ? model.draft : "" },
                 set: {
@@ -3552,8 +3543,8 @@ struct WorkspaceView: View {
             composerModelPicker = ComposerModelPresentation(scope: scope, providers: model.composerModelProviders())
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: settings.provider.symbolName)
-                    .font(.system(size: 13))
+                ProviderLogoMark(provider: settings.provider)
+                    .frame(width: 14, height: 14)
                     .frame(width: 16, height: 16)
                     .accessibilityHidden(true)
                 HStack(spacing: 4) {
