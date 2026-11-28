@@ -84,6 +84,58 @@ final class WorkspaceModel: ObservableObject {
         var error: String?
     }
 
+    enum BackgroundTurnStatus: Equatable {
+        case working, pendingApproval, awaitingInput
+    }
+
+    private struct ThreadKey: Equatable {
+        let projectID: UUID
+        let threadID: UUID
+    }
+
+    /// A turn left running when its thread was switched away from. Pi finishes it on its own; opening the
+    /// thread again before then picks the turn up where it is.
+    private final class ParkedTurn {
+        let thread: ThreadKey
+        let worker: any PiConnection
+        let model: ModelSettings?
+        let turnID: UUID
+        var phase: Phase
+        var messages: [ChatMessage]
+        var partial: String
+        var activity: String
+        var approval: ToolApproval?
+        var question: PendingAgentQuestion?
+        var queueDelivery: QueueDelivery
+        var supportsImages: Bool
+        var codexCapabilities: CodexCapabilities?
+        var error: String?
+
+        init(thread: ThreadKey, worker: any PiConnection, model: ModelSettings?, turnID: UUID, phase: Phase,
+             messages: [ChatMessage], partial: String, activity: String, approval: ToolApproval?,
+             question: PendingAgentQuestion?, queueDelivery: QueueDelivery, supportsImages: Bool,
+             codexCapabilities: CodexCapabilities?) {
+            self.thread = thread
+            self.worker = worker
+            self.model = model
+            self.turnID = turnID
+            self.phase = phase
+            self.messages = messages
+            self.partial = partial
+            self.activity = activity
+            self.approval = approval
+            self.question = question
+            self.queueDelivery = queueDelivery
+            self.supportsImages = supportsImages
+            self.codexCapabilities = codexCapabilities
+        }
+
+        var status: BackgroundTurnStatus {
+            if approval != nil { return .pendingApproval }
+            return question != nil ? .awaitingInput : .working
+        }
+    }
+
     @Published private(set) var workspace = Workspace()
     @Published private(set) var phase: Phase = .closed
     @Published private(set) var messages: [ChatMessage] = []
@@ -97,6 +149,10 @@ final class WorkspaceModel: ObservableObject {
     @Published var changesIgnoreWhitespaceOverride: Bool?
     @Published private(set) var composerSaveError: String?
     @Published private(set) var supportsImageInput = false
+    /// Pi reopens the thread on a newly chosen model, effort or permission mode.
+    @Published private var reopeningForSettings = false
+    /// A send made while Pi reopens on new settings, delivered once it is ready.
+    private var sendsAfterReopening = false
     @Published var showingQuitSaveFailure = false
     @Published private(set) var quitFileSaveError: String?
     @Published private(set) var snoozeClock: Date
@@ -616,6 +672,14 @@ final class WorkspaceModel: ObservableObject {
     private let makeGitHubReader: (String) -> GitHubReader
     private var process: (any PiConnection)?
     private var connectedModel: ModelSettings?
+    /// The thread `process` was opened for.
+    private var connectedThread: ThreadKey?
+    /// Turns that keep running in Pi after their thread was left, by thread.
+    private var parkedTurns: [UUID: ParkedTurn] = [:]
+    /// Errors from parked turns, shown when their thread is opened again.
+    private var parkedErrors: [UUID: String] = [:]
+    /// Threads with a turn running in the background, for the sidebar.
+    @Published private(set) var backgroundTurns: [UUID: BackgroundTurnStatus] = [:]
     private var modelCatalog: [Provider: [String: String]] = [:]
     private var pendingThreadLink: (worker: any PiConnection, result: CheckedContinuation<Bool, Error>)?
     private var sentAttachmentRequests: [UUID: CheckedContinuation<ComposerAttachment.Payload?, Never>] = [:]
@@ -696,6 +760,17 @@ final class WorkspaceModel: ObservableObject {
         return ThreadGitHubScope(project: project, thread: conversation)
     }
     var operationsInProgress: Bool { phase.isRunning || gitMutationInProgress || preparingWorktree || forkRequest != nil }
+    /// What keeps the open thread from being left. A running turn does not: it carries on in the background,
+    /// as T3 Code lets you switch threads while one works.
+    var blocksLeavingThread: Bool { gitMutationInProgress || preparingWorktree || forkRequest != nil }
+
+    /// The sidebar status of a thread whose turn is running, open or in the background.
+    func turnStatus(of threadID: UUID) -> BackgroundTurnStatus? {
+        guard conversation?.id == threadID else { return backgroundTurns[threadID] }
+        guard phase.isRunning else { return nil }
+        if pendingToolApproval != nil { return .pendingApproval }
+        return pendingAgentQuestion != nil ? .awaitingInput : .working
+    }
     var showingSettings: Bool { settingsRequest != nil }
     var canOpenModelSettings: Bool { startupFailure == nil }
 
@@ -736,7 +811,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     var canOpenCommandPalette: Bool {
-        store != nil && !showingWelcome && !operationsInProgress &&
+        store != nil && !showingWelcome && !blocksLeavingThread &&
             !showingSettings && !showingQuitSaveFailure && projectPicker == nil
     }
     var canStartScratchThread: Bool { store != nil }
@@ -766,8 +841,13 @@ final class WorkspaceModel: ObservableObject {
     }
     var canSend: Bool {
         if sideChatCommand != nil { return canStartSideChat && queueEdit == nil && pendingAgentQuestion == nil }
-        return phase == .ready && !operationsInProgress && canUseQueue && queueEdit == nil && hasPrompt && attachmentSendError == nil
+        return (phase == .ready || isReopeningForSettings) && !operationsInProgress && canUseQueue && queueEdit == nil &&
+            hasPrompt && attachmentSendError == nil
     }
+
+    /// Pi is restarting for a model, effort or permission change. T3 Code switches these in place, so the
+    /// thread keeps its controls and shows no loading state meanwhile.
+    var isReopeningForSettings: Bool { phase == .connecting && reopeningForSettings }
     var canRetryWorktree: Bool {
         guard !operationsInProgress, let conversation, !conversation.archived,
               let launch = conversation.worktreeLaunch else { return false }
@@ -835,6 +915,7 @@ final class WorkspaceModel: ObservableObject {
         process?.close()
         process = nil
         connectedModel = nil
+        connectedThread = nil
         let requests = sentAttachmentRequests
         sentAttachmentRequests.removeAll()
         for continuation in requests.values { continuation.resume(returning: nil) }
@@ -849,6 +930,8 @@ final class WorkspaceModel: ObservableObject {
                                       skipAfterTurn: keepingQueue ? queueDelivery.skipAfterTurn : nil)
         if !keepingQueue { queueEdit = nil }
         supportsImageInput = false
+        reopeningForSettings = false
+        sendsAfterReopening = false
         phase = .closed
     }
 
@@ -862,6 +945,9 @@ final class WorkspaceModel: ObservableObject {
         snoozeTimer = nil
         nextSnoozeUpdate = nil
         shutdown()
+        for turn in parkedTurns.values { turn.worker.close() }
+        parkedTurns.removeAll()
+        backgroundTurns.removeAll()
         for session in sideChatSessions.values { session.disconnect() }
         sideChatSessions.removeAll()
         return true
@@ -975,7 +1061,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func openFolder(relinking id: UUID? = nil, startThread: Bool = false, draftOrigin: DraftProjectScope? = nil) {
-        guard !operationsInProgress, draftOrigin == nil ||
+        guard !blocksLeavingThread, draftOrigin == nil ||
               (id == nil && !startThread && draftOrigin == draftProjectScope && canSwitchDraftProject) else { return }
         let initialPath = if let id {
             projects.first(where: { $0.id == id })?.path ?? ""
@@ -1176,7 +1262,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func checkCanOpenProject() throws {
-        guard !operationsInProgress else {
+        guard !blocksLeavingThread else {
             throw WorkspaceError("Wait for the current operation before switching projects.")
         }
         guard store != nil else {
@@ -1254,7 +1340,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func selectProject(_ id: UUID) {
-        guard !operationsInProgress, workspace.selectedProject != id || failedStartupDraftProject != nil,
+        guard !blocksLeavingThread, workspace.selectedProject != id || failedStartupDraftProject != nil,
               projects.contains(where: { $0.id == id }) else { return }
         guard save({ $0.selectedProject = id }) else { return }
         failedStartupDraftProject = nil
@@ -1262,7 +1348,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func selectProjectFromPalette(_ id: UUID) {
-        guard !operationsInProgress, let project = projects.first(where: { $0.id == id }) else { return }
+        guard !blocksLeavingThread, let project = projects.first(where: { $0.id == id }) else { return }
         let latest = SidebarThread.matching(in: [project], search: "", archived: false).first {
             $0.thread.threadShelf != .settled && $0.thread.isDraft != true &&
                 $0.thread.snoozeStatus(at: snoozeClock)?.isSnoozed != true
@@ -1276,7 +1362,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func showHome() {
-        guard !operationsInProgress, workspace.selectedProject != nil || failedStartupDraftProject != nil,
+        guard !blocksLeavingThread, workspace.selectedProject != nil || failedStartupDraftProject != nil,
               save({ $0.selectedProject = nil }) else { return }
         failedStartupDraftProject = nil
         error = nil
@@ -1285,12 +1371,12 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func canNavigate(_ direction: NavigationDirection) -> Bool {
-        !operationsInProgress && navigationTarget(direction) != nil
+        !blocksLeavingThread && navigationTarget(direction) != nil
     }
 
     @discardableResult
     func navigate(_ direction: NavigationDirection) -> Bool {
-        guard !operationsInProgress, let target = navigationTarget(direction) else { return false }
+        guard !blocksLeavingThread, let target = navigationTarget(direction) else { return false }
         let change = NavigationChange.traverse(direction)
         do {
             switch target {
@@ -1343,7 +1429,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func removeProject(_ id: UUID) {
-        guard !operationsInProgress,
+        guard !operationsInProgress, !parkedTurns.values.contains(where: { $0.thread.projectID == id }),
               let index = workspace.projects.firstIndex(where: { $0.id == id && !$0.isScratch }) else { return }
         let selected = workspace.selectedProject == id
         let wasStartupTarget = failedStartupDraftProject == id
@@ -1423,7 +1509,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func addConversation(in requestedProject: UUID?, navigation: NavigationChange) {
-        guard !operationsInProgress else { return }
+        guard !blocksLeavingThread else { return }
         let projectID = requestedProject ?? project?.id ?? projects.first?.id
         if projectID == nil || threadProjects.contains(where: { $0.id == projectID && $0.isScratch }) {
             startScratchThread()
@@ -1449,7 +1535,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func startScratchThread() {
-        guard !operationsInProgress, store != nil else { return }
+        guard !blocksLeavingThread, store != nil else { return }
         do {
             let thread = Conversation(id: UUID(), title: "New thread", isDraft: true)
             try openScratchDraft(thread, updating: { _ in })
@@ -1476,7 +1562,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func convertScratchThread(_ id: UUID, in projectID: UUID) -> Bool {
-        guard !operationsInProgress,
+        guard !operationsInProgress, parkedTurns[id] == nil,
               let index = workspace.projects.firstIndex(where: { $0.id == projectID && $0.isScratch }),
               let thread = workspace.projects[index].conversations.first(where: { $0.id == id }) else { return false }
         let path = workspace.projects[index].path
@@ -1550,7 +1636,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func selectConversation(_ id: UUID, in projectID: UUID) {
-        guard !operationsInProgress,
+        guard !blocksLeavingThread,
               let index = workspace.projects.firstIndex(where: { $0.id == projectID && $0.detached != true }),
               workspace.projects[index].conversations.contains(where: { $0.id == id }),
               project?.id != projectID || conversation?.id != id || failedStartupDraftProject != nil else { return }
@@ -2247,7 +2333,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func discardDraft(_ id: UUID, in projectID: UUID) {
-        guard !operationsInProgress, let store,
+        guard !operationsInProgress, parkedTurns[id] == nil, let store,
               let p = workspace.projects.firstIndex(where: { $0.id == projectID && $0.detached != true }),
               let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == id && $0.canDiscardDraft })
         else { return }
@@ -2283,7 +2369,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func canChangeArchive(for id: UUID) -> Bool {
-        conversation?.id != id || (!operationsInProgress && queueEdit == nil)
+        parkedTurns[id] == nil && (conversation?.id != id || (!operationsInProgress && queueEdit == nil))
     }
 
     func archiveConversation(_ id: UUID, in projectID: UUID, archived: Bool) throws {
@@ -2563,7 +2649,10 @@ final class WorkspaceModel: ObservableObject {
     func setToolPermission(_ permission: ToolPermission) {
         guard !operationsInProgress, let p = selectedProjectIndex,
               workspace.projects[p].toolPermission != permission else { return }
-        if save({ $0.projects[p].toolPermission = permission }) { connect() }
+        guard save({ $0.projects[p].toolPermission = permission }) else { return }
+        // Reopen with the new tools behind the open thread instead of clearing it.
+        error = nil
+        connect(keepingThread: true, reopeningForSettings: true)
     }
 
     /// A project added to the workspace, with the default permissions from Settings → Threads.
@@ -2606,11 +2695,35 @@ final class WorkspaceModel: ObservableObject {
                                        endpoint: option.settings.endpoint, options: [option], locked: false))
             }
         }
-        let order = Provider.allCases
-        return providers.enumerated().sorted {
-            let lhs = order.firstIndex(of: $0.element.provider) ?? 0, rhs = order.firstIndex(of: $1.element.provider) ?? 0
-            return lhs == rhs ? $0.offset < $1.offset : lhs < rhs
-        }.map(\.element)
+        return inPickerOrder(providers)
+    }
+
+    /// The pickers' rail in provider order, each account's models as Settings → Providers lists them: favorites
+    /// in starred order, then the saved order, then the catalog by ID and custom models last. The model in use
+    /// has no say, so picking one in the open picker never reshuffles its rows.
+    private func inPickerOrder(_ providers: [ComposerModelProvider]) -> [ComposerModelProvider] {
+        let providerOrder = Provider.allCases
+        return providers.map { entry in
+            var entry = entry
+            let favorites = favoriteModelIDs(account: entry.account)
+            let preferences = workspace.preferences(for: entry.provider)
+            let saved = preferences.modelOrder ?? []
+            let custom = preferences.customModels ?? []
+            let catalog = modelCatalog[entry.provider] ?? [:]
+            func rank(_ model: String) -> (Int, Int, Int, Int) {
+                (favorites.firstIndex(of: model) ?? .max, saved.firstIndex(of: model) ?? .max,
+                 catalog[model] == nil ? 1 : 0, custom.firstIndex(of: model) ?? .max)
+            }
+            entry.options.sort { left, right in
+                let lhs = rank(left.settings.model), rhs = rank(right.settings.model)
+                return lhs != rhs ? lhs < rhs
+                    : left.settings.model.localizedStandardCompare(right.settings.model) == .orderedAscending
+            }
+            return entry
+        }.sorted { left, right in
+            let lhs = providerOrder.firstIndex(of: left.provider) ?? 0, rhs = providerOrder.firstIndex(of: right.provider) ?? 0
+            return lhs != rhs ? lhs < rhs : left.account.localizedStandardCompare(right.account) == .orderedAscending
+        }
     }
 
     /// The catalog name of a model setting, as the pickers list it.
@@ -2744,7 +2857,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     var canChooseComposerModel: Bool {
-        canUseQueue && queueEdit == nil && pendingAgentQuestion == nil && [.closed, .ready, .running].contains(phase) &&
+        canUseQueue && queueEdit == nil && pendingAgentQuestion == nil &&
+            ([.closed, .ready, .running].contains(phase) || isReopeningForSettings) &&
             !gitMutationInProgress && !preparingWorktree && forkRequest == nil && pendingThreadLink == nil
     }
 
@@ -2841,11 +2955,7 @@ final class WorkspaceModel: ObservableObject {
                 providers[index].setupReason = settings.provider.missingCredentialMessage
             }
         }
-        let order = Provider.allCases
-        return providers.enumerated().sorted {
-            let lhs = order.firstIndex(of: $0.element.provider) ?? 0, rhs = order.firstIndex(of: $1.element.provider) ?? 0
-            return lhs == rhs ? $0.offset < $1.offset : lhs < rhs
-        }.map(\.element)
+        return inPickerOrder(providers)
     }
 
     /// The model's catalog name, as the picker lists it.
@@ -2928,7 +3038,7 @@ final class WorkspaceModel: ObservableObject {
             try saveThread(conversation.id) { $0.modelSelection = settings }
             if !phase.isRunning, connectedModel != (try? effectiveModel.validated()) {
                 error = nil
-                connect(keepingThread: true)
+                connect(keepingThread: true, reopeningForSettings: true)
             }
             return true
         } catch {
@@ -3221,7 +3331,12 @@ final class WorkspaceModel: ObservableObject {
             startSideChat(in: parentID, question: question)
             return
         }
-        guard canSend, let process, let conversation else { return }
+        guard canSend, conversation != nil else { return }
+        if isReopeningForSettings {
+            sendsAfterReopening = true
+            return
+        }
+        guard let process, let conversation else { return }
         let text = promptText
         let attachments = conversation.composerAttachments
         let submissionID = attachments == nil ? nil : UUID()
@@ -3695,23 +3810,35 @@ final class WorkspaceModel: ObservableObject {
         workspace.projects.firstIndex { $0.id == workspace.selectedProject }
     }
 
-    private func resetConnection(keepingThread: Bool = false) {
+    private func resetConnection(keepingThread: Bool = false, keepingRepository: Bool = false) {
         shutdown(keepingQueue: keepingThread)
         if !keepingThread { messages = [] }
         partial = ""
         activity = ""
-        repositoryRevision += 1
+        // Reopening on new settings leaves the checkout alone, so Git and GitHub views keep their contents.
+        if !keepingRepository { repositoryRevision += 1 }
     }
 
     func connect() {
         connect(keepingThread: false)
     }
 
-    private func connect(keepingThread: Bool) {
+    /// `reopeningForSettings` restarts Pi for a model, effort or permission change without a loading state.
+    private func connect(keepingThread: Bool, reopeningForSettings reopening: Bool = false) {
         guard worktreeTask == nil, forkRequest == nil else { return }
-        resetConnection(keepingThread: keepingThread)
+        if !keepingThread { parkRunningTurn() }
+        let sendsAfter = reopening && sendsAfterReopening
+        resetConnection(keepingThread: keepingThread, keepingRepository: reopening)
         guard let store, let project, let conversation, let directory = workingDirectory else { return }
-        if !keepingThread { error = nil }
+        if !keepingThread {
+            error = parkedErrors.removeValue(forKey: conversation.id)
+            if let parked = parkedTurns[conversation.id],
+               parked.thread == ThreadKey(projectID: project.id, threadID: conversation.id) {
+                parkedTurns[conversation.id] = nil
+                resume(parked)
+                return
+            }
+        }
         if conversation.worktreeLaunch?.interruption != nil {
             finishWorktreeInterruption()
             return
@@ -3730,6 +3857,8 @@ final class WorkspaceModel: ObservableObject {
             }
             let worker = try conversationWorker(store, command: command)
             attach(worker, config: command.config)
+            reopeningForSettings = reopening
+            sendsAfterReopening = sendsAfter
             try worker.send(command)
         } catch {
             connectionFailed(error.localizedDescription)
@@ -3758,8 +3887,13 @@ final class WorkspaceModel: ObservableObject {
 
     private func attach(_ worker: any PiConnection, config: ModelSettings?) {
         phase = .connecting
+        bind(worker, config: config)
+    }
+
+    private func bind(_ worker: any PiConnection, config: ModelSettings?) {
         process = worker
         connectedModel = config
+        connectedThread = openThreadKey
         worker.onEvent = { [weak self, weak worker] event in
             guard let self, let worker, self.process === worker else { return }
             self.receive(event, from: worker, account: config?.account)
@@ -3769,6 +3903,151 @@ final class WorkspaceModel: ObservableObject {
             self.connectionFailed(self.error ?? String(localized: "The agent disconnected. Reconnect to this conversation."))
         }
     }
+
+    private var openThreadKey: ThreadKey? {
+        guard let project, let conversation else { return nil }
+        return ThreadKey(projectID: project.id, threadID: conversation.id)
+    }
+
+    /// Leaving a thread mid-turn hands the turn to the background instead of stopping it.
+    private func parkRunningTurn() {
+        guard phase.isRunning, let worker = process, let turnID = activeTurnID, let thread = connectedThread,
+              thread != openThreadKey else { return }
+        let turn = ParkedTurn(thread: thread, worker: worker, model: connectedModel, turnID: turnID, phase: phase,
+                              messages: messages, partial: partial, activity: activity, approval: pendingToolApproval,
+                              question: pendingAgentQuestion, queueDelivery: queueDelivery,
+                              supportsImages: supportsImageInput, codexCapabilities: codexCapabilities)
+        worker.onEvent = { [weak self, weak worker] event in
+            guard let self, let worker, let parked = self.parkedTurns[thread.threadID], parked.worker === worker else { return }
+            self.receive(event, parked: parked)
+        }
+        worker.onClose = { [weak self, weak worker] in
+            guard let self, let worker, self.parkedTurns[thread.threadID]?.worker === worker else { return }
+            self.endParkedTurn(thread.threadID,
+                               error: String(localized: "The agent disconnected. Reconnect to this conversation."))
+        }
+        parkedTurns[thread.threadID] = turn
+        backgroundTurns[thread.threadID] = turn.status
+        stopTimeout?.cancel()
+        stopTimeout = nil
+        // Detached first, so the reset that follows leaves the worker running.
+        process = nil
+        activeTurnID = nil
+        pendingToolApproval = nil
+        pendingAgentQuestion = nil
+    }
+
+    /// Opening a thread whose turn is still running in the background picks that turn up.
+    private func resume(_ turn: ParkedTurn) {
+        backgroundTurns[turn.thread.threadID] = nil
+        bind(turn.worker, config: turn.model)
+        messages = turn.messages
+        partial = turn.partial
+        activity = turn.activity
+        activeTurnID = turn.turnID
+        pendingToolApproval = turn.approval
+        pendingAgentQuestion = turn.question
+        queueDelivery = turn.queueDelivery
+        supportsImageInput = turn.supportsImages
+        codexCapabilities = turn.codexCapabilities
+        if let error = turn.error { self.error = error }
+        phase = turn.phase
+        if phase == .stopping { awaitStopAcknowledgement(turnID: turn.turnID, from: turn.worker) }
+        reconcileComposerSubmission(in: messages)
+        confirmWorktreePrompt(in: messages)
+    }
+
+    private func receive(_ event: PiEvent, parked turn: ParkedTurn) {
+        let id = turn.thread.threadID
+        switch event {
+        case let .credential(requestID, read):
+            guard let account = turn.model?.account else {
+                endParkedTurn(id, error: String(localized: "The Pi transcript cannot access model credentials."))
+                return
+            }
+            do {
+                try replyToCredential(requestID, read: read, account: account, worker: turn.worker)
+            } catch {
+                endParkedTurn(id, error: String(localized: "The Pi helper disconnected during Keychain access."))
+            }
+        case let .modelCatalog(catalog):
+            modelCatalog = catalog
+        case let .codexCapabilities(capabilities):
+            turn.codexCapabilities = capabilities
+        case let .history(history):
+            turn.messages = history
+            turn.partial = ""
+        case let .partial(text):
+            turn.partial = text
+            turn.activity = ""
+        case let .activity(tool):
+            turn.activity = tool
+        case let .toolApproval(approval):
+            guard turn.phase == .running, approval.turnID == turn.turnID, approval.threadID == id else { return }
+            turn.approval = approval
+            backgroundTurns[id] = turn.status
+            wakeThread(turn.thread)
+        case let .agentQuestion(request):
+            guard turn.phase == .running, request.scope.turnID == turn.turnID, request.scope.threadID == id,
+                  !request.questions.isEmpty, turn.question == nil else { return }
+            turn.question = PendingAgentQuestion(request: request)
+            backgroundTurns[id] = turn.status
+            wakeThread(turn.thread)
+        case let .agentQuestionEnded(end):
+            guard turn.question?.request.scope == end.scope else { return }
+            turn.question = nil
+            turn.activity = ""
+            backgroundTurns[id] = turn.status
+            if end.status == .expired {
+                turn.phase = .stopping
+                turn.queueDelivery.paused = true
+                turn.queueDelivery.skipAfterTurn = nil
+                turn.error = String(localized: "The question expired. You can send a new message after the turn ends.")
+            }
+        case let .agentQuestionRejected(scope):
+            guard turn.question?.request.scope == scope else { return }
+            turn.question?.submitting = false
+            turn.question?.error = String(localized: "Pi rejected the response. Review your answers and try again.")
+        case let .inputMode(turnID, mode):
+            guard turnID == turn.turnID, turn.phase == .running else { return }
+            turn.queueDelivery.mode = mode
+        case let .queueRejected(turnID, queuedID, _):
+            guard turnID == turn.turnID, turn.queueDelivery.inFlight.remove(queuedID) != nil else { return }
+            turn.queueDelivery.paused = true
+        case let .finished(turnID, _, error):
+            guard turnID == turn.turnID else { return }
+            endParkedTurn(id, error: error)
+        case let .fatal(error):
+            endParkedTurn(id, error: error)
+        case .ready, .sentAttachment, .compactionSkipped, .forked, .commitMessage:
+            break
+        }
+    }
+
+    /// Pi has recorded the turn; opening the thread reopens its history and reconciles it.
+    private func endParkedTurn(_ threadID: UUID, error: String?) {
+        guard let turn = parkedTurns.removeValue(forKey: threadID) else { return }
+        turn.worker.close()
+        backgroundTurns[threadID] = nil
+        if let error {
+            parkedErrors[threadID] = error
+            wakeThread(turn.thread)
+        }
+        repositoryRevision += 1
+    }
+
+    /// Brings a snoozed thread back when its agent needs attention.
+    private func wakeThread(_ key: ThreadKey) {
+        guard let p = workspace.projects.firstIndex(where: { $0.id == key.projectID }),
+              let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == key.threadID }),
+              let deadline = workspace.projects[p].conversations[t].snoozedUntil else { return }
+        let current = now()
+        guard deadline > current else { return }
+        _ = save(navigation: .replace) { $0.projects[p].conversations[t].snoozedUntil = current }
+    }
+
+    /// A thread whose turn runs in the background stays put until the turn ends.
+    func hasBackgroundTurn(_ threadID: UUID) -> Bool { parkedTurns[threadID] != nil }
 
     private func connectionFailed(_ message: String) {
         if let pending = pendingThreadLink, pending.worker === process { rejectPendingThreadLink(message) }
@@ -3899,6 +4178,9 @@ final class WorkspaceModel: ObservableObject {
             modelCatalog = catalog
         case let .ready(history, supportsImages):
             guard phase == .connecting else { return }
+            let sendsAfter = sendsAfterReopening
+            sendsAfterReopening = false
+            reopeningForSettings = false
             messages = history
             supportsImageInput = supportsImages
             reconcileQueue(history)
@@ -3912,13 +4194,16 @@ final class WorkspaceModel: ObservableObject {
             reconcileComposerSubmission(in: history, ended: true)
             releaseUnsentModel(in: history)
             if connectedModel != (try? effectiveModel.validated()) {
-                connect(keepingThread: true)
+                // The model changed again while Pi was opening.
+                sendsAfterReopening = sendsAfter
+                connect(keepingThread: true, reopeningForSettings: true)
                 return
             }
             if !confirmWorktreePrompt(in: history), preparingWorktree {
                 submitWorktreePrompt(using: worker)
             }
             drainQueue()
+            if sendsAfter { send() }
         case let .history(history):
             messages = history
             partial = ""
@@ -4011,7 +4296,7 @@ final class WorkspaceModel: ObservableObject {
             releaseUnsentModel(in: history)
             // Reopen the same history on the new model before the next queued turn.
             if connectedModel != (try? effectiveModel.validated()) {
-                connect(keepingThread: true)
+                connect(keepingThread: true, reopeningForSettings: true)
             } else {
                 drainQueue()
             }

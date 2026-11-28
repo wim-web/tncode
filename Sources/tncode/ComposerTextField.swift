@@ -170,8 +170,33 @@ struct ComposerTextField: NSViewRepresentable {
         var sendShortcut = ComposerSendShortcut.initial
         var isFollowingUp: () -> Bool = { false }
         var submit: ((Submission) -> Void)?
+        private var pendingEnabled: Bool?
 
         override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+        /// SwiftUI disables the composer while a message is in flight, during its view update. Disabling a
+        /// field that is being edited ends editing, and the input method's teardown spins the run loop; inside
+        /// the update that re-enters the view graph, which then loops on an AttributeGraph cycle and hangs the
+        /// app. Such a change waits until the update has finished.
+        override var isEnabled: Bool {
+            get { super.isEnabled }
+            set {
+                if pendingEnabled != nil {
+                    pendingEnabled = newValue
+                } else if !newValue, super.isEnabled, currentEditor() != nil {
+                    pendingEnabled = newValue
+                    DispatchQueue.main.async { [weak self] in self?.applyPendingEnabled() }
+                } else {
+                    super.isEnabled = newValue
+                }
+            }
+        }
+
+        private func applyPendingEnabled() {
+            guard let enabled = pendingEnabled else { return }
+            pendingEnabled = nil
+            super.isEnabled = enabled
+        }
 
         override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
             drop?.operation(for: sender) ?? super.draggingEntered(sender)
