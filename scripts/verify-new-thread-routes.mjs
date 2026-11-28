@@ -87,8 +87,7 @@ export async function verifyNewThreadRoutes(driver, context) {
   }
   await launch("empty-open-project", root);
   for (const keys of [keyN, keyChoose, keyLocal]) {
-    if (!focused("thread-search")) focus("thread-search");
-    keyFor("thread-search", ...keys);
+    driver.appKey(...keys);
     await until(() => focused(field) && visible("command-palette-no-project"), "No project choice on the empty workspace");
     keyFor(field, 53);
     await until(() => !has(field) && has("empty-open-project"), "Escape restored Home");

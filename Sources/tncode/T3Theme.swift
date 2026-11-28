@@ -575,27 +575,6 @@ struct T3SidebarRowBackground: ViewModifier {
     }
 }
 
-/// Search field chrome: no fill at rest, row-hover fill on hover or focus, inset ring on focus.
-struct T3SidebarSearchField<Content: View>: View {
-    let focused: Bool
-    @ViewBuilder let content: Content
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
-    @State private var hovering = false
-
-    var body: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
-        HStack(spacing: 8) { content }
-            .padding(.horizontal, 8)
-            .frame(height: 32)
-            .background(hovering || focused ? palette.rowHover : .clear, in: RoundedRectangle(cornerRadius: 6))
-            .overlay {
-                if focused { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.ring.opacity(0.7)) }
-            }
-            .onHover { hovering = $0 }
-    }
-}
-
 enum SidebarTimeLabel {
     /// Compact relative time used in sidebar rows, as T3 Code formats it: now, 5m, 2h, 3d.
     static func compact(_ date: Date, now: Date) -> String {

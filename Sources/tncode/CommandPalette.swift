@@ -10,7 +10,6 @@ enum CommandPaletteAction: Hashable {
     case settings
     case projectSettings(UUID)
     case openSetting(SettingsPage, anchor: SettingsAnchor?, projectID: UUID?)
-    case searchThreads
     case findInCurrentThread(SidebarMessageSearch.Thread)
     case findInBrowser(UUID)
     case searchWorkspace(WorkspaceFileSearch.Mode)
@@ -29,7 +28,6 @@ enum CommandPaletteAction: Hashable {
         case .settings: "settings"
         case .projectSettings(let id): "project-settings-\(id)"
         case .openSetting(let page, let anchor, _): "setting-\(anchor?.rawValue ?? page.rawValue)"
-        case .searchThreads: "search-threads"
         case .findInCurrentThread: "find-current-thread"
         case .findInBrowser: "find-in-browser-page"
         case .searchWorkspace(.files): "go-to-file"
@@ -127,8 +125,6 @@ struct CommandPaletteContents {
         }
         rows.append(.init(action: .addProject, title: "Add project", icon: "folder.badge.plus",
                           searchTerms: "open local folder directory repository new project"))
-        rows.append(.init(action: .searchThreads, title: "Search threads", icon: "magnifyingglass",
-                          searchTerms: "find messages"))
         if let findThread {
             rows.append(.init(action: .findInCurrentThread(findThread), title: "Find in current thread",
                               icon: "text.magnifyingglass", searchTerms: "search messages"))

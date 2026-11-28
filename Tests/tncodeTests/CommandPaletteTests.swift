@@ -191,7 +191,7 @@ final class CommandPaletteTests: XCTestCase {
 
     private func contents(in model: WorkspaceModel, projectID: UUID, archived: Bool = false) -> CommandPaletteContents {
         let projects = model.projects.filter { $0.id == projectID }
-        let threads = SidebarThread.matching(in: projects, search: "", archived: archived)
+        let threads = SidebarThread.matching(in: projects, archived: archived)
             .filter { model.showsInSidebar($0.thread) }
         return CommandPaletteContents(projects: projects, availableProjects: projects, preferredProject: projectID,
                                       threads: threads, activeThread: model.conversation?.id, canStartScratchThread: true)
@@ -293,7 +293,7 @@ final class CommandPaletteTests: XCTestCase {
         let projects = filter.projects(in: model.projects)
         let contents = CommandPaletteContents(
             projects: projects, availableProjects: projects, preferredProject: model.project?.id,
-            threads: SidebarThread.matching(in: projects, search: "", archived: false),
+            threads: SidebarThread.matching(in: projects, archived: false),
             activeThread: model.conversation?.id, canStartScratchThread: true
         )
         XCTAssertEqual(contents.results(for: "cAchE", choosingProject: false).map(\.action),
@@ -301,7 +301,7 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertEqual(contents.results(for: "Alpha", choosingProject: false).first?.action, .openProject(alpha))
         XCTAssertFalse(contents.results(for: ">Alpha", choosingProject: false).contains { $0.action == .openProject(alpha) })
         XCTAssertTrue(contents.results(for: "Beta", choosingProject: true).isEmpty)
-        XCTAssertEqual(contents.results(for: "find messages", choosingProject: false).first?.action, .searchThreads)
+        XCTAssertFalse(contents.commands.contains { $0.title == "Search threads" })
     }
 
     private func key(_ code: Int) throws -> CommandPaletteSession.Key {

@@ -74,8 +74,6 @@ export async function verifyPaletteFiles(driver, { root, git, launch, quit, reco
   await until(() => visible("project-content-search") && visible(field).includes("focused=true"), "content search opened from the file editor");
   keyFor(field, 3, "cmd", "shift");
   await until(() => !has(field) && shown("files-editor", beta), "the same shortcut closed content search");
-  driver.menuItem("Search Threads");
-  await until(() => visible("thread-search").includes("focused=true"), "sidebar thread search still opens by menu");
   driver.sizeWindow(1600, 800);
   const initialWidth = driver.frame("composer")[2];
   driver.menuItem("Command Palette…");
@@ -103,7 +101,7 @@ export async function verifyPaletteFiles(driver, { root, git, launch, quit, reco
   const threads = JSON.parse(readFileSync(index, "utf8")).projects[0].conversations;
   assert.equal(threads.find(t => t.id === firstID).composerText, firstText);
   assert.equal(threads.find(t => t.id === secondID).composerText, secondText);
-  record("Go to file opened src/log.txt. Escape restored the parent command from both searches. Return on the same body-only query selected lines 3 and 164 in the two checkouts. Command-P opened the file picker, Command-Shift-F switched to a fresh content search, and the same shortcut closed it. Edit > Search Threads focused the sidebar. Both drafts and files retained their exact contents.");
+  record("Go to file opened src/log.txt. Escape restored the parent command from both searches. Return on the same body-only query selected lines 3 and 164 in the two checkouts. Command-P opened the file picker, Command-Shift-F switched to a fresh content search, and the same shortcut closed it. Both drafts and files retained their exact contents.");
   record("Return on the Chat width palette result opened Appearance. Selecting Full widened the linked draft's composer. The Model ID result focused the project model field, and closing Settings preserved the draft.");
 }
 
@@ -185,7 +183,4 @@ export async function verifyCommandPalette({ press, visible, value, setField, tr
   await until(() => index().selectedProject == null && tree().includes("What should we work on?"), "home from the palette");
   press("thread-row-" + original.selectedConversation);
   await until(() => index().selectedProject === original.id && value("composer").includes("Keep this palette test draft"), "return from Home to saved text");
-  await openMenu("Search threads");
-  press("command-palette-search-threads");
-  await until(() => closed() && visible("thread-search").includes("focused=true"), "palette sends focus to sidebar search");
 }

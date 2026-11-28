@@ -82,7 +82,7 @@ struct ArchivedThreadsSettingsView: View {
 
     @ViewBuilder
     private func archivedRows(in projects: [Project], checkout: String?) -> some View {
-        let rows = SidebarThread.matching(in: projects, search: "", archived: true).filter { row in
+        let rows = SidebarThread.matching(in: projects, archived: true).filter { row in
             checkout == nil || row.thread.workingLocation.directory(in: row.project) == checkout
         }
         let byProject = Dictionary(grouping: rows, by: \.project.id)

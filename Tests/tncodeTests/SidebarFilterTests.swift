@@ -4,7 +4,7 @@ import XCTest
 
 final class SidebarFilterTests: XCTestCase {
     @MainActor
-    func testProjectScopeSearchArchiveAndPins() async throws {
+    func testProjectScopeArchiveAndPins() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let alphaThread = thread("Alpha build", at: 3)
         let betaPinned = thread("Beta build pin", at: 2, shelf: .pinned)
@@ -19,8 +19,8 @@ final class SidebarFilterTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         try WorkspaceStore(root: root).save(original)
 
-        func results(in model: WorkspaceModel, search: String = "", archived: Bool = false) -> [UUID] {
-            SidebarThread.matching(in: model.sidebarProjectFilter.projects(in: model.projects), search: search, archived: archived).map(\.id)
+        func results(in model: WorkspaceModel, archived: Bool = false) -> [UUID] {
+            SidebarThread.matching(in: model.sidebarProjectFilter.projects(in: model.projects), archived: archived).map(\.id)
         }
 
         do {
@@ -29,13 +29,10 @@ final class SidebarFilterTests: XCTestCase {
             model.updateSidebarScope { $0.setSelected(alpha.id, true) }
             try expect(results(in: model) == [alphaThread.id, draft.id], "One checkbox restricts the list.")
             model.updateSidebarScope { $0.setSelected(beta.id, true) }
-            try expect(results(in: model, search: "BUILD") == [alphaThread.id, betaPinned.id, betaSettled.id],
-                       "Search returns the union of selected projects across shelves in activity order.")
-            try expect(results(in: model, search: "ALPHA") == [alphaThread.id, draft.id],
-                       "A project name matches its threads regardless of their title.")
-            try expect(results(in: model, search: "build", archived: true) == [betaArchived.id],
-                       "Archive search finds only archived threads, regardless of their previous shelf.")
-            try expect(results(in: model).contains(draft.id), "Clearing the search restores the draft row.")
+            try expect(results(in: model) == [alphaThread.id, betaPinned.id, betaSettled.id, draft.id],
+                       "Both selected projects contribute rows in activity order.")
+            try expect(results(in: model, archived: true) == [betaArchived.id],
+                       "The archive shows archived threads from the selected projects.")
 
             model.setProjectPinned(gamma.id, pinned: true)
             let ordered = SidebarProjectFilter.orderedProjects(model.projects)
@@ -134,8 +131,8 @@ final class SidebarFilterTests: XCTestCase {
         let model = WorkspaceModel(root: root, keychainService: UUID().uuidString)
         var filter = SidebarProjectFilter()
         func request(_ query: String, archived: Bool = false) -> SidebarMessageSearch {
-            let visible = SidebarThread.matching(in: filter.projects(in: model.projects), search: "", archived: archived)
-            return SidebarMessageSearch(query: query, threads: visible.filter { !$0.matchesTitle(query) }.map {
+            let visible = SidebarThread.matching(in: filter.projects(in: model.projects), archived: archived)
+            return SidebarMessageSearch(query: query, threads: visible.map {
                 .init(projectID: $0.project.id, threadID: $0.id)
             })
         }
