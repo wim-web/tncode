@@ -60,13 +60,14 @@ struct DefaultModelRow: View {
     var settingsFocus: FocusState<SettingsFocus?>.Binding?
     @State private var error: String?
 
-    private var current: ModelSettings { project?.modelOverride ?? model.workspace.model }
+    private var current: ModelSettings { model.selectableModel(project?.modelOverride ?? model.workspace.model) }
     private var scope: ModelSettingsScope { project.map { .project($0.id) } ?? .workspace }
 
     var body: some View {
         let options = model.defaultModelOptions(current: current)
         let selected = options.first { $0.id == current.identity }
         let status = statusLine(selected)
+        let effort = model.effort(for: current)
         SettingsRow("Model",
                     description: project == nil ? "Default model for new threads. Projects can override it."
                                                 : "Model for new threads in this project.",
@@ -74,18 +75,12 @@ struct DefaultModelRow: View {
                     reset: project?.modelOverride == nil ? nil :
                         SettingsResetButton("Reset default model to default", id: "reset-model-override") { reset() }) {
             SettingsModelPickerButton(model: model, title: "Default model", current: current, choose: choose) { level in
-                var next = current
-                next.thinkingLevel = level == .off ? nil : level
-                apply(next)
+                chooseLevel(level, effort: effort)
             }
                 .modifier(OptionalSettingsTarget(target: settingsFocus.map { (SettingsAnchor.defaultModel, $0) }))
                 .accessibilityIdentifier(SettingsAnchor.defaultModel.rawValue)
-            if current.provider != .local && status == nil {
-                ThinkingLevelPicker(level: current.thinkingLevel ?? .off) { level in
-                    var next = current
-                    next.thinkingLevel = level
-                    apply(next)
-                }
+            if effort.isChoosable && status == nil {
+                ThinkingLevelPicker(effort: effort) { level in chooseLevel(level, effort: effort) }
             }
         } detail: {
             if let error { SettingsMessage(error).accessibilityIdentifier("default-model-error") }
@@ -97,6 +92,13 @@ struct DefaultModelRow: View {
         let name = preferences.displayName ?? current.provider.label
         if !preferences.isEnabled { return String(localized: "\(name) is turned off.") }
         return option?.unavailableReason
+    }
+
+    private func chooseLevel(_ level: ModelSettings.ThinkingLevel, effort: ModelEffort) {
+        guard level != effort.selected else { return }
+        var next = current
+        next.thinkingLevel = level
+        apply(next)
     }
 
     private func choose(_ option: ComposerModelOption) {
@@ -127,14 +129,18 @@ struct DefaultModelRow: View {
 
 /// Reasoning effort beside a model picker: gauge icon and level, opening a menu (T3 Code's TraitsPicker).
 struct ThinkingLevelPicker: View {
-    let level: ModelSettings.ThinkingLevel
+    let effort: ModelEffort
     let choose: (ModelSettings.ThinkingLevel) -> Void
+
+    private var level: ModelSettings.ThinkingLevel { effort.selected }
 
     var body: some View {
         Menu {
-            ForEach(ModelSettings.ThinkingLevel.allCases) { option in
+            // The levels the model offers, with the default marked as in the effort column.
+            ForEach(effort.levels) { option in
+                let title = option == effort.defaultLevel ? String(localized: "\(option.label) (default)") : option.label
                 Button { choose(option) } label: {
-                    if option == level { Label(option.label, systemImage: "checkmark") } else { Text(option.label) }
+                    if option == level { Label(title, systemImage: "checkmark") } else { Text(title) }
                 }
             }
         } label: {
@@ -311,6 +317,8 @@ struct SettingsModelPickerButton: View {
     @ObservedObject var model: WorkspaceModel
     let title: String
     let current: ModelSettings
+    /// The level the model runs at when none is chosen.
+    var defaultLevel = ModelSettings.ThinkingLevel.conversationDefault
     let choose: (ComposerModelOption) -> Void
     var chooseLevel: ((ModelSettings.ThinkingLevel) -> Void)?
     @State private var picking = false
@@ -332,7 +340,8 @@ struct SettingsModelPickerButton: View {
         .popover(isPresented: $picking, arrowEdge: .bottom) {
             ComposerModelPicker(
                 providers: model.defaultModelProviders(current: current),
-                favorites: model.favoriteModels, current: current, currentName: name, disabled: false,
+                favorites: model.favoriteModels, current: current, currentName: name,
+                effort: model.effort(for: current, defaultLevel: defaultLevel), disabled: false,
                 permission: nil, permissionDisabled: true,
                 choose: { option in
                     picking = false

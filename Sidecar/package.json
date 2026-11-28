@@ -2,6 +2,7 @@
   "name": "tncode-sidecar",
   "private": true,
   "dependencies": {
+    "@earendil-works/pi-ai": "1.6.1",
     "@earendil-works/pi-coding-agent": "1.6.1"
   }
 }

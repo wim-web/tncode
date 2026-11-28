@@ -16,7 +16,7 @@ struct ChatMessage: Decodable, Identifiable {
 
 enum PiEvent: Decodable {
     case credential(id: String, read: Bool)
-    case modelCatalog([Provider: [String: String]])
+    case modelCatalog([Provider: [String: String]], thinkingLevels: [Provider: [String: [ModelSettings.ThinkingLevel]]] = [:])
     case ready([ChatMessage], supportsImages: Bool = false)
     case history([ChatMessage])
     case sentAttachment(requestID: UUID, ComposerAttachment.Payload?)
@@ -36,6 +36,7 @@ enum PiEvent: Decodable {
 
     private enum Field: String, CodingKey {
         case type, requestID, operation, messages, image, file, text, error, turnID, queuedID, mode, threadID, scope, models
+        case thinkingLevels
     }
     private enum Capability: String, CodingKey { case supportsImages }
     private enum Kind: String, Decodable {
@@ -54,8 +55,13 @@ enum PiEvent: Decodable {
                                read: try fields.decode(Operation.self, forKey: .operation) == .read)
         case .modelCatalog:
             let models = try fields.decode([String: [String: String]].self, forKey: .models)
+            let levels = try fields.decodeIfPresent([String: [String: [String]]].self, forKey: .thinkingLevels) ?? [:]
             self = .modelCatalog(Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { provider in
                 models[provider.rawValue].map { (provider, $0) }
+            }), thinkingLevels: Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { provider in
+                levels[provider.rawValue].map { models in
+                    (provider, models.mapValues { $0.compactMap(ModelSettings.ThinkingLevel.init(rawValue:)) })
+                }
             }))
         case .ready:
             let capabilities = try decoder.container(keyedBy: Capability.self)

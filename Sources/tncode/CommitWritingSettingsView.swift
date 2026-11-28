@@ -69,28 +69,27 @@ struct CommitWritingSettingsView: View {
     }
 
     private var writerModelRow: some View {
-        let current = settings.writerModel ?? model.workspace.model
+        let current = model.selectableModel(settings.writerModel ?? model.workspace.model)
         let options = model.defaultModelOptions(current: current)
         return SettingsRow("Source control writer model",
                            description: "Model for commit messages. When disabled, use the model of the thread you commit from.") {
-            if let writer = settings.writerModel {
+            if let writer = settings.writerModel.map(model.selectableModel) {
+                let effort = model.effort(for: writer, defaultLevel: .commitMessageDefault)
+                let chooseLevel = { (level: ModelSettings.ThinkingLevel) in
+                    guard level != effort.selected else { return }
+                    var next = writer
+                    next.thinkingLevel = level
+                    save { $0.writerModel = next }
+                }
                 SettingsModelPickerButton(model: model, title: "Source control writer model", current: writer,
-                                          choose: { option in
+                                          defaultLevel: .commitMessageDefault, choose: { option in
                     var next = option.settings
                     next.thinkingLevel = writer.thinkingLevel
                     save { $0.writerModel = next }
-                }, chooseLevel: { level in
-                    var next = writer
-                    next.thinkingLevel = level == .off ? nil : level
-                    save { $0.writerModel = next }
-                })
+                }, chooseLevel: chooseLevel)
                 .accessibilityIdentifier("commit-writer-model")
-                if writer.provider != .local {
-                    ThinkingLevelPicker(level: writer.thinkingLevel ?? .off) { level in
-                        var next = writer
-                        next.thinkingLevel = level
-                        save { $0.writerModel = next }
-                    }
+                if effort.isChoosable {
+                    ThinkingLevelPicker(effort: effort, choose: chooseLevel)
                 }
             }
             SettingsSwitch("Use a separate source control writer model", isOn: Binding(
