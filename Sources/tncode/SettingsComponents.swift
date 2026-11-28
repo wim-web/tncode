@@ -96,6 +96,8 @@ struct SettingsRow<Control: View, Detail: View>: View {
     var status: String?
     var statusID: String?
     var reset: SettingsResetButton?
+    /// A row nested inside another row's detail, without its own side padding (T3 Code's `px-0 py-2`).
+    var nested = false
     @ViewBuilder let control: Control
     @ViewBuilder let detail: Detail
     @Environment(\.colorScheme) private var colorScheme
@@ -104,7 +106,7 @@ struct SettingsRow<Control: View, Detail: View>: View {
     @State private var stacked = false
 
     init(_ title: String, description: String? = nil, descriptionID: String? = nil, status: String? = nil,
-         statusID: String? = nil, reset: SettingsResetButton? = nil,
+         statusID: String? = nil, reset: SettingsResetButton? = nil, nested: Bool = false,
          @ViewBuilder control: () -> Control, @ViewBuilder detail: () -> Detail = { EmptyView() }) {
         self.title = title
         self.description = description
@@ -112,6 +114,7 @@ struct SettingsRow<Control: View, Detail: View>: View {
         self.status = status
         self.statusID = statusID
         self.reset = reset
+        self.nested = nested
         self.control = control()
         self.detail = detail()
     }
@@ -155,8 +158,8 @@ struct SettingsRow<Control: View, Detail: View>: View {
             }
             detail
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, nested ? 0 : 16)
+        .padding(.vertical, nested ? 8 : 12)
         .onGeometryChange(for: Bool.self) { $0.size.width < 512 } action: { stacked = $0 }
     }
 }

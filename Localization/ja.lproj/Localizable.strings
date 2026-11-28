@@ -1799,6 +1799,8 @@
 "Beta" = "ベータ";
 "Boring sidebar (group by project)" = "シンプルなサイドバー（プロジェクトでグループ化）";
 "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders." = "サイドバーのスレッドをプロジェクトフォルダーにまとめます。ピン留めしたスレッドは上部に残り、スヌーズ中と対応済みはフォルダーの下に表示されます。";
+"Two-line folder rows" = "2 行のフォルダー行";
+"Show folder threads on two lines: the title, then the agent." = "フォルダー内のスレッドを 2 行で表示します。1 行目にタイトル、2 行目にエージェントを表示します。";
 "Confirm thread archiving" = "スレッドのアーカイブを確認";
 "System default" = "システムのデフォルト";
 "System default follows your OS language." = "システムのデフォルトは OS の言語に従います。";
@@ -1876,5 +1878,16 @@
 
 /* Sidebar thread status */
 "Working" = "作業中";
-"Pending Approval" = "承認待ち";
-"Awaiting Input" = "入力待ち";
+"Setting up" = "セットアップ中";
+"Approval" = "承認待ち";
+"Input" = "入力待ち";
+"Failed" = "失敗";
+"%llds" = "%lld秒";
+"%lldh %lldm" = "%lld時間%lld分";
+
+/* Sidebar row controls */
+"Settle" = "対応済みにする";
+"Settle thread" = "スレッドを対応済みにする";
+"Un-settle thread" = "スレッドの対応済みを解除";
+"Snooze thread" = "スレッドをスヌーズ";
+"Unsent draft" = "未送信の下書き";

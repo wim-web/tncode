@@ -5,8 +5,10 @@ import XCTest
 
 /// Renders the workspace offscreen for design comparison with T3 Code (1080×720, as in reference/screens captures).
 /// Set TNCODE_DESIGN_SNAPSHOTS to an output directory to write PNGs, and optionally
-/// TNCODE_DESIGN_STATES to a comma-separated list of empty, draft, thread or settings-<page>
-/// (for example settings-general). The window is never shown.
+/// TNCODE_DESIGN_STATES to a comma-separated list of empty, draft, thread, sidebar, sidebar-folders,
+/// sidebar-folders-multiline or settings-<page> (for example settings-general). The sidebar states show every row
+/// status: working, approval, done, failed, woke, unsent, pinned and snoozed, as cards or inside project folders
+/// on one or two lines. The window is never shown.
 @MainActor
 final class DesignSnapshotTests: XCTestCase {
     /// TNCODE_DESIGN_WIDTH and TNCODE_DESIGN_HEIGHT change the window size, for example to see a whole settings page.
@@ -48,7 +50,8 @@ final class DesignSnapshotTests: XCTestCase {
         let baseName = parts[0]
         let settingsPage = baseName.hasPrefix("settings-") ? SettingsPage(rawValue: String(baseName.dropFirst("settings-".count))) : nil
         if baseName.hasPrefix("settings-"), settingsPage == nil { throw XCTSkip("Unknown settings page in \(name).") }
-        let state = settingsPage == nil ? baseName : "thread"
+        let sidebarStates = baseName.hasPrefix("sidebar")
+        let state = settingsPage == nil && !sidebarStates ? baseName : "thread"
         let root = FileManager.default.temporaryDirectory.appending(path: "design-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let folders = ["tncode", "t3code", "dotfiles"].map { name in
@@ -61,8 +64,22 @@ final class DesignSnapshotTests: XCTestCase {
         let older = Conversation(id: UUID(), title: "Fix worktree retry after relaunch", lastActiveAt: now.addingTimeInterval(-7200))
         let oldest = Conversation(id: UUID(), title: "Investigate flaky terminal test", lastActiveAt: now.addingTimeInterval(-86400 * 3))
         let selected = state == "thread" ? active : draft
+        let working = Conversation(id: UUID(), title: "Port the status pills", lastActiveAt: now.addingTimeInterval(-60))
+        let approval = Conversation(id: UUID(), title: "Delete stale worktrees", lastActiveAt: now.addingTimeInterval(-300))
+        let done = Conversation(id: UUID(), title: "Summarize the release notes", lastActiveAt: now.addingTimeInterval(-900))
+        let failed = Conversation(id: UUID(), title: "Run the migration", lastActiveAt: now.addingTimeInterval(-1800))
+        let woke = Conversation(id: UUID(), title: "Check the nightly build", lastActiveAt: now.addingTimeInterval(-3600 * 3),
+                                snoozedUntil: now.addingTimeInterval(-600))
+        let unsent = Conversation(id: UUID(), title: "Tidy the README", lastActiveAt: now.addingTimeInterval(-3600 * 4),
+                                  composerText: "Also drop the old badges")
+        let pinned = Conversation(id: UUID(), title: "Plan the 0.2 release", lastActiveAt: now.addingTimeInterval(-86400),
+                                  shelf: .pinned)
+        let snoozed = Conversation(id: UUID(), title: "Follow up on the review", lastActiveAt: now.addingTimeInterval(-86400 * 2),
+                                   snoozedUntil: now.addingTimeInterval(3600 * 3))
+        let turns = [working, approval, done, failed]
         let first = Project(id: UUID(), path: folders[0].path, title: "tncode", allowEdits: true,
-                            conversations: state == "thread" ? [active, older, oldest] : [draft, active, older, oldest],
+                            conversations: sidebarStates ? [active, pinned] + turns + [woke, unsent, snoozed, older]
+                                : state == "thread" ? [active, older, oldest] : [draft, active, older, oldest],
                             selectedConversation: selected.id, createdAt: now.addingTimeInterval(-86400 * 10))
         let second = Project(id: UUID(), path: folders[1].path, title: "t3code",
                              conversations: [Conversation(id: UUID(), title: "Review the PR panel layout", lastActiveAt: now.addingTimeInterval(-3600 * 5)),
@@ -71,10 +88,11 @@ final class DesignSnapshotTests: XCTestCase {
         let third = Project(id: UUID(), path: folders[2].path, title: "dotfiles",
                             conversations: [Conversation(id: UUID(), title: "Update fish config", lastActiveAt: now.addingTimeInterval(-86400 * 8))],
                             createdAt: now.addingTimeInterval(-86400 * 30))
-        let workspace = Workspace(projects: state == "empty" ? [] : [first, second, third],
+        var workspace = Workspace(projects: state == "empty" ? [] : [first, second, third],
                                   selectedProject: state == "empty" ? nil : first.id,
                                   model: ModelSettings(model: "claude-opus-4-5", thinkingLevel: .low),
                                   welcomeCompleted: true)
+        if sidebarStates { workspace.snoozedShelfExpanded = true }
         do {
             let store = try WorkspaceStore(root: root)
             try store.save(workspace)
@@ -96,17 +114,43 @@ final class DesignSnapshotTests: XCTestCase {
             ChatMessage(id: "u2", role: .user, text: "Great, apply it."),
             ChatMessage(id: "a2", role: .assistant, text: "Done. The rows now match."),
         ] : []
-        let connection = SnapshotConnection(messages: messages)
+        var connections: [SnapshotConnection] = []
         let model = WorkspaceModel(root: root, keychainService: "design-\(UUID().uuidString)",
-                                   readCredential: { _ in "fixture" }, makeProcess: { _, _ in connection })
+                                   credentialExists: sidebarStates ? { _ in true } : nil,
+                                   readCredential: { _ in "fixture" }, makeProcess: { _, _ in
+            let connection = SnapshotConnection(messages: messages)
+            connections.append(connection)
+            return connection
+        })
         defer { model.terminate() }
         model.start()
         if state == "thread" { model.selectConversation(active.id, in: first.id) }
+        if sidebarStates {
+            // Start a turn in each thread and leave it, so it carries on in the background.
+            var started: [(connection: SnapshotConnection, prompt: SendPrompt)] = []
+            for thread in turns {
+                model.selectConversation(thread.id, in: first.id)
+                model.draft = "Snapshot turn"
+                model.send()
+                let connection = try XCTUnwrap(connections.last)
+                started.append((connection, try XCTUnwrap(connection.prompts.last, "No turn started in \(thread.title)")))
+            }
+            model.selectConversation(active.id, in: first.id)
+            started[1].connection.onEvent?(.toolApproval(ToolApproval(
+                requestID: "snapshot", threadID: approval.id, turnID: started[1].prompt.turnID, tool: "write", details: "{}")))
+            started[2].connection.onEvent?(.finished(turnID: started[2].prompt.turnID, [], error: nil))
+            started[3].connection.onEvent?(.finished(turnID: started[3].prompt.turnID, [], error: "The request failed."))
+        }
         if let settingsPage { model.openSettings(settingsPage) }
         XCTAssertNil(model.startupFailure)
         let suite = "DesignSnapshot.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        // Labs shows its nested two-line folder rows switch only while the boring sidebar is on.
+        if baseName.hasPrefix("sidebar-folders") || settingsPage == .labs {
+            defaults.set(true, forKey: SidebarPreference.groupByProject)
+        }
+        if baseName == "sidebar-folders-multiline" { defaults.set(true, forKey: SidebarPreference.folderRowsMultiline) }
         let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)!
         let pasteboard = NSPasteboard(name: .init("dev.tncode.design.\(UUID().uuidString)"))
         let appearanceSettings = AppearanceSettings(defaults: defaults)
@@ -154,11 +198,13 @@ final class DesignSnapshotTests: XCTestCase {
     var onEvent: ((PiEvent) -> Void)?
     var onClose: (() -> Void)?
     private let messages: [ChatMessage]
+    private(set) var prompts: [SendPrompt] = []
 
     init(messages: [ChatMessage]) { self.messages = messages }
 
     func send(_ command: any Encodable) throws {
         if command is OpenConversation { onEvent?(.ready(messages, supportsImages: false)) }
+        if let prompt = command as? SendPrompt { prompts.append(prompt) }
     }
 
     func close() {}

@@ -27,6 +27,7 @@ struct WorkspaceView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @AppStorage(SidebarPreference.groupByProject) private var grouped = false
+    @AppStorage(SidebarPreference.folderRowsMultiline) private var folderRowsMultiline = false
     @AppStorage(ComposerSendShortcut.key) private var sendShortcut = ComposerSendShortcut.initial
     @AppStorage(ComposerFollowUp.key) private var followUpBehavior = ComposerFollowUp.initial
     @AppStorage(TerminalPreference.confirmClose) private var confirmTerminalClose = TerminalPreference.defaultConfirmClose
@@ -920,7 +921,7 @@ struct WorkspaceView: View {
                                     .accessibilityIdentifier("message-search-result-\(result.thread.id)-\(match.messageID)")
                                     .contextMenu { threadActions(result.thread.thread, project: result.thread.project, fromSidebar: true) }
                                 } else {
-                                    threadRow(result.thread, showProject: true, highlighted: result.thread.id == highlightedID)
+                                    threadRow(result.thread, variant: .search, highlighted: result.thread.id == highlightedID)
                                 }
                             }
                         }
@@ -1167,10 +1168,10 @@ struct WorkspaceView: View {
         let dragging = canReorderThreads && sidebarThreadDrag.isDragging
         if !shelves.pinned.isEmpty || dragging {
             shelfDropTarget(.init(shelf: .pinned, slot: .first), label: "Pinned", id: "sidebar-pinned-drop")
-            ForEach(shelves.pinned) { link in threadRow(link, showProject: true, reorder: canReorderThreads) }
+            ForEach(shelves.pinned) { link in threadRow(link, variant: .card, reorder: canReorderThreads) }
         }
         if grouped {
-            ForEach(shelves.active) { link in threadRow(link, showProject: true) }
+            ForEach(shelves.active) { link in threadRow(link, variant: .card) }
             ForEach(shelves.groups) { group in
                 projectGroup(group.project, items: group.rows)
             }
@@ -1181,7 +1182,7 @@ struct WorkspaceView: View {
                 }
                 shelfDropTarget(.init(shelf: .active, slot: .first), label: "Active", id: "sidebar-active-drop")
             }
-            ForEach(shelves.active) { link in threadRow(link, showProject: true, reorder: canReorderThreads) }
+            ForEach(shelves.active) { link in threadRow(link, variant: .card, reorder: canReorderThreads) }
             if dragging && !shelves.active.isEmpty {
                 shelfDropTarget(.init(shelf: .active, slot: .last), id: "sidebar-active-end-drop")
             }
@@ -1204,8 +1205,7 @@ struct WorkspaceView: View {
             .accessibilityIdentifier("snoozed-shelf")
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             ForEach(visibleSnoozedRows(shelves.snoozed)) { row in
-                threadRow(row.link, showProject: true, status: .snoozed(until: row.deadline),
-                          reorder: canReorderThreads)
+                threadRow(row.link, variant: .snoozed(until: row.deadline), reorder: canReorderThreads)
             }
         }
         if !shelves.settled.isEmpty {
@@ -1219,7 +1219,7 @@ struct WorkspaceView: View {
             .accessibilityIdentifier("settled-shelf")
             .accessibilityValue(settledExpanded ? "Expanded" : "Collapsed")
             if settledExpanded {
-                ForEach(shelves.settled) { link in threadRow(link, showProject: true, reorder: canReorderThreads) }
+                ForEach(shelves.settled) { link in threadRow(link, variant: .settled, reorder: canReorderThreads) }
             }
         }
     }
@@ -1348,27 +1348,52 @@ struct WorkspaceView: View {
             .padding(.top, 8)
             .contextMenu { projectActions(project) }
 
-            ForEach(items) { link in threadRow(link, showProject: false) }
+            ForEach(items) { link in threadRow(link, variant: .folder) }
         }
     }
 
-    private func threadRow(_ link: SidebarThread, showProject: Bool, highlighted: Bool = false,
-                           status: ThreadSnoozeStatus? = nil, reorder: Bool = false) -> some View {
+    /// The shapes of T3 Code's sidebar rows (SidebarThreadRow.tsx, SidebarDraftBlock.tsx and
+    /// SidebarSearchResultRow).
+    private enum SidebarRowVariant: Equatable {
+        /// Pinned and active threads: the project line over the title line.
+        case card
+        /// A thread inside a project folder: one line indented past the folder's icon.
+        case folder
+        /// The Snoozed shelf: one line ending in when the thread wakes.
+        case snoozed(until: Date)
+        /// The Settled shelf: one line, dimmed until the pointer is over it.
+        case settled
+        /// A title match in sidebar search.
+        case search
+
+        var isCard: Bool { self == .card }
+    }
+
+    /// What one row shows, worked out once for its label and its controls.
+    private struct SidebarRowContext {
+        let link: SidebarThread
+        let variant: SidebarRowVariant
+        let selected: Bool
+        let emphasized: Bool
+        let state: SidebarRowState
+        let wokeAt: Date?
+        let workingSince: Date?
+        let unsent: Bool
+
+        var thread: Conversation { link.thread }
+        var project: Project { link.project }
+        var isDraft: Bool { thread.isDraft == true }
+        var pinned: Bool { thread.threadShelf == .pinned }
+        var recedes: Bool { state.recedes(isActive: emphasized) }
+        var target: ThreadSnoozeTarget { ThreadSnoozeTarget(projectID: project.id, threadID: link.id) }
+    }
+
+    private func threadRow(_ link: SidebarThread, variant: SidebarRowVariant, highlighted: Bool = false,
+                           reorder: Bool = false) -> some View {
         let selected = model.conversation?.id == link.id
-        let emphasized = searchTerm.isEmpty ? selected : highlighted
+        let emphasized = variant == .search ? highlighted || selected : selected
         let acceptsAttachments = !link.thread.archived && link.thread.importedPiSessionID == nil && link.thread.worktreeLaunch == nil &&
             link.thread.composerSubmission == nil && (!model.blocksLeavingThread || selected)
-        return HStack(spacing: 5) {
-            threadSelectionButton(link, showProject: showProject, emphasized: emphasized,
-                                  acceptsAttachments: acceptsAttachments, reorder: reorder)
-            snoozeRowStatus(link, status: status ?? link.thread.snoozeStatus(at: model.snoozeClock))
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    private func threadSelectionButton(_ link: SidebarThread, showProject: Bool, emphasized: Bool,
-                                       acceptsAttachments: Bool, reorder: Bool) -> some View {
-        let selected = model.conversation?.id == link.id
         let origin = reorder ? model.sidebarDragOrigin(for: link) : nil
         let source: SidebarThreadDrag.Source? = origin.map { _ in
             .init(drag: sidebarThreadDrag, origin: {
@@ -1378,96 +1403,35 @@ struct WorkspaceView: View {
         let drop = origin?.section.orderedShelf.flatMap {
             sidebarDrop(at: .init(shelf: $0, slot: .row(link.id)))
         }
-        let draft = link.thread.isDraft == true
-        let time = link.thread.lastActiveAt.map { SidebarTimeLabel.compact($0, now: model.snoozeClock) }
-        let turnStatus = model.turnStatus(of: link.id)
-        return Button {
-            openThread(link)
-        } label: {
-            Group {
-                if showProject {
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 6) {
-                            if draft {
-                                Image(systemName: "pencil").font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(palette.warning)
-                                    .accessibilityHidden(true)
-                            }
-                            ProjectIconView(icon: link.project.icon, fallback: link.project.isScratch ? "doc" : "folder",
-                                            projectName: link.project.isScratch ? nil : link.project.title)
-                                .foregroundStyle(palette.sidebarIcon)
-                                .accessibilityHidden(true)
-                            if link.thread.threadShelf == .pinned {
-                                Image(systemName: "pin").font(.system(size: 10))
-                                    .foregroundStyle(palette.mutedForeground.opacity(0.65))
-                                    .accessibilityHidden(true)
-                            }
-                            Text(link.project.displayTitle).lineLimit(1)
-                                .fontWeight(draft ? .medium : .regular)
-                            Spacer(minLength: 0)
-                            if let time, !draft {
-                                Text(time).monospacedDigit().frame(minWidth: 32, alignment: .trailing)
-                            }
-                        }
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.secondaryLabel)
-                        .frame(height: 20)
-                        HStack(spacing: 6) {
-                            if let turnStatus { ThreadTurnStatusLabel(status: turnStatus) }
-                            Text(link.thread.displayTitle)
-                                .font(.system(size: 14, weight: selected || draft ? .medium : .regular))
-                                .foregroundStyle(palette.sidebarForeground.opacity(selected || draft ? (draft ? 0.9 : 1) : 0.75))
-                                .lineLimit(1)
-                        }
-                        .frame(height: 20)
-                        .padding(.top, 4)
-                        HStack(spacing: 6) {
-                            Image(systemName: link.thread.workingLocation.needsWorktree || link.thread.workingLocation != .project
-                                  ? "arrow.triangle.branch" : "laptopcomputer")
-                                .font(.system(size: 11))
-                                .accessibilityHidden(true)
-                            Text(link.thread.workingLocation.label).lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.secondaryLabel)
-                        .frame(height: 16)
-                        .padding(.top, 2)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .frame(height: 78)
-                } else {
-                    HStack(spacing: 10) {
-                        HStack(spacing: 6) {
-                            if let turnStatus { ThreadTurnStatusLabel(status: turnStatus) }
-                            Text(link.thread.displayTitle)
-                                .font(.system(size: 14, weight: selected ? .medium : .regular))
-                                .foregroundStyle(selected ? palette.sidebarForeground : palette.secondaryLabel)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        if let time {
-                            Text(time).font(.system(size: 12)).monospacedDigit()
-                                .foregroundStyle(palette.secondaryLabel)
-                        }
-                    }
-                    .padding(.leading, 36)
-                    .padding(.trailing, 10)
-                    .frame(height: 36)
-                }
+        var wokeAt: Date?
+        if case let .woke(at: deadline) = link.thread.snoozeStatus(at: model.snoozeClock) { wokeAt = deadline }
+        let row = SidebarRowContext(
+            link: link, variant: variant, selected: selected, emphasized: emphasized,
+            state: SidebarRowState(turn: model.turnStatus(of: link.id), result: model.backgroundTurnResults[link.id],
+                                   worktreeLaunch: link.thread.worktreeLaunch, woke: wokeAt != nil),
+            wokeAt: wokeAt, workingSince: model.workingSince(link.id),
+            unsent: !selected && link.thread.hasUnsentMessage)
+        return SidebarRowHover { hovering in
+            Button {
+                openThread(link)
+            } label: {
+                rowLabel(row, hovering: hovering)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(T3SidebarRowBackground(selected: emphasized, targeted: targetingAttachmentRow == link.id,
+                                                     draft: (row.isDraft && variant.isCard) || row.unsent))
+                    .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(T3SidebarRowBackground(selected: emphasized, targeted: targetingAttachmentRow == link.id,
-                                             draft: draft && showProject))
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("thread-row-\(link.id)")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .disabled(model.blocksLeavingThread && !selected)
+            .overlay(alignment: .topTrailing) { rowControls(row, hovering: hovering) }
+            // Working rows sit back while the status says what they're doing.
+            .opacity(row.recedes && row.state.isWorking && !hovering ? 0.7 : 1)
         }
-        .buttonStyle(.plain)
-        .padding(.vertical, showProject ? 2 : 0)
-        .accessibilityIdentifier("thread-row-\(link.id)")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(model.blocksLeavingThread && !selected)
+        .accessibilityElement(children: .contain)
         .contextMenu { threadActions(link.thread, project: link.project, fromSidebar: true) }
+        .padding(.vertical, variant.isCard ? 2 : 0)
         .overlay(alignment: .topLeading) {
             if let drop, let insertion = sidebarThreadDrag.insertion, insertion.placement == drop.placement {
                 VStack(spacing: 0) {
@@ -1499,42 +1463,442 @@ struct WorkspaceView: View {
         }
     }
 
+    // MARK: Row label
+
     @ViewBuilder
-    private func snoozeRowStatus(_ link: SidebarThread, status: ThreadSnoozeStatus?) -> some View {
-        let target = ThreadSnoozeTarget(projectID: link.project.id, threadID: link.id)
-        switch status {
-        case let .snoozed(until: deadline):
-            let time = ThreadSnoozeSchedule.deadlineLabel(deadline, after: model.snoozeClock)
-            HStack(spacing: 5) {
-                Text(time).lineLimit(1)
-                    .accessibilityIdentifier("snooze-deadline-\(link.id)")
-                Button {
-                    model.wakeThread(target, until: deadline)
-                } label: {
-                    Image(systemName: "clock").frame(width: 19, height: 19)
+    private func rowLabel(_ row: SidebarRowContext, hovering: Bool) -> some View {
+        switch row.variant {
+        case .card where row.isDraft:
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    draftPen
+                    rowProjectIcon(row)
+                    Text(row.project.displayTitle).lineLimit(1)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.secondaryLabel)
+                    Spacer(minLength: 0)
+                    if hovering { draftControls(row).hidden() }
                 }
-                .buttonStyle(.plain)
-                .help("Wake thread now")
-                .accessibilityLabel("Wake thread now")
-                .accessibilityIdentifier("wake-snoozed-thread-\(link.id)")
+                .frame(height: 20)
+                Text(row.thread.displayTitle)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foreground.opacity(0.9))
+                    .lineLimit(1)
+                    .frame(height: 20)
+                    .padding(.top, 2)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .layoutPriority(1)
-        case let .woke(at: deadline):
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(height: 78, alignment: .top)
+        case .card:
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    if row.unsent { unsentPen }
+                    rowProjectIcon(row)
+                    if row.pinned { pinMark }
+                    Text(row.project.displayTitle).lineLimit(1)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.secondaryLabel)
+                    Spacer(minLength: 0)
+                    cardStatusSlot(row, hovering: hovering)
+                }
+                .frame(height: 20)
+                HStack(spacing: 6) {
+                    rowTitle(row, hovering: hovering)
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 20)
+                .padding(.top, 4)
+                rowDetailsLine(row)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        case .folder where folderRowsMultiline:
+            VStack(alignment: .leading, spacing: 0) {
+                folderTitleLine(row, hovering: hovering)
+                    .frame(height: 24)
+                rowDetailsLine(row)
+            }
+            .padding(.leading, 36)
+            .padding(.trailing, 10)
+            .padding(.vertical, 6)
+        case .folder:
+            folderTitleLine(row, hovering: hovering)
+                .padding(.leading, 36)
+                .padding(.trailing, 10)
+                .frame(height: 36)
+        case let .snoozed(until: deadline):
+            HStack(spacing: 10) {
+                rowProjectIcon(row, dimmed: !row.emphasized && !hovering)
+                if row.unsent { unsentPen }
+                rowTitle(row, hovering: hovering)
+                Spacer(minLength: 0)
+                if row.pinned { pinMark }
+                HStack(spacing: 4) {
+                    Image(systemName: "alarm").font(.system(size: 10))
+                    Text(ThreadSnoozeSchedule.deadlineLabel(deadline, after: model.snoozeClock))
+                        .monospacedDigit()
+                        .accessibilityIdentifier("snooze-deadline-\(row.link.id)")
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(palette.info)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(minWidth: 32, alignment: .trailing)
+                .opacity(hovering ? 0 : 1)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+        case .settled:
+            HStack(spacing: 10) {
+                rowProjectIcon(row, dimmed: !hovering)
+                if row.unsent { unsentPen }
+                rowTitle(row, hovering: hovering)
+                Spacer(minLength: 0)
+                if row.pinned { pinMark }
+                rowTime(row)
+                    .frame(minWidth: 32, alignment: .trailing)
+                    .opacity(hovering ? 0 : 1)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+        case .search:
+            HStack(spacing: 10) {
+                rowProjectIcon(row, dimmed: row.thread.threadShelf == .settled && !row.emphasized && !hovering)
+                rowTitle(row, hovering: hovering)
+                Spacer(minLength: 0)
+                if let time = row.thread.lastActiveAt.map({ SidebarTimeLabel.compact($0, now: model.snoozeClock) }) {
+                    Text(time).font(.system(size: 12)).monospacedDigit()
+                        .foregroundStyle(palette.mutedForeground.opacity(0.55))
+                        .frame(minWidth: 32, alignment: .trailing)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .frame(minHeight: 36)
+        }
+    }
+
+    /// A folder row's title line: the whole row, or its first line when folder rows take two.
+    private func folderTitleLine(_ row: SidebarRowContext, hovering: Bool) -> some View {
+        HStack(spacing: 10) {
+            if row.unsent { unsentPen }
+            rowTitle(row, hovering: hovering)
+            Spacer(minLength: 0)
+            if row.pinned { pinMark }
+            Group {
+                if let wokeAt = row.wokeAt {
+                    HStack(spacing: 0) {
+                        wokeButton(row, at: wokeAt, compact: true)
+                        if hovering { settleButton(row, compact: true) }
+                    }
+                    .hidden()
+                } else if let badge = row.state.badge {
+                    SidebarRowStatusLabel(badge: badge, compact: true)
+                        .opacity(hovering ? 0 : 1)
+                } else {
+                    rowTime(row).opacity(hovering ? 0 : 1)
+                }
+            }
+            .frame(minWidth: 32, alignment: .trailing)
+        }
+    }
+
+    /// T3 Code's details line under the title: the machine on the left, which tncode leaves out, and the agent
+    /// on the right.
+    private func rowDetailsLine(_ row: SidebarRowContext) -> some View {
+        HStack(spacing: 6) {
+            Spacer(minLength: 0)
+            rowProviderIcon(row)
+        }
+        .frame(height: 16)
+        .padding(.top, 2)
+    }
+
+    /// The card's status slot: the status or the time at rest; on hover it makes room for the controls drawn over
+    /// it by `rowControls`.
+    @ViewBuilder
+    private func cardStatusSlot(_ row: SidebarRowContext, hovering: Bool) -> some View {
+        Group {
+            if hovering {
+                HStack(spacing: 0) {
+                    if let wokeAt = row.wokeAt { wokeButton(row, at: wokeAt, compact: false) }
+                    cardControls(row)
+                }
+                .hidden()
+            } else if let wokeAt = row.wokeAt {
+                wokeButton(row, at: wokeAt, compact: false).hidden()
+            } else if let badge = row.state.badge {
+                SidebarRowStatusLabel(badge: badge, workingSince: row.state.isWorking ? row.workingSince : nil)
+            } else {
+                rowTime(row)
+            }
+        }
+        .frame(minWidth: 32, alignment: .trailing)
+    }
+
+    private func rowTitle(_ row: SidebarRowContext, hovering: Bool) -> some View {
+        let recedes = row.recedes
+        let color: Color
+        switch row.variant {
+        case .card, .folder:
+            color = recedes ? palette.foreground.opacity(hovering ? 1 : 0.75)
+                : row.state.status == .failed && !row.state.isUnread && !row.state.isWoke ? palette.foreground.opacity(0.95)
+                : palette.foreground
+        case .snoozed, .settled:
+            if hovering {
+                color = palette.foreground
+            } else if case .settled = row.variant, !row.emphasized {
+                color = palette.secondaryLabel
+            } else {
+                color = recedes ? palette.secondaryLabel
+                    : row.emphasized || row.state.isWoke || row.state.status == .input ? palette.foreground
+                    : row.state.isUnread ? palette.mutedForeground
+                    : palette.secondaryLabel.opacity(0.7)
+            }
+        case .search:
+            let settled = row.thread.threadShelf == .settled
+            color = settled && !row.emphasized && !hovering ? palette.secondaryLabel.opacity(0.7) : palette.foreground
+        }
+        let regular = row.variant == .search ? row.thread.threadShelf == .settled : recedes
+        return Text(row.thread.displayTitle)
+            .font(.system(size: 14, weight: regular ? .regular : .medium))
+            .foregroundStyle(color)
+            .lineLimit(1)
+    }
+
+    private func rowTime(_ row: SidebarRowContext) -> some View {
+        Text(row.thread.lastActiveAt.map { SidebarTimeLabel.compact($0, now: model.snoozeClock) } ?? "")
+            .font(.system(size: 12))
+            .monospacedDigit()
+            .foregroundStyle(palette.secondaryLabel)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    private func rowProjectIcon(_ row: SidebarRowContext, dimmed: Bool = false) -> some View {
+        ProjectIconView(icon: row.project.icon, fallback: row.project.isScratch ? "doc" : "folder",
+                        projectName: row.project.isScratch ? nil : row.project.title)
+            .foregroundStyle(palette.sidebarIcon)
+            .grayscale(dimmed ? 1 : 0)
+            .opacity(dimmed ? 0.4 : 1)
+            .accessibilityHidden(true)
+    }
+
+    /// The thread's provider, at the end of the title line as T3 Code shows it when the row has no details line.
+    private func rowProviderIcon(_ row: SidebarRowContext) -> some View {
+        ProviderLogoMark(provider: model.modelSettings(for: row.thread, in: row.project).provider)
+            .frame(width: 14, height: 14)
+            .opacity(0.6)
+            .accessibilityHidden(true)
+    }
+
+    private var penImage: some View {
+        Image(systemName: "square.and.pencil")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(palette.warning)
+            .frame(width: 12, height: 12)
+    }
+
+    private var draftPen: some View { penImage.accessibilityHidden(true) }
+
+    /// A sent thread with a message typed and left unsent.
+    private var unsentPen: some View {
+        penImage
+            .help("Unsent draft")
+            .accessibilityLabel("Unsent draft")
+    }
+
+    private var pinMark: some View {
+        Image(systemName: "pin")
+            .font(.system(size: 10))
+            .foregroundStyle(palette.mutedForeground.opacity(0.65))
+            .accessibilityLabel("Pinned")
+    }
+
+    // MARK: Row controls
+
+    /// Controls drawn over the row, outside its button: Woke, which stays, and the controls the pointer reveals.
+    /// At rest the revealed controls sit invisible over the status so they keep their place for assistive apps.
+    @ViewBuilder
+    private func rowControls(_ row: SidebarRowContext, hovering: Bool) -> some View {
+        switch row.variant {
+        case .card where row.isDraft:
+            draftControls(row)
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+                .padding(.top, 8)
+                .padding(.trailing, 10)
+        case .card:
+            HStack(spacing: 0) {
+                if let wokeAt = row.wokeAt { wokeButton(row, at: wokeAt, compact: false) }
+                // One place for the controls, so an open Snooze menu survives the pointer leaving the row.
+                cardControls(row)
+                    .frame(width: hovering ? nil : 0, alignment: .trailing)
+                    .opacity(hovering ? 1 : 0)
+                    .allowsHitTesting(hovering)
+            }
+            .frame(height: 20)
+            .padding(.top, 8)
+            .padding(.trailing, 10)
+        case .folder:
+            HStack(spacing: 0) {
+                if let wokeAt = row.wokeAt { wokeButton(row, at: wokeAt, compact: true) }
+                if hovering || row.wokeAt == nil {
+                    settleButton(row, compact: true)
+                        .opacity(hovering ? 1 : 0)
+                        .allowsHitTesting(hovering)
+                }
+            }
+            .frame(height: 24)
+            .padding(.top, 6)
+            .padding(.trailing, 10)
+        case let .snoozed(until: deadline):
             Button {
-                model.dismissWoke(target, at: deadline)
+                model.wakeThread(row.target, until: deadline)
             } label: {
-                Label("Woke", systemImage: "xmark.circle")
+                SidebarRowControlLabel {
+                    Image(systemName: "clock.badge.xmark").font(.system(size: 10))
+                        .padding(.horizontal, 6)
+                        .frame(height: 24)
+                }
             }
-            .buttonStyle(.borderless)
-            .font(.caption)
-            .help("Dismiss Woke notification")
-            .accessibilityLabel("Dismiss Woke notification")
-            .accessibilityIdentifier("dismiss-woke-\(link.id)")
-        case nil:
+            .buttonStyle(.plain)
+            .help("Wake thread now")
+            .accessibilityLabel("Wake thread now")
+            .accessibilityIdentifier("wake-snoozed-thread-\(row.link.id)")
+            .padding(.trailing, -4)
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(hovering)
+            .padding(.top, 6)
+            .padding(.trailing, 10)
+        case .settled:
+            Button {
+                model.moveConversation(row.link.id, in: row.project.id, to: .active)
+            } label: {
+                SidebarRowControlLabel {
+                    Image(systemName: "arrow.uturn.backward").font(.system(size: 11))
+                        .padding(.horizontal, 6)
+                        .frame(height: 24)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(model.operationsInProgress)
+            .help("Un-settle thread")
+            .accessibilityLabel("Un-settle thread")
+            .accessibilityIdentifier("unsettle-thread-\(row.link.id)")
+            .padding(.trailing, -4)
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(hovering)
+            .padding(.top, 6)
+            .padding(.trailing, 10)
+        case .search:
             EmptyView()
         }
+    }
+
+    /// Discard draft, Snooze and Settle, as T3 Code reveals them on a card.
+    private func cardControls(_ row: SidebarRowContext) -> some View {
+        HStack(spacing: 0) {
+            if row.unsent {
+                Button {
+                    model.discardUnsentMessage(row.link.id, in: row.project.id)
+                } label: {
+                    SidebarRowControlLabel {
+                        Image(systemName: "xmark").font(.system(size: 11))
+                            .padding(.horizontal, 6)
+                            .frame(maxHeight: .infinity)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Discard draft")
+                .accessibilityLabel("Discard draft")
+                .accessibilityIdentifier("discard-unsent-\(row.link.id)")
+            }
+            if model.canSnooze(row.target) {
+                Menu {
+                    snoozeMenuItems(SnoozeRequest(target: row.target, fromSidebar: true))
+                } label: {
+                    SidebarRowControlLabel {
+                        Image(systemName: "clock").font(.system(size: 10))
+                            .padding(.horizontal, 6)
+                            .frame(maxHeight: .infinity)
+                    }
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize(horizontal: true, vertical: false)
+                .help("Snooze thread")
+                .accessibilityLabel("Snooze thread")
+                .accessibilityIdentifier("snooze-thread-row-\(row.link.id)")
+            }
+            settleButton(row, compact: false)
+        }
+        .frame(height: 20)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.trailing, -4)
+    }
+
+    private func settleButton(_ row: SidebarRowContext, compact: Bool) -> some View {
+        Button {
+            model.moveConversation(row.link.id, in: row.project.id, to: .settled)
+        } label: {
+            SidebarRowControlLabel {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark").font(.system(size: compact ? 10 : 11, weight: .medium))
+                    if !compact { Text(localized: "Settle") }
+                }
+                .font(.system(size: 12))
+                .padding(.horizontal, compact ? 8 : 6)
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(model.operationsInProgress)
+        .help("Settle thread")
+        .accessibilityLabel("Settle thread")
+        .accessibilityIdentifier("settle-thread-\(row.link.id)")
+        .padding(.trailing, compact ? -8 : 0)
+    }
+
+    private func draftControls(_ row: SidebarRowContext) -> some View {
+        Button {
+            model.discardDraft(row.link.id, in: row.project.id)
+        } label: {
+            SidebarRowControlLabel {
+                Image(systemName: "xmark").font(.system(size: 10))
+                    .padding(.horizontal, 4)
+                    .frame(height: 20)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(model.operationsInProgress || !row.thread.canDiscardDraft)
+        .help("Discard draft")
+        .accessibilityLabel("Discard draft")
+        .accessibilityIdentifier("discard-draft-row-\(row.link.id)")
+    }
+
+    private func wokeButton(_ row: SidebarRowContext, at deadline: Date, compact: Bool) -> some View {
+        Button {
+            model.dismissWoke(row.target, at: deadline)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: SidebarRowState.Badge.woke.symbol)
+                    .font(.system(size: compact ? 10 : 13, weight: .medium))
+                    .frame(width: compact ? 12 : 16, height: compact ? 12 : 16)
+                Text(localized: SidebarRowState.Badge.woke.label)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(SidebarRowState.Badge.woke.color(palette))
+            .fixedSize()
+            .frame(height: compact ? 24 : 20)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Dismiss Woke notification")
+        .accessibilityLabel("Dismiss Woke notification")
+        .accessibilityIdentifier("dismiss-woke-\(row.link.id)")
     }
 
     @ViewBuilder
@@ -1765,22 +2129,25 @@ struct WorkspaceView: View {
             Button("Wake thread") { model.wakeThread(target, until: deadline) }
                 .accessibilityIdentifier("wake-thread")
         } else {
-            Menu("Snooze") {
-                let presets = model.snoozePresets
-                ForEach(presets) { preset in
-                    let time = ThreadSnoozeSchedule.deadlineLabel(preset.shownDeadline, after: model.snoozeClock)
-                    Button("\(preset.label) · \(time)") {
-                        if model.snooze(target, preset: preset) { finishSnooze(request) }
-                    }
-                    .accessibilityIdentifier("snooze-preset-\(preset.id)")
-                }
-                if !presets.isEmpty { Divider() }
-                Button("Custom…") { customSnooze = request }
-                    .accessibilityIdentifier("open-custom-snooze")
-            }
-            .accessibilityIdentifier("snooze-thread")
-            .disabled(!model.canSnooze(target))
+            Menu("Snooze") { snoozeMenuItems(request) }
+                .accessibilityIdentifier("snooze-thread")
+                .disabled(!model.canSnooze(target))
         }
+    }
+
+    @ViewBuilder
+    private func snoozeMenuItems(_ request: SnoozeRequest) -> some View {
+        let presets = model.snoozePresets
+        ForEach(presets) { preset in
+            let time = ThreadSnoozeSchedule.deadlineLabel(preset.shownDeadline, after: model.snoozeClock)
+            Button("\(preset.label) · \(time)") {
+                if model.snooze(request.target, preset: preset) { finishSnooze(request) }
+            }
+            .accessibilityIdentifier("snooze-preset-\(preset.id)")
+        }
+        if !presets.isEmpty { Divider() }
+        Button("Custom…") { customSnooze = request }
+            .accessibilityIdentifier("open-custom-snooze")
     }
 
     private func finishSnooze(_ request: SnoozeRequest) {
