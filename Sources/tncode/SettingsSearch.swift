@@ -70,10 +70,13 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
 enum SidebarPreference {
     static let groupByProject = "groupThreadsByProject"
+    /// T3 Code's `boringSidebarMultilineRows`: folder threads on two lines.
+    static let folderRowsMultiline = "sidebarFolderRowsMultiline"
 }
 
 enum SettingsAnchor: String {
     case groupByProject = "boring-sidebar"
+    case folderRowsMultiline = "boring-sidebar-multiline"
     case language
     case defaultModel = "default-model"
     case defaultPermissions = "default-permissions"
@@ -354,6 +357,8 @@ struct SettingsSearch {
         .init(page: .labs, title: "Labs", keywords: "beta"),
         .init(page: .labs, anchor: .groupByProject, title: "Boring sidebar (group by project)",
               keywords: "beta folders project tree classic sidebar"),
+        .init(page: .labs, anchor: .folderRowsMultiline, title: "Two-line folder rows",
+              keywords: "beta boring sidebar folder rows multiline agent details"),
         .init(page: .archived, title: "Archive", keywords: ""),
         .init(page: .archived, anchor: .archive, title: "Archived threads", keywords: "restore reopen deleted history projects"),
         .init(page: .about, title: "About", keywords: "app version"),

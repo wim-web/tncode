@@ -88,6 +88,11 @@ final class WorkspaceModel: ObservableObject {
         case working, pendingApproval, awaitingInput
     }
 
+    /// How a turn that ran in the background ended, shown in the sidebar until its thread is opened.
+    enum BackgroundTurnResult: Equatable {
+        case done, failed
+    }
+
     private struct ThreadKey: Equatable {
         let projectID: UUID
         let threadID: UUID
@@ -677,6 +682,10 @@ final class WorkspaceModel: ObservableObject {
     private var parkedErrors: [UUID: String] = [:]
     /// Threads with a turn running in the background, for the sidebar.
     @Published private(set) var backgroundTurns: [UUID: BackgroundTurnStatus] = [:]
+    /// Background turns that ended since their thread was last opened: the sidebar's Done and Failed.
+    @Published private(set) var backgroundTurnResults: [UUID: BackgroundTurnResult] = [:]
+    /// When each thread's running turn started, for the sidebar's working time.
+    private var turnStartTimes: [UUID: Date] = [:]
     private var modelCatalog: [Provider: [String: String]] = [:]
     /// Effort levels Pi reports for each model, by instance.
     private var modelThinkingLevels: [Provider: [String: [ModelSettings.ThinkingLevel]]] = [:]
@@ -775,6 +784,25 @@ final class WorkspaceModel: ObservableObject {
         guard phase.isRunning else { return nil }
         if pendingToolApproval != nil { return .pendingApproval }
         return pendingAgentQuestion != nil ? .awaitingInput : .working
+    }
+
+    /// When the thread's running turn started, open or in the background.
+    func workingSince(_ threadID: UUID) -> Date? {
+        turnStatus(of: threadID) == nil ? nil : turnStartTimes[threadID]
+    }
+
+    /// Clears the unsent message a thread keeps while another thread is open, as T3 Code's Discard draft does from
+    /// a sidebar row.
+    func discardUnsentMessage(_ id: UUID, in projectID: UUID) {
+        guard conversation?.id != id,
+              let p = workspace.projects.firstIndex(where: { $0.id == projectID && $0.detached != true }),
+              let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == id }),
+              workspace.projects[p].conversations[t].isDraft != true,
+              workspace.projects[p].conversations[t].composerSubmission == nil else { return }
+        _ = save(navigation: .replace) {
+            $0.projects[p].conversations[t].composerText = nil
+            $0.projects[p].conversations[t].composerAttachments = nil
+        }
     }
     var showingSettings: Bool { settingsRequest != nil }
     var canOpenModelSettings: Bool { startupFailure == nil }
@@ -3752,6 +3780,7 @@ final class WorkspaceModel: ObservableObject {
                                     skipCompaction: skippingCompaction ? true : nil, submissionID: submissionID,
                                     attachments: attachments))
         activeTurnID = turnID
+        if let thread = connectedThread?.threadID ?? conversation?.id { turnStartTimes[thread] = now() }
         partial = ""
         activity = ""
         error = nil
@@ -3873,6 +3902,7 @@ final class WorkspaceModel: ObservableObject {
         guard let store, let project, let conversation, let directory = workingDirectory else { return }
         if !keepingThread {
             error = parkedErrors.removeValue(forKey: conversation.id)
+            backgroundTurnResults[conversation.id] = nil
             if let parked = parkedTurns[conversation.id],
                parked.thread == ThreadKey(projectID: project.id, threadID: conversation.id) {
                 parkedTurns[conversation.id] = nil
@@ -4068,6 +4098,8 @@ final class WorkspaceModel: ObservableObject {
         guard let turn = parkedTurns.removeValue(forKey: threadID) else { return }
         turn.worker.close()
         backgroundTurns[threadID] = nil
+        turnStartTimes[threadID] = nil
+        backgroundTurnResults[threadID] = error == nil ? .done : .failed
         if let error {
             parkedErrors[threadID] = error
             wakeThread(turn.thread)
@@ -4320,6 +4352,7 @@ final class WorkspaceModel: ObservableObject {
             pendingToolApproval = nil
             pendingAgentQuestion = nil
             activeTurnID = nil
+            if let thread = connectedThread?.threadID { turnStartTimes[thread] = nil }
             messages = history
             partial = ""
             activity = ""

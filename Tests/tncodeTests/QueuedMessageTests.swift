@@ -518,9 +518,11 @@ final class QueuedMessageTests: XCTestCase {
         defer { model.shutdown() }
         let first = fixture.worker
         let active = try first.start("Long turn", in: model)
+        let started = try XCTUnwrap(model.workingSince(fixture.thread))
         XCTAssertFalse(model.blocksLeavingThread)
         model.selectConversation(fixture.other, in: fixture.project)
         XCTAssertEqual(model.conversation?.id, fixture.other)
+        XCTAssertEqual(model.workingSince(fixture.thread), started)
         let second = fixture.worker
         XCTAssertFalse(second === first)
         XCTAssertFalse(first.closed)
@@ -553,6 +555,30 @@ final class QueuedMessageTests: XCTestCase {
         first.finish(active)
         XCTAssertEqual(model.phase, .ready)
         XCTAssertNil(model.turnStatus(of: fixture.thread))
+        XCTAssertNil(model.workingSince(fixture.thread))
+        // It ended while open, so the sidebar has nothing unread to show.
+        XCTAssertTrue(model.backgroundTurnResults.isEmpty)
+    }
+
+    /// A turn that finishes while another thread is open shows Done until its thread is opened.
+    @MainActor
+    func testATurnThatFinishesInTheBackgroundIsDoneUntilOpened() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let first = fixture.worker
+        let active = try first.start("Background turn", in: model)
+        model.selectConversation(fixture.other, in: fixture.project)
+        fixture.worker.emit(.ready([]))
+        XCTAssertNil(model.backgroundTurnResults[fixture.thread])
+        first.finish(active)
+        XCTAssertEqual(model.backgroundTurnResults[fixture.thread], .done)
+        XCTAssertNil(model.workingSince(fixture.thread))
+        XCTAssertNil(model.error)
+
+        model.selectConversation(fixture.thread, in: fixture.project)
+        XCTAssertNil(model.backgroundTurnResults[fixture.thread])
     }
 
     @MainActor
@@ -569,6 +595,7 @@ final class QueuedMessageTests: XCTestCase {
         first.finish(active, error: "The model request failed.")
         XCTAssertTrue(first.closed)
         XCTAssertTrue(model.backgroundTurns.isEmpty)
+        XCTAssertEqual(model.backgroundTurnResults[fixture.thread], .failed)
         XCTAssertEqual(model.repositoryRevision, revision + 1)
         XCTAssertNil(model.error)
 
@@ -577,6 +604,7 @@ final class QueuedMessageTests: XCTestCase {
         XCTAssertFalse(reopened === first)
         XCTAssertEqual(model.phase, .connecting)
         XCTAssertEqual(model.error, "The model request failed.")
+        XCTAssertNil(model.backgroundTurnResults[fixture.thread])
         reopened.emit(.ready([ChatMessage(id: active.turnID.uuidString, role: .user, text: "Background turn")]))
         XCTAssertEqual(model.phase, .ready)
         XCTAssertEqual(model.messages.map(\.text), ["Background turn"])
