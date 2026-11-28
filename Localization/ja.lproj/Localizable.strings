@@ -522,7 +522,6 @@
 "Open Thread Link from Clipboard" = "クリップボードのスレッドリンクを開く";
 "Open a thread or draft link from the clipboard" = "クリップボードにあるスレッドまたは下書きのリンクを開く";
 "Command Palette…" = "コマンドパレット…";
-"Search Threads" = "スレッドを検索";
 
 /* ProjectFolderView.swift */
 "Relink project" = "プロジェクトを再リンク";
@@ -1393,8 +1392,6 @@
 "tncode home" = "tncode のホーム";
 "No threads in the selected projects" = "選択したプロジェクトにスレッドはありません";
 "Show all projects" = "すべてのプロジェクトを表示";
-"Searching thread messages…" = "スレッドのメッセージを検索しています…";
-"No matching threads" = "一致するスレッドはありません";
 "Snoozed 1 thread" = "1 件のスレッドをスヌーズしました";
 "Snoozed %lld threads" = "%lld 件のスレッドをスヌーズしました";
 "Undo" = "元に戻す";
@@ -1408,8 +1405,6 @@
 "Go forward (⌘])" = "進む (⌘])";
 "No projects yet" = "プロジェクトはまだありません";
 "Add project" = "プロジェクトを追加";
-"Search threads" = "スレッドを検索";
-"Clear thread search" = "スレッドの検索をクリア";
 "Pinned" = "ピン留め済み";
 "Active" = "アクティブ";
 "Snoozed" = "スヌーズ中";

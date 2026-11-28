@@ -53,11 +53,12 @@ final class SidebarThreadNavigationTests: XCTestCase {
         try await ui.expect(ui.pinned)
     }
 
-    func testGroupingProjectScopeAndSearchUseTheRowsOnDisplay() async throws {
+    func testGroupingAndProjectScopeUseTheRowsOnDisplay() async throws {
         try requireTestDesktop()
         let ui = try Fixture(grouped: true)
         defer { ui.close() }
         try await ui.ready()
+        XCTAssertNil(ui.element("thread-search"))
         try await ui.jump(2)
         try await ui.expect(ui.draft)
         try await ui.jump(3)
@@ -82,18 +83,6 @@ final class SidebarThreadNavigationTests: XCTestCase {
         try await ui.jump(1)
         try await ui.expect(ui.pinned)
         XCTAssertEqual(ui.model.sidebarProjectFilter.selection, [ui.alpha])
-
-        try await ui.search("Find this")
-        XCTAssertNotNil(ui.element("thread-row-\(ui.active.id)"))
-        XCTAssertNil(ui.element("thread-row-\(ui.pinned.id)"))
-        try await ui.jump(1)
-        try await ui.expect(ui.active)
-        XCTAssertEqual(ui.model.sidebarProjectFilter.selection, [ui.alpha])
-
-        try await ui.search("no matches")
-        try await ui.jump(1)
-        try await ui.next()
-        try await ui.expect(ui.active)
     }
 
     func testNumberedJumpsStopAtNineAndSettledRowsFollowTheirDisclosure() async throws {
@@ -350,14 +339,6 @@ final class SidebarThreadNavigationTests: XCTestCase {
             let field = try XCTUnwrap(textField(matching: matches))
             XCTAssertTrue(window.makeFirstResponder(field))
             return try XCTUnwrap(field.currentEditor() as? ComposerTextField.Editor)
-        }
-
-        func search(_ text: String) async throws {
-            let field = try XCTUnwrap(textField { $0.placeholderString == "Search threads" })
-            XCTAssertTrue(window.makeFirstResponder(field))
-            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
-            editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-            await settle()
         }
 
         private func textField(matching matches: (NSTextField) -> Bool) -> NSTextField? {

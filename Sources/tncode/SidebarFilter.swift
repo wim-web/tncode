@@ -34,18 +34,11 @@ struct SidebarThread: Identifiable {
     let thread: Conversation
     var id: UUID { thread.id }
 
-    func matchesTitle(_ search: String) -> Bool {
-        search.isEmpty || thread.title.localizedCaseInsensitiveContains(search) ||
-            project.title.localizedCaseInsensitiveContains(search)
-    }
-
-    static func matching(in projects: [Project], search: String, archived: Bool) -> [Self] {
+    static func matching(in projects: [Project], archived: Bool) -> [Self] {
         projects.flatMap { project in
-            return project.conversations.filter {
+            project.conversations.filter {
                 $0.archived == archived
             }.map { Self(project: project, thread: $0) }
-        }.filter {
-            $0.matchesTitle(search)
         }.sorted { ($0.thread.lastActiveAt ?? .distantPast) > ($1.thread.lastActiveAt ?? .distantPast) }
     }
 }

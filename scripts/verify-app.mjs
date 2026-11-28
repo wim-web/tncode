@@ -344,6 +344,7 @@ const panelDriver = {
   pick: (id, title) => drive("pick", [id, title, ...(backgroundInput ? ["--no-activate"] : [])]),
   segment: (group, label) => drive("segment", [group, label]),
   key: code => drive("key-focused", ["browser-address", String(code)]),
+  appKey: (code, ...modifiers) => drive("key", [String(code), ...modifiers]),
   keyFor: (id, code, ...modifiers) => drive("key-focused", [id, String(code), ...modifiers, ...(backgroundInput ? ["--no-activate"] : [])]),
   frame: id => drive("frame", [id]).trim().split(/\s+/).map(Number),
   popoverFrame: id => drive("frame", [id, "--popover"]).trim().split(/\s+/).map(Number),
@@ -869,11 +870,6 @@ async function verifyApprovals(cwd) {
 }
 
 async function verifySidebar(savedID) {
-  async function focusSearch() {
-    if (visible("thread-search").includes("focused=true")) return;
-    panelDriver.menuItem("Search Threads");
-    await until(() => visible("thread-search").includes("focused=true"), "Search Threads focuses the sidebar");
-  }
   const index = () => JSON.parse(readFileSync(join(workspace, "workspace.json"), "utf8"));
   const third = join(directory, "Third Project");
   mkdirSync(third);
@@ -933,29 +929,6 @@ async function verifySidebar(savedID) {
   await until(() => !tree().includes('id="close-thread-filters"'), "All Projects closes its picker");
   await until(() => visible("thread-row-" + last.selectedConversation), "All Projects restores third draft");
   record("The project filter showed both checked projects, excluded the third, and restored all three on reset.");
-  await focusSearch();
-  for (const clear of ["button", "escape"]) {
-    await setField("thread-search", "Not a fixture thread");
-    await until(() => visible("clear-thread-search") && !tree().includes(row(savedID)), "no matching fixture threads");
-    if (clear === "button") press("clear-thread-search");
-    else drive("key-focused", ["thread-search", "53"]);
-    await until(() => visible("thread-row-" + savedID) && visible("thread-row-" + second.selectedConversation) &&
-                      drive("get", ["thread-search", "--values"]).includes('value=""'), "clear search by " + clear);
-  }
-  record("Clear and the Escape key each restored the submitted thread and unsent drafts to the sidebar.");
-  await setField("thread-search", "Second Project");
-  await until(() => !tree().includes(row(savedID)) && visible("thread-row-" + second.selectedConversation), "matching project in search");
-  drive("confirm", ["thread-search"]);
-  await until(() => index().selectedProject === second.id && drive("get", ["composer", "--values"]).includes("Draft for Second Project"),
-              "confirming the search opens the selected draft with its text");
-  await focusSearch();
-  await setField("thread-search", "Partial reply before Stop.");
-  const match = await until(() => tree().match(new RegExp('id="(message-search-result-' + savedID + '-([^"]+))"')), "match in a previous message");
-  press(match[1]);
-  await until(() => visible("transcript-message-" + match[2]), "matching message in the original conversation");
-  await until(() => index().selectedProject === first.id && index().projects[0].selectedConversation === savedID, "return to saved conversation");
-  record("Search Threads in the Edit menu focused the sidebar. AXConfirm reopened the matching draft with its text.");
-  record("Searching an older assistant reply opened its stored message ID in the original thread.");
   press("thread-row-" + last.selectedConversation);
   await until(() => composerHas(thirdText), "third draft before Discard");
   await openDraftActions();
@@ -965,7 +938,6 @@ async function verifySidebar(savedID) {
   press("thread-row-" + savedID);
   await until(() => index().selectedProject === first.id, "submitted thread after discard");
   record("Discard removed only the selected draft. Its project and the second project's unsent text remained.");
-  return match[2];
 }
 
 async function verifyScratch(originalThread) {
@@ -1235,7 +1207,7 @@ async function verifyConversations() {
     press("stop-message");
     await until(() => streamClosed && visible("send-message"), "Stop to close the active model stream");
     assert(tree().includes("Partial reply before Stop."));
-    await verifyInterruptedReply(panelDriver, workspace, projectID, threadID);
+    const interruptedMessage = await verifyInterruptedReply(panelDriver, workspace, projectID, threadID);
     holdForStop = false;
     record("Stop closed the model stream, restored Send and kept the partial reply in the same conversation. The saved aborted message showed its replay notice and had no new-fork button.");
     await verifyApprovals(checkout ?? project);
@@ -1244,10 +1216,10 @@ async function verifyConversations() {
       gate() { let release; nextQueueResponse = new Promise(resolve => { release = resolve; }); return release; }
     });
     record("Five queued instructions collapsed and expanded without changing the total. Cancel/edit, reorder and removal kept their item IDs. Two steers arrived during the active run and the remaining items ran in order. Stop and relaunch held pending items until explicitly started or resumed; Pi recorded eight distinct delivery IDs exactly once.");
-    const matchedMessage = await verifySidebar(threadID);
+    await verifySidebar(threadID);
     await verifyCommandPalette(panelDriver, index, () => targets.length);
-    await verifyPaletteMessage(panelDriver, index, threadID, matchedMessage, "Partial reply before Stop.");
-    record("Command-K opened and closed the palette; Escape, Backspace and Return preserved focus and draft ownership. The project selector created one draft, the modal folder picker kept the shortcut, and Home and Search opened their workspace destinations.");
+    await verifyPaletteMessage(panelDriver, index, threadID, interruptedMessage, "Partial reply before Stop.");
+    record("Command-K opened and closed the palette; Escape, Backspace and Return preserved focus and draft ownership. The project selector created one draft, the modal folder picker kept the shortcut, and Home opened from the palette.");
     if (worktreeTest) {
       await verifyExistingDraft(previous.selectedProject, threadID, checkout);
       await verifyDefaultWorktree(index, previous.selectedProject, threadID, checkout);

@@ -53,20 +53,6 @@ export async function verifyConversationControls(driver, { root, app, credential
     await launch("model-settings", root);
     await until(() => visible("transcript-message-" + history.latestID) && is("composer", draft), "selected Pi history and unfinished text");
     const selected = () => driver.selectedText("thread-find-selected-text");
-    focus("composer");
-    driver.menuItem("Search Threads");
-    await until(() => focusIs("thread-search"), "sidebar search focused");
-    await setField("thread-search", "Question fixture");
-    await until(() => visible("thread-row-" + questionThread) && !has("thread-row-" + findThread), "distinct title finds the draft without Pi history");
-    await setField("thread-search", "buriedattachment");
-    await until(() => tree().includes("No matching threads"), "hidden attachment excluded from sidebar results");
-    await setField("thread-search", "caption");
-    const captionResult = "message-search-result-" + findThread + "-" + history.captionID;
-    await until(() => visible(captionResult), "visible Pi attachment caption");
-    pressChangingUI(captionResult);
-    await until(() => is("thread-find-match-count", "1 of 1") && selected() === "caption", "sidebar opened at the caption range");
-    pressChangingUI("thread-find-close");
-    await until(() => !has("thread-find-query"), "close the sidebar match");
     press("thread-row-" + questionThread);
     await until(() => is("composer", "Question fixture draft."), "open another thread before searching from the palette");
     focus("composer");
@@ -83,7 +69,7 @@ export async function verifyConversationControls(driver, { root, app, credential
     await until(() => is("thread-find-match-count", "1 of 2") && selected() === "doublemark", "Shift-Return selected the first range again");
     pressChangingUI("thread-find-close");
     await until(() => !has("thread-find-query") && is("composer", draft), "returned to the original Find thread");
-    record("The sidebar found the unsent draft by its distinct title, excluded buriedattachment and opened on caption. From another thread the palette opened at doublemark, 1 of 2. Return selected DOUBLEMARK, 2 of 2, and Shift-Return selected doublemark again.");
+    record("From another thread the palette opened at doublemark, 1 of 2. Return selected DOUBLEMARK, 2 of 2, and Shift-Return selected doublemark again.");
 
     focus("composer");
     assert.deepEqual(selection("composer", 4, 0), [4, 0]);

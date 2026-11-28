@@ -28,7 +28,7 @@ final class NewThreadShortcutTests: XCTestCase {
         XCTAssertEqual(original?.composerAttachments, submitted.composerAttachments)
     }
 
-    func testSidebarProjectChoiceFocusesSelectedEmptyDraftAndCancelPreservesSearch() async throws {
+    func testSidebarProjectChoiceFocusesSelectedEmptyDraftAndCancelPreservesIt() async throws {
         try requireTestDesktop()
         let fixture = try Fixture(projectCount: 2, keyable: true)
         defer { fixture.close() }
@@ -38,17 +38,12 @@ final class NewThreadShortcutTests: XCTestCase {
         try await fixture.waitFor("selected draft's editor") {
             (fixture.window.firstResponder as? ComposerTextField.Editor)?.owner?.composerTarget?.threadID == empty.id
         }
-        let search = try XCTUnwrap(fixture.textField("Search threads", in: fixture.window))
-        XCTAssertTrue(fixture.window.makeFirstResponder(search))
-        try await fixture.pressKey(kVK_ANSI_J, "j")
-        XCTAssertEqual(search.stringValue, "j")
         let stored = try Data(contentsOf: fixture.index)
         try await fixture.press("new-conversation")
         _ = try await fixture.find("new-thread-project-\(project.id)")
         try await fixture.cancelChooser()
         try await fixture.resumeAfterSheet()
-        XCTAssertTrue(fixture.window.firstResponder === search.currentEditor())
-        XCTAssertEqual(search.stringValue, "j")
+        XCTAssertEqual(fixture.model.conversation?.id, empty.id)
         XCTAssertEqual(try Data(contentsOf: fixture.index), stored)
 
         let draftID = try await fixture.chooseProjectAndType(project.id)

@@ -24,7 +24,7 @@ Open `tncode://settings/open-source-licenses` to go directly to the notices. `tn
 1. A new workspace starts on ChatGPT. If Pi on this Mac is already signed in to ChatGPT, select **Start** in Welcome. Otherwise, select **Sign in…** and sign in with your ChatGPT account under **Settings → Providers → ChatGPT → Setup**. To use Claude, GitHub Copilot, an API key, or a local model instead, set it up under **Settings → Providers** and choose its model under **Settings → Threads → New threads → Model**.
 2. Select **Add Project → Local folder**. Enter a path or select **Browse**, then select **Add Project**. In the path field, use the arrow keys to highlight a folder and Tab to enter it. With several matches, Tab completes their shared prefix. The draft opens with its message field focused. **New project** creates a Git repository in the parent folder you choose.
 3. Enter a message and select **Send**. Select **Stop** to cancel an active turn. On relaunch, the app reopens the selected conversation if it has unfinished text. Select a conversation in the sidebar to continue it.
-4. Use **Search Threads** to find a thread by title, project name, or message text. Opening a message result takes you to that message. In **Thread filters**, check the projects to include or choose **All Projects**.
+4. In **Thread filters**, check the projects to include or choose **All Projects**.
 5. Use the thread context menu to rename, pin, settle, or archive a thread. Use **Show Archive** in the filter menu to reopen or restore an archived thread. Use the project menu above the thread to manage its folder.
 
 **Settings → Archive** lists archived threads by project and checkout. Choose **Unarchive** to return a thread to the sidebar and keep editing the current conversation. Turn on **Archive confirmation** in **Settings → General** to see the thread name before archiving it.
@@ -63,7 +63,7 @@ Press ⌘K outside the terminal to open the command palette. Type to filter, use
 
 Type a setting name such as **Chat width** or **Model ID** in the palette to jump to its control. ⌘⇧[ and ⌘⇧] move between visible sidebar threads. ⌘1 through ⌘9 open the corresponding visible row.
 
-Choose a hit under **In messages** to open the conversation at that message. Press ⌘F to search the current thread. Return and ⇧Return move between matching messages on its active Pi branch. Escape returns to the composer. **Edit → Search Threads** focuses the sidebar.
+Choose a hit under **In messages** to open the conversation at that message. Press ⌘F to search the current thread. Return and ⇧Return move between matching messages on its active Pi branch. Escape returns to the composer.
 
 Press ⌘P to find a file by name, or ⌘⇧F to search text in the current checkout. Choosing a text match opens Files at the matching line. Both searches are also available in the command palette.
 

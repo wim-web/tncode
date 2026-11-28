@@ -642,8 +642,6 @@ final class ThreadRowActionTests: XCTestCase {
         model.draft = "Dirty linked follow-up 🚲"
         model.renameConversation(id, in: projectID, title: "  Renamed linked thread \n")
         XCTAssertEqual(model.conversation?.title, "Renamed linked thread")
-        XCTAssertEqual(SidebarThread.matching(in: model.threadProjects, search: "Renamed linked thread",
-                                              archived: false).map(\.id), [id])
         _ = try await host.waitFor("renamed conversation title") {
             host.element("conversation-title")?.accessibilityLabel?() == "Renamed linked thread" ? true : nil
         }
@@ -656,7 +654,7 @@ final class ThreadRowActionTests: XCTestCase {
         _ = try await host.waitFor("archived row removed") { host.element(row) == nil ? true : nil }
 
         model.showArchive = true
-        XCTAssertEqual(SidebarThread.matching(in: model.threadProjects, search: "", archived: true).map(\.id), [id])
+        XCTAssertEqual(SidebarThread.matching(in: model.threadProjects, archived: true).map(\.id), [id])
         try await host.press(row)
         XCTAssertEqual(model.conversation?.archived, true)
         XCTAssertFalse(model.canSend)

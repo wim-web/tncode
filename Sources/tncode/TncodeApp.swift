@@ -263,8 +263,6 @@ private struct WorkspaceSidebarCommands: Commands {
                 .keyboardShortcut("k")
                 .accessibilityIdentifier("open-command-palette")
                 .disabled(!model.canOpenCommandPalette || model.showingCommandPalette)
-            Button("Search Threads") { model.sidebarCommand.send(.search) }
-                .disabled(!workspaceOpen)
         }
     }
 }

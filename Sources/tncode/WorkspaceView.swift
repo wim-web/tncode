@@ -35,11 +35,7 @@ struct WorkspaceView: View {
     @GestureState private var sidebarDrag: CGFloat = 0
     @State private var rightPanelWidths: [UUID: CGFloat] = [:]
     @GestureState private var rightPanelDrag: CGFloat = 0
-    @State private var query = ""
     @State private var showingSidebarFilters = false
-    @State private var highlightedSearchThread: UUID?
-    @State private var messageSearchResult: (key: MessageSearchKey, matches: [UUID: SidebarMessageSearch.Match])?
-    @FocusState private var searchFocused: Bool
     @FocusState private var findFocused: Bool
     @State private var findSelection: ComposerTextField.FindSelection?
     @State private var showingDetails = false
@@ -194,7 +190,6 @@ struct WorkspaceView: View {
     }
 
     private enum PaletteReturnFocus {
-        case search
         case composer(UUID)
         case threadFind
     }
@@ -209,11 +204,6 @@ struct WorkspaceView: View {
         case finish, addProject
     }
 
-    private struct MessageSearchKey: Equatable {
-        let search: SidebarMessageSearch
-        let latestMessageID: String?
-    }
-
     private struct BranchReadRequest: Equatable {
         let scope: WorkspaceModel.BranchPickerScope?
         let revision: Int
@@ -222,20 +212,6 @@ struct WorkspaceView: View {
     private struct CopyBranchReadRequest: Equatable {
         let paths: Set<String>
         let revision: Int
-    }
-
-    private struct SearchRow: Identifiable {
-        let thread: SidebarThread
-        let match: SidebarMessageSearch.Match?
-        var id: String { thread.id.uuidString + "/" + (match?.messageID ?? "") }
-    }
-
-    private struct SidebarSearchResults {
-        var key: MessageSearchKey?
-        var rows: [SearchRow] = []
-        var messageMatches: [UUID: SidebarMessageSearch.Match]?
-
-        var loading: Bool { messageMatches == nil && key?.search.threads.isEmpty == false }
     }
 
     private struct SnoozedRow: Identifiable {
@@ -267,10 +243,8 @@ struct WorkspaceView: View {
     private var projectFilter: SidebarProjectFilter { model.sidebarProjectFilter }
     private var orderedProjects: [Project] { SidebarProjectFilter.orderedProjects(model.projects) }
     private var filteredProjects: [Project] { projectFilter.projects(in: orderedProjects) }
-    private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-
     private var threads: [SidebarThread] { model.sidebarThreads }
-    private var canReorderThreads: Bool { !grouped && searchTerm.isEmpty && !model.showArchive }
+    private var canReorderThreads: Bool { !grouped && !model.showArchive }
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
     private var rail: Color { palette.sidebar }
@@ -302,15 +276,13 @@ struct WorkspaceView: View {
                                   fileContent: FilePreviewContent?) -> some View {
         let blocked = model.showingWelcome || imageIndex != nil || fileContent != nil || deletingSideChat != nil
         let saveRequest = fileSavePanelRequest
-        let scopedThreads = threads
-        let shelves = sidebarShelves(scopedThreads)
-        let search = sidebarSearchRows(scopedThreads)
+        let shelves = sidebarShelves(threads)
         return ZStack {
             GeometryReader { window in
                 let viewportWidth = window.size.width
                 let width = WorkspaceLayout.sidebarWidth(in: viewportWidth, preferred: sidebarWidth, drag: sidebarDrag)
                 HStack(spacing: 0) {
-                    sidebar(shelves: shelves, search: search)
+                    sidebar(shelves: shelves)
                         .frame(width: width)
                     WorkspaceDivider(label: "Resize sidebar", width: width, drag: $sidebarDrag,
                                      color: workspaceEdge) { translation in
@@ -396,7 +368,7 @@ struct WorkspaceView: View {
                     return openCommandPalette(in: window, startingAt: .init(fileSearchMode: mode))
                 }
                 if let shortcut = SidebarThreadShortcut(event) {
-                    return navigateSidebar(shortcut, shelves: shelves, searchRows: search.rows, in: window)
+                    return navigateSidebar(shortcut, shelves: shelves, in: window)
                 }
                 if handleNewThreadKey(event, in: window) { return true }
                 if handleRightPanelKey(event, modifiers: modifiers, in: window) { return true }
@@ -511,7 +483,6 @@ struct WorkspaceView: View {
         }
         .onChange(of: model.showingWelcome) { _, showing in
             if showing {
-                searchFocused = false
                 focusedComposer = nil
             } else if model.projectPicker == nil {
                 focusCurrentComposer()
@@ -530,10 +501,6 @@ struct WorkspaceView: View {
             } else {
                 startScratchThread()
             }
-        case .search:
-            guard !model.showingWelcome, !model.showingCommandPalette,
-                  NSApp.mainWindow?.attachedSheet == nil else { return }
-            searchFocused = true
         }
     }
 
@@ -672,8 +639,6 @@ struct WorkspaceView: View {
                 } else {
                     revealOpenedProject()
                 }
-                searchFocused = false
-                clearSearch()
             }
         }
         .sheet(item: $model.projectPicker, onDismiss: {
@@ -687,10 +652,6 @@ struct WorkspaceView: View {
                 try await model.openProject(source, request: request)
                 focusAfterPicker = model.draftProjectScope
                 revealOpenedProject()
-                if request.relinking == nil {
-                    searchFocused = false
-                    clearSearch()
-                }
             }
         }
         .alert("Rename", isPresented: Binding(get: { rename != nil }, set: { if !$0 { rename = nil } })) {
@@ -783,28 +744,8 @@ struct WorkspaceView: View {
         }
     }
 
-    private func sidebarSearchRows(_ scopedThreads: [SidebarThread]) -> SidebarSearchResults {
-        guard !searchTerm.isEmpty else { return SidebarSearchResults() }
-        let titleMatches = scopedThreads.filter { $0.matchesTitle(searchTerm) }
-        let messageCandidates = scopedThreads.filter { !$0.matchesTitle(searchTerm) }
-        let key = MessageSearchKey(
-            search: SidebarMessageSearch(query: searchTerm, threads: messageCandidates.map {
-                SidebarMessageSearch.Thread(projectID: $0.project.id, threadID: $0.id)
-            }),
-            latestMessageID: model.messages.last?.id
-        )
-        let messageMatches = messageSearchResult?.key == key ? messageSearchResult?.matches : nil
-        let rows = titleMatches.map { SearchRow(thread: $0, match: nil) } + messageCandidates.compactMap { link in
-            messageMatches?[link.id].map { SearchRow(thread: link, match: $0) }
-        }
-        return SidebarSearchResults(key: key, rows: rows, messageMatches: messageMatches)
-    }
-
-    private func sidebar(shelves: SidebarShelves, search: SidebarSearchResults) -> some View {
-        let searchRows = search.rows
-        let visibleThreads = searchRows.map(\.thread)
-        let highlightedID = searchResult(in: visibleThreads)?.id
-        return VStack(alignment: .leading, spacing: 0) {
+    private func sidebar(shelves: SidebarShelves) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Button(action: model.showHome) {
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -831,7 +772,7 @@ struct WorkspaceView: View {
             .frame(height: WorkspaceLayout.headerHeight)
             .background(WindowDragArea())
 
-            sidebarSearch(visibleThreads, messageMatches: search.messageMatches ?? [:])
+            sidebarControls
 
             if model.showArchive {
                 Button {
@@ -856,9 +797,9 @@ struct WorkspaceView: View {
 
             ScrollViewReader { reader in
                 ScrollView {
-                    if searchTerm.isEmpty && !model.showArchive && model.projects.isEmpty && !shelves.hasThreads {
+                    if !model.showArchive && model.projects.isEmpty && !shelves.hasThreads {
                         sidebarEmptyState
-                    } else if searchTerm.isEmpty {
+                    } else {
                         LazyVStack(alignment: .leading, spacing: 1) {
                             threadShelves(shelves)
                         }
@@ -880,62 +821,10 @@ struct WorkspaceView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.bottom, 8)
-                    } else if searchRows.isEmpty {
-                        Text(search.loading ? "Searching thread messages…" : "No matching threads")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.mutedForeground)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 8)
-                            .accessibilityIdentifier("thread-search-status")
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 1) {
-                            ForEach(searchRows) { result in
-                                if let match = result.match {
-                                    Button { openThread(result.thread, messageMatch: match) } label: {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            HStack(spacing: 6) {
-                                                ProjectIconView(icon: result.thread.project.icon,
-                                                                projectName: result.thread.project.title)
-                                                Text(result.thread.project.displayTitle).lineLimit(1)
-                                            }
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(palette.secondaryLabel)
-                                            Text(result.thread.thread.displayTitle)
-                                                .font(.system(size: 14, weight: .medium))
-                                                .foregroundStyle(palette.sidebarForeground)
-                                                .lineLimit(1)
-                                            Text(verbatim: match.excerpt)
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(palette.secondaryLabel)
-                                                .lineLimit(2)
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 8)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(result.thread.id == highlightedID ? palette.rowActive : .clear,
-                                                    in: RoundedRectangle(cornerRadius: 6))
-                                        .padding(.vertical, 2)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(model.blocksLeavingThread && model.conversation?.id != result.thread.id)
-                                    .accessibilityIdentifier("message-search-result-\(result.thread.id)-\(match.messageID)")
-                                    .contextMenu { threadActions(result.thread.thread, project: result.thread.project, fromSidebar: true) }
-                                } else {
-                                    threadRow(result.thread, variant: .search, highlighted: result.thread.id == highlightedID)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 8)
                     }
                 }
-                .onChange(of: highlightedSearchThread) { _, id in
-                    if let row = searchRows.first(where: { $0.thread.id == id }) { reader.scrollTo(row.id) }
-                }
-                .onChange(of: searchTerm) { _, term in
-                    if !term.isEmpty, let row = searchRows.first { reader.scrollTo(row.id, anchor: .top) }
-                }
                 .onChange(of: model.conversation?.id) { _, id in
-                    guard searchTerm.isEmpty, let id else { return }
+                    guard let id else { return }
                     if let snoozed = shelves.snoozed.first(where: { $0.link.id == id }) {
                         reader.scrollTo(snoozed.id)
                     } else {
@@ -994,17 +883,6 @@ struct WorkspaceView: View {
         }
         .onChange(of: projectFilter.selection) { _, _ in sidebarThreadDrag.cancel() }
         .onDisappear { sidebarThreadDrag.cancel() }
-        .task(id: search.key) {
-            guard let key = search.key else { return }
-            do {
-                if !key.search.threads.isEmpty { try await Task.sleep(for: .milliseconds(150)) }
-                let matches = try await model.searchMessages(key.search)
-                try Task.checkCancellation()
-                messageSearchResult = (key, matches)
-            } catch is CancellationError {
-                return
-            } catch { model.error = error.localizedDescription }
-        }
         .contentShape(Rectangle())
         .overlay {
             if targetingProjectDrop && targetingAttachmentRow == nil && !model.blocksLeavingThread {
@@ -1084,44 +962,9 @@ struct WorkspaceView: View {
         model.setSidebarFolderCollapsed(false, for: id)
     }
 
-    private func sidebarSearch(_ results: [SidebarThread],
-                               messageMatches: [UUID: SidebarMessageSearch.Match]) -> some View {
+    private var sidebarControls: some View {
         HStack(spacing: 4) {
-            T3SidebarSearchField(focused: searchFocused) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
-                .foregroundStyle(palette.sidebarIcon)
-                .frame(width: 16)
-                .accessibilityHidden(true)
-            TextField("Search threads", text: $query,
-                      prompt: Text("Search threads").foregroundStyle(palette.sidebarMuted))
-                .textFieldStyle(.plain)
-                .font(.system(size: 14, weight: .medium))
-                .focused($searchFocused)
-                .accessibilityIdentifier("thread-search")
-                .onChange(of: query) { _, _ in highlightedSearchThread = nil }
-                .onSubmit {
-                    if !searchTerm.isEmpty, let result = searchResult(in: results) {
-                        openThread(result, messageMatch: messageMatches[result.id])
-                    }
-                }
-                .onExitCommand(perform: query.isEmpty ? nil : clearSearch)
-                .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                    guard press.modifiers.isEmpty else { return .ignored }
-                    return moveSearchHighlight(in: results, by: press.key == .upArrow ? -1 : 1)
-                }
-            if !query.isEmpty {
-                Button {
-                    clearSearch()
-                    searchFocused = true
-                } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .medium))
-                }
-                .buttonStyle(T3IconButtonStyle(size: 20))
-                .accessibilityLabel("Clear thread search")
-                .accessibilityIdentifier("clear-thread-search")
-            }
-            }
+            Spacer(minLength: 0)
             sidebarOptions
             Button { newThread() } label: {
                 Image(systemName: "square.and.pencil")
@@ -1352,8 +1195,7 @@ struct WorkspaceView: View {
         }
     }
 
-    /// The shapes of T3 Code's sidebar rows (SidebarThreadRow.tsx, SidebarDraftBlock.tsx and
-    /// SidebarSearchResultRow).
+    /// The shapes of T3 Code's sidebar rows (SidebarThreadRow.tsx and SidebarDraftBlock.tsx).
     private enum SidebarRowVariant: Equatable {
         /// Pinned and active threads: the project line over the title line.
         case card
@@ -1363,8 +1205,6 @@ struct WorkspaceView: View {
         case snoozed(until: Date)
         /// The Settled shelf: one line, dimmed until the pointer is over it.
         case settled
-        /// A title match in sidebar search.
-        case search
 
         var isCard: Bool { self == .card }
     }
@@ -1374,7 +1214,6 @@ struct WorkspaceView: View {
         let link: SidebarThread
         let variant: SidebarRowVariant
         let selected: Bool
-        let emphasized: Bool
         let state: SidebarRowState
         let wokeAt: Date?
         let workingSince: Date?
@@ -1384,14 +1223,12 @@ struct WorkspaceView: View {
         var project: Project { link.project }
         var isDraft: Bool { thread.isDraft == true }
         var pinned: Bool { thread.threadShelf == .pinned }
-        var recedes: Bool { state.recedes(isActive: emphasized) }
+        var recedes: Bool { state.recedes(isActive: selected) }
         var target: ThreadSnoozeTarget { ThreadSnoozeTarget(projectID: project.id, threadID: link.id) }
     }
 
-    private func threadRow(_ link: SidebarThread, variant: SidebarRowVariant, highlighted: Bool = false,
-                           reorder: Bool = false) -> some View {
+    private func threadRow(_ link: SidebarThread, variant: SidebarRowVariant, reorder: Bool = false) -> some View {
         let selected = model.conversation?.id == link.id
-        let emphasized = variant == .search ? highlighted || selected : selected
         let acceptsAttachments = !link.thread.archived && link.thread.importedPiSessionID == nil && link.thread.worktreeLaunch == nil &&
             link.thread.composerSubmission == nil && (!model.blocksLeavingThread || selected)
         let origin = reorder ? model.sidebarDragOrigin(for: link) : nil
@@ -1406,7 +1243,7 @@ struct WorkspaceView: View {
         var wokeAt: Date?
         if case let .woke(at: deadline) = link.thread.snoozeStatus(at: model.snoozeClock) { wokeAt = deadline }
         let row = SidebarRowContext(
-            link: link, variant: variant, selected: selected, emphasized: emphasized,
+            link: link, variant: variant, selected: selected,
             state: SidebarRowState(turn: model.turnStatus(of: link.id), result: model.backgroundTurnResults[link.id],
                                    worktreeLaunch: link.thread.worktreeLaunch, woke: wokeAt != nil),
             wokeAt: wokeAt, workingSince: model.workingSince(link.id),
@@ -1417,7 +1254,7 @@ struct WorkspaceView: View {
             } label: {
                 rowLabel(row, hovering: hovering)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .modifier(T3SidebarRowBackground(selected: emphasized, targeted: targetingAttachmentRow == link.id,
+                    .modifier(T3SidebarRowBackground(selected: selected, targeted: targetingAttachmentRow == link.id,
                                                      draft: (row.isDraft && variant.isCard) || row.unsent))
                     .contentShape(Rectangle())
             }
@@ -1529,7 +1366,7 @@ struct WorkspaceView: View {
                 .frame(height: 36)
         case let .snoozed(until: deadline):
             HStack(spacing: 10) {
-                rowProjectIcon(row, dimmed: !row.emphasized && !hovering)
+                rowProjectIcon(row, dimmed: !row.selected && !hovering)
                 if row.unsent { unsentPen }
                 rowTitle(row, hovering: hovering)
                 Spacer(minLength: 0)
@@ -1562,20 +1399,6 @@ struct WorkspaceView: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 36)
-        case .search:
-            HStack(spacing: 10) {
-                rowProjectIcon(row, dimmed: row.thread.threadShelf == .settled && !row.emphasized && !hovering)
-                rowTitle(row, hovering: hovering)
-                Spacer(minLength: 0)
-                if let time = row.thread.lastActiveAt.map({ SidebarTimeLabel.compact($0, now: model.snoozeClock) }) {
-                    Text(time).font(.system(size: 12)).monospacedDigit()
-                        .foregroundStyle(palette.mutedForeground.opacity(0.55))
-                        .frame(minWidth: 32, alignment: .trailing)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .frame(minHeight: 36)
         }
     }
 
@@ -1648,21 +1471,17 @@ struct WorkspaceView: View {
         case .snoozed, .settled:
             if hovering {
                 color = palette.foreground
-            } else if case .settled = row.variant, !row.emphasized {
+            } else if case .settled = row.variant, !row.selected {
                 color = palette.secondaryLabel
             } else {
                 color = recedes ? palette.secondaryLabel
-                    : row.emphasized || row.state.isWoke || row.state.status == .input ? palette.foreground
+                    : row.selected || row.state.isWoke || row.state.status == .input ? palette.foreground
                     : row.state.isUnread ? palette.mutedForeground
                     : palette.secondaryLabel.opacity(0.7)
             }
-        case .search:
-            let settled = row.thread.threadShelf == .settled
-            color = settled && !row.emphasized && !hovering ? palette.secondaryLabel.opacity(0.7) : palette.foreground
         }
-        let regular = row.variant == .search ? row.thread.threadShelf == .settled : recedes
         return Text(row.thread.displayTitle)
-            .font(.system(size: 14, weight: regular ? .regular : .medium))
+            .font(.system(size: 14, weight: recedes ? .regular : .medium))
             .foregroundStyle(color)
             .lineLimit(1)
     }
@@ -1792,8 +1611,6 @@ struct WorkspaceView: View {
             .allowsHitTesting(hovering)
             .padding(.top, 6)
             .padding(.trailing, 10)
-        case .search:
-            EmptyView()
         }
     }
 
@@ -4145,8 +3962,7 @@ struct WorkspaceView: View {
             rename == nil && removingProject == nil && archiveConfirmation == nil && closingTerminals == nil
     }
 
-    private func navigateSidebar(_ shortcut: SidebarThreadShortcut, shelves: SidebarShelves,
-                                 searchRows: [SearchRow], in window: NSWindow) -> Bool {
+    private func navigateSidebar(_ shortcut: SidebarThreadShortcut, shelves: SidebarShelves, in window: NSWindow) -> Bool {
         let allowsTerminalFocus: Bool
         if case .number = shortcut { allowsTerminalFocus = true } else { allowsTerminalFocus = false }
         guard acceptsWorkspaceKeys(in: window, allowsTerminalFocus: allowsTerminalFocus),
@@ -4154,8 +3970,7 @@ struct WorkspaceView: View {
               customSnooze == nil, model.promptLinkReview == nil,
               !model.blocksLeavingThread, model.editingQueuedMessageID == nil,
               (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
-        let searching = !searchTerm.isEmpty
-        let rows = searching ? searchRows.map(\.thread) : shelves.pinned + shelves.active + shelves.groups.flatMap(\.rows)
+        let rows = shelves.pinned + shelves.active + shelves.groups.flatMap(\.rows)
             + visibleSnoozedRows(shelves.snoozed).map(\.link) + (settledExpanded ? shelves.settled : [])
         let selected = model.conversation.flatMap { thread in
             model.project?.isScratch == true || model.showsInSidebar(thread) ? thread.id : nil
@@ -4164,11 +3979,7 @@ struct WorkspaceView: View {
         guard let index = shortcut.targetIndex(count: rows.count, current: current, hasSelection: selected != nil)
         else { return false }
         let target = rows[index]
-        if searching {
-            openThread(target, messageMatch: searchRows[index].match)
-        } else {
-            model.selectConversation(target.id, in: target.project.id)
-        }
+        model.selectConversation(target.id, in: target.project.id)
         return true
     }
 
@@ -4265,7 +4076,7 @@ struct WorkspaceView: View {
         if findFocused {
             paletteReturnFocus = .threadFind
         } else {
-            paletteReturnFocus = searchFocused ? .search : focusedComposer.map(PaletteReturnFocus.composer)
+            paletteReturnFocus = focusedComposer.map(PaletteReturnFocus.composer)
         }
         paletteStart = session
         model.showingCommandPalette = true
@@ -4279,7 +4090,6 @@ struct WorkspaceView: View {
         paletteReturnFocus = nil
         guard let action else {
             switch previousFocus {
-            case .search: searchFocused = true
             case .composer(let id) where model.conversation?.id == id: focusedComposer = id
             case .threadFind: model.threadFind?.refocus()
             default: break
@@ -4316,8 +4126,6 @@ struct WorkspaceView: View {
             model.openFolder()
         case .home:
             model.showHome()
-        case .searchThreads:
-            searchFocused = true
         case .findInCurrentThread(let scope):
             openFind(in: scope)
         case .findInBrowser(let id):
@@ -4334,7 +4142,6 @@ struct WorkspaceView: View {
             model.selectProjectFromPalette(id)
             if model.project?.id == id {
                 model.threadFind = nil
-                clearSearch()
                 model.setSidebarFolderCollapsed(false, for: id)
                 focusCurrentComposer()
             }
@@ -4349,7 +4156,6 @@ struct WorkspaceView: View {
     }
 
     private func focusCurrentComposer() {
-        searchFocused = false
         focusedComposer = model.conversation?.id
     }
 
@@ -4398,41 +4204,16 @@ struct WorkspaceView: View {
         model.addConversation(in: projectID)
         guard model.project?.id == projectID, model.editingQueuedMessageID == nil else { return nil }
         revealOpenedProject()
-        searchFocused = false
-        clearSearch()
         return model.conversation?.isDraft == true ? model.draftProjectScope : nil
     }
 
-    private func clearSearch() {
-        query = ""
-        highlightedSearchThread = nil
-        messageSearchResult = nil
-    }
-
-    private func searchResult(in results: [SidebarThread]) -> SidebarThread? {
-        results.first { $0.id == highlightedSearchThread } ?? results.first
-    }
-
-    private func moveSearchHighlight(in results: [SidebarThread], by step: Int) -> KeyPress.Result {
-        guard !searchTerm.isEmpty, !results.isEmpty else { return .ignored }
-        let index = results.firstIndex { $0.id == highlightedSearchThread } ?? 0
-        highlightedSearchThread = results[(index + step + results.count) % results.count].id
-        return .handled
-    }
-
-    private func openThread(_ item: SidebarThread, messageMatch: SidebarMessageSearch.Match? = nil) {
-        openThread(item, occurrence: messageMatch?.occurrence, term: messageMatch.map { _ in .literal(searchTerm) })
-    }
-
-    private func openThread(_ item: SidebarThread, occurrence: TranscriptOccurrence?, term: TranscriptSearchTerm?) {
+    private func openThread(_ item: SidebarThread, occurrence: TranscriptOccurrence? = nil,
+                            term: TranscriptSearchTerm? = nil) {
         model.selectConversation(item.id, in: item.project.id)
         guard model.project?.id == item.project.id, model.conversation?.id == item.id else { return }
         if let term { openFind(in: .init(projectID: item.project.id, threadID: item.id), term: term, occurrence: occurrence) }
         model.setSidebarFolderCollapsed(false, for: item.project.id)
         if !item.thread.archived, item.thread.threadShelf == .settled { settledExpanded = true }
-        guard !searchTerm.isEmpty else { return }
-        searchFocused = false
-        clearSearch()
     }
 
     private func startScratchThread() {
@@ -4440,7 +4221,6 @@ struct WorkspaceView: View {
         model.startScratchThread()
         guard model.project?.isScratch == true, model.conversation?.id != before else { return }
         model.updateSidebarScope { $0.clear() }
-        clearSearch()
     }
 
     private func canChooseDraftProject(_ threadID: UUID) -> Bool {

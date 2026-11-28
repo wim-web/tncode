@@ -18,6 +18,7 @@ export async function verifyInterruptedReply(driver, workspace, projectID, threa
   await driver.until(() => driver.visible("transcript-message-" + id) &&
     driver.tree().includes("Pi skips this interrupted reply in future model requests."), "interrupted reply notice");
   assert(!driver.tree().includes('id="fork-from-response-' + id + '"'));
+  return id;
 }
 
 export async function verifyFork(driver, { workspace, projectID, threadID, index, targets, send }) {

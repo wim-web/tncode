@@ -390,16 +390,6 @@ final class ThreadFindTests: XCTestCase {
         try await app.until("same query succeeds after retry") { model.activeThreadFind?.status.label == "1 of 2" && model.activeThreadFind?.selection?.messageID == seed.messageID }
         XCTAssertEqual(app.field("Find in thread")?.stringValue, term)
 
-        XCTAssertTrue(app.window.makeFirstResponder(try XCTUnwrap(app.field("Search threads"))))
-        try await app.until("sidebar search took focus") { app.isEditing("Search threads") }
-        try app.type("sidebar filter")
-        try await app.key(kVK_ANSI_F, "f", .command)
-        XCTAssertTrue(app.isEditing("Search threads"))
-        try await app.key(kVK_Escape, "\u{1b}")
-        XCTAssertTrue(app.isEditing("Search threads"))
-        XCTAssertEqual(model.activeThreadFind?.status.label, "1 of 2")
-        try app.type("")
-
         model.openSettings()
         let settings = try Hosted(SettingsView(model: model, appearance: AppearanceSettings(defaults: defaults),
                                            browserDefaults: defaults, request: try XCTUnwrap(model.settingsRequest),

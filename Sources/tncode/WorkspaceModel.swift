@@ -4,7 +4,7 @@ import Foundation
 
 @MainActor
 final class WorkspaceModel: ObservableObject {
-    enum SidebarCommand { case newThread, newScratchThread, search, commandPalette }
+    enum SidebarCommand { case newThread, newScratchThread, commandPalette }
     let sidebarCommand = PassthroughSubject<SidebarCommand, Never>()
 
     enum NavigationDirection: Hashable {
@@ -1382,7 +1382,7 @@ final class WorkspaceModel: ObservableObject {
 
     func selectProjectFromPalette(_ id: UUID) {
         guard !blocksLeavingThread, let project = projects.first(where: { $0.id == id }) else { return }
-        let latest = SidebarThread.matching(in: [project], search: "", archived: false).first {
+        let latest = SidebarThread.matching(in: [project], archived: false).first {
             $0.thread.threadShelf != .settled && $0.thread.isDraft != true &&
                 $0.thread.snoozeStatus(at: snoozeClock)?.isSnoozed != true
         }
@@ -1508,7 +1508,7 @@ final class WorkspaceModel: ObservableObject {
     var sidebarThreads: [SidebarThread] {
         let filter = sidebarProjectFilter
         let scope = filter.selection.isEmpty ? threadProjects : filter.projects(in: projects)
-        return SidebarThread.matching(in: scope, search: "", archived: showArchive)
+        return SidebarThread.matching(in: scope, archived: showArchive)
             .filter { $0.project.isScratch || showsInSidebar($0.thread) }
     }
 
