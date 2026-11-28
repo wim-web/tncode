@@ -307,6 +307,7 @@
 "Model picker is disabled" = "モデルの選択は無効になっています";
 "Effort" = "推論レベル";
 "No effort levels" = "推論レベルはありません";
+"%@ (default)" = "%@（デフォルト）";
 "Permissions: %@" = "権限: %@";
 "%@ is unavailable in this thread. Start a new thread to switch providers." = "このスレッドでは %@ を利用できません。プロバイダーを切り替えるには新しいスレッドを開始してください。";
 "%@: Not ready. %@" = "%1$@: 準備ができていません。%2$@";

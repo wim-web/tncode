@@ -108,13 +108,11 @@ final class WorkspaceModel: ObservableObject {
         var question: PendingAgentQuestion?
         var queueDelivery: QueueDelivery
         var supportsImages: Bool
-        var codexCapabilities: CodexCapabilities?
         var error: String?
 
         init(thread: ThreadKey, worker: any PiConnection, model: ModelSettings?, turnID: UUID, phase: Phase,
              messages: [ChatMessage], partial: String, activity: String, approval: ToolApproval?,
-             question: PendingAgentQuestion?, queueDelivery: QueueDelivery, supportsImages: Bool,
-             codexCapabilities: CodexCapabilities?) {
+             question: PendingAgentQuestion?, queueDelivery: QueueDelivery, supportsImages: Bool) {
             self.thread = thread
             self.worker = worker
             self.model = model
@@ -127,7 +125,6 @@ final class WorkspaceModel: ObservableObject {
             self.question = question
             self.queueDelivery = queueDelivery
             self.supportsImages = supportsImages
-            self.codexCapabilities = codexCapabilities
         }
 
         var status: BackgroundTurnStatus {
@@ -589,7 +586,7 @@ final class WorkspaceModel: ObservableObject {
         let original = target.queueEditID == nil ? thread.composerAttachments ?? [] : queueEdit?.attachments ?? []
         var attachments = original
         error = nil
-        do { try edit(&attachments, workspace.modelSettings(for: thread, in: project)) }
+        do { try edit(&attachments, modelSettings(for: thread, in: project)) }
         catch { self.error = error.localizedDescription }
         guard attachments != original else { return false }
         let updated = attachments.isEmpty ? nil : attachments
@@ -681,6 +678,8 @@ final class WorkspaceModel: ObservableObject {
     /// Threads with a turn running in the background, for the sidebar.
     @Published private(set) var backgroundTurns: [UUID: BackgroundTurnStatus] = [:]
     private var modelCatalog: [Provider: [String: String]] = [:]
+    /// Effort levels Pi reports for each model, by instance.
+    private var modelThinkingLevels: [Provider: [String: [ModelSettings.ThinkingLevel]]] = [:]
     private var pendingThreadLink: (worker: any PiConnection, result: CheckedContinuation<Bool, Error>)?
     private var sentAttachmentRequests: [UUID: CheckedContinuation<ComposerAttachment.Payload?, Never>] = [:]
     private var activeTurnID: UUID?
@@ -737,7 +736,13 @@ final class WorkspaceModel: ObservableObject {
     var threadProjects: [Project] { workspace.projects.filter { $0.detached != true } }
     var projects: [Project] { threadProjects.filter { !$0.isScratch } }
     var project: Project? { workspace.activeProject }
-    var effectiveModel: ModelSettings { workspace.effectiveModel }
+    var effectiveModel: ModelSettings { workspace.effectiveModel(selectable: selectableModel) }
+
+    /// A thread's model, with a choice on a turned-off provider replaced as `selectableModel` does.
+    func modelSettings(for thread: Conversation?, in project: Project) -> ModelSettings {
+        workspace.modelSettings(for: thread, in: project, selectable: selectableModel)
+    }
+
     var commitWritingSettings: CommitWritingSettings { workspace.commitWriting ?? CommitWritingSettings() }
     var conversation: Conversation? {
         guard let project else { return nil }
@@ -2092,8 +2097,9 @@ final class WorkspaceModel: ObservableObject {
             case let .credential(id, read):
                 guard let config = command.config else { throw WorkspaceError("The Pi transcript cannot access model credentials.") }
                 try replyToCredential(id, read: read, account: config.account, worker: worker)
-            case let .modelCatalog(catalog):
+            case let .modelCatalog(catalog, levels):
                 modelCatalog = catalog
+                modelThinkingLevels = levels
             case .ready:
                 try select()
                 pendingThreadLink = nil
@@ -2726,6 +2732,17 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    /// A model's effort levels and the one it runs at. Without a chosen level it runs at `defaultLevel`, as the
+    /// sidecar does. Before Pi reports its catalog, every level is listed.
+    func effort(for settings: ModelSettings,
+                defaultLevel: ModelSettings.ThinkingLevel = .conversationDefault) -> ModelEffort {
+        // Pi registers a local model without reasoning.
+        let levels = settings.provider == .local ? [.off]
+            : modelThinkingLevels[settings.provider]?[settings.model] ?? ModelSettings.ThinkingLevel.allCases
+        return ModelEffort(levels: levels, selected: (settings.thinkingLevel ?? defaultLevel).clamped(to: levels),
+                           defaultLevel: defaultLevel.clamped(to: levels))
+    }
+
     /// The catalog name of a model setting, as the pickers list it.
     func modelName(_ settings: ModelSettings) -> String {
         modelCatalog[settings.provider]?[settings.model] ?? settings.displayModel
@@ -2762,6 +2779,28 @@ final class WorkspaceModel: ObservableObject {
         all[provider.rawValue] = next == ProviderPreferences() ? nil : next
         updated.providers = all.isEmpty ? nil : all
         try persist(updated)
+        // Turning a provider off or on can move a thread that has not started to another model.
+        if next.isEnabled != previous.isEnabled, conversation != nil, !phase.isRunning,
+           connectedModel != (try? effectiveModel.validated()) {
+            connect(keepingThread: true)
+        }
+    }
+
+    /// A model choice as new threads use it. As in T3 Code's `resolveSelectableProviderInstanceEntry`, a choice
+    /// on a provider turned off in Settings → Providers gives way to the default model of the first provider that
+    /// is ready, else the first one turned on. The saved choice stays, so turning its provider back on restores it.
+    func selectableModel(_ choice: ModelSettings) -> ModelSettings {
+        guard !workspace.preferences(for: choice.provider).isEnabled else { return choice }
+        let enabled = Provider.instanceOrder.filter { workspace.preferences(for: $0).isEnabled }
+        guard let provider = enabled.first(where: { providerStatus($0).key == .ready }) ?? enabled.first else {
+            return choice
+        }
+        let preferences = workspace.preferences(for: provider)
+        // Pi's default for the provider, unless it is hidden in Settings → Providers.
+        let catalog = (modelCatalog[provider] ?? [:]).keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let candidates = [provider.defaultModel] + (preferences.modelOrder ?? []) + catalog + (preferences.customModels ?? [])
+        let id = candidates.first { !preferences.hidden.contains($0) } ?? provider.defaultModel
+        return instanceModel(provider, id: id) ?? ModelSettings(provider: provider, model: id)
     }
 
     /// Models the running agent reported for this instance, by ID.
@@ -3026,8 +3065,7 @@ final class WorkspaceModel: ObservableObject {
     func chooseComposerThinkingLevel(_ level: ModelSettings.ThinkingLevel, in scope: DraftProjectScope) -> Bool {
         guard canChooseComposerModel, scope == draftProjectScope, conversation != nil,
               var settings = try? effectiveModel.validated(), settings.provider != .local else { return false }
-        let level = level == .off ? nil : level
-        if settings.thinkingLevel == level { return true }
+        if effort(for: settings).selected == level { return true }
         settings.thinkingLevel = level
         return selectComposerModel(settings)
     }
@@ -3107,15 +3145,15 @@ final class WorkspaceModel: ObservableObject {
         guard let store else { throw WorkspaceError("Could not open the workspace.") }
         var next = updated
         for (p, project) in workspace.projects.enumerated() {
-            let previous = project.modelOverride ?? workspace.model
-            let replacement = next.projects[p].modelOverride ?? next.model
+            let previous = selectableModel(project.modelOverride ?? workspace.model)
+            let replacement = selectableModel(next.projects[p].modelOverride ?? next.model)
             guard (try? previous.validated())?.account != (try? replacement.validated())?.account else { continue }
             for (t, thread) in project.conversations.enumerated()
                 where thread.modelSelection == nil && thread.importedPiSessionID == nil {
                 guard thread.historyModel != nil || thread.isDraft == false || thread.forkOrigin != nil ||
                         thread.composerSubmission != nil || thread.worktreeLaunch?.awaitingHistory == true ||
                         store.hasSavedHistory(project: project.id, conversation: thread.id) else { continue }
-                let prior = workspace.modelSettings(for: thread, in: project)
+                let prior = modelSettings(for: thread, in: project)
                 next.projects[p].conversations[t].historyModel = (try? prior.validated()) ?? prior
             }
         }
@@ -3289,7 +3327,10 @@ final class WorkspaceModel: ObservableObject {
     func generateCommitMessage(_ context: GitWorkspace.CommitContext, writing: CommitWritingSettings,
                                inheritedModel: ModelSettings) async throws -> String {
         guard let store else { throw WorkspaceError("Open a workspace before generating a commit message.") }
-        let config = try (writing.writerModel ?? inheritedModel).validated()
+        // The thread's model writes without the thread's effort; commit messages have their own default.
+        var inherited = inheritedModel
+        inherited.thinkingLevel = nil
+        let config = try (writing.writerModel.map(selectableModel) ?? inherited).validated()
         try Task.checkCancellation()
         let worker = try makeProcess(store.config, context.checkout.root)
         defer { worker.close() }
@@ -3867,7 +3908,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func openCommand(project: Project, thread: Conversation, store: WorkspaceStore) throws -> OpenConversation {
         let imported = thread.importedPiSessionID != nil
-        let config = imported ? nil : try workspace.modelSettings(for: thread, in: project).validated()
+        let config = imported ? nil : try modelSettings(for: thread, in: project).validated()
         let history = store.history(project: project.id, conversation: thread.id)
         // Threads from the Codex app-server route, which tncode no longer runs, keep their history in Codex.
         if FileManager.default.fileExists(atPath: history.appendingPathComponent("codex-thread.json").path) {
@@ -3916,7 +3957,7 @@ final class WorkspaceModel: ObservableObject {
         let turn = ParkedTurn(thread: thread, worker: worker, model: connectedModel, turnID: turnID, phase: phase,
                               messages: messages, partial: partial, activity: activity, approval: pendingToolApproval,
                               question: pendingAgentQuestion, queueDelivery: queueDelivery,
-                              supportsImages: supportsImageInput, codexCapabilities: codexCapabilities)
+                              supportsImages: supportsImageInput)
         worker.onEvent = { [weak self, weak worker] event in
             guard let self, let worker, let parked = self.parkedTurns[thread.threadID], parked.worker === worker else { return }
             self.receive(event, parked: parked)
@@ -3949,7 +3990,6 @@ final class WorkspaceModel: ObservableObject {
         pendingAgentQuestion = turn.question
         queueDelivery = turn.queueDelivery
         supportsImageInput = turn.supportsImages
-        codexCapabilities = turn.codexCapabilities
         if let error = turn.error { self.error = error }
         phase = turn.phase
         if phase == .stopping { awaitStopAcknowledgement(turnID: turn.turnID, from: turn.worker) }
@@ -3970,10 +4010,9 @@ final class WorkspaceModel: ObservableObject {
             } catch {
                 endParkedTurn(id, error: String(localized: "The Pi helper disconnected during Keychain access."))
             }
-        case let .modelCatalog(catalog):
+        case let .modelCatalog(catalog, levels):
             modelCatalog = catalog
-        case let .codexCapabilities(capabilities):
-            turn.codexCapabilities = capabilities
+            modelThinkingLevels = levels
         case let .history(history):
             turn.messages = history
             turn.partial = ""
@@ -4174,8 +4213,9 @@ final class WorkspaceModel: ObservableObject {
             } catch {
                 connectionFailed(String(localized: "The Pi helper disconnected during Keychain access."))
             }
-        case let .modelCatalog(catalog):
+        case let .modelCatalog(catalog, levels):
             modelCatalog = catalog
+            modelThinkingLevels = levels
         case let .ready(history, supportsImages):
             guard phase == .connecting else { return }
             let sendsAfter = sendsAfterReopening

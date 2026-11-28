@@ -19,6 +19,7 @@ function fixture(t) {
   const loginDir = join(root, "login");
   const agentDir = join(root, "workspace-agent");
   const requests = join(root, "requests");
+  const efforts = join(root, "efforts");
   const authPath = join(loginDir, "auth.json");
   const children = new Set();
   const rotated = codexCredential({ state: "rotated" });
@@ -56,6 +57,7 @@ function fixture(t) {
         PI_CODING_AGENT_DIR: agentDir,
         TNCODE_LOGIN_DIR: loginDir,
         TNCODE_OAUTH_FIXTURE_LOG: requests,
+        TNCODE_OAUTH_FIXTURE_EFFORT_LOG: efforts,
         PI_OFFLINE: "1",
         PI_TELEMETRY: "0",
         OPENAI_API_KEY: ambientKey,
@@ -122,6 +124,7 @@ function fixture(t) {
   return {
     auth, authPath, root, start, profile,
     requestLog: () => existsSync(requests) ? readFileSync(requests, "utf8").trim().split("\n") : [],
+    effortLog: () => existsSync(efforts) ? readFileSync(efforts, "utf8").trim().split("\n") : [],
   };
 }
 
@@ -144,6 +147,30 @@ test("Saved Pi login answers the first message and drafts a commit without Keych
   assert.equal((await commit.receive("commitMessage")).text, commitSubject);
   await commit.close();
   assert.deepEqual(pi.requestLog(), ["codex", "codex", "codex"]);
+});
+
+test("Each model runs at an effort it offers, with a default when none is chosen", { timeout: 15_000 }, async (t) => {
+  const pi = fixture(t);
+  pi.auth({ "openai-codex": codexCredential() });
+  const worker = pi.start("open");
+  const { thinkingLevels } = await worker.receive("modelCatalog");
+  // Sol has no off level. Pi sends minimal to ChatGPT models as low, so minimal is left out as well.
+  assert.deepEqual(thinkingLevels["pi:openai-codex"]["gpt-6.2-sol"], ["low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(thinkingLevels["pi:openai-codex"][codexModel], ["off", "low", "medium", "high", "xhigh", "max"]);
+  await worker.receive("ready");
+  assert.equal((await worker.prompt()).error, undefined);
+  await worker.close();
+
+  const chosen = pi.start("open", { thinkingLevel: "high" });
+  await chosen.receive("ready");
+  assert.equal((await chosen.prompt()).error, undefined);
+  await chosen.close();
+
+  const commit = pi.start("generateCommitMessage");
+  assert.equal((await commit.receive("commitMessage")).text, commitSubject);
+  await commit.close();
+  // Conversations default to Pi's medium, commit messages to T3 Code's low.
+  assert.deepEqual(pi.effortLog(), ["medium", "high", "low"]);
 });
 
 for (const { provider, access, model } of otherLoginRoutes) {

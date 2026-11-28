@@ -218,7 +218,7 @@ final class CommitWritingTests: XCTestCase {
             contentsOf: workspace.appendingPathComponent(WorkspaceStore.indexName)
         ))
         XCTAssertNil(saved.commitWriting)
-        XCTAssertEqual(saved.effectiveModel, inherited)
+        XCTAssertEqual(saved.effectiveModel(), inherited)
         assertOwner(model)
 
         try write("selected after reset sentinel", to: "selected.txt", in: topic)

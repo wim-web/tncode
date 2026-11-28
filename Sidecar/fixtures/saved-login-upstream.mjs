@@ -94,6 +94,8 @@ function install() {
       assert.equal(headers.get("chatgpt-account-id"), codexCredential().accountId);
       const body = JSON.parse(headers.get("content-encoding") === "zstd" ? zstdDecompressSync(init.body) : init.body);
       assert.equal(body.model, process.env.TNCODE_OAUTH_FIXTURE_MODEL ?? codexModel);
+      const efforts = process.env.TNCODE_OAUTH_FIXTURE_EFFORT_LOG;
+      if (efforts) appendFileSync(efforts, (body.reasoning?.effort ?? "unset") + "\n");
       const user = body.input.findLast(({ role }) => role === "user");
       assert(user, "Expected a user message");
       if (JSON.stringify(body).includes("You write concise git commit messages.")) {

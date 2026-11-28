@@ -736,7 +736,8 @@ struct WorkspaceView: View {
     }
 
     private var welcome: some View {
-        let ready = model.hasCredential(for: model.workspace.model)
+        let defaultModel = model.selectableModel(model.workspace.model)
+        let ready = model.hasCredential(for: defaultModel)
         let returning = model.workspace.welcomeCompleted == true || !model.workspace.projects.isEmpty
         return VStack(alignment: .leading, spacing: 18) {
             Text("Welcome to tncode")
@@ -749,7 +750,7 @@ struct WorkspaceView: View {
                  : "Sign in with your account to start chatting. You can also open a project first.")
                 .font(.system(size: 14))
                 .foregroundStyle(palette.mutedForeground)
-            LabeledContent("Model", value: model.workspace.model.displayModel)
+            LabeledContent("Model", value: defaultModel.displayModel)
                 .font(.system(size: 14))
             HStack(spacing: 8) {
                 Button(ready ? "Provider Settings…" : "Sign in…") {
@@ -3544,7 +3545,10 @@ struct WorkspaceView: View {
     private var composerModelButton: some View {
         let settings = model.effectiveModel
         let name = model.effectiveModelName
-        let title = settings.thinkingLevel.map { "\(name) \($0.label)" } ?? name
+        // The level it runs at, as T3 Code's trigger shows it, for models with an effort to choose.
+        let effort = model.effort(for: (try? settings.validated()) ?? settings)
+        let level = effort.isChoosable ? effort.selected : nil
+        let title = level.map { "\(name) \($0.label)" } ?? name
         return Button {
             if composerModelPicker != nil { return closeComposerModelPicker() }
             guard model.canChooseComposerModel, let scope = model.draftProjectScope else { return }
@@ -3558,7 +3562,7 @@ struct WorkspaceView: View {
                 HStack(spacing: 4) {
                     Text(name)
                         .foregroundStyle(palette.foreground.opacity(0.8))
-                    if let level = settings.thinkingLevel {
+                    if let level {
                         Text(level.label)
                     }
                 }
@@ -3589,7 +3593,8 @@ struct WorkspaceView: View {
                 .accessibilityHidden(true)
             ComposerModelPicker(
                 providers: picker.providers, favorites: model.favoriteModels, current: current,
-                currentName: model.effectiveModelName, disabled: !model.canChooseComposerModel,
+                currentName: model.effectiveModelName, effort: model.effort(for: current),
+                disabled: !model.canChooseComposerModel,
                 permission: current.supportsTools ? model.project?.toolPermission : nil,
                 permissionDisabled: model.operationsInProgress,
                 choose: { option in

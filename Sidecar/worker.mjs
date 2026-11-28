@@ -17,6 +17,23 @@ const {
   SessionManager,
   SettingsManager,
 } = await import("@earendil-works/pi-coding-agent");
+const { getSupportedThinkingLevels } = await import("@earendil-works/pi-ai");
+// Pi's `DEFAULT_THINKING_LEVEL`, for a thread that has not chosen an effort. Pi moves it to the nearest level the model offers.
+const defaultThinkingLevel = "medium";
+// T3 Code's `DEFAULT_TEXT_GENERATION_REASONING_EFFORT`: commit messages run cheaper than conversations.
+const defaultCommitThinkingLevel = "low";
+
+// The effort levels a model offers. Pi also counts a level it only sends as the next listed one, such as
+// minimal sent as low to ChatGPT models. The pickers leave those out: a thread saved with one shows the next
+// level up, as the app rounds a missing level, and that is the level Pi sends.
+function offeredThinkingLevels(model) {
+  const levels = getSupportedThinkingLevels(model);
+  const sent = (level) => model.thinkingLevelMap?.[level] ?? level;
+  return levels.filter((level, index) => {
+    const next = levels[index + 1];
+    return sent(level) === level || next !== sent(level) || sent(next) !== next;
+  });
+}
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const emit = (event) => { if (connected) write(JSON.stringify(event) + "\n"); };
@@ -523,6 +540,7 @@ async function generateCommitMessage({ config, patch, style, instructions, relat
     messages: [{ role: "user", content, timestamp: Date.now() }],
   }, {
     apiKey: credential,
+    reasoning: config.thinkingLevel ?? defaultCommitThinkingLevel,
     maxTokens: 512,
     signal: AbortSignal.any([commitRequest.signal, AbortSignal.timeout(60_000)]),
   });
@@ -572,10 +590,15 @@ async function open(command) {
   }
 
   const runtime = await modelRuntime(config);
+  const routes = [["openai", "openai"], ["anthropic", "anthropic"], ...savedLoginProviders];
   emit({
     type: "modelCatalog",
-    models: Object.fromEntries([["openai", "openai"], ["anthropic", "anthropic"], ...savedLoginProviders].map(([route, provider]) => [
+    models: Object.fromEntries(routes.map(([route, provider]) => [
       route, Object.fromEntries(runtime.getModels(provider).map(({ id, name }) => [id, name])),
+    ])),
+    // The effort levels each model offers, so the pickers list only those.
+    thinkingLevels: Object.fromEntries(routes.map(([route, provider]) => [
+      route, Object.fromEntries(runtime.getModels(provider).map((model) => [model.id, offeredThinkingLevels(model)])),
     ])),
   });
   const model = configuredModel(runtime, config);
@@ -632,7 +655,7 @@ async function open(command) {
     cwd,
     agentDir: process.env.PI_CODING_AGENT_DIR,
     model,
-    thinkingLevel: config.thinkingLevel ?? "off",
+    thinkingLevel: config.thinkingLevel ?? defaultThinkingLevel,
     modelRuntime: runtime,
     tools: questions ? [...tools, questions.tool.name] : tools,
     customTools: questions ? [questions.tool] : undefined,

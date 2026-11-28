@@ -61,6 +61,144 @@ final class ProviderSettingsTests: XCTestCase {
         XCTAssertTrue(model.defaultModelOptions(current: model.workspace.model).contains { $0.settings.provider == .piCodex })
     }
 
+    func testTurnedOffDefaultGivesWayToTheFirstReadyProvider() throws {
+        // Workspaces saved before new ones started on ChatGPT default to an OpenAI API key.
+        let saved = ModelSettings(provider: .openai, model: Provider.openai.defaultModel)
+        let draft = Conversation(id: UUID(), title: "New thread", isDraft: true,
+                                 modelSelection: ModelSettings(provider: .openai, model: "gpt-5-mini", thinkingLevel: .xhigh))
+        let started = Conversation(id: UUID(), title: "Started", isDraft: false, historyModel: saved)
+        let project = Project(id: UUID(), path: "/tmp", title: "Project", conversations: [draft, started])
+        let (model, root) = try makeModel(Workspace(projects: [project], model: saved, welcomeCompleted: true))
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertEqual(model.effectiveModel, saved)
+
+        // The Anthropic key is the first provider that is ready.
+        try model.updateProviderPreferences(.openai) { $0.enabled = false }
+        let anthropic = ModelSettings(provider: .anthropic, model: Provider.anthropic.defaultModel)
+        XCTAssertEqual(model.effectiveModel, anthropic)
+        XCTAssertEqual(model.modelSettings(for: draft, in: project), anthropic)
+        // A thread that has started stays on the account its history belongs to.
+        XCTAssertEqual(model.modelSettings(for: started, in: project), saved)
+        XCTAssertEqual(model.workspace.model, saved)
+
+        // Without a ready provider, the first one turned on, on a model not hidden in Settings.
+        try model.updateProviderPreferences(.anthropic) { $0.enabled = false }
+        try model.updateProviderPreferences(.local) { $0.enabled = false }
+        try model.updateProviderPreferences(.piCodex) {
+            $0.hiddenModels = [Provider.piCodex.defaultModel]
+            $0.modelOrder = [Provider.piCodex.defaultModel, "gpt-visible"]
+        }
+        XCTAssertEqual(model.effectiveModel, ModelSettings(provider: .piCodex, model: "gpt-visible"))
+
+        // With every provider off, the saved choice stays as it is.
+        for provider in Provider.instanceOrder { try model.updateProviderPreferences(provider) { $0.enabled = false } }
+        XCTAssertEqual(model.effectiveModel, saved)
+
+        // Turning its provider back on restores the saved choice.
+        try model.updateProviderPreferences(.piCodex) { $0.enabled = true }
+        XCTAssertEqual(model.effectiveModel.provider, .piCodex)
+        try model.updateProviderPreferences(.openai) { $0.enabled = true }
+        XCTAssertEqual(model.effectiveModel, saved)
+    }
+
+    func testTurningTheDefaultsProviderOffReopensANewThreadOnTheNextOne() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "provider-settings-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let draft = Conversation(id: UUID(), title: "New thread", isDraft: true)
+        let project = Project(id: UUID(), path: folder.path, title: "Project", conversations: [draft],
+                              selectedConversation: draft.id)
+        let saved = ModelSettings(provider: .openai, model: Provider.openai.defaultModel)
+        try WorkspaceStore(root: root).save(Workspace(projects: [project], selectedProject: project.id, model: saved,
+                                                      welcomeCompleted: true))
+        let worker = OpeningWorker()
+        let model = WorkspaceModel(root: root, keychainService: "dev.tncode.provider-settings-test",
+                                   piAgentDirectory: root.appendingPathComponent("pi"),
+                                   credentialExists: { $0 == Provider.anthropic.rawValue },
+                                   readCredential: { _ in nil }, makeProcess: { _, _ in worker })
+        XCTAssertNil(model.startupFailure)
+        model.connect()
+        XCTAssertEqual(worker.opened.last??.provider, .openai)
+
+        try model.updateProviderPreferences(.openai) { $0.enabled = false }
+        XCTAssertEqual(worker.opened.last, ModelSettings(provider: .anthropic, model: Provider.anthropic.defaultModel))
+        XCTAssertEqual(model.workspace.model, saved)
+        // Other changes to a provider leave the thread connected as it is.
+        let opens = worker.opened.count
+        try model.updateProviderPreferences(.anthropic) { $0.displayName = "Work" }
+        XCTAssertEqual(worker.opened.count, opens)
+    }
+
+    func testEffortListsTheLevelsPiReportsForTheModel() throws {
+        // The catalog as the sidecar sends it. A level Pi adds later is left out until tncode knows it.
+        let catalog = try JSONDecoder().decode(PiEvent.self, from: Data(#"""
+            {"type":"modelCatalog","models":{"anthropic":{"claude-sonnet-4-6":"Claude Sonnet 4.6"}},
+             "thinkingLevels":{"anthropic":{"claude-sonnet-4-6":["minimal","low","medium","high","ultra"]}}}
+            """#.utf8))
+        let root = FileManager.default.temporaryDirectory.appending(path: "provider-settings-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let draft = Conversation(id: UUID(), title: "New thread", isDraft: true)
+        let project = Project(id: UUID(), path: folder.path, title: "Project", conversations: [draft],
+                              selectedConversation: draft.id)
+        let sonnet = ModelSettings(provider: .anthropic, model: "claude-sonnet-4-6")
+        try WorkspaceStore(root: root).save(Workspace(projects: [project], selectedProject: project.id, model: sonnet,
+                                                      welcomeCompleted: true))
+        let worker = OpeningWorker()
+        worker.catalog = catalog
+        let model = WorkspaceModel(root: root, keychainService: "dev.tncode.provider-settings-test",
+                                   piAgentDirectory: root.appendingPathComponent("pi"),
+                                   credentialExists: { $0 == Provider.anthropic.rawValue },
+                                   readCredential: { _ in nil }, makeProcess: { _, _ in worker })
+        XCTAssertNil(model.startupFailure)
+        // Every level until Pi reports the model's own, at Pi's default.
+        XCTAssertEqual(model.effort(for: sonnet),
+                       ModelEffort(levels: ModelSettings.ThinkingLevel.allCases, selected: .medium, defaultLevel: .medium))
+        model.connect()
+
+        XCTAssertEqual(model.effort(for: sonnet),
+                       ModelEffort(levels: [.minimal, .low, .medium, .high], selected: .medium, defaultLevel: .medium))
+        // A level the model lacks runs at the nearest one it offers, as Pi clamps it.
+        var chosen = sonnet
+        chosen.thinkingLevel = .off
+        XCTAssertEqual(model.effort(for: chosen).selected, .minimal)
+        chosen.thinkingLevel = .max
+        XCTAssertEqual(model.effort(for: chosen).selected, .high)
+        XCTAssertEqual(model.effort(for: sonnet, defaultLevel: .commitMessageDefault).selected, .low)
+        XCTAssertFalse(model.effort(for: ModelSettings(provider: .local, model: "llama")).isChoosable)
+        // Off is a choice of its own now, no longer the same as choosing nothing.
+        chosen.thinkingLevel = .off
+        XCTAssertEqual(try chosen.validated().thinkingLevel, .off)
+
+        // Choosing the level it already runs at saves nothing; another level is saved and reopens the thread.
+        let scope = try XCTUnwrap(model.draftProjectScope)
+        let opens = worker.opened.count
+        XCTAssertTrue(model.chooseComposerThinkingLevel(.medium, in: scope))
+        XCTAssertNil(model.conversation?.modelSelection)
+        XCTAssertEqual(worker.opened.count, opens)
+        XCTAssertTrue(model.chooseComposerThinkingLevel(.low, in: scope))
+        XCTAssertEqual(model.conversation?.modelSelection?.thinkingLevel, .low)
+        XCTAssertEqual(worker.opened.last??.thinkingLevel, .low)
+    }
+
+    private final class OpeningWorker: PiConnection {
+        var onEvent: ((PiEvent) -> Void)?
+        var onClose: (() -> Void)?
+        var catalog: PiEvent?
+        private(set) var opened: [ModelSettings?] = []
+
+        func send(_ command: any Encodable) throws {
+            guard let open = command as? OpenConversation else { return }
+            opened.append(open.config)
+            if let catalog { onEvent?(catalog) }
+            onEvent?(.ready([]))
+        }
+
+        func close() {}
+    }
+
     func testChatGPTHasOneEntry() throws {
         let (model, root) = try makeModel(Workspace(model: .chatGPT, welcomeCompleted: true))
         defer { try? FileManager.default.removeItem(at: root) }

@@ -15,6 +15,7 @@ struct ComposerModelPicker: View {
     let favorites: Set<ModelSettings.Identity>
     let current: ModelSettings
     let currentName: String
+    let effort: ModelEffort
     let disabled: Bool
     let permission: ToolPermission?
     let permissionDisabled: Bool
@@ -41,7 +42,7 @@ struct ComposerModelPicker: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     init(providers: [ComposerModelProvider], favorites: Set<ModelSettings.Identity>, current: ModelSettings,
-         currentName: String, disabled: Bool, permission: ToolPermission?, permissionDisabled: Bool,
+         currentName: String, effort: ModelEffort, disabled: Bool, permission: ToolPermission?, permissionDisabled: Bool,
          choose: @escaping (ComposerModelOption) -> Void,
          chooseLevel: @escaping (ModelSettings.ThinkingLevel) -> Void,
          toggleFavorite: @escaping (ModelSettings.Identity) -> Void,
@@ -51,6 +52,7 @@ struct ComposerModelPicker: View {
         self.favorites = favorites
         self.current = current
         self.currentName = currentName
+        self.effort = effort
         self.disabled = disabled
         self.permission = permission
         self.permissionDisabled = permissionDisabled
@@ -380,15 +382,15 @@ struct ComposerModelPicker: View {
             .padding(.top, 10)
             ScrollView {
                 VStack(spacing: 2) {
-                    if current.provider == .local {
+                    if !effort.isChoosable {
                         Text("No effort levels")
                             .font(.system(size: 14))
                             .foregroundStyle(palette.mutedForeground)
                             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                             .padding(.horizontal, 8)
                     } else {
-                        ForEach(ModelSettings.ThinkingLevel.allCases) { level in
-                            effortRow(level, selected: (current.thinkingLevel ?? .off) == level)
+                        ForEach(effort.levels) { level in
+                            effortRow(level, selected: effort.selected == level, isDefault: effort.defaultLevel == level)
                         }
                     }
                 }
@@ -406,7 +408,7 @@ struct ComposerModelPicker: View {
         .overlay(alignment: .leading) { divider(vertical: true) }
     }
 
-    private func effortRow(_ level: ModelSettings.ThinkingLevel, selected: Bool) -> some View {
+    private func effortRow(_ level: ModelSettings.ThinkingLevel, selected: Bool, isDefault: Bool) -> some View {
         Button { chooseLevel(level) } label: {
             HStack(spacing: 8) {
                 Text(level.label)
@@ -417,6 +419,12 @@ struct ComposerModelPicker: View {
                         .font(.system(size: 10, weight: .semibold))
                         .frame(width: 14, height: 14)
                         .accessibilityHidden(true)
+                } else if isDefault {
+                    // T3 Code marks the default level only while another one is chosen.
+                    Text("Default")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.mutedForeground.opacity(0.7))
+                        .lineLimit(1)
                 }
             }
             .font(.system(size: 14))

@@ -103,7 +103,6 @@ struct ModelSettings: Codable, Equatable {
         var settings = self
         settings.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if provider.piProviderID == nil { settings.piLoginProfile = nil }
-        if settings.thinkingLevel == .off { settings.thinkingLevel = nil }
         guard !settings.model.isEmpty else { throw WorkspaceError("Enter a model ID.") }
         guard provider == .local else { return settings }
 
@@ -124,6 +123,31 @@ struct ModelSettings: Codable, Equatable {
         settings.thinkingLevel = nil
         return settings
     }
+}
+
+extension ModelSettings.ThinkingLevel {
+    /// Pi's `DEFAULT_THINKING_LEVEL`, for a thread that has not chosen an effort.
+    static let conversationDefault: Self = .medium
+    /// T3 Code's `DEFAULT_TEXT_GENERATION_REASONING_EFFORT`, for commit messages without a chosen effort.
+    static let commitMessageDefault: Self = .low
+
+    /// Pi's `clampThinkingLevel`: the nearest level the model offers, looking up before down.
+    func clamped(to levels: [Self]) -> Self {
+        guard !levels.isEmpty, !levels.contains(self), let index = Self.allCases.firstIndex(of: self) else { return self }
+        return Self.allCases[index...].first(where: levels.contains)
+            ?? Self.allCases[..<index].last(where: levels.contains) ?? levels[0]
+    }
+}
+
+/// A model's effort levels as the pickers list them, like T3 Code's reasoning option descriptor.
+struct ModelEffort: Equatable {
+    /// The levels Pi reports for the model. Fewer than two means it has no effort to choose.
+    let levels: [ModelSettings.ThinkingLevel]
+    /// The level it runs at: the chosen one, else the default, moved to one the model offers.
+    let selected: ModelSettings.ThinkingLevel
+    let defaultLevel: ModelSettings.ThinkingLevel
+
+    var isChoosable: Bool { levels.count > 1 }
 }
 
 extension ModelSettings {
@@ -480,14 +504,18 @@ struct Workspace: Codable {
     var activeProject: Project? {
         projects.first { $0.id == selectedProject && $0.detached != true }
     }
-    var effectiveModel: ModelSettings {
-        guard let project = activeProject else { return model }
+    /// The model the open thread runs on. `selectable` stands in for a choice whose provider is turned off.
+    func effectiveModel(selectable: (ModelSettings) -> ModelSettings = { $0 }) -> ModelSettings {
+        guard let project = activeProject else { return selectable(model) }
         let thread = project.conversations.first { $0.id == project.selectedConversation }
-        return modelSettings(for: thread, in: project)
+        return modelSettings(for: thread, in: project, selectable: selectable)
     }
 
-    func modelSettings(for thread: Conversation?, in project: Project) -> ModelSettings {
-        let choice = thread?.modelSelection ?? project.modelOverride ?? model
+    /// A thread's own choice, else its project's, else the workspace default. `selectable` stands in for a choice
+    /// whose provider is turned off. A thread whose history belongs to another account stays on that account.
+    func modelSettings(for thread: Conversation?, in project: Project,
+                       selectable: (ModelSettings) -> ModelSettings = { $0 }) -> ModelSettings {
+        let choice = selectable(thread?.modelSelection ?? project.modelOverride ?? model)
         if let owner = thread?.historyModel, (try? choice.validated())?.account != owner.account {
             return owner
         }

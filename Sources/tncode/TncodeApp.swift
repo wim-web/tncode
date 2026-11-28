@@ -45,7 +45,7 @@ struct TncodeApp: App {
         if args.contains("--set-api-key-from-stdin") || args.contains("--remove-api-key") {
             do {
                 let store = try WorkspaceStore(root: root)
-                let settings = try store.load().effectiveModel.validated()
+                let settings = try store.load().effectiveModel().validated()
                 guard settings.provider.piProviderID == nil else {
                     throw WorkspaceError("Pi manages this login.")
                 }
