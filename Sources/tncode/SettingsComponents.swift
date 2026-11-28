@@ -518,8 +518,6 @@ private struct SelectableWhenIdentified: ViewModifier {
 struct SettingsSwitch: View {
     let title: String
     @Binding var isOn: Bool
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
 
     init(_ title: String, isOn: Binding<Bool>) {
         self.title = title
@@ -528,10 +526,70 @@ struct SettingsSwitch: View {
 
     var body: some View {
         Toggle("", isOn: $isOn)
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .tint(T3Palette(colorScheme, t3Themes).primary)
+            .toggleStyle(T3SwitchStyle())
             .accessibilityLabel(Text(localized: title))
+    }
+}
+
+/// T3 Code's Switch (ui/switch.tsx) instead of macOS's wider native switch: a 30×18 track (26×16 when
+/// `small`) with a 2pt inset and a round thumb, primary when on and the input color when off.
+/// VoiceOver and the window tests still see a native switch.
+struct T3SwitchStyle: ToggleStyle {
+    var small = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        T3Switch(configuration: configuration, thumbSize: small ? 14 : 16)
+    }
+}
+
+private struct T3Switch: View {
+    let configuration: ToggleStyleConfiguration
+    /// T3 Code's `--thumb-size`: the track is one size plus 2 tall and two sizes minus 2 wide.
+    let thumbSize: CGFloat
+    @FocusState private var focused: Bool
+    @State private var pressed = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let on = configuration.isOn
+        ZStack(alignment: on ? .trailing : .leading) {
+            Capsule().fill(on ? palette.primary : palette.input)
+            Capsule()
+                .fill(on || colorScheme == .light ? palette.canvas : palette.mutedForeground)
+                .frame(width: (thumbSize - 2) * (pressed ? 1.1 : 1), height: thumbSize - 2)
+                .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
+                .padding(2)
+        }
+        .frame(width: thumbSize * 2 - 2, height: thumbSize + 2)
+        .overlay {
+            if focused { Capsule().strokeBorder(palette.ring, lineWidth: 2) }
+        }
+        .animation(.easeOut(duration: 0.15), value: on)
+        .animation(.easeOut(duration: 0.1), value: pressed)
+        .opacity(isEnabled ? 1 : 0.64)
+        .contentShape(Capsule())
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged { _ in if isEnabled { pressed = true } }
+            .onEnded { drag in
+                pressed = false
+                let inside = drag.location.x >= 0 && drag.location.x <= thumbSize * 2 - 2 &&
+                    drag.location.y >= 0 && drag.location.y <= thumbSize + 2
+                if isEnabled && inside { configuration.isOn.toggle() }
+            })
+        .focusable(isEnabled)
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(.space) {
+            configuration.isOn.toggle()
+            return .handled
+        }
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.switch)
+        }
     }
 }
 

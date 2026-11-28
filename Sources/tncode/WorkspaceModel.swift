@@ -613,15 +613,11 @@ final class WorkspaceModel: ObservableObject {
     private let readCredential: (String) throws -> String?
     private let credentialExists: (String) throws -> Bool
     private let makeProcess: (URL, String) throws -> any PiConnection
-    private let makeCodexProcess: (URL, String) throws -> any PiConnection
-    private var codexAccountProbe: ProviderSignIn.Helper?
-    @Published private(set) var codexAccountStatus: CodexAccountStatus?
-    @Published private(set) var codexCapabilities: CodexCapabilities?
     private let makeGitHubReader: (String) -> GitHubReader
     private var process: (any PiConnection)?
     private var connectedModel: ModelSettings?
     private var modelCatalog: [Provider: [String: String]] = [:]
-    private var pendingThreadLink: (worker: any PiConnection, result: CheckedContinuation<Bool, Error>, capabilities: CodexCapabilities?)?
+    private var pendingThreadLink: (worker: any PiConnection, result: CheckedContinuation<Bool, Error>)?
     private var sentAttachmentRequests: [UUID: CheckedContinuation<ComposerAttachment.Payload?, Never>] = [:]
     private var activeTurnID: UUID?
     private var stopTimeout: Task<Void, Never>?
@@ -631,7 +627,6 @@ final class WorkspaceModel: ObservableObject {
          credentialExists: ((String) throws -> Bool)? = nil,
          readCredential: ((String) throws -> String?)? = nil,
          makeProcess: ((URL, String) throws -> any PiConnection)? = nil,
-         makeCodexProcess: ((URL, String) throws -> any PiConnection)? = nil,
          makeGitHubReader: @escaping (String) -> GitHubReader = { GitHubReader(directory: $0) }) {
         self.root = root
         self.now = now
@@ -643,16 +638,14 @@ final class WorkspaceModel: ObservableObject {
         let readKey = readCredential ?? vault.read
         let keyExists = credentialExists ?? vault.exists
         self.readCredential = { account in
-            if account == Provider.codexAgent.rawValue || account.hasPrefix("pi:") { return nil }
+            if account.hasPrefix("pi:") { return nil }
             return try readKey(account)
         }
         self.credentialExists = { account in
-            if account == Provider.codexAgent.rawValue { return false }
             if account.hasPrefix("pi:") { return logins.profiles().contains { $0.account == account } }
             return try keyExists(account)
         }
         self.makeProcess = makeProcess ?? { try PiProcess(config: $0, cwd: $1, loginDirectory: logins.directory) }
-        self.makeCodexProcess = makeCodexProcess ?? { try PiProcess(config: $0, cwd: $1, script: "codex-agent.mjs") }
         self.makeGitHubReader = makeGitHubReader
         openWorkspace()
     }
@@ -665,9 +658,9 @@ final class WorkspaceModel: ObservableObject {
         guard store == nil else { return }
         do {
             let store = try WorkspaceStore(root: root)
-            workspace = try store.load(restoringPrevious: restoringPrevious, initialModel: .codex)
+            workspace = try store.load(restoringPrevious: restoringPrevious, initialModel: .chatGPT)
+            workspace.model = withSavedLogin(workspace.model)
             try? store.recoverHistory(in: workspace)
-            CodexRuntimeEnvironment.preferences = workspace.preferences(for: .codexAgent)
             self.store = store
             refreshSnoozes()
             showingWelcome = workspace.projects.isEmpty && workspace.welcomeCompleted != true
@@ -836,7 +829,6 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func shutdown(keepingQueue: Bool = false) {
-        codexCapabilities = nil
         stopTimeout?.cancel()
         stopTimeout = nil
         rejectPendingThreadLink()
@@ -1973,7 +1965,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func waitForOpeningThread(_ worker: any PiConnection) async throws -> Bool {
-        try await withCheckedThrowingContinuation { pendingThreadLink = (worker, $0, nil) }
+        try await withCheckedThrowingContinuation { pendingThreadLink = (worker, $0) }
     }
 
     private func stageThreadLink(store: WorkspaceStore, resolve: @escaping () throws -> (Int, Conversation),
@@ -1981,7 +1973,7 @@ final class WorkspaceModel: ObservableObject {
         let (index, thread) = try resolve()
         let project = workspace.projects[index]
         let command = try linkedOpenCommand(project: project, thread: thread, store: store)
-        if command.requireHistory && command.config?.provider != .codexAgent {
+        if command.requireHistory {
             try WorkspaceHistory.checkThread(in: root, projectID: project.id, threadID: thread.id)
         }
         func selectWhenReady() throws {
@@ -1992,7 +1984,7 @@ final class WorkspaceModel: ObservableObject {
         }
         let worker = try conversationWorker(store, command: command)
         return try await withCheckedThrowingContinuation { result in
-            pendingThreadLink = (worker, result, nil)
+            pendingThreadLink = (worker, result)
             worker.onClose = { [weak self, weak worker] in
                 guard let self, let worker, self.pendingThreadLink?.worker === worker else { return }
                 self.rejectPendingThreadLink(String(localized: "The Pi helper exited while opening the linked thread."))
@@ -2011,8 +2003,6 @@ final class WorkspaceModel: ObservableObject {
         guard let pending = pendingThreadLink, pending.worker === worker else { return }
         do {
             switch event {
-            case let .codexCapabilities(capabilities):
-                pendingThreadLink?.capabilities = capabilities
             case let .credential(id, read):
                 guard let config = command.config else { throw WorkspaceError("The Pi transcript cannot access model credentials.") }
                 try replyToCredential(id, read: read, account: config.account, worker: worker)
@@ -2024,7 +2014,6 @@ final class WorkspaceModel: ObservableObject {
                 resetConnection()
                 error = nil
                 attach(worker, config: command.config)
-                codexCapabilities = pending.capabilities
                 receive(event, from: worker, account: command.config?.account)
                 finishOpeningThreadLink()
                 pending.result.resume(returning: true)
@@ -2607,9 +2596,9 @@ final class WorkspaceModel: ObservableObject {
     }
 
     /// The Default model picker's provider rail, grouped by account like the composer's, with no thread lock.
-    func defaultModelProviders(current: ModelSettings, excluding excluded: Set<Provider> = []) -> [ComposerModelProvider] {
+    func defaultModelProviders(current: ModelSettings) -> [ComposerModelProvider] {
         var providers: [ComposerModelProvider] = []
-        for option in defaultModelOptions(current: current) where !excluded.contains(option.settings.provider) {
+        for option in defaultModelOptions(current: current) {
             if let index = providers.firstIndex(where: { $0.account == option.settings.account }) {
                 providers[index].options.append(option)
             } else {
@@ -2629,9 +2618,12 @@ final class WorkspaceModel: ObservableObject {
         modelCatalog[settings.provider]?[settings.model] ?? settings.displayModel
     }
 
+    /// Saved Pi sign-ins the pickers offer. ChatGPT has one entry, so Pi's second ChatGPT sign-in is left out.
+    private var offeredPiLogins: [ModelSettings] { piLogins.profiles().filter { !$0.provider.isRetired } }
+
     /// Models the Default model picker offers: every signed-in account, saved key and custom model.
     func defaultModelOptions(current: ModelSettings) -> [ComposerModelOption] {
-        var profiles = [current, .codex] + piLogins.profiles()
+        var profiles = [current] + offeredPiLogins
         for provider in [Provider.openai, .anthropic] where hasProviderKey(provider) {
             profiles.append(ModelSettings(provider: provider, model: provider.defaultModel))
         }
@@ -2657,7 +2649,6 @@ final class WorkspaceModel: ObservableObject {
         all[provider.rawValue] = next == ProviderPreferences() ? nil : next
         updated.providers = all.isEmpty ? nil : all
         try persist(updated)
-        if provider == .codexAgent { CodexRuntimeEnvironment.preferences = next }
     }
 
     /// Models the running agent reported for this instance, by ID.
@@ -2667,9 +2658,6 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func refreshProviders() {
-        codexAccountProbe?.close()
-        codexAccountProbe = nil
-        refreshCodexAccount()
         providersCheckedAt = now()
         objectWillChange.send()
     }
@@ -2680,23 +2668,6 @@ final class WorkspaceModel: ObservableObject {
                          detail: String(localized: "This provider is installed but disabled for new sessions in tncode."))
         }
         switch provider.authKind {
-        case .codexAccount:
-            switch codexAccountStatus {
-            case nil:
-                return .init(key: .warning, headline: String(localized: "Checking provider status"),
-                             detail: String(localized: "Waiting for the server to report installation and authentication details."))
-            case .ready:
-                return .init(key: .ready, headline: String(localized: "Authenticated"), detail: nil)
-            case .loginRequired:
-                return .init(key: .warning, headline: String(localized: "Not authenticated"),
-                             detail: String(localized: "Sign in to Codex to start conversations."))
-            case .notInstalled:
-                return .init(key: .error, headline: String(localized: "Not found"),
-                             detail: String(localized: "CLI not detected on PATH."))
-            case .unavailable:
-                return .init(key: .error, headline: String(localized: "Unavailable"),
-                             detail: String(localized: "The provider failed its startup checks."))
-            }
         case .piSignIn:
             let method = provider.signInMethodLabel
             return piLogins.profiles().contains(where: { $0.provider == provider })
@@ -2705,8 +2676,7 @@ final class WorkspaceModel: ObservableObject {
         case .apiKey:
             return ((try? credentialExists(provider.rawValue)) ?? false)
                 ? .init(key: .ready, headline: String(localized: "Authenticated · API key"), detail: nil)
-                : .init(key: .warning, headline: String(localized: "Not authenticated · API key"),
-                        detail: String(localized: "Add an API key in Setup."))
+                : .init(key: .warning, headline: String(localized: "Not authenticated · API key"), detail: nil)
         case .customEndpoint:
             return .init(key: .ready, headline: String(localized: "Available · Custom API endpoint"), detail: nil)
         }
@@ -2731,8 +2701,6 @@ final class WorkspaceModel: ObservableObject {
     /// A model of this instance as a selectable model setting, or nil when its account is not signed in.
     func instanceModel(_ provider: Provider, id: String) -> ModelSettings? {
         switch provider.authKind {
-        case .codexAccount:
-            return ModelSettings(provider: .codexAgent, model: id)
         case .piSignIn:
             guard var profile = piLogins.profiles().first(where: { $0.provider == provider }) else { return nil }
             profile.model = id
@@ -2753,31 +2721,26 @@ final class WorkspaceModel: ObservableObject {
 
     func hasCredential(for settings: ModelSettings) -> Bool {
         guard let settings = try? settings.validated() else { return false }
-        if settings.provider == .codexAgent { return codexAccountStatus == .ready }
         return (try? credentialExists(settings.account)) ?? false
     }
 
-    func refreshCodexAccount() {
-        guard let store, codexAccountProbe == nil else { return }
-        do {
-            let probe = try ProviderSignIn.Helper(config: store.config, cwd: store.root.path, script: "codex-login.mjs")
-            codexAccountProbe = probe
-            probe.onEvent = { [weak self, weak probe] event in
-                guard let self, let probe, self.codexAccountProbe === probe else { return }
-                if case let .codexStatus(status) = event { self.setCodexAccountStatus(status) }
-            }
-            probe.onClose = { [weak self, weak probe] in
-                guard let self, let probe, self.codexAccountProbe === probe else { return }
-                self.setCodexAccountStatus(.unavailable)
-            }
-            try probe.send(["type": "status"])
-        } catch { setCodexAccountStatus(.unavailable) }
+    /// A Pi sign-in choice without a working account, pointed at the account saved for its provider.
+    /// Codex choices from before the move to Pi open this way, as do choices made before signing in.
+    func withSavedLogin(_ settings: ModelSettings) -> ModelSettings {
+        guard settings.provider.piProviderID != nil, !hasCredential(for: settings),
+              let saved = piLogins.profiles().first(where: { $0.provider == settings.provider }) else { return settings }
+        var settings = settings
+        settings.piLoginProfile = saved.piLoginProfile
+        return settings
     }
 
-    func setCodexAccountStatus(_ status: CodexAccountStatus) {
-        codexAccountProbe?.close()
-        codexAccountProbe = nil
-        codexAccountStatus = status
+    /// After a sign-in in Settings → Providers, the default model uses the new account when it names that
+    /// provider and its own account no longer works.
+    func adoptSignIn(_ profile: ModelSettings) {
+        refreshProviders()
+        let model = withSavedLogin(workspace.model)
+        guard model != workspace.model, model.provider == profile.provider else { return }
+        save { $0.model = model }
     }
 
     var canChooseComposerModel: Bool {
@@ -2799,7 +2762,7 @@ final class WorkspaceModel: ObservableObject {
         let custom = Provider.instanceOrder.flatMap { provider in
             (workspace.preferences(for: provider).customModels ?? []).compactMap { instanceModel(provider, id: $0) }
         }
-        return composerModelOptions(profiles: [effectiveModel, inheritedModel, workspace.model, .codex] + piLogins.profiles()
+        return composerModelOptions(profiles: [effectiveModel, inheritedModel, workspace.model] + offeredPiLogins
                                         + custom,
                                     lockedAccount: lockedModelAccount)
     }
@@ -2823,8 +2786,6 @@ final class WorkspaceModel: ObservableObject {
                 reason = String(localized: "Check this model’s configuration in Settings.")
             } else if let lockedAccount, settings.account != lockedAccount {
                 reason = String(localized: "Start a new thread to switch providers.")
-            } else if settings.provider == .codexAgent {
-                reason = codexAccountStatus == .notInstalled ? CodexAccountStatus.notInstalled.label : nil
             } else if settings.provider != .local, let catalog = modelCatalog[settings.provider],
                       catalog[settings.model] == nil {
                 reason = String(localized: "This model is missing from Pi’s bundled catalog.")
@@ -2876,9 +2837,7 @@ final class WorkspaceModel: ObservableObject {
         }
         for index in providers.indices where !providers[index].locked {
             guard let settings = providers[index].options.lazy.compactMap({ try? $0.settings.validated() }).first else { continue }
-            if settings.provider == .codexAgent {
-                providers[index].setupReason = codexAccountStatus == .notInstalled ? CodexAccountStatus.notInstalled.label : nil
-            } else if (try? credentialExists(settings.account)) != true {
+            if (try? credentialExists(settings.account)) != true {
                 providers[index].setupReason = settings.provider.missingCredentialMessage
             }
         }
@@ -2945,7 +2904,7 @@ final class WorkspaceModel: ObservableObject {
         guard option.unavailableReason == nil,
               lockedModelAccount.map({ $0 == option.settings.account }) ?? true else { return false }
         if effectiveModel.identity == option.id { return true }
-        guard option.settings.provider == .codexAgent || hasCredential(for: option.settings) else {
+        guard hasCredential(for: option.settings) else {
             error = option.settings.provider.missingCredentialMessage
             return false
         }
@@ -2984,9 +2943,6 @@ final class WorkspaceModel: ObservableObject {
             throw WorkspaceError("Wait for the current operation to finish.")
         }
         let settings = try settings.validated()
-        if settings.provider == .codexAgent && (!newKey.isEmpty || removeKey) {
-            throw WorkspaceError("Codex manages its own account.")
-        }
         if settings.provider.piProviderID != nil {
             guard newKey.isEmpty, !removeKey, hasCredential(for: settings) else {
                 throw WorkspaceError(settings.provider.missingCredentialMessage)
@@ -3224,9 +3180,6 @@ final class WorkspaceModel: ObservableObject {
                                inheritedModel: ModelSettings) async throws -> String {
         guard let store else { throw WorkspaceError("Open a workspace before generating a commit message.") }
         let config = try (writing.writerModel ?? inheritedModel).validated()
-        guard config.provider != .codexAgent else {
-            throw WorkspaceError("Enter a commit message or select a Pi writer model in Source Control.")
-        }
         try Task.checkCancellation()
         let worker = try makeProcess(store.config, context.checkout.root)
         defer { worker.close() }
@@ -3470,13 +3423,6 @@ final class WorkspaceModel: ObservableObject {
                               fromComposer: Bool = false, requiresKey: Bool = true) throws -> Bool {
         if let reason = attachmentSendError(for: attachments ?? []) { throw WorkspaceError(reason) }
         let settings = try effectiveModel.validated()
-        if settings.provider == .codexAgent {
-            if requiresKey && (codexAccountStatus == .loginRequired || codexAccountStatus == .notInstalled) {
-                openSettings(.model, anchor: .accountSignIn)
-                return false
-            }
-            return true
-        }
         guard let key = try readCredential(settings.account) else {
             if !requiresKey { return true }
             if settings.provider.piProviderID != nil {
@@ -3794,19 +3740,19 @@ final class WorkspaceModel: ObservableObject {
         let imported = thread.importedPiSessionID != nil
         let config = imported ? nil : try workspace.modelSettings(for: thread, in: project).validated()
         let history = store.history(project: project.id, conversation: thread.id)
-        if config?.provider != .codexAgent && FileManager.default.fileExists(atPath: history.appendingPathComponent("codex-thread.json").path) {
-            throw WorkspaceError("This conversation belongs to Codex. Open it with its original agent.")
+        // Threads from the Codex app-server route, which tncode no longer runs, keep their history in Codex.
+        if FileManager.default.fileExists(atPath: history.appendingPathComponent("codex-thread.json").path) {
+            throw WorkspaceError("This conversation was made with Codex, which tncode no longer runs.")
         }
         return OpenConversation(cwd: thread.workingLocation.directory(in: project),
                                     sessionDir: history.path,
                                     threadID: thread.id.uuidString,
                                     config: config,
                                     toolPermission: project.toolPermission, forkMessageID: thread.forkOrigin?.messageID,
-                                    requireHistory: imported || (config?.provider == .codexAgent && thread.isDraft == false))
+                                    requireHistory: imported)
     }
 
     private func conversationWorker(_ store: WorkspaceStore, command: OpenConversation) throws -> any PiConnection {
-        if command.config?.provider == .codexAgent { return try makeCodexProcess(store.config, command.cwd) }
         return try makeProcess(store.config, command.config == nil ? store.root.path : command.cwd)
     }
 
@@ -3937,9 +3883,6 @@ final class WorkspaceModel: ObservableObject {
 
     private func receive(_ event: PiEvent, from worker: any PiConnection, account: String?) {
         switch event {
-        case let .codexCapabilities(capabilities):
-            guard connectedModel?.provider == .codexAgent else { return }
-            codexCapabilities = capabilities
         case let .sentAttachment(requestID, payload):
             sentAttachmentRequests.removeValue(forKey: requestID)?.resume(returning: payload)
         case let .credential(id, read):
@@ -4079,10 +4022,10 @@ final class WorkspaceModel: ObservableObject {
 }
 
 extension WorkspaceModel {
-    var sideChatCommand: String? { effectiveModel.provider == .codexAgent ? nil : SideChat.command(in: draft) }
+    var sideChatCommand: String? { SideChat.command(in: draft) }
 
     var canStartSideChat: Bool {
-        guard effectiveModel.provider != .codexAgent, !gitMutationInProgress, !preparingWorktree, let parent = conversation, !parent.archived,
+        guard !gitMutationInProgress, !preparingWorktree, let parent = conversation, !parent.archived,
               parent.importedPiSessionID == nil,
               parent.worktreeLaunch == nil, !parent.workingLocation.needsWorktree else { return false }
         return messages.contains { $0.role == .user }

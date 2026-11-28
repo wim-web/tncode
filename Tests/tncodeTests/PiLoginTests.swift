@@ -31,7 +31,7 @@ final class PiLoginTests: XCTestCase {
                           loginDirectory: logins.directory)
         })
         defer { _ = model.terminate() }
-        XCTAssertEqual(model.workspace.model.provider, .codexAgent)
+        XCTAssertEqual(model.workspace.model, .chatGPT)
         var settings = ModelSettings(provider: .piCodex, model: Provider.piCodex.defaultModel)
         let variables = "TNCODE_LOGIN_FIXTURE_CALLBACK_FILE=\(callbackFile.path)\nTNCODE_OAUTH_FIXTURE_MODEL=\(settings.model)\n"
         try Data(variables.utf8).write(to: envFile)
@@ -41,7 +41,7 @@ final class PiLoginTests: XCTestCase {
             try ProviderSignIn.Helper(config: directory, cwd: directory.path, executable: node,
                                       arguments: ["--env-file", envFile.path, "--import", source.appendingPathComponent("fixtures/login-upstream.mjs").path, login.path],
                                       loginDirectory: directory)
-        }, openBrowser: { browserURLs.append($0); return true }, deviceID: { UUID() })
+        }, openBrowser: { browserURLs.append($0); return true })
         defer { signIn.cancel() }
         var applications = 0
         func start() {
@@ -113,8 +113,12 @@ final class PiLoginTests: XCTestCase {
 
         let fresh = WorkspaceModel(root: root.appendingPathComponent("new"), keychainService: "test",
                                    piAgentDirectory: agent)
-        XCTAssertEqual(fresh.effectiveModel, .codex)
         let route = try XCTUnwrap(fresh.piLogins.profiles().first)
+        // A new workspace starts on ChatGPT with the ChatGPT account already saved in Pi.
+        var expected = ModelSettings.chatGPT
+        expected.piLoginProfile = route.piLoginProfile
+        XCTAssertEqual(fresh.effectiveModel, expected)
+        XCTAssertTrue(fresh.hasCredential(for: fresh.effectiveModel))
         XCTAssertEqual(route.provider, .piCodex)
         XCTAssertEqual(route.model, "my-model")
         XCTAssertEqual(route.thinkingLevel, .high)

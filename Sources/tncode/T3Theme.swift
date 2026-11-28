@@ -378,18 +378,6 @@ struct T3ButtonStyle: ButtonStyle {
     }
 }
 
-extension Provider {
-    /// Stand-in for the provider logo shown before the model name.
-    var symbolName: String {
-        switch self {
-        case .codexAgent, .openai, .piOpenAI, .piCodex: "circle.hexagongrid"
-        case .anthropic, .piAnthropic: "asterisk"
-        case .piCopilot: "chevron.left.forwardslash.chevron.right"
-        case .local: "desktopcomputer"
-        }
-    }
-}
-
 struct AnyButtonStyle: ButtonStyle {
     private let make: (Configuration) -> AnyView
 

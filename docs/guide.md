@@ -1,6 +1,6 @@
 # tncode
 
-tncode is a native macOS client for local projects and conversations. A new workspace runs Codex through the installed `codex app-server`. You can also choose the bundled Pi agent. Each agent keeps its own conversation history. [T3 Code sidebar](https://github.com/pingdotgg/t3code/blob/v0.1.12/docs/user/thread-sidebar.md)
+tncode is a native macOS client for local projects and conversations. Conversations run on the bundled Pi agent. [T3 Code sidebar](https://github.com/pingdotgg/t3code/blob/v0.1.12/docs/user/thread-sidebar.md)
 
 ## Build and open
 
@@ -21,7 +21,7 @@ Open `tncode://settings/open-source-licenses` to go directly to the notices. `tn
 
 ## Start a conversation
 
-1. If Codex is already signed in on this Mac, select **Start** in Welcome. Otherwise, select **Sign in…**, choose **Codex**, and finish signing in with your ChatGPT account. In an existing workspace, sign in under **Settings → Providers → Codex → Setup**, choose a Codex model under **Settings → Threads → New threads → Model**, and open a new conversation. Submitted Pi conversations keep using Pi.
+1. A new workspace starts on ChatGPT. If Pi on this Mac is already signed in to ChatGPT, select **Start** in Welcome. Otherwise, select **Sign in…** and sign in with your ChatGPT account under **Settings → Providers → ChatGPT → Setup**. To use Claude, GitHub Copilot, an API key, or a local model instead, set it up under **Settings → Providers** and choose its model under **Settings → Threads → New threads → Model**.
 2. Select **Add Project → Local folder**. Enter a path or select **Browse**, then select **Add Project**. In the path field, use the arrow keys to highlight a folder and Tab to enter it. With several matches, Tab completes their shared prefix. The draft opens with its message field focused. **New project** creates a Git repository in the parent folder you choose.
 3. Enter a message and select **Send**. Select **Stop** to cancel an active turn. On relaunch, the app reopens the selected conversation if it has unfinished text. Select a conversation in the sidebar to continue it.
 4. Use **Search Threads** to find a thread by title, project name, or message text. Opening a message result takes you to that message. In **Thread filters**, check the projects to include or choose **All Projects**.
@@ -41,7 +41,7 @@ By default, Return sends a message. When Pi accepts steering during a turn, Retu
 
 Use a queued row's menu to edit, reorder, or remove it. You can update a paused queue before signing in to the provider. **Stop** and relaunch leave outstanding messages paused until you start a row or select **Resume Queue**.
 
-Codex conversations accept UTF-8 text attachments and queue follow-ups between turns. In a Pi conversation, **Attach Files** also accepts PNG and JPEG images. You can paste an image or drop files onto the composer or a thread in the sidebar. Select an image thumbnail to preview it. For a local Pi model that accepts images, turn on **Image input** under **Settings → Providers → Local OpenAI-compatible → Runtime**.
+**Attach Files** accepts UTF-8 text files and PNG and JPEG images. You can paste an image or drop files onto the composer or a thread in the sidebar. Select an image thumbnail to preview it. For a local Pi model that accepts images, turn on **Image input** under **Settings → Providers → Local OpenAI-compatible → Runtime**.
 
 Select a text attachment to read its contents. **Remove from Draft** removes the selected attachment from the draft or queued edit. For sent files, **Save File** opens the macOS save dialog. Older Pi histories that recorded only the name show **Attachment unavailable**.
 
@@ -77,9 +77,7 @@ Pi can read files with models that support tools. Choose **Supervised** to appro
 
 A local model with tools enabled can ask a question during its turn. Select the options or type an answer, use **Next** and **Previous** to review the pages, then select **Submit**. **Dismiss** sends the model a declined response. **Stop** ends the turn. A supervised write requested after an answer still needs its own approval.
 
-Codex uses its own login, model configuration, and MCP servers. Open a Codex conversation's details to see the Web search mode and whether this session advertises Computer Use. To approve an app access request, choose **Supervised** in the composer. The Codex conversation history lives in the Codex home.
-
-Pi uses the bundled Pi SDK and its own saved accounts. **Settings → Providers** lists each provider; select one to sign in under **Setup**, rename it, hide or star its models, or add custom models. Turn a provider's switch off to keep it out of the model picker. API keys are stored in Keychain. The workspace index and Pi conversation files live in `~/Library/Application Support/tncode`.
+Pi uses the bundled Pi SDK and the accounts saved in `~/.pi/agent`, which the Pi command line shares. **Settings → Providers** lists each provider; select one to sign in under **Setup**, rename it, hide or star its models, or add custom models. Turn a provider's switch off to keep it out of the model picker. API keys are stored in Keychain. The workspace index and Pi conversation files live in `~/Library/Application Support/tncode`.
 
 **Settings → Threads → New threads → Model** sets the model new threads start with. Choose a project in **Applying settings for** at the top of the page to give that project its own model; its reset button returns the project to the default.
 
@@ -158,8 +156,6 @@ Run the headless suite while using your Mac. It exercises the Pi worker, saved c
 ```sh
 node scripts/verify-headless.mjs
 ```
-
-To test the Codex agent, set `CODEX_BINARY` to the absolute path of the installed Codex executable and run `node scripts/verify-codex-agent.mjs`. It uses a disposable Codex home, a loopback model fixture, and a test MCP server. Set `PI_CODEX_XCTEST` to the built `tncodePackageTests.xctest` bundle to include Swift conversation routing.
 
 For the full native UI suite, use a separate macOS login session or virtual machine with Accessibility and keyboard input access for the test driver. Build the app and run the following commands inside that session.
 

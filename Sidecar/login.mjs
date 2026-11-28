@@ -8,9 +8,6 @@ const providers = new Map([
     load: async () => (await import("@earendil-works/pi-ai/providers/openai-codex")).openaiCodexProvider(),
     code: "device_code",
   }],
-  ["openai", {
-    load: async () => (await import("@earendil-works/pi-ai/providers/openai")).openaiProvider(),
-  }],
   ["anthropic", {
     load: async () => (await import("@earendil-works/pi-ai/providers/anthropic")).anthropicProvider(),
     code: "copy_code",
@@ -19,7 +16,6 @@ const providers = new Map([
     load: async () => (await import("@earendil-works/pi-ai/providers/github-copilot")).githubCopilotProvider(),
   }],
 ]);
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const controller = new AbortController();
 const { signal } = controller;
@@ -95,11 +91,10 @@ function notify(event) {
   }
 }
 
-async function login({ provider, deviceID, method }) {
+async function login({ provider, method }) {
   const entry = providers.get(provider);
   if (!entry) return finish("unsupported_provider");
-  if ((provider === "openai" && (typeof deviceID !== "string" || !uuid.test(deviceID))) ||
-      (method !== undefined && method !== "browser" && (method !== "code" || !entry.code))) {
+  if (method !== undefined && method !== "browser" && (method !== "code" || !entry.code)) {
     return finish("invalid_request");
   }
   const loginDir = process.env.TNCODE_LOGIN_DIR;
@@ -155,7 +150,7 @@ async function login({ provider, deviceID, method }) {
         return present(prompt);
       },
       notify,
-    }, { agentName: "tncode", getDeviceId: () => deviceID });
+    }, { agentName: "tncode" });
     finish();
   } catch (error) {
     const busy = error?.code === "EADDRINUSE" || /^Port \d+ is in use\b/.test(error?.message ?? "");

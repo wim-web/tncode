@@ -17,7 +17,7 @@ struct ProviderSettingsView: View {
         self.model = model
         self.settingsFocus = settingsFocus
         let current = initial ?? model.effectiveModel.provider
-        _selected = State(initialValue: Provider.instanceOrder.contains(current) ? current : .codexAgent)
+        _selected = State(initialValue: Provider.instanceOrder.contains(current) ? current : .piCodex)
     }
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
@@ -164,23 +164,15 @@ private struct ProviderInstanceListRow: View {
         let palette = T3Palette(colorScheme, t3Themes)
         let preferences = model.workspace.preferences(for: provider)
         let status = model.providerStatus(provider)
-        let name = preferences.displayName ?? provider.instanceLabel
+        let name = preferences.displayName ?? provider.label
         HStack(spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 ProviderInstanceIcon(provider: provider, accent: preferences.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text(verbatim: name)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(palette.foreground)
-                            .lineLimit(1)
-                        if let version = provider.bundledVersion {
-                            Text(verbatim: version)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(palette.mutedForeground)
-                                .lineLimit(1)
-                        }
-                    }
+                    Text(verbatim: name)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.foreground)
+                        .lineLimit(1)
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if status.needsAttention { ProviderStatusDot(key: status.key) }
                         Text(verbatim: status.needsAttention && status.detail != nil
@@ -236,7 +228,7 @@ struct ProviderStatusDot: View {
     }
 }
 
-/// 20pt logo; with an accent color, a small colored badge with the name's initial sits on its corner.
+/// 16pt logo in a 20pt frame; with an accent color, a small colored badge sits on its corner.
 struct ProviderInstanceIcon: View {
     let provider: Provider
     var accent: String?
@@ -245,8 +237,8 @@ struct ProviderInstanceIcon: View {
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
-        ProviderLogoShape(logo: provider.logo)
-            .fill(palette.foreground.opacity(0.8), style: FillStyle(eoFill: true))
+        ProviderLogoMark(provider: provider)
+            .foregroundStyle(palette.foreground.opacity(0.8))
             .frame(width: 16, height: 16)
             .frame(width: 20, height: 20)
             .overlay(alignment: .bottomTrailing) {
@@ -261,11 +253,6 @@ struct ProviderInstanceIcon: View {
     }
 }
 
-extension Provider {
-    /// Version shown beside the name. Pi runs the bundled coding agent; Codex reports none to tncode.
-    var bundledVersion: String? { driver == .pi ? "v1.6.1" : nil }
-}
-
 // MARK: - Editor
 
 private struct ProviderInstanceEditor: View {
@@ -273,11 +260,9 @@ private struct ProviderInstanceEditor: View {
     let provider: Provider
     var settingsFocus: FocusState<SettingsFocus?>.Binding
     @State private var error: String?
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
 
     private var preferences: ProviderPreferences { model.workspace.preferences(for: provider) }
-    private var name: String { preferences.displayName ?? provider.instanceLabel }
+    private var name: String { preferences.displayName ?? provider.label }
 
     private func update(_ change: (inout ProviderPreferences) -> Void) {
         do {
@@ -289,7 +274,6 @@ private struct ProviderInstanceEditor: View {
     }
 
     var body: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
         let status = model.providerStatus(provider)
         VStack(alignment: .leading, spacing: 24) {
             SettingsSection(name) {
@@ -300,23 +284,16 @@ private struct ProviderInstanceEditor: View {
                         update { $0.accentColor = color }
                     }
                     SettingsDraftField("Display name", value: preferences.displayName ?? "",
-                                       placeholder: provider.instanceLabel, width: 224) { value in
+                                       placeholder: provider.label, width: 224) { value in
                         update { $0.displayName = value }
                     }
                     .accessibilityIdentifier("provider-display-name")
                 }
             } trailing: {
-                HStack(spacing: 6) {
-                    if let version = provider.bundledVersion {
-                        Text(verbatim: version)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(palette.mutedForeground)
-                    }
-                    if preferences.isCustomized {
-                        SettingsResetButton(String(localized: "Reset \(provider.instanceLabel) provider settings to default"),
-                                            id: "reset-provider-\(provider.rawValue)") {
-                            update { $0 = $0.withoutCustomizations }
-                        }
+                if preferences.isCustomized {
+                    SettingsResetButton(String(localized: "Reset \(provider.label) provider settings to default"),
+                                        id: "reset-provider-\(provider.rawValue)") {
+                        update { $0 = $0.withoutCustomizations }
                     }
                 }
             } icon: {
@@ -332,7 +309,7 @@ private struct ProviderInstanceEditor: View {
     @ViewBuilder
     private var setup: some View {
         switch provider.authKind {
-        case .codexAccount, .piSignIn:
+        case .piSignIn:
             SettingsSection("Setup") {
                 ProviderAccountRow(model: model, provider: provider, settingsFocus: settingsFocus)
             }
@@ -348,28 +325,6 @@ private struct ProviderInstanceEditor: View {
     @ViewBuilder
     private var runtime: some View {
         switch provider.authKind {
-        case .codexAccount:
-            SettingsSection("Runtime") {
-                SettingsRow("Binary path", description: "Path to the Codex binary used by this instance.") {
-                    SettingsDraftField("Binary path", value: preferences.binaryPath ?? "", placeholder: "codex", width: 224) {
-                        value in update { $0.binaryPath = value }
-                    }
-                    .accessibilityIdentifier("codex-binary-path")
-                }
-                SettingsDivider()
-                SettingsRow("CODEX_HOME path", description: "Custom Codex home and config directory.") {
-                    SettingsDraftField("CODEX_HOME path", value: preferences.homePath ?? "", placeholder: "~/.codex",
-                                       width: 224) { value in update { $0.homePath = value } }
-                        .accessibilityIdentifier("codex-home-path")
-                }
-                SettingsDivider()
-                SettingsRow("Launch arguments",
-                            description: "Additional CLI arguments passed to codex app-server on session start.") {
-                    SettingsDraftField("Launch arguments", value: preferences.launchArgs ?? "", placeholder: "",
-                                       width: 224) { value in update { $0.launchArgs = value } }
-                        .accessibilityIdentifier("codex-launch-arguments")
-                }
-            }
         case .customEndpoint:
             let local = model.instanceModel(.local, id: "model") ?? ModelSettings(provider: .local)
             SettingsSection("Runtime") {
@@ -449,14 +404,9 @@ private struct ProviderAccountRow: View {
     @StateObject private var signIn = ProviderSignIn()
     @State private var method = ""
     @State private var answer = ""
-    @Environment(\.openURL) private var openURL
 
-    private var supportsCode: Bool { [.codexAgent, .piCodex, .piAnthropic].contains(provider) }
-    private var signedIn: Bool {
-        provider == .codexAgent ? model.codexAccountStatus == .ready
-            : model.piLogins.profiles().contains { $0.provider == provider }
-    }
-    private var notInstalled: Bool { provider == .codexAgent && model.codexAccountStatus == .notInstalled }
+    private var supportsCode: Bool { [.piCodex, .piAnthropic].contains(provider) }
+    private var signedIn: Bool { model.piLogins.profiles().contains { $0.provider == provider } }
     private var enabled: Bool { model.workspace.preferences(for: provider).isEnabled }
 
     private var description: String {
@@ -467,13 +417,12 @@ private struct ProviderAccountRow: View {
             return String(localized: "Starting sign-in…")
         }
         if signedIn { return String(localized: "Signed in.") }
-        if notInstalled { return CodexAccountStatus.notInstalled.label }
         return String(localized: "Sign in on \(ProviderEnvironment.label).")
     }
 
     var body: some View {
         SettingsRow("Account", description: description) {
-            if signIn.instructions == nil && supportsCode && !notInstalled {
+            if signIn.instructions == nil && supportsCode {
                 T3Select("Sign-in method", selection: $method,
                          options: [("", "Provider default"), ("code", "Device code")], width: 176)
                     .disabled(!enabled)
@@ -498,8 +447,6 @@ private struct ProviderAccountRow: View {
                     .buttonStyle(T3SmallButtonStyle(kind: .ghost))
                     .accessibilityLabel("Cancel sign-in")
                     .accessibilityIdentifier("provider-login-cancel")
-            } else if notInstalled {
-                Button("Open docs") { openURL(URL(string: "https://developers.openai.com/codex/cli/")!) }
             } else {
                 Button(signedIn ? "Change account" : signIn.error != nil ? "Retry sign-in" : "Sign in") { begin() }
                     .disabled(!enabled)
@@ -557,42 +504,46 @@ private struct ProviderAccountRow: View {
 
     private func begin() {
         answer = ""
-        signIn.start(provider, logins: model.piLogins, codexWorkspace: model.root, useCode: method == "code") { _ in
-            if provider == .codexAgent { model.setCodexAccountStatus(.ready) }
-            model.refreshProviders()
+        signIn.start(provider, logins: model.piLogins, useCode: method == "code") { profile in
+            model.adoptSignIn(profile)
         }
     }
 }
 
-/// API key instances keep their key in Keychain; the row saves, replaces or removes it.
+/// API key instances keep their key in Keychain. Like T3 Code's secret field, the key saves on Return or when
+/// focus leaves, and × removes the saved one.
 private struct ProviderAPIKeyRow: View {
     @ObservedObject var model: WorkspaceModel
     let provider: Provider
     var settingsFocus: FocusState<SettingsFocus?>.Binding
-    @State private var key = ""
     @State private var error: String?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
         let saved = model.hasProviderKey(provider)
         SettingsRow("API key", description: saved ? "Saved in Keychain. Projects using this provider share it."
                                                   : "Projects using this provider share its saved API key.") {
-            SecureField(saved ? String(localized: "Replace saved API key") : String(localized: "API key"), text: $key)
-                .frame(width: 224)
-                .onSubmit(save)
-                .settingsTarget(.apiKey, focus: settingsFocus)
-            Button("Save", action: save)
-                .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("save-api-key")
+            SettingsDraftField("API key", value: "",
+                               placeholder: saved ? String(localized: "Stored secret, enter a new value to replace")
+                                                  : String(localized: "Paste API key"),
+                               secure: true, target: (.apiKey, settingsFocus), commit: save)
             if saved {
-                Button("Remove") {
+                Button {
                     do {
                         try model.removeProviderKey(provider)
                         error = nil
                     } catch {
                         self.error = error.localizedDescription
                     }
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
                 }
-                .buttonStyle(T3SmallButtonStyle(kind: .ghost))
+                .buttonStyle(T3IconButtonStyle(size: 28, foreground: palette.destructiveForeground,
+                                               hoverFill: palette.destructive.opacity(0.1)))
+                .help(Text("Clear \(String(localized: "API key"))"))
+                .accessibilityLabel(Text("Clear \(String(localized: "API key"))"))
                 .accessibilityIdentifier("remove-api-key")
             }
         } detail: {
@@ -600,12 +551,11 @@ private struct ProviderAPIKeyRow: View {
         }
     }
 
-    private func save() {
-        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+    private func save(_ value: String) {
+        let key = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
         do {
-            try model.saveProviderKey(provider, key: value)
-            key = ""
+            try model.saveProviderKey(provider, key: key)
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -897,9 +847,7 @@ private struct ProviderModelRow: View {
                 }
             }
             Toggle("", isOn: Binding(get: { !hidden }, set: { setHidden(!$0) }))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .tint(palette.primary)
+                .toggleStyle(T3SwitchStyle(small: true))
                 .disabled(custom)
                 .help(custom ? "Custom models are always shown in the picker" : hidden ? "Hidden from picker" : "Shown in picker")
                 .accessibilityLabel(Text("Show \(name) in the model picker"))

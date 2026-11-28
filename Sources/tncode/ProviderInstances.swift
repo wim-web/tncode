@@ -1,38 +1,28 @@
 import Foundation
 
-/// The agent runtime behind a provider instance (T3 Code's provider driver).
-enum ProviderDriver: String {
-    case codex, pi
-
-    var label: String { self == .codex ? "Codex" : "Pi" }
-}
-
-/// How an instance proves who it is, which decides its Setup section.
+/// How an instance proves who it is, which decides its Setup section. Every instance runs on Pi.
 enum ProviderAuthKind: Equatable {
-    case codexAccount
     case piSignIn
     case apiKey
     case customEndpoint
 }
 
 extension Provider {
-    /// Settings → Providers lists one instance per account kind tncode can run, in this order.
-    static let instanceOrder: [Provider] = [.codexAgent, .piAnthropic, .piCodex, .piOpenAI, .piCopilot,
-                                            .openai, .anthropic, .local]
+    /// Settings → Providers lists one instance per account kind Pi can use, in this order.
+    static let instanceOrder: [Provider] = [.piCodex, .piAnthropic, .piCopilot, .openai, .anthropic, .local]
 
-    var driver: ProviderDriver { self == .codexAgent ? .codex : .pi }
+    /// Pi's second ChatGPT sign-in, which reaches OpenAI's API instead of ChatGPT's Codex backend. ChatGPT
+    /// has one entry, so Settings and the model pickers no longer offer it. A thread or default already saved
+    /// with it keeps running on it.
+    var isRetired: Bool { self == .piOpenAI }
 
     var authKind: ProviderAuthKind {
         switch self {
-        case .codexAgent: .codexAccount
         case .openai, .anthropic: .apiKey
         case .local: .customEndpoint
         default: .piSignIn
         }
     }
-
-    /// Name shown when the instance has no display name of its own.
-    var instanceLabel: String { self == .codexAgent ? "Codex" : label }
 
     /// The account a sign-in instance uses, as T3 Code names an auth method.
     var signInMethodLabel: String {
@@ -46,7 +36,6 @@ extension Provider {
     /// Placeholder for "Add custom model".
     var customModelPlaceholder: String {
         switch self {
-        case .codexAgent: "gpt-6.2-codex"
         case .anthropic, .piAnthropic: "claude-opus-5-5"
         case .local: "llama3.3:70b"
         default: "model-slug"
@@ -64,10 +53,6 @@ struct ProviderPreferences: Codable, Equatable {
     /// `Workspace.favoriteModels`, shared with the composer's model picker, and keep the order they were starred.
     var modelOrder: [String]?
     var customModels: [String]?
-    /// Codex runtime.
-    var binaryPath: String?
-    var homePath: String?
-    var launchArgs: String?
     /// Custom endpoint runtime (Local OpenAI-compatible).
     var endpoint: String?
     var contextWindow: Int?
@@ -95,9 +80,6 @@ struct ProviderPreferences: Codable, Equatable {
         next.hiddenModels = list(hiddenModels)
         next.modelOrder = list(modelOrder)
         next.customModels = list(customModels)
-        next.binaryPath = text(binaryPath)
-        next.homePath = text(homePath)
-        next.launchArgs = text(launchArgs)
         next.endpoint = text(endpoint)
         return next
     }
@@ -112,16 +94,4 @@ struct ProviderInstanceStatus: Equatable {
     let detail: String?
 
     var needsAttention: Bool { key == .warning || key == .error }
-}
-
-/// The sign-in and process environment Codex uses, from the Codex instance's Runtime settings.
-enum CodexRuntimeEnvironment {
-    @MainActor static var preferences = ProviderPreferences()
-
-    /// Applied over the app's own environment when a Codex helper starts.
-    @MainActor static func apply(to environment: inout [String: String]) {
-        if let path = preferences.binaryPath { environment["TNCODE_CODEX_BIN"] = (path as NSString).expandingTildeInPath }
-        if let home = preferences.homePath { environment["CODEX_HOME"] = (home as NSString).expandingTildeInPath }
-        if let arguments = preferences.launchArgs { environment["TNCODE_CODEX_ARGS"] = arguments }
-    }
 }

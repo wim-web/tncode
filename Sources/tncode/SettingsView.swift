@@ -363,7 +363,7 @@ struct SettingsView: View {
         let current = model.effectiveModel.provider
         switch request.destination.anchor {
         case .apiKey: return current.authKind == .apiKey ? current : .openai
-        case .accountSignIn: return [.codexAccount, .piSignIn].contains(current.authKind) ? current : current.signInProvider
+        case .accountSignIn: return current.signInProvider
         case .endpoint, .contextWindow, .localTools, .localImages: return .local
         default: return nil
         }

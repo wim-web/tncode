@@ -69,14 +69,13 @@ struct CommitWritingSettingsView: View {
     }
 
     private var writerModelRow: some View {
-        // Commit messages are written through Pi, so Codex models are not offered.
         let current = settings.writerModel ?? model.workspace.model
-        let options = model.defaultModelOptions(current: current).filter { $0.settings.provider != .codexAgent }
+        let options = model.defaultModelOptions(current: current)
         return SettingsRow("Source control writer model",
                            description: "Model for commit messages. When disabled, use the model of the thread you commit from.") {
             if let writer = settings.writerModel {
                 SettingsModelPickerButton(model: model, title: "Source control writer model", current: writer,
-                                          excluded: [.codexAgent], choose: { option in
+                                          choose: { option in
                     var next = option.settings
                     next.thinkingLevel = writer.thinkingLevel
                     save { $0.writerModel = next }
