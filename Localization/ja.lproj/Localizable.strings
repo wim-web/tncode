@@ -248,6 +248,7 @@
 "Match whole word" = "単語単位で検索する";
 "Use regular expression" = "正規表現を使用する";
 "No results" = "結果はありません";
+"No matching commands, projects, or threads." = "一致するコマンド、プロジェクト、スレッドはありません。";
 "Navigate" = "移動";
 "Select" = "選択";
 "Open File" = "ファイルを開く";
@@ -335,6 +336,8 @@
 
 /* DraftProjectPicker.swift */
 "Search projects" = "プロジェクトを検索";
+"Search projects..." = "プロジェクトを検索…";
+"Projects: %@" = "プロジェクト: %@";
 "No matching projects." = "一致するプロジェクトはありません。";
 "Draft project chooser" = "下書きのプロジェクト選択";
 "Unpin %@" = "%@ のピン留めを解除";
@@ -517,6 +520,8 @@
 "Show Welcome" = "ようこそページを表示";
 "Add Project…" = "プロジェクトを追加…";
 "New Thread" = "新しいスレッド";
+"New Thread (⌘N)" = "新しいスレッド (⌘N)";
+"New Thread (⌘N)\nShift-click for a new thread in the current project (⇧⌘N)" = "新しいスレッド (⌘N)\nShift+クリックで現在のプロジェクトに新しいスレッドを作成 (⇧⌘N)";
 "New Thread Without a Project" = "プロジェクトなしで新しいスレッド";
 "Paste and Match Style" = "ペーストしてスタイルを合わせる";
 "Open Thread Link from Clipboard" = "クリップボードのスレッドリンクを開く";
@@ -1377,7 +1382,6 @@
 "Close this thread’s terminals?" = "このスレッドのターミナルを閉じますか？";
 "Close Terminal and Choose Workspace" = "ターミナルを閉じてワークスペースを選択";
 "Workspace changes require a new terminal in the selected folder." = "ワークスペースを変更するには、選択したフォルダーで新しいターミナルが必要です。";
-"Start a thread in" = "スレッドを開始する場所";
 "No project" = "プロジェクトなし";
 "Rename" = "名前を変更";
 "Archive thread \"%@\"?" = "スレッド「%@」をアーカイブしますか？";

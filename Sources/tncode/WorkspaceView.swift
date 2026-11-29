@@ -36,6 +36,7 @@ struct WorkspaceView: View {
     @State private var rightPanelWidths: [UUID: CGFloat] = [:]
     @GestureState private var rightPanelDrag: CGFloat = 0
     @State private var showingSidebarFilters = false
+    @FocusState private var sidebarProjectsFocused: Bool
     @FocusState private var findFocused: Bool
     @State private var findSelection: ComposerTextField.FindSelection?
     @State private var showingDetails = false
@@ -51,8 +52,6 @@ struct WorkspaceView: View {
     @State private var loadedBranch: (scope: WorkspaceModel.BranchPickerScope, branch: String?)?
     @State private var restoreBranchComposerFocus = false
     @State private var terminalWorkspaceChange: UUID?
-    @State private var choosingThreadProject = false
-    @State private var focusAfterThreadChoice: DraftProjectScope?
     @State private var draftProjectPicker: DraftProjectPickerPresentation?
     @State private var composerModelPicker: ComposerModelPresentation?
     @State private var paletteStart = CommandPaletteSession()
@@ -109,6 +108,13 @@ struct WorkspaceView: View {
     }
 
     private struct ComposerModelAnchor: PreferenceKey {
+        static var defaultValue: Anchor<CGRect>? { nil }
+        static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+            value = nextValue() ?? value
+        }
+    }
+
+    private struct SidebarProjectsAnchor: PreferenceKey {
         static var defaultValue: Anchor<CGRect>? { nil }
         static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
             value = nextValue() ?? value
@@ -241,7 +247,7 @@ struct WorkspaceView: View {
     }
 
     private var projectFilter: SidebarProjectFilter { model.sidebarProjectFilter }
-    private var orderedProjects: [Project] { SidebarProjectFilter.orderedProjects(model.projects) }
+    private var orderedProjects: [Project] { model.sidebarProjectGroups }
     private var filteredProjects: [Project] { projectFilter.projects(in: orderedProjects) }
     private var threads: [SidebarThread] { model.sidebarThreads }
     private var canReorderThreads: Bool { !grouped && !model.showArchive }
@@ -263,13 +269,63 @@ struct WorkspaceView: View {
                     composerModelOverlay(picker, anchoredAt: anchor)
                 }
             }
+            .disabled(model.showingCommandPalette)
+            .accessibilityHidden(model.showingCommandPalette)
+            .overlay {
+                if model.showingCommandPalette { commandPaletteOverlay }
+            }
+            .onChange(of: model.showingCommandPalette) { _, open in
+                if !open { finishCommandPalette() }
+            }
             .onChange(of: model.canChooseComposerModel) { _, canChoose in
                 // A pick reconnects the thread; the picker stays open through it, as T3 Code's docked picker does.
                 if !canChoose && model.phase != .connecting { composerModelPicker = nil }
             }
             .onChange(of: model.showingSettings) { _, showing in
-                if showing { composerModelPicker = nil }
+                if showing {
+                    composerModelPicker = nil
+                    showingSidebarFilters = false
+                }
             }
+    }
+
+    private var commandPaletteOverlay: some View {
+        GeometryReader { viewport in
+            ZStack(alignment: .top) {
+                Button { dismissCommandPalette(nil) } label: {
+                    palette.backdrop.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("command-palette-backdrop")
+
+                CommandPaletteView(
+                    contents: paletteContents(includeSettings: true), latestMessageID: model.messages.last?.id,
+                    startingAt: paletteStart, filesLocation: paletteFilesLocation,
+                    activeFilesLocation: { paletteFilesLocation }, searchMessages: model.searchMessages,
+                    toggleProjectPin: { id in
+                        guard let project = model.projects.first(where: { $0.id == id }) else { return }
+                        model.setProjectPinned(id, pinned: project.pinned != true)
+                    },
+                    finish: dismissCommandPalette
+                )
+                .frame(width: min(576, max(0, viewport.size.width - 32)))
+                .background(palette.dialogGlass)
+                .background(.ultraThinMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.dialogBorder).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
+                .padding(.top, max(WorkspaceLayout.headerHeight + 8, viewport.size.height * 0.1))
+            }
+        }
+        .ignoresSafeArea(.container, edges: .top)
+    }
+
+    private func dismissCommandPalette(_ action: CommandPaletteAction?) {
+        guard model.showingCommandPalette else { return }
+        paletteAction = action
+        model.showingCommandPalette = false
     }
 
     private func workspaceSurface(images: [ChatImagePreview.ImageItem], imageIndex: Int?,
@@ -291,6 +347,12 @@ struct WorkspaceView: View {
                     }
                     .zIndex(1)
                     detail(viewport: window.size)
+                }
+                .accessibilityHidden(showingSidebarFilters)
+                .overlayPreferenceValue(SidebarProjectsAnchor.self) { anchor in
+                    if showingSidebarFilters, let anchor {
+                        sidebarProjectPicker(anchoredAt: window[anchor], viewport: window.size)
+                    }
                 }
             }
             .opacity(model.showingWelcome ? 0 : 1)
@@ -483,6 +545,7 @@ struct WorkspaceView: View {
         }
         .onChange(of: model.showingWelcome) { _, showing in
             if showing {
+                showingSidebarFilters = false
                 focusedComposer = nil
             } else if model.projectPicker == nil {
                 focusCurrentComposer()
@@ -507,16 +570,6 @@ struct WorkspaceView: View {
     private var workspaceBody: some View {
         let branchRequest = copyBranchReadRequest
         return workspaceContent
-        .sheet(isPresented: $model.showingCommandPalette, onDismiss: finishCommandPalette) {
-            CommandPaletteView(contents: paletteContents(includeSettings: true), latestMessageID: model.messages.last?.id,
-                               startingAt: paletteStart,
-                               filesLocation: paletteFilesLocation, activeFilesLocation: { paletteFilesLocation },
-                               searchMessages: model.searchMessages) { action in
-                guard model.showingCommandPalette else { return }
-                paletteAction = action
-                model.showingCommandPalette = false
-            }
-        }
         .task(id: branchRequest) {
             var checkouts: Set<String> = []
             for path in branchRequest.paths {
@@ -589,42 +642,6 @@ struct WorkspaceView: View {
             }
             .padding(20)
             .frame(width: 360)
-        }
-        .sheet(isPresented: $choosingThreadProject, onDismiss: {
-            if let scope = focusAfterThreadChoice, scope == model.draftProjectScope {
-                focusedComposer = scope.threadID
-            }
-            focusAfterThreadChoice = nil
-        }) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Start a thread in").font(.headline)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(filteredProjects) { project in
-                            Button(project.title) {
-                                focusAfterThreadChoice = startThread(in: project.id)
-                                choosingThreadProject = false
-                            }
-                            .accessibilityIdentifier("new-thread-project-\(project.id)")
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(height: min(240, CGFloat(filteredProjects.count) * 32))
-                if model.canStartScratchThread {
-                    Button("No project") {
-                        choosingThreadProject = false
-                        startScratchThread()
-                    }
-                    .accessibilityIdentifier("new-thread-no-project")
-                }
-                HStack {
-                    Spacer()
-                    Button("Cancel", role: .cancel) { choosingThreadProject = false }
-                }
-            }
-            .padding(20)
-            .frame(width: 340)
         }
         .sheet(item: $model.promptLinkReview, onDismiss: {
             if let scope = focusAfterPromptLink, scope == model.draftProjectScope {
@@ -797,7 +814,7 @@ struct WorkspaceView: View {
 
             ScrollViewReader { reader in
                 ScrollView {
-                    if !model.showArchive && model.projects.isEmpty && !shelves.hasThreads {
+                    if !model.showArchive && model.threadProjects.isEmpty && !shelves.hasThreads {
                         sidebarEmptyState
                     } else {
                         LazyVStack(alignment: .leading, spacing: 1) {
@@ -955,7 +972,8 @@ struct WorkspaceView: View {
     }
 
     private func revealOpenedProject() {
-        guard let id = model.project?.id else { return }
+        guard let project = model.project else { return }
+        let id = model.sidebarGroupID(for: project)
         if !projectFilter.selection.isEmpty, !projectFilter.selection.contains(id) {
             model.updateSidebarScope { $0.clear() }
         }
@@ -965,15 +983,21 @@ struct WorkspaceView: View {
     private var sidebarControls: some View {
         HStack(spacing: 4) {
             Spacer(minLength: 0)
-            sidebarOptions
-            Button { newThread() } label: {
+            if !orderedProjects.isEmpty { sidebarOptions }
+            Button {
+                let event = NSApp.currentEvent
+                let mouseClick = event?.type == .leftMouseUp || event?.type == .leftMouseDown
+                newThread(inCurrentProject: mouseClick && event?.modifierFlags.contains(.shift) == true)
+            } label: {
                 Image(systemName: "square.and.pencil")
             }
             .buttonStyle(T3SidebarIconButtonStyle())
-            .help("New Thread")
+            .help(orderedProjects.count > 1
+                  ? Text("New Thread (⌘N)\nShift-click for a new thread in the current project (⇧⌘N)")
+                  : Text("New Thread (⌘N)"))
             .accessibilityLabel("New Thread")
             .accessibilityIdentifier("new-conversation")
-            .disabled(model.blocksLeavingThread)
+            .disabled(orderedProjects.isEmpty || model.blocksLeavingThread)
         }
         .padding(8)
     }
@@ -989,7 +1013,10 @@ struct WorkspaceView: View {
             guard case let .snoozed(until: deadline) = link.thread.snoozeStatus(at: model.snoozeClock) else { return nil }
             return SnoozedRow(link: link, deadline: deadline)
         }.sorted { $0.deadline < $1.deadline }
-        let threadsByProject = grouped ? Dictionary(grouping: active, by: { $0.project.id }) : [:]
+        let scratchID = orderedProjects.first(where: \.isScratch)?.id
+        let threadsByProject = grouped ? Dictionary(grouping: active) {
+            $0.project.isScratch ? scratchID ?? $0.project.id : $0.project.id
+        } : [:]
         let groups = grouped ? filteredProjects.compactMap { project -> SidebarProjectGroup? in
             let items = threadsByProject[project.id, default: []]
             guard !items.isEmpty || (!model.showArchive && (project.pinned == true || project.inSidebarScope == true))
@@ -997,7 +1024,7 @@ struct WorkspaceView: View {
             return SidebarProjectGroup(project: project, rows: project.sidebarFolderCollapsed == true ? [] : items)
         } : []
         return SidebarShelves(hasThreads: !threads.isEmpty,
-                              pinned: pinned, active: grouped ? active.filter { $0.project.isScratch } : active,
+                              pinned: pinned, active: grouped ? [] : active,
                               groups: groups, snoozed: snoozed, settled: settled)
     }
 
@@ -1121,34 +1148,68 @@ struct WorkspaceView: View {
     }
 
     private var sidebarOptions: some View {
-        Button { showingSidebarFilters.toggle() } label: {
-            if let only = projectFilter.selection.count == 1 ? model.projects.first(where: { projectFilter.selection.contains($0.id) }) : nil {
-                ProjectIconView(icon: only.icon, projectName: only.title)
+        let selected = orderedProjects.filter { projectFilter.selection.contains($0.id) }
+        let label = selected.isEmpty ? String(localized: "Projects") :
+            String(localized: "Projects: \(selected.map(\.displayTitle).joined(separator: ", "))")
+        return Button { showingSidebarFilters.toggle() } label: {
+            if selected.isEmpty {
+                Image(systemName: "folder")
             } else {
-                Image(systemName: projectFilter.selection.isEmpty ? "folder" : "folder.fill")
+                HStack(spacing: -4) {
+                    ForEach(selected.prefix(2)) { project in
+                        ProjectIconView(icon: project.icon, size: selected.count == 1 ? 16 : 14,
+                                        fallback: "bubble.left", projectName: project.isScratch ? nil : project.title)
+                            .background(rail, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                }
             }
         }
         .buttonStyle(T3SidebarIconButtonStyle(active: showingSidebarFilters))
-        .help("Thread filters")
-        .accessibilityLabel("Thread filters")
+        .focused($sidebarProjectsFocused)
+        .help(label)
+        .accessibilityLabel(label)
         .accessibilityIdentifier("thread-filters")
-        .popover(isPresented: $showingSidebarFilters, arrowEdge: .bottom) {
-            SidebarProjectScopePicker(model: model, grouped: $grouped, dismiss: { showingSidebarFilters = false }) {
-                projectFolderActions($0)
-            }
+        .contextMenu {
+            Toggle("Group by Project", isOn: $grouped)
+                .accessibilityIdentifier("group-threads-by-project")
+            Toggle("Show Archive", isOn: $model.showArchive)
+                .accessibilityIdentifier("show-thread-archive")
+        }
+        .anchorPreference(key: SidebarProjectsAnchor.self, value: .bounds) { $0 }
+        .onDisappear { showingSidebarFilters = false }
+    }
+
+    private func sidebarProjectPicker(anchoredAt button: CGRect, viewport: CGSize) -> some View {
+        let width = min(288, viewport.width)
+        let x = min(button.minX, viewport.width - width)
+        let y = button.maxY + 4
+        return ZStack(alignment: .topLeading) {
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture { showingSidebarFilters = false }
+                .accessibilityHidden(true)
+            SidebarProjectScopePicker(
+                model: model, availableHeight: min(368, viewport.height - y),
+                dismiss: {
+                    showingSidebarFilters = false
+                    if NSApp.currentEvent?.type == .keyDown { sidebarProjectsFocused = true }
+                },
+                projectMenu: projectFolderActions
+            )
+            .frame(width: width)
+            .offset(x: x, y: y)
         }
     }
 
     private func projectGroup(_ project: Project, items: [SidebarThread]) -> some View {
         let expanded = project.sidebarFolderCollapsed != true
         return VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 4) {
+            SidebarRowHover { hovering in
                 Button {
                     model.setSidebarFolderCollapsed(expanded, for: project.id)
                 } label: {
                     HStack(spacing: 10) {
-                        ProjectIconView(icon: project.icon, fallback: project.pinned == true ? "pin.fill" : "folder",
-                                        projectName: project.title)
+                        ProjectIconView(icon: project.icon, fallback: "bubble.left",
+                                        projectName: project.isScratch ? nil : project.title)
                             .accessibilityHidden(true)
                         Text(project.displayTitle).lineLimit(1)
                             .font(.system(size: 14, weight: .medium))
@@ -1158,7 +1219,9 @@ struct WorkspaceView: View {
                                 .foregroundStyle(palette.mutedForeground.opacity(0.65))
                         }
                         Spacer(minLength: 0)
-                        if !expanded && !items.isEmpty {
+                        if hovering {
+                            Color.clear.frame(width: 48, height: 1).accessibilityHidden(true)
+                        } else if !expanded && !items.isEmpty {
                             Text(items.count.formatted()).font(.system(size: 12))
                         }
                         Image(systemName: "chevron.down")
@@ -1173,20 +1236,30 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("project-group-\(project.id)")
                 .accessibilityValue(project.icon?.summary ?? String(localized: "Default project icon"))
                 .accessibilityAddTraits(expanded ? .isSelected : [])
-                Button { openProjectSettings(project.id) } label: { Image(systemName: "gearshape").font(.system(size: 12)) }
-                    .buttonStyle(T3SidebarIconButtonStyle(size: 24))
-                    .help("Project settings for \(project.title)")
-                    .accessibilityLabel("Project settings for \(project.title)")
-                    .accessibilityIdentifier("project-group-settings-\(project.id)")
-                Button { startThread(in: project.id) } label: { Image(systemName: "square.and.pencil").font(.system(size: 12)) }
-                    .buttonStyle(T3SidebarIconButtonStyle(size: 24))
-                    .help("New Thread in \(project.title)")
-                    .accessibilityLabel("New Thread in \(project.title)")
-                    .accessibilityIdentifier("project-new-thread-\(project.id)")
-                    .disabled(model.blocksLeavingThread)
+                .overlay(alignment: .trailing) {
+                    HStack(spacing: 0) {
+                        if !project.isScratch {
+                            Button { openProjectSettings(project.id) } label: {
+                                SidebarFolderActionGlyph(symbol: "gearshape", hovering: hovering)
+                            }
+                            .buttonStyle(T3SidebarIconButtonStyle(size: 24))
+                            .help("Project settings for \(project.title)")
+                            .accessibilityLabel("Project settings for \(project.title)")
+                            .accessibilityIdentifier("project-group-settings-\(project.id)")
+                        }
+                        Button { startThread(in: project.id) } label: {
+                            SidebarFolderActionGlyph(symbol: "square.and.pencil", hovering: hovering)
+                        }
+                        .buttonStyle(T3SidebarIconButtonStyle(size: 24))
+                        .help("New Thread in \(project.displayTitle)")
+                        .accessibilityLabel("New Thread in \(project.displayTitle)")
+                        .accessibilityIdentifier("project-new-thread-\(project.id)")
+                        .disabled(model.blocksLeavingThread)
+                    }
+                    .padding(.trailing, 24)
+                }
             }
             .foregroundStyle(palette.sidebarMuted)
-            .padding(.trailing, 4)
             .modifier(T3SidebarRowBackground(selected: false, targeted: false, draft: false))
             .padding(.top, 8)
             .contextMenu { projectActions(project) }
@@ -1723,27 +1796,33 @@ struct WorkspaceView: View {
         Button("New Thread") { startThread(in: project.id) }
             .disabled(model.blocksLeavingThread)
         projectFolderActions(project)
-        Button("Rename Project…") { beginRename(.project(project.id), title: project.title) }
-        Button("Relink Folder…") { model.openFolder(relinking: project.id) }
-            .disabled(model.phase.isRunning)
-        Button("Remove Project…") { removingProject = project }
-            .disabled(model.phase.isRunning)
+        if !project.isScratch {
+            Button("Rename Project…") { beginRename(.project(project.id), title: project.title) }
+            Button("Relink Folder…") { model.openFolder(relinking: project.id) }
+                .disabled(model.phase.isRunning)
+            Button("Remove Project…") { removingProject = project }
+                .disabled(model.phase.isRunning)
+        }
     }
 
     @ViewBuilder
     private func projectFolderActions(_ project: Project) -> some View {
-        Button("Copy path") {
-            copyTask?.cancel()
-            do { try model.copyProjectPath(project.id, to: workspacePasteboard) }
-            catch { model.error = error.localizedDescription }
+        if !project.isScratch {
+            Button("Copy path") {
+                copyTask?.cancel()
+                do { try model.copyProjectPath(project.id, to: workspacePasteboard) }
+                catch { model.error = error.localizedDescription }
+            }
+            .accessibilityIdentifier("project-copy-path")
         }
-        .accessibilityIdentifier("project-copy-path")
         Button(project.pinned == true ? "Unpin Project" : "Pin Project") {
             model.setProjectPinned(project.id, pinned: project.pinned != true)
         }
         .accessibilityIdentifier("toggle-project-pin-\(project.id)")
-        Button("Project settings") { openProjectSettings(project.id) }
-            .accessibilityIdentifier("project-settings")
+        if !project.isScratch {
+            Button("Project settings") { openProjectSettings(project.id) }
+                .accessibilityIdentifier("project-settings")
+        }
     }
 
     private func openProjectSettings(_ id: UUID) {
@@ -1976,8 +2055,8 @@ struct WorkspaceView: View {
         let pinned = candidates.filter { $0.thread.threadShelf == .pinned }
         let active = candidates.filter { $0.thread.threadShelf == .active }
         let ordered = pinned + (grouped
-            ? active.filter { $0.project.isScratch } + filteredProjects.flatMap { project in
-                active.filter { $0.project.id == project.id }
+            ? filteredProjects.flatMap { project in
+                active.filter { project.isScratch ? $0.project.isScratch : $0.project.id == project.id }
             }
             : active)
         let index = ordered.firstIndex { $0.id == request.target.threadID }
@@ -2257,7 +2336,7 @@ struct WorkspaceView: View {
                     Text(error).foregroundStyle(.red)
                 }
                 Text(project.displayTitle).font(.system(size: 30, weight: .semibold)).lineLimit(1)
-                Button("New Thread") { newThread() }
+                Button("New Thread") { startThread(in: project.id) }
                     .buttonStyle(T3ButtonStyle(kind: .primary))
                     .disabled(model.blocksLeavingThread)
                 Menu("Project Actions") { projectActions(project) }
@@ -2338,21 +2417,20 @@ struct WorkspaceView: View {
                         detailsFitInline: Bool) -> some View {
         HStack(spacing: 12) {
             let canSwitchProject = canChooseDraftProject(thread.id)
-            if !project.isScratch {
-                Button { startThread(in: project.id) } label: {
-                    HStack(spacing: 6) {
-                        ProjectIconView(icon: project.icon, size: 14, projectName: project.title)
-                            .accessibilityHidden(true)
-                        Text(project.title).lineLimit(1)
-                    }
+            Button { startThread(in: project.id) } label: {
+                HStack(spacing: 6) {
+                    ProjectIconView(icon: project.icon, size: 14, fallback: "bubble.left",
+                                    projectName: project.isScratch ? nil : project.title)
+                        .accessibilityHidden(true)
+                    Text(project.displayTitle).lineLimit(1)
                 }
-                .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground))
-                .fixedSize(horizontal: true, vertical: false)
-                .help("New thread in \(project.title)")
-                .accessibilityLabel("New thread in \(project.title)")
-                .accessibilityIdentifier("thread-project-new-thread")
-                .disabled(model.blocksLeavingThread)
             }
+            .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground))
+            .fixedSize(horizontal: true, vertical: false)
+            .help("New thread in \(project.displayTitle)")
+            .accessibilityLabel("New thread in \(project.displayTitle)")
+            .accessibilityIdentifier("thread-project-new-thread")
+            .disabled(model.blocksLeavingThread)
             if canSwitchProject || !project.isScratch {
                 Menu {
                     if canSwitchProject {
@@ -2363,27 +2441,17 @@ struct WorkspaceView: View {
                         projectActions(project)
                     }
                 } label: {
-                    if project.isScratch {
-                        Label(project.displayTitle, systemImage: "doc")
-                            .lineLimit(1)
-                            .foregroundStyle(palette.mutedForeground)
-                    } else {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(palette.mutedForeground)
-                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(palette.mutedForeground)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .tint(palette.mutedForeground)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.leading, project.isScratch ? 0 : -8)
+                .padding(.leading, -8)
                 .accessibilityLabel("Project actions for \(project.displayTitle)")
                 .accessibilityIdentifier("thread-project")
-            } else {
-                Label(project.displayTitle, systemImage: "doc")
-                    .lineLimit(1)
-                    .foregroundStyle(palette.mutedForeground)
             }
             Text("/")
                 .fontWeight(.regular)
@@ -3885,26 +3953,29 @@ struct WorkspaceView: View {
         .font(.system(size: 12))
     }
 
-    private func newThread() {
-        let projects = filteredProjects
-        if projects.count > 1 {
-            choosingThreadProject = true
-        } else if let project = projects.first {
+    private func newThread(inCurrentProject: Bool) {
+        guard model.canOpenCommandPalette else { return }
+        if let project = paletteContents().newThreadProject(inCurrentProject: inCurrentProject,
+                                                            sidebarScope: projectFilter.selection, grouped: grouped),
+           inCurrentProject || !model.newThreadReusesOpenDraft(in: project) {
             startThread(in: project.id)
         } else {
-            model.openFolder(startThread: true)
+            presentCommandPalette(startingAt: .init(choosingProject: true))
         }
     }
 
     private func paletteContents(includeSettings: Bool = false) -> CommandPaletteContents {
         let settingsProject = model.projects.first { $0.id == model.project?.id }
         var contents = CommandPaletteContents(
-            projects: filteredProjects, availableProjects: orderedProjects.filter(\.folderIsAvailable),
+            projects: filteredProjects.filter { !$0.isScratch },
+            availableProjects: orderedProjects.filter { !$0.isScratch && $0.folderIsAvailable },
             preferredProject: model.project?.id, threads: threads, activeThread: model.conversation?.id,
             canStartScratchThread: model.canStartScratchThread, findThread: model.threadFindScope,
             findBrowserTab: paletteBrowserTab?.id,
             settingsProject: settingsProject,
-            defaultProject: model.workspace.lastUsedProject
+            defaultProject: model.defaultNewThreadProjectID,
+            activeScratchProject: model.project.flatMap { $0.isScratch ? $0 : nil },
+            sidebarProjectGroups: orderedProjects
         )
         if includeSettings {
             contents.settings = SettingsSearch.availableResults(SettingsSearchAvailability(
@@ -3941,7 +4012,7 @@ struct WorkspaceView: View {
     @discardableResult
     private func openNewThread(in window: NSWindow, local: Bool = false) -> Bool {
         let contents = paletteContents()
-        if (local || contents.availableProjects.count == 1), let project = contents.localThreadProject {
+        if let project = contents.newThreadProject(inCurrentProject: local) {
             startThread(in: project.id)
             return true
         }
@@ -3955,10 +4026,10 @@ struct WorkspaceView: View {
     private func acceptsWorkspaceKeys(in window: NSWindow, allowsTerminalFocus: Bool = false) -> Bool {
         !model.showingWelcome && !model.showingSettings && !model.showingCommandPalette &&
             !model.showingQuitSaveFailure && model.projectPicker == nil && draftProjectPicker == nil &&
-            composerModelPicker == nil &&
+            composerModelPicker == nil && !showingSidebarFilters &&
             window.attachedSheet == nil && NSApp.modalWindow == nil &&
             (allowsTerminalFocus || !ThreadTerminal.hasFocus(in: window)) &&
-            !choosingWorkspace && !choosingThreadProject && choosingBranch == nil && terminalWorkspaceChange == nil &&
+            !choosingWorkspace && choosingBranch == nil && terminalWorkspaceChange == nil &&
             rename == nil && removingProject == nil && archiveConfirmation == nil && closingTerminals == nil
     }
 
@@ -3966,7 +4037,7 @@ struct WorkspaceView: View {
         let allowsTerminalFocus: Bool
         if case .number = shortcut { allowsTerminalFocus = true } else { allowsTerminalFocus = false }
         guard acceptsWorkspaceKeys(in: window, allowsTerminalFocus: allowsTerminalFocus),
-              !showingSidebarFilters, !showingComposerStash,
+              !showingComposerStash,
               customSnooze == nil, model.promptLinkReview == nil,
               !model.blocksLeavingThread, model.editingQueuedMessageID == nil,
               (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
@@ -4073,6 +4144,11 @@ struct WorkspaceView: View {
               eventWindow != nil || window === NSApp.mainWindow,
               acceptsWorkspaceKeys(in: window),
               (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
+        presentCommandPalette(startingAt: session)
+        return true
+    }
+
+    private func presentCommandPalette(startingAt session: CommandPaletteSession) {
         if findFocused {
             paletteReturnFocus = .threadFind
         } else {
@@ -4080,7 +4156,6 @@ struct WorkspaceView: View {
         }
         paletteStart = session
         model.showingCommandPalette = true
-        return true
     }
 
     private func finishCommandPalette() {
@@ -4112,16 +4187,9 @@ struct WorkspaceView: View {
                 model.error = error.localizedDescription
             }
         case .newThread(let id):
-            guard let project = model.projects.first(where: { $0.id == id }) else { return }
-            guard project.folderIsAvailable else {
-                model.error = String(localized: "The project folder is no longer available.")
-                return
-            }
             startThread(in: id)
-            if model.project?.id == id { focusCurrentComposer() }
         case .newScratchThread:
             startScratchThread()
-            focusCurrentComposer()
         case .addProject:
             model.openFolder()
         case .home:
@@ -4185,7 +4253,7 @@ struct WorkspaceView: View {
     private func openBranchPicker() -> Bool {
         guard let scope = model.branchPickerScope, !model.showingWelcome, !model.showingSettings,
               !model.showingCommandPalette, model.projectPicker == nil, choosingBranch == nil,
-              !choosingWorkspace, !choosingThreadProject, terminalWorkspaceChange == nil,
+              !choosingWorkspace, terminalWorkspaceChange == nil,
               rename == nil, removingProject == nil, !model.showingQuitSaveFailure else { return false }
         restoreBranchComposerFocus = focusedComposer == scope.threadID
         choosingBranch = scope
@@ -4198,13 +4266,19 @@ struct WorkspaceView: View {
         }
     }
 
-    @discardableResult
-    private func startThread(in projectID: UUID) -> DraftProjectScope? {
-        guard !model.blocksLeavingThread, model.projects.contains(where: { $0.id == projectID }) else { return nil }
+    private func startThread(in projectID: UUID) {
+        guard !model.blocksLeavingThread, let project = model.threadProjects.first(where: { $0.id == projectID }) else { return }
+        if project.isScratch {
+            startScratchThread()
+            return
+        }
+        guard project.folderIsAvailable else {
+            model.error = String(localized: "The project folder is no longer available.")
+            return
+        }
         model.addConversation(in: projectID)
-        guard model.project?.id == projectID, model.editingQueuedMessageID == nil else { return nil }
-        revealOpenedProject()
-        return model.conversation?.isDraft == true ? model.draftProjectScope : nil
+        guard model.project?.id == projectID, model.editingQueuedMessageID == nil else { return }
+        focusCurrentComposer()
     }
 
     private func openThread(_ item: SidebarThread, occurrence: TranscriptOccurrence? = nil,
@@ -4217,10 +4291,8 @@ struct WorkspaceView: View {
     }
 
     private func startScratchThread() {
-        let before = model.conversation?.id
-        model.startScratchThread()
-        guard model.project?.isScratch == true, model.conversation?.id != before else { return }
-        model.updateSidebarScope { $0.clear() }
+        guard model.openNewScratchDraft() else { return }
+        focusCurrentComposer()
     }
 
     private func canChooseDraftProject(_ threadID: UUID) -> Bool {
@@ -4356,6 +4428,18 @@ private struct WorkspaceDivider: View {
                         }
                     }
             }
+    }
+}
+
+private struct SidebarFolderActionGlyph: View {
+    let symbol: String
+    let hovering: Bool
+    @Environment(\.isFocused) private var focused
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 12))
+            .opacity(hovering || focused ? 1 : 0)
     }
 }
 

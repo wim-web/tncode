@@ -20,6 +20,14 @@ final class SidebarThreadDropRegistrationTests: XCTestCase {
         XCTAssertTrue(host.destinations.contains { view in
             view.registeredDraggedTypes.contains(internalType) && view.registeredDraggedTypes.contains(.fileURL)
         }, "A rendered thread row must route both an internal thread drag and a genuine file drop.")
+
+        host.model.showingCommandPalette = true
+        try await host.waitForElement("command-palette-search")
+        XCTAssertTrue(host.destinations.allSatisfy { $0.source == nil && $0.registeredDraggedTypes.isEmpty })
+
+        host.model.showingCommandPalette = false
+        try await host.waitForRow(thread.id)
+        XCTAssertTrue(host.destinations.contains { $0.source != nil && $0.registeredDraggedTypes.contains(internalType) })
     }
 }
 

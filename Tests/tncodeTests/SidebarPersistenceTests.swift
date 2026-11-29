@@ -53,10 +53,9 @@ final class SidebarPersistenceTests: XCTestCase {
             model.updateSidebarScope { $0.setSelected(beta.id, true) }
             model.setSidebarFolderCollapsed(true, for: alpha.id)
             model.renameProject(beta.id, title: "Renamed")
-            for staleID in [scratch.id, UUID()] {
-                model.updateSidebarScope { $0.selectOnly(staleID) }
-                model.setSidebarFolderCollapsed(true, for: staleID)
-            }
+            let staleID = UUID()
+            model.updateSidebarScope { $0.selectOnly(staleID) }
+            model.setSidebarFolderCollapsed(true, for: staleID)
             XCTAssertEqual(model.sidebarProjectFilter.selection, [alpha.id, beta.id])
             XCTAssertEqual(model.conversation?.id, draft.id)
             XCTAssertEqual(model.draft, "Keep this unsent")
@@ -88,19 +87,20 @@ final class SidebarPersistenceTests: XCTestCase {
         XCTAssertEqual(reopened.draft, "Keep this unsent")
     }
 
-    func testProjectNameDistinguishesPlainAndShiftClicks() async throws {
+    func testProjectScopeRowDistinguishesSelectionAndPinning() async throws {
         try requireTestDesktop()
         let app = NSApplication.shared
         let policy = app.activationPolicy()
         app.setActivationPolicy(.prohibited)
         defer { app.setActivationPolicy(policy) }
         app.finishLaunching()
-        let project = Project(id: UUID(), path: "/fixture/alpha", title: "Alpha", inSidebarScope: true)
+        let project = Project(id: UUID(), path: "/fixture/alpha", title: "Alpha", pinned: true, inSidebarScope: true)
         var toggles: [Bool] = []
         var exclusiveSelections = 0
+        var pinToggles = 0
         let window = try SidebarOffscreenPanel(SidebarProjectScopeRow(
             project: project, setIncluded: { toggles.append($0) },
-            selectOnly: { exclusiveSelections += 1 }
+            selectOnly: { exclusiveSelections += 1 }, togglePin: { pinToggles += 1 }
         ).padding())
         defer { window.close() }
         try XCTSkipIf(NSScreen.screens.isEmpty && window.windowNumber <= 0,
@@ -112,9 +112,11 @@ final class SidebarPersistenceTests: XCTestCase {
         try await window.click(choice, modifiers: .shift)
         XCTAssertEqual(exclusiveSelections, 1)
         XCTAssertEqual(toggles, [false])
-        XCTAssertTrue(window.element("project-filter-\(project.id)")?.accessibilityPerformPress?() == true)
+        XCTAssertEqual(pinToggles, 0)
+        try await window.click("project-filter-pin-\(project.id)")
+        XCTAssertEqual(pinToggles, 1)
         XCTAssertEqual(exclusiveSelections, 1)
-        XCTAssertEqual(toggles, [false, false])
+        XCTAssertEqual(toggles, [false])
     }
 
     func testPickerSearchAndKeyboardPersistExactScopeWithoutChangingTheDraft() async throws {
@@ -141,6 +143,7 @@ final class SidebarPersistenceTests: XCTestCase {
         let alphaRow = "project-filter-choice-\(alpha.id)"
         let betaRow = "project-filter-choice-\(beta.id)"
         let gammaRow = "project-filter-choice-\(gamma.id)"
+        let add = "project-filter-add"
         let all = "project-filter-all"
         let search = "project-filter-search"
         let empty = "project-filter-no-results"
@@ -173,10 +176,13 @@ final class SidebarPersistenceTests: XCTestCase {
                 let window = try SidebarOffscreenPanel(SidebarPickerFixture(model: model))
                 defer { window.close() }
                 let editor = try await searchEditor(in: window, after: "opening")
+                XCTAssertNotNil(window.element(add))
+                XCTAssertNotNil(window.element(all))
                 replaceQuery(" CAFE ", in: editor)
                 try await window.waitFor("both matching project titles") {
                     window.element(alphaRow) != nil && window.element(betaRow) != nil && window.element(gammaRow) == nil
                 }
+                XCTAssertNil(window.element(add))
                 XCTAssertNil(window.element(all))
                 try window.key(kVK_Return, "\r")
                 try await window.waitFor("closed picker after plain Return") { window.element(search) == nil }
@@ -240,6 +246,7 @@ final class SidebarPersistenceTests: XCTestCase {
         let restoredEditor = try await searchEditor(in: restoredWindow, after: "restoring the workspace")
         XCTAssertEqual(restoredEditor.string, "")
         XCTAssertNotNil(restoredWindow.element(all))
+        try restoredWindow.key(kVK_DownArrow, "\u{f701}")
         try restoredWindow.key(kVK_ANSI_KeypadEnter, "\u{3}")
         try await restoredWindow.waitFor("closed picker after All Projects") { restoredWindow.element(search) == nil }
         XCTAssertTrue(restored.sidebarProjectFilter.selection.isEmpty)
@@ -247,17 +254,7 @@ final class SidebarPersistenceTests: XCTestCase {
         XCTAssertTrue(saved.projects.allSatisfy { $0.inSidebarScope != true })
     }
 
-    func testWorkspaceProjectFilterPopoverKeyboard() async throws {
-        try requireTestDesktop()
-        try await checkProjectFilterKeyboard(keyParent: false)
-    }
-
-    func testWorkspaceProjectFilterKeyboardWithKeyParent() async throws {
-        try requireTestDesktop()
-        try await checkProjectFilterKeyboard(keyParent: true)
-    }
-
-    private func checkProjectFilterKeyboard(keyParent: Bool) async throws {
+    func testWorkspaceProjectFilterKeyboard() async throws {
         try requireTestDesktop()
         let app = NSApplication.shared
         let policy = app.activationPolicy()
@@ -275,66 +272,70 @@ final class SidebarPersistenceTests: XCTestCase {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         let window = try SidebarOffscreenPanel(WorkspaceView(model: model, chatWidthMode: .comfortable,
-                                                         workspacePasteboard: pasteboard), allowsKey: keyParent)
+                                                         workspacePasteboard: pasteboard), allowsKey: true)
         defer { window.close() }
         try XCTSkipIf(NSScreen.screens.isEmpty && window.windowNumber <= 0,
-                      "The popover needs a WindowServer connection to receive window-targeted events.")
-        if keyParent { window.makeKey() }
-        let (firstPopover, first) = try await window.openSearchPopover("thread-filters")
+                      "The picker needs a WindowServer connection to receive window-targeted events.")
+        window.makeKey()
+        let search = "project-filter-search"
+        func openPicker() async throws -> NSTextView {
+            try await window.press("thread-filters")
+            try await window.waitFor("the project picker's field editor") { window.searchEditor != nil }
+            return try XCTUnwrap(window.searchEditor)
+        }
+
         let alphaRow = "project-filter-choice-\(alpha.id)"
         let betaRow = "project-filter-choice-\(beta.id)"
-        try await first.click(alphaRow)
-        try await window.waitFor("the first popover to close") { !firstPopover.isShown }
+        _ = try await openPicker()
+        try await window.click(alphaRow)
+        try await window.waitFor("a plain click to dismiss the picker") { window.element(search) == nil }
         XCTAssertEqual(model.sidebarProjectFilter.selection, [alpha.id])
 
-        let (popover, popup) = try await window.openSearchPopover("thread-filters")
-        try await popup.click(betaRow, modifiers: .shift)
+        let editor = try await openPicker()
+        try await window.click(betaRow, modifiers: .shift)
         XCTAssertEqual(model.sidebarProjectFilter.selection, [alpha.id, beta.id])
-        try await popup.click(betaRow, modifiers: .shift)
+        try await window.click(betaRow, modifiers: .shift)
         XCTAssertEqual(model.sidebarProjectFilter.selection, [alpha.id])
-        let editor = try XCTUnwrap(popup.searchEditor)
-        let target: NSWindow = keyParent ? window : popup
-        XCTAssertTrue(app.keyWindow === target)
-        XCTAssertTrue(target.firstResponder === editor)
+        XCTAssertTrue(app.keyWindow === window)
+        XCTAssertTrue(window.firstResponder === editor)
         editor.insertText("unmatched", replacementRange: editor.selectedRange())
-        try await window.waitFor("no matching projects") { popup.element("project-filter-no-results") != nil }
-        try target.key(kVK_Return, "\r")
-        XCTAssertTrue(popover.isShown)
+        try await window.waitFor("no matching projects") { window.element("project-filter-no-results") != nil }
+        try window.key(kVK_Return, "\r")
+        XCTAssertNotNil(window.element(search))
 
         // Buffered keys can arrive before SwiftUI renders the new matches or highlight.
         editor.insertText("a", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-        try target.key(kVK_DownArrow, "\u{f701}")
-        try target.key(kVK_Return, "\r", modifiers: .shift)
+        try window.key(kVK_DownArrow, "\u{f701}")
+        try window.key(kVK_Return, "\r", modifiers: .shift)
         XCTAssertEqual(model.sidebarProjectFilter.selection, [alpha.id, beta.id])
-        try await window.waitFor("highlighted Beta in the popover") {
-            popup.element(betaRow)?.isAccessibilitySelected?() == true
-        }
-        XCTAssertTrue(popup.searchEditor === editor)
+        XCTAssertTrue(window.searchEditor === editor)
         XCTAssertEqual(editor.string, "a")
-        try target.key(kVK_Return, "\r", modifiers: .shift)
+        try window.key(kVK_Return, "\r", modifiers: .shift)
         XCTAssertEqual(model.sidebarProjectFilter.selection, [alpha.id])
-        XCTAssertTrue(popover.isShown)
+        XCTAssertNotNil(window.element(search))
 
-        if !keyParent {
-            try window.key(kVK_Return, "\r", modifiers: .shift)
-            XCTAssertEqual(model.sidebarProjectFilter.selection, [alpha.id])
-        }
         editor.setMarkedText("a", selectedRange: NSRange(location: 1, length: 0),
                              replacementRange: NSRange(location: 0, length: 1))
         XCTAssertTrue(editor.hasMarkedText())
-        try target.key(kVK_Return, "\r", modifiers: .shift)
+        try window.key(kVK_Return, "\r", modifiers: .shift)
         XCTAssertEqual(model.sidebarProjectFilter.selection, [alpha.id])
-        XCTAssertTrue(popover.isShown)
+        XCTAssertNotNil(window.element(search))
         editor.unmarkText()
 
-        XCTAssertTrue(app.keyWindow === target)
-        XCTAssertTrue(target.firstResponder === editor)
-        XCTAssertTrue(popup.searchEditor === editor)
+        XCTAssertTrue(app.keyWindow === window)
+        XCTAssertTrue(window.searchEditor === editor)
         XCTAssertFalse(editor.hasMarkedText())
         XCTAssertEqual(editor.string, "a")
-        try target.key(kVK_Return, "\r")
+        try window.key(kVK_Return, "\r")
         XCTAssertEqual(model.sidebarProjectFilter.selection, [beta.id])
-        try await window.waitFor("Return to dismiss the popover") { !popover.isShown }
+        try await window.waitFor("Return to dismiss the picker") { window.element(search) == nil }
+
+        _ = try await openPicker()
+        try window.key(kVK_Return, "\r")
+        try await window.waitFor("Add project to open the project sources") {
+            window.element(search) == nil && model.projectPicker != nil
+        }
+        XCTAssertEqual(model.sidebarProjectFilter.selection, [beta.id])
     }
 
     func testWorkspaceDraftProjectPopoverKeyboard() async throws {
@@ -618,7 +619,7 @@ private struct SidebarPickerFixture: View {
 
     var body: some View {
         if showing {
-            SidebarProjectScopePicker(model: model, grouped: .constant(false), dismiss: { showing = false }) { _ in
+            SidebarProjectScopePicker(model: model, dismiss: { showing = false }) { _ in
                 EmptyView()
             }
         }
@@ -736,7 +737,8 @@ private extension NSWindow {
 
     var searchEditor: NSTextView? {
         func find(_ view: NSView) -> NSTextField? {
-            if let field = view as? NSTextField, field.placeholderString == "Search projects" { return field }
+            if let field = view as? NSTextField,
+               field.placeholderString == "Search projects" || field.placeholderString == "Search projects..." { return field }
             return view.subviews.lazy.compactMap(find).first
         }
         guard let contentView, let editor = find(contentView)?.currentEditor() as? NSTextView,

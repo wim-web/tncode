@@ -23,6 +23,64 @@ final class CommandPaletteTests: XCTestCase {
                        [.projectSettings(active.id)])
     }
 
+    func testProjectChoicesKeepNumbersAndPositionsWhileSearchingAndPinning() throws {
+        var projects = (1...10).map { Project(id: UUID(), path: "/work/Project \($0)", title: "Project \($0)") }
+        projects[0].icon = .emoji("🌱")
+        let preferred = projects[2]
+        func contents() -> CommandPaletteContents {
+            CommandPaletteContents(projects: projects, availableProjects: SidebarProjectFilter.orderedProjects(projects),
+                                   preferredProject: preferred.id, threads: [], activeThread: UUID(), canStartScratchThread: true)
+        }
+        let original = contents().projectChoices()
+        let order = original.map(\.action)
+        XCTAssertEqual(Array(order.prefix(2)), [.newThread(preferred.id), .newScratchThread])
+        XCTAssertEqual(original.first?.detail, [String(localized: "Current"), String(localized: "Local"), preferred.path]
+            .joined(separator: " · "))
+        let numbered = original.filter { $0.project != nil }
+        XCTAssertEqual(numbered.compactMap(\.projectShortcut), (1...9).map(CommandPaletteSession.Key.projectNumber))
+        let firstProject = try XCTUnwrap(numbered.first { $0.project?.id == projects[0].id })
+        XCTAssertEqual(firstProject.project?.icon, .emoji("🌱"))
+        XCTAssertEqual(firstProject.detail, String(localized: "Local") + " · " + projects[0].path)
+
+        projects[1].pinned = true
+        XCTAssertEqual(contents().projectChoices(in: order).map(\.action), order)
+        let matching = contents().groups(for: preferred.path, choosingProject: true, projectOrder: order).flatMap(\.rows)
+        XCTAssertEqual(matching.map(\.action), [.newThread(preferred.id)])
+        var chooser = CommandPaletteSession(choosingProject: true)
+        XCTAssertNil(chooser.highlighted(in: original))
+        XCTAssertEqual(chooser.handle(.select, rows: original, repeated: false, composing: false), .run(.newThread(preferred.id)))
+        XCTAssertEqual(chooser.handle(.down, rows: original, repeated: false, composing: false), .handled)
+        XCTAssertEqual(chooser.highlighted(in: original)?.action, .newThread(preferred.id))
+        XCTAssertEqual(chooser.handle(.pinProject, rows: original, repeated: false, composing: false), .toggleProjectPin(preferred.id))
+        chooser.hover(.newScratchThread)
+        XCTAssertEqual(chooser.handle(.pinProject, rows: original, repeated: false, composing: false), .ignored)
+        XCTAssertEqual(chooser.handle(.newScratchThread, rows: original, repeated: false, composing: false), .run(.newScratchThread))
+        XCTAssertEqual(chooser.handle(.projectNumber(1), rows: matching, repeated: false, composing: true), .ignored)
+        XCTAssertEqual(chooser.handle(.projectNumber(1), rows: matching, repeated: false, composing: false), .run(.newThread(preferred.id)))
+        XCTAssertEqual(chooser.handle(.projectNumber(2), rows: matching, repeated: false, composing: false), .handled)
+    }
+
+    func testNoProjectComesFirstWhenViewingAScratchThread() {
+        let project = Project(id: UUID(), path: "/work/Project", title: "Project", pinned: true)
+        let scratch = Project(id: UUID(), path: "/scratch", title: "No project", kind: .scratch)
+        let contents = CommandPaletteContents(projects: [project], availableProjects: [project], preferredProject: scratch.id,
+                                              threads: [], activeThread: UUID(), canStartScratchThread: true,
+                                              defaultProject: project.id, activeScratchProject: scratch)
+        let rows = contents.projectChoices()
+        XCTAssertEqual(rows.map(\.action), [.newScratchThread, .newThread(project.id)])
+        XCTAssertEqual(rows.map(\.projectShortcut), [.newScratchThread, .projectNumber(1)])
+    }
+
+    func testPinnedScratchKeepsItsGroupPositionUnderThePreferredProject() {
+        let current = Project(id: UUID(), path: "/current", title: "Current")
+        let pinned = Project(id: UUID(), path: "/pinned", title: "Pinned", pinned: true)
+        let scratch = Project(id: UUID(), path: "/scratch", title: "No project", pinned: true, kind: .scratch)
+        let contents = CommandPaletteContents(projects: [pinned, current], availableProjects: [pinned, current],
+                                              preferredProject: current.id, threads: [], activeThread: UUID(),
+                                              canStartScratchThread: true, sidebarProjectGroups: [scratch, pinned, current])
+        XCTAssertEqual(contents.projectChoices().map(\.action), [.newThread(current.id), .newScratchThread, .newThread(pinned.id)])
+    }
+
     func testMessageSearchRejectsSupersededQueryScopeAndSubmenuResults() throws {
         let fixture = try Fixture()
         let alpha = try fixture.openProject("Alpha")
@@ -197,6 +255,148 @@ final class CommandPaletteTests: XCTestCase {
                                       threads: threads, activeThread: model.conversation?.id, canStartScratchThread: true)
     }
 
+    func testNewThreadUsesSingleScopeUnlessCurrentProjectWasRequested() throws {
+        let fixture = try Fixture()
+        defer { fixture.model.terminate() }
+        let alpha = try fixture.openProject("Alpha")
+        XCTAssertEqual(fixture.contents.newThreadProject(inCurrentProject: false)?.id, alpha)
+        let beta = try fixture.openProject("Beta")
+        let contents = fixture.contents
+        XCTAssertNil(contents.newThreadProject(inCurrentProject: false))
+        XCTAssertNil(contents.newThreadProject(inCurrentProject: false, sidebarScope: [alpha, beta]))
+        XCTAssertEqual(contents.newThreadProject(inCurrentProject: false, sidebarScope: [alpha])?.id, alpha)
+        XCTAssertEqual(contents.newThreadProject(inCurrentProject: true, sidebarScope: [alpha])?.id, beta)
+        XCTAssertNil(contents.newThreadProject(inCurrentProject: false, sidebarScope: [alpha], grouped: true))
+        XCTAssertEqual(contents.newThreadProject(inCurrentProject: true, sidebarScope: [alpha], grouped: true)?.id, beta)
+
+        try FileManager.default.moveItem(at: fixture.root.appending(path: "Alpha"),
+                                         to: fixture.root.appending(path: "Moved Alpha"))
+        let missingFolder = fixture.contents
+        XCTAssertNil(missingFolder.newThreadProject(inCurrentProject: false))
+        XCTAssertNil(missingFolder.newThreadProject(inCurrentProject: false, sidebarScope: [alpha]))
+        XCTAssertNil(missingFolder.newThreadProject(inCurrentProject: false, sidebarScope: [alpha, beta]))
+        XCTAssertEqual(missingFolder.newThreadProject(inCurrentProject: false, sidebarScope: [beta])?.id, beta)
+    }
+
+    func testNewThreadCountsNoProjectOnceAndUsesTheViewedOrScopedGroup() throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        defer { model.terminate() }
+        model.finishWelcome()
+        XCTAssertTrue(model.openNewScratchDraft())
+        let first = try XCTUnwrap(model.project)
+        let firstDraft = try XCTUnwrap(model.conversation)
+        XCTAssertEqual(fixture.contents.newThreadProject(inCurrentProject: false)?.id, first.id)
+        XCTAssertTrue(model.openNewScratchDraft())
+        XCTAssertEqual(model.conversation?.id, firstDraft.id)
+        model.draft = "Keep this scratch draft"
+        XCTAssertTrue(model.openNewScratchDraft())
+        let second = try XCTUnwrap(model.project)
+        let secondDraft = try XCTUnwrap(model.conversation)
+        XCTAssertNotEqual(first.path, second.path)
+        XCTAssertEqual(model.sidebarProjectGroups.map(\.id), [first.id])
+        XCTAssertTrue(model.newThreadReusesOpenDraft(in: first))
+        model.selectConversation(firstDraft.id, in: first.id)
+        model.draft = ""
+        XCTAssertFalse(model.newThreadReusesOpenDraft(in: first))
+        XCTAssertTrue(model.openNewScratchDraft())
+        XCTAssertEqual(model.conversation?.id, secondDraft.id)
+        model.selectConversation(firstDraft.id, in: first.id)
+        model.draft = "Keep this scratch draft"
+        model.selectConversation(secondDraft.id, in: second.id)
+        XCTAssertEqual(fixture.contents.newThreadProject(inCurrentProject: false)?.id, second.id)
+        let regular = try fixture.openProject("Alpha")
+        let regularDraft = try XCTUnwrap(model.conversation?.id)
+        model.updateSidebarScope { $0.selectOnly(first.id) }
+        let scoped = model.sidebarProjectFilter.selection
+        XCTAssertEqual(Set(model.sidebarThreads.map(\.id)), [firstDraft.id, secondDraft.id])
+        XCTAssertEqual(fixture.contents.newThreadProject(inCurrentProject: false, sidebarScope: scoped)?.id, first.id)
+        XCTAssertNil(fixture.contents.newThreadProject(inCurrentProject: false, sidebarScope: scoped, grouped: true))
+        XCTAssertNil(fixture.contents.newThreadProject(inCurrentProject: false))
+        XCTAssertEqual(fixture.contents.newThreadProject(inCurrentProject: true, sidebarScope: scoped)?.id, regular)
+        XCTAssertTrue(model.openNewScratchDraft())
+        XCTAssertEqual(model.conversation?.id, secondDraft.id)
+        model.showHome()
+        XCTAssertEqual(fixture.contents.localThreadProject?.isScratch, true)
+        XCTAssertTrue(model.openNewScratchDraft())
+        model.draft = "Keep the second draft too"
+        XCTAssertTrue(model.openNewScratchDraft())
+        let saved = try fixture.saved()
+        XCTAssertEqual(Set(saved.projects.filter(\.isScratch).map(\.path)).count, 3)
+        XCTAssertTrue(saved.projects.filter(\.isScratch).allSatisfy { $0.inSidebarScope == true })
+        XCTAssertEqual(saved.projects.first { $0.id == first.id }?.conversations.first?.composerText, "Keep this scratch draft")
+        XCTAssertEqual(saved.projects.first { $0.id == second.id }?.conversations.first?.composerText, "Keep the second draft too")
+        XCTAssertEqual(saved.projects.first { $0.id == regular }?.selectedConversation, regularDraft)
+        try model.archiveConversation(firstDraft.id, in: first.id, archived: true)
+        model.showArchive = true
+        XCTAssertEqual(model.sidebarThreads.map(\.id), [firstDraft.id])
+        model.showArchive = false
+        try model.archiveConversation(firstDraft.id, in: first.id, archived: false)
+        XCTAssertTrue(model.convertScratchThread(firstDraft.id, in: first.id))
+        XCTAssertEqual(model.sidebarProjectFilter.selection, [second.id])
+        XCTAssertFalse(model.sidebarThreads.contains { $0.project.id == first.id })
+    }
+
+    func testNewThreadKeepsViewedWorkspaceAndResetsReturningDraftToProjectDefaults() {
+        let choice = ThreadLocation.newWorktree(branch: "topic", base: "main")
+        let empty = Conversation(id: UUID(), title: "New thread", location: choice, isDraft: true, worktreeStartsFromRemote: true,
+                                 composerText: "  ", modelSelection: .chatGPT)
+        var project = Project(id: UUID(), path: "/example", title: "Example", conversations: [empty],
+                              selectedConversation: empty.id)
+        project.selectNewThreadDraft(viewedThread: empty.id)
+        XCTAssertEqual(project.selectedConversation, empty.id)
+        XCTAssertEqual(project.conversations.first?.workingLocation, choice)
+        XCTAssertEqual(project.conversations.first?.worktreeStartsFromRemote, true)
+
+        project.selectNewThreadDraft(viewedThread: nil)
+        XCTAssertEqual(project.selectedConversation, empty.id)
+        XCTAssertEqual(project.conversations.first?.workingLocation, .project)
+        XCTAssertNil(project.conversations.first?.worktreeStartsFromRemote)
+        XCTAssertEqual(project.conversations.first?.modelSelection, empty.modelSelection)
+
+        let checkout = ThreadLocation.worktree(path: "/prepared-checkout", base: "main")
+        project.conversations[0].location = checkout
+        project.selectNewThreadDraft(viewedThread: nil)
+        XCTAssertNotEqual(project.selectedConversation, empty.id)
+        XCTAssertEqual(project.conversations.first?.workingLocation, .project)
+        XCTAssertEqual(project.conversations.last?.workingLocation, checkout)
+        XCTAssertEqual(project.conversations.last?.modelSelection, empty.modelSelection)
+    }
+
+    func testNewThreadOnTheOpenEmptyDraftKeepsTheConnectionAndSavedWorkspace() throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        defer { model.terminate() }
+        let project = try fixture.openProject("Alpha")
+        let draft = try XCTUnwrap(model.conversation?.id)
+        let revision = model.repositoryRevision
+        let savedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: savedAt], ofItemAtPath: fixture.index.path)
+        model.addConversation(in: project)
+        XCTAssertEqual(model.conversation?.id, draft)
+        XCTAssertEqual(model.repositoryRevision, revision)
+        XCTAssertEqual(try fixture.index.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, savedAt)
+    }
+
+    func testSidebarNewThreadUsesAnotherStoredDraftWhenTwoDraftsAreEmpty() throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        defer { model.terminate() }
+        let projectID = try fixture.openProject("Alpha")
+        let first = try XCTUnwrap(model.conversation?.id)
+        model.draft = "First draft"
+        model.addConversation(in: projectID)
+        let second = try XCTUnwrap(model.conversation?.id)
+        XCTAssertNotEqual(first, second)
+        model.selectConversation(first, in: projectID)
+        model.draft = ""
+
+        XCTAssertFalse(model.newThreadReusesOpenDraft(in: try XCTUnwrap(model.project)))
+        model.addConversation(in: projectID)
+        XCTAssertEqual(model.conversation?.id, second)
+        XCTAssertTrue(model.newThreadReusesOpenDraft(in: try XCTUnwrap(model.project)))
+    }
+
     func testProjectPickerSelectsADraftInTheChosenProject() throws {
         let fixture = try Fixture()
         let model = fixture.model
@@ -343,8 +543,11 @@ final class CommandPaletteTests: XCTestCase {
 
         var contents: CommandPaletteContents {
             CommandPaletteContents(
-                projects: model.projects, availableProjects: model.projects, preferredProject: model.project?.id,
-                threads: [], activeThread: model.conversation?.id, canStartScratchThread: model.canStartScratchThread
+                projects: model.projects, availableProjects: model.projects.filter(\.folderIsAvailable), preferredProject: model.project?.id,
+                threads: [], activeThread: model.conversation?.id, canStartScratchThread: model.canStartScratchThread,
+                defaultProject: model.defaultNewThreadProjectID,
+                activeScratchProject: model.project.flatMap { $0.isScratch ? $0 : nil },
+                sidebarProjectGroups: model.sidebarProjectGroups
             )
         }
 

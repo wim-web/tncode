@@ -88,12 +88,17 @@ struct AttachmentDropDestination: NSViewRepresentable {
     }
 
     func updateNSView(_ view: Destination, context: Context) {
-        if Set(view.registeredDraggedTypes) != Set(dragTypes) { view.registerForDraggedTypes(dragTypes) }
-        if view.source?.drag !== threadSource?.drag {
-            view.source?.drag.removeSource(view)
-            threadSource?.drag.addSource(view)
+        let target = context.environment.isEnabled ? self : nil
+        let types = target?.dragTypes ?? []
+        if Set(view.registeredDraggedTypes) != Set(types) {
+            view.unregisterDraggedTypes()
+            if !types.isEmpty { view.registerForDraggedTypes(types) }
         }
-        view.target = self
+        if view.source?.drag !== target?.threadSource?.drag {
+            view.source?.drag.removeSource(view)
+            target?.threadSource?.drag.addSource(view)
+        }
+        view.target = target
     }
 
     static func dismantleNSView(_ view: Destination, coordinator: ()) {

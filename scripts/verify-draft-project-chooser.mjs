@@ -40,8 +40,8 @@ export async function verifyDraftProjects(driver, { root, launch, quit }) {
   const composer = expected => value("composer").includes("value=" + JSON.stringify(expected));
   async function newDraft(id) {
     press("new-conversation");
-    await until(() => visible("new-thread-project-" + id), "new thread project options");
-    press("new-thread-project-" + id);
+    await until(() => visible("command-palette-new-thread-project-" + id), "new thread project options");
+    driver.dismiss("command-palette-new-thread-project-" + id);
     await until(() => selected().project.id === id && composer(""), "empty draft in selected project");
   }
   async function openChooser() {

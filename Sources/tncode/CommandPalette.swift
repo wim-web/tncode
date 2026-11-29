@@ -48,6 +48,8 @@ struct CommandPaletteRow: Identifiable {
     let icon: String
     var detail: String? = nil
     var searchTerms: String = ""
+    var project: Project?
+    var projectShortcut: CommandPaletteSession.Key?
     var id: CommandPaletteAction { action }
 
     private func rank(for words: [String], exact: Bool) -> Int? {
@@ -103,19 +105,39 @@ struct CommandPaletteContents {
     var findBrowserTab: UUID? = nil
     var settingsProject: Project? = nil
     var defaultProject: UUID? = nil
+    var activeScratchProject: Project? = nil
+    var sidebarProjectGroups: [Project]? = nil
     var settings: [SettingsSearchResult] = []
 
     var localThreadProject: Project? {
-        availableProjects.first { $0.id == preferredProject }
-            ?? availableProjects.first { $0.id == defaultProject }
-            ?? availableProjects.first
+        let groups = sidebarProjectGroups ?? availableProjects
+        let project = activeScratchProject ?? groups.first { $0.id == preferredProject }
+            ?? groups.first { $0.id == defaultProject } ?? groups.first
+        return availableThreadProject(project)
+    }
+
+    func newThreadProject(inCurrentProject: Bool, sidebarScope: Set<UUID> = [], grouped: Bool = false) -> Project? {
+        let groups = sidebarProjectGroups ?? availableProjects
+        if !inCurrentProject, !grouped, sidebarScope.count == 1 {
+            return availableThreadProject(groups.first { sidebarScope.contains($0.id) })
+        }
+        guard inCurrentProject || groups.count == 1 || groups.isEmpty else { return nil }
+        return localThreadProject
+    }
+
+    private func availableThreadProject(_ project: Project?) -> Project? {
+        guard let project else { return nil }
+        if project.isScratch { return project }
+        return availableProjects.first { $0.id == project.id }
     }
 
     var commands: [CommandPaletteRow] {
         var rows: [CommandPaletteRow] = []
         if let project = localThreadProject {
-            rows.append(.init(action: .newThread(project.id), title: String(localized: "New thread in \(project.title)"),
+            rows.append(.init(action: .newThread(project.id), title: String(localized: "New thread in \(project.displayTitle)"),
                               icon: "square.and.pencil", searchTerms: "chat create draft"))
+        }
+        if !(sidebarProjectGroups ?? availableProjects).isEmpty {
             rows.append(.init(action: .chooseProject, title: "New thread in...", icon: "square.and.pencil",
                               searchTerms: "new thread project pick choose select"))
         }
@@ -149,18 +171,40 @@ struct CommandPaletteContents {
         return rows
     }
 
-    var projectChoices: [CommandPaletteRow] {
+    func projectChoices(in order: [CommandPaletteAction] = []) -> [CommandPaletteRow] {
         let preferred = localThreadProject
-        let projects = (preferred.map { [$0] } ?? []) + availableProjects.filter { $0.id != preferred?.id }
-        var rows = projects.map {
-            CommandPaletteRow(action: .newThread($0.id), title: $0.title, icon: "folder", detail: $0.path)
+        let prefersScratch = preferred?.isScratch == true
+        let preferredFolder = prefersScratch ? nil : preferred
+        let projects = (preferredFolder.map { [$0] } ?? []) + availableProjects.filter { $0.id != preferredFolder?.id }
+        var rows = projects.map { project in
+            let detail = [project.id == preferredProject ? String(localized: "Current") : nil,
+                          String(localized: "Local"), project.path].compactMap { $0 }.joined(separator: " · ")
+            return CommandPaletteRow(action: .newThread(project.id), title: project.title, icon: "folder",
+                                     detail: detail, project: project)
         }
         if canStartScratchThread {
-            let index = min(projects.count, projects.filter { $0.pinned == true }.count + 1)
+            let index: Int
+            if prefersScratch {
+                index = 0
+            } else if let groups = sidebarProjectGroups,
+                      let scratch = groups.firstIndex(where: { $0.isScratch && $0.pinned == true }) {
+                let beforeScratch = Set(groups[..<scratch].map(\.id))
+                index = projects.filter { $0.id == preferredFolder?.id || beforeScratch.contains($0.id) }.count
+            } else {
+                index = min(projects.count, projects.filter { $0.pinned == true }.count + 1)
+            }
             rows.insert(.init(action: .newScratchThread, title: "No project", icon: "bubble.left",
-                              searchTerms: "without project none scratch"), at: index)
+                              searchTerms: "without project none scratch", projectShortcut: .newScratchThread), at: index)
         }
-        return rows.isEmpty ? [.init(action: .addProject, title: "Add project", icon: "folder.badge.plus")] : rows
+        if rows.isEmpty { return [.init(action: .addProject, title: "Add project", icon: "folder.badge.plus")] }
+        if !order.isEmpty {
+            let ranks = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+            rows.sort { ranks[$0.id, default: order.count] < ranks[$1.id, default: order.count] }
+        }
+        for (offset, index) in rows.indices.filter({ rows[$0].project != nil }).prefix(9).enumerated() {
+            rows[index].projectShortcut = .projectNumber(offset + 1)
+        }
+        return rows
     }
 
     private func threadRow(_ thread: SidebarThread) -> CommandPaletteRow {
@@ -183,9 +227,9 @@ struct CommandPaletteContents {
     }
 
     func groups(for query: String, choosingProject: Bool, search: SidebarMessageSearch? = nil,
-                matches: [UUID: SidebarMessageSearch.Match] = [:]) -> [CommandPaletteGroup] {
+                matches: [UUID: SidebarMessageSearch.Match] = [:], projectOrder: [CommandPaletteAction] = []) -> [CommandPaletteGroup] {
         if choosingProject {
-            let rows = CommandPaletteRow.matching(query, in: projectChoices)
+            let rows = CommandPaletteRow.matching(query, in: projectChoices(in: projectOrder))
             return rows.isEmpty ? [] : [.init(id: .projects, rows: rows)]
         }
         if query.hasPrefix(">") {
@@ -240,6 +284,15 @@ struct CommandPaletteSession {
     enum Key: Equatable {
         case toggle(WorkspaceFileSearch.Mode?)
         case escape, up, down, select, backspace
+        case projectNumber(Int), newScratchThread, pinProject
+
+        var projectShortcutLabel: String? {
+            switch self {
+            case .projectNumber(let number): "⌘\(number)"
+            case .newScratchThread: "⌥⌘N"
+            default: nil
+            }
+        }
 
         init?(_ event: NSEvent) {
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -247,6 +300,11 @@ struct CommandPaletteSession {
             case ("k", .command): self = .toggle(nil)
             case ("p", .command): self = .toggle(.files)
             case ("f", [.command, .shift]): self = .toggle(.contents)
+            case ("p", [.command, .shift]): self = .pinProject
+            case ("n", [.command, .option]): self = .newScratchThread
+            case (let digit?, .command):
+                guard let number = Int(digit), (1...9).contains(number) else { return nil }
+                self = .projectNumber(number)
             default:
                 guard modifiers.isEmpty else { return nil }
                 switch Int(event.keyCode) {
@@ -262,6 +320,7 @@ struct CommandPaletteSession {
     }
 
     enum Response: Equatable {
+        case toggleProjectPin(UUID)
         case ignored
         case handled
         case close
@@ -347,7 +406,15 @@ struct CommandPaletteSession {
     }
 
     func selected(in rows: [CommandPaletteRow]) -> CommandPaletteRow? {
-        rows.first { $0.action == highlight } ?? rows.first
+        highlighted(in: rows) ?? rows.first
+    }
+
+    func highlighted(in rows: [CommandPaletteRow]) -> CommandPaletteRow? {
+        rows.first { $0.action == highlight }
+    }
+
+    mutating func hover(_ action: CommandPaletteAction) {
+        highlight = action
     }
 
     mutating func back() {
@@ -398,11 +465,22 @@ struct CommandPaletteSession {
         case .escape:
             return repeated ? .handled : .close
         case .up, .down:
+            if choosingProject, key == .down, highlight == nil {
+                highlight = rows.first?.id
+                return .handled
+            }
             if let selected = selected(in: rows), let index = rows.firstIndex(where: { $0.id == selected.id }) {
                 let step = key == .up ? -1 : 1
                 highlight = rows[(index + step + rows.count) % rows.count].id
             }
             return .handled
+        case .projectNumber, .newScratchThread:
+            guard choosingProject else { return .ignored }
+            guard !repeated, let row = rows.first(where: { $0.projectShortcut == key }) else { return .handled }
+            return .run(row.action)
+        case .pinProject:
+            guard choosingProject, let project = selected(in: rows)?.project else { return .ignored }
+            return repeated ? .handled : .toggleProjectPin(project.id)
         case .select:
             guard !repeated, let action = selected(in: rows)?.action else { return .handled }
             return select(action)

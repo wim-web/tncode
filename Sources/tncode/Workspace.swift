@@ -296,6 +296,11 @@ struct Conversation: Codable, Identifiable {
         isDraft == true && !archived && worktreeLaunch == nil && composerSubmission == nil
     }
 
+    var canReuseForNewThread: Bool {
+        canDiscardDraft && (composerText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (composerAttachments ?? []).isEmpty && !hasGitHubLinks
+    }
+
     func snoozeStatus(at now: Date) -> ThreadSnoozeStatus? {
         guard !archived, let deadline = snoozedUntil else { return nil }
         if deadline > now { return .snoozed(until: deadline) }
@@ -466,15 +471,35 @@ struct Project: Codable, Identifiable {
             selectedConversation = seed.id
             return
         }
-        if let empty = conversations.first(where: {
-            $0.canDiscardDraft && !$0.hasDraftContent
-        }) {
+        if let empty = conversations.first(where: { $0.canDiscardDraft && !$0.hasDraftContent }) {
             selectedConversation = empty.id
             return
         }
         let thread = Conversation(id: UUID(), title: "New thread", isDraft: true)
         conversations.insert(thread, at: 0)
         selectedConversation = thread.id
+    }
+
+    mutating func selectNewThreadDraft(viewedThread: UUID?) {
+        if let stored = conversations.firstIndex(where: { $0.isDraft == true && !$0.archived }),
+           conversations[stored].canReuseForNewThread {
+            let draft = conversations[stored]
+            if draft.id == viewedThread || draft.workingLocation == .project {
+                selectedConversation = draft.id
+                return
+            }
+            if draft.workingLocation.needsWorktree {
+                conversations[stored].location = nil
+                conversations[stored].worktreeStartsFromRemote = nil
+                selectedConversation = draft.id
+                return
+            }
+        }
+        if let viewedThread, conversations.contains(where: { $0.id == viewedThread && $0.canReuseForNewThread }) {
+            selectedConversation = viewedThread
+        } else {
+            selectDraft(seed: Conversation(id: UUID(), title: "New thread", isDraft: true))
+        }
     }
 
     mutating func openSavedDraft() {

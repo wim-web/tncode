@@ -136,10 +136,9 @@ export async function verifyThreadActions(driver, { root, app, git, launch, quit
     return await until(() => entries().length === count && composer("") && entries()[0], "persisted stash and emptied composer");
   }
   async function toggleArchive() {
-    press("thread-filters");
-    await until(() => visible("show-thread-archive"), "archive filter");
-    press("show-thread-archive");
-    dismiss("close-thread-filters");
+    await until(() => { showMenu("thread-filters"); return true; }, "open the sidebar folder button's context menu");
+    await until(() => visible("show-thread-archive"), "Show Archive");
+    dismiss("show-thread-archive");
   }
   async function archiveResponse(title, buttonID) {
     await until(() => tree().includes(JSON.stringify('Archive thread "' + title + '"?')) &&
