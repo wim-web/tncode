@@ -184,7 +184,7 @@ final class ThreadFindTests: XCTestCase {
         try await app.until("the browser Find palette command") { app.element(browserFindCommand) != nil }
         try app.press(browserFindCommand)
         try await app.until("the palette opened browser Find") {
-            app.window.attachedSheet == nil && app.isEditing("Find in page")
+            app.element("command-palette-search") == nil && app.isEditing("Find in page")
         }
         try app.press("browser-find-close")
         XCTAssertEqual(model.draft, unicode)

@@ -744,6 +744,22 @@ final class WorkspaceModel: ObservableObject {
 
     var threadProjects: [Project] { workspace.projects.filter { $0.detached != true } }
     var projects: [Project] { threadProjects.filter { !$0.isScratch } }
+    private var scratchSidebarProject: Project? { workspace.projects.first { $0.isScratch && $0.detached != true } }
+    var sidebarProjectGroups: [Project] {
+        let scratchID = scratchSidebarProject?.id
+        return SidebarProjectFilter.orderedProjects(threadProjects.filter { !$0.isScratch || $0.id == scratchID })
+    }
+
+    func sidebarGroupID(for project: Project) -> UUID {
+        project.isScratch ? scratchSidebarProject?.id ?? project.id : project.id
+    }
+
+    var defaultNewThreadProjectID: UUID? {
+        let projects = threadProjects
+        let last = projects.first { $0.id == workspace.lastUsedProject } ?? projects.first
+        return last.map(sidebarGroupID)
+    }
+
     var project: Project? { workspace.activeProject }
     var effectiveModel: ModelSettings { workspace.effectiveModel(selectable: selectableModel) }
 
@@ -921,7 +937,7 @@ final class WorkspaceModel: ObservableObject {
         guard !operationsInProgress,
               let index = workspace.projects.firstIndex(where: { $0.id == projectID && $0.detached != true }) else { return }
         do {
-            try openProjectDraft(at: index, navigation: .replace)
+            try openProjectDraft(at: index, navigation: .replace) { $0.selectDraft() }
         } catch {
             failedStartupDraftProject = projectID
         }
@@ -1011,12 +1027,8 @@ final class WorkspaceModel: ObservableObject {
             updated.activeProject?.selectedConversation != conversation?.id {
             throw WorkspaceError("Update or cancel the queued message edit before switching threads.")
         }
-        if updated.selectedProject != workspace.selectedProject {
-            if let project = updated.activeProject, !project.isScratch {
-                updated.lastUsedProject = project.id
-            } else if let previous = workspace.activeProject, !previous.isScratch {
-                updated.lastUsedProject = previous.id
-            }
+        if updated.selectedProject != workspace.selectedProject, let visited = updated.activeProject ?? workspace.activeProject {
+            updated.lastUsedProject = visited.id
         }
         try store.save(updated)
         composerSave?.cancel()
@@ -1335,6 +1347,9 @@ final class WorkspaceModel: ObservableObject {
                 if $0.projects[index].isScratch {
                     $0.projects[index].kind = nil
                     $0.projects[index].title = $0.projects[index].conversations.first?.title ?? folder.lastPathComponent
+                    $0.projects[index].inSidebarScope = nil
+                    $0.projects[index].pinned = nil
+                    $0.projects[index].sidebarFolderCollapsed = nil
                 }
                 $0.projects[index].path = folder.path
                 $0.projects[index].detached = false
@@ -1502,12 +1517,15 @@ final class WorkspaceModel: ObservableObject {
     }
 
     var sidebarProjectFilter: SidebarProjectFilter {
-        SidebarProjectFilter(selection: Set(projects.filter { $0.inSidebarScope == true }.map(\.id)))
+        SidebarProjectFilter(selection: Set(sidebarProjectGroups.filter { $0.inSidebarScope == true }.map(\.id)))
     }
 
     var sidebarThreads: [SidebarThread] {
         let filter = sidebarProjectFilter
-        let scope = filter.selection.isEmpty ? threadProjects : filter.projects(in: projects)
+        let includesScratch = scratchSidebarProject.map { filter.selection.contains($0.id) } ?? false
+        let scope = filter.selection.isEmpty ? threadProjects : threadProjects.filter {
+            $0.isScratch ? includesScratch : filter.selection.contains($0.id)
+        }
         return SidebarThread.matching(in: scope, archived: showArchive)
             .filter { $0.project.isScratch || showsInSidebar($0.thread) }
     }
@@ -1515,30 +1533,49 @@ final class WorkspaceModel: ObservableObject {
     func updateSidebarScope(_ edit: (inout SidebarProjectFilter) -> Void) {
         var filter = sidebarProjectFilter
         edit(&filter)
-        guard filter.selection.isSubset(of: projects.map(\.id)) else { return }
-        let stored = workspace.projects.filter { $0.inSidebarScope == true }.map(\.id)
-        guard Set(stored) != filter.selection else { return }
+        guard filter.selection.isSubset(of: sidebarProjectGroups.map(\.id)) else { return }
+        let includesScratch = scratchSidebarProject.map { filter.selection.contains($0.id) } ?? false
+        let included = Set(threadProjects.filter { $0.isScratch ? includesScratch : filter.selection.contains($0.id) }.map(\.id))
+        guard included != Set(workspace.projects.filter { $0.inSidebarScope == true }.map(\.id)) else { return }
         save { workspace in
             for index in workspace.projects.indices {
-                let id = workspace.projects[index].id
-                workspace.projects[index].inSidebarScope = filter.selection.contains(id) ? true : nil
+                workspace.projects[index].inSidebarScope = included.contains(workspace.projects[index].id) ? true : nil
             }
         }
     }
 
     func setSidebarFolderCollapsed(_ collapsed: Bool, for id: UUID) {
-        guard let index = workspace.projects.firstIndex(where: { $0.id == id && !$0.isScratch && $0.detached != true }),
-              (workspace.projects[index].sidebarFolderCollapsed == true) != collapsed else { return }
-        save { $0.projects[index].sidebarFolderCollapsed = collapsed ? true : nil }
+        setSidebarGroupFlag(\.sidebarFolderCollapsed, for: id, to: collapsed ? true : nil)
     }
 
     func setProjectPinned(_ id: UUID, pinned: Bool) {
-        guard let index = workspace.projects.firstIndex(where: { $0.id == id && $0.detached != true }) else { return }
-        save { $0.projects[index].pinned = pinned }
+        setSidebarGroupFlag(\.pinned, for: id, to: pinned)
+    }
+
+    private func setSidebarGroupFlag(_ flag: WritableKeyPath<Project, Bool?>, for id: UUID, to value: Bool?) {
+        guard let target = threadProjects.first(where: { $0.id == id }), target[keyPath: flag] != value else { return }
+        save { workspace in
+            for index in workspace.projects.indices {
+                let member = workspace.projects[index]
+                if member.id == id || (member.isScratch && target.isScratch && member.detached != true) {
+                    workspace.projects[index][keyPath: flag] = value
+                }
+            }
+        }
     }
 
     func addConversation(in requestedProject: UUID? = nil) {
         addConversation(in: requestedProject, navigation: .visit)
+    }
+
+    func newThreadReusesOpenDraft(in target: Project) -> Bool {
+        guard failedStartupDraftProject == nil, let open = openThreadKey,
+              conversation?.canReuseForNewThread == true else { return false }
+        if target.isScratch { return reusableScratchDraft == open }
+        guard target.id == open.projectID else { return false }
+        var preview = target
+        preview.selectNewThreadDraft(viewedThread: open.threadID)
+        return preview.selectedConversation == open.threadID
     }
 
     private func addConversation(in requestedProject: UUID?, navigation: NavigationChange) {
@@ -1553,14 +1590,21 @@ final class WorkspaceModel: ObservableObject {
             return
         }
         do {
-            try openProjectDraft(at: index, navigation: navigation)
+            let viewedThread = conversation?.id
+            try openProjectDraft(at: index, navigation: navigation) { $0.selectNewThreadDraft(viewedThread: viewedThread) }
         } catch { self.error = error.localizedDescription }
     }
 
-    private func openProjectDraft(at index: Int, navigation: NavigationChange) throws {
+    private func openProjectDraft(at index: Int, navigation: NavigationChange, select: (inout Project) -> Void) throws {
         var updated = workspace
         updated.selectedProject = updated.projects[index].id
-        updated.projects[index].selectDraft()
+        select(&updated.projects[index])
+        if updated.selectedProject == workspace.selectedProject,
+           updated.projects[index].selectedConversation == conversation?.id,
+           process != nil, failedStartupDraftProject == nil {
+            showArchive = false
+            return
+        }
         try persist(updated, navigation: navigation)
         failedStartupDraftProject = nil
         showArchive = false
@@ -1577,9 +1621,44 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    private var reusableScratchDraft: ThreadKey? {
+        if let stored = threadProjects.last(where: \.isScratch), stored.folderIsAvailable,
+           let empty = stored.conversations.first(where: \.canReuseForNewThread) {
+            return ThreadKey(projectID: stored.id, threadID: empty.id)
+        }
+        if let project, project.isScratch, project.folderIsAvailable, conversation?.canReuseForNewThread == true {
+            return openThreadKey
+        }
+        return nil
+    }
+
+    @discardableResult
+    func openNewScratchDraft() -> Bool {
+        guard !blocksLeavingThread else { return false }
+        if let target = reusableScratchDraft {
+            selectConversation(target.threadID, in: target.projectID)
+            guard openThreadKey == target else { return false }
+            showArchive = false
+            return true
+        }
+        let previous = conversation?.id
+        startScratchThread()
+        return project?.isScratch == true && conversation?.id != previous
+    }
+
+    private func makeScratchProject(for thread: Conversation, store: WorkspaceStore) throws -> Project {
+        var scratch = try store.makeScratchProject(for: thread)
+        if let group = scratchSidebarProject {
+            scratch.inSidebarScope = group.inSidebarScope
+            scratch.pinned = group.pinned
+            scratch.sidebarFolderCollapsed = group.sidebarFolderCollapsed
+        }
+        return scratch
+    }
+
     private func openScratchDraft(_ thread: Conversation, updating edit: (inout Workspace) -> Void) throws {
         guard let store else { throw WorkspaceError("Could not open the workspace.") }
-        let scratch = try store.makeScratchProject(for: thread)
+        let scratch = try makeScratchProject(for: thread, store: store)
         var updated = workspace
         edit(&updated)
         updated.projects.append(scratch)
@@ -1608,6 +1687,9 @@ final class WorkspaceModel: ObservableObject {
         return save {
             $0.projects[index].kind = nil
             $0.projects[index].title = thread.title
+            $0.projects[index].inSidebarScope = nil
+            $0.projects[index].pinned = nil
+            $0.projects[index].sidebarFolderCollapsed = nil
         }
     }
 
@@ -1640,7 +1722,7 @@ final class WorkspaceModel: ObservableObject {
                 throw WorkspaceError("Turn this thread into a project to keep its scratch files.")
             }
             thread.location = nil
-            let scratch = target == nil ? try store.makeScratchProject(for: thread) : nil
+            let scratch = target == nil ? try makeScratchProject(for: thread, store: store) : nil
             guard save({
                 if let target {
                     $0.projects[target].conversations.insert(thread, at: 0)
@@ -2469,8 +2551,8 @@ final class WorkspaceModel: ObservableObject {
 
     func sidebarDragOrigin(threadID: UUID, in projectID: UUID) -> SidebarThreadDragOrigin? {
         let selection = sidebarProjectFilter.selection
-        guard selection.isEmpty || selection.contains(projectID),
-              let project = threadProjects.first(where: { $0.id == projectID }),
+        guard let project = threadProjects.first(where: { $0.id == projectID }),
+              selection.isEmpty || selection.contains(sidebarGroupID(for: project)),
               let thread = project.conversations.first(where: { $0.id == threadID }),
               !thread.archived, project.isScratch || showsInSidebar(thread) else { return nil }
         return sidebarDragOrigin(for: SidebarThread(project: project, thread: thread))

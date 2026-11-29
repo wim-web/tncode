@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { images } from "./fixtures/attachments.mjs";
 
 export async function verifyProjectIcons(driver, { root, git, launch, quit, record }) {
-  const { until, visible, value, tree, press, dismiss, segment, selectPath } = driver;
+  const { until, visible, value, tree, press, dismiss, segment, selectPath, openSettingsLink } = driver;
   const uuid = () => randomUUID().toUpperCase();
   const model = name => ({ provider: "local", model: name, endpoint: "http://127.0.0.1:1/v1", contextWindow: 8192 });
   const project = name => {
@@ -71,10 +71,13 @@ export async function verifyProjectIcons(driver, { root, git, launch, quit, reco
   }
 
   await launch("model-settings", root, undefined, true);
-  press("thread-filters");
-  await until(() => visible("group-threads-by-project"), "thread filters");
-  if (value("group-threads-by-project").includes("value=0")) press("group-threads-by-project");
-  dismiss("close-thread-filters");
+  if (absent(row(first))) {
+    openSettingsLink("tncode://settings/labs#boring-sidebar");
+    await until(() => value("boring-sidebar").includes("value=0"), "Group by Project switch in Labs");
+    press("boring-sidebar");
+    await until(() => visible("boring-sidebar-multiline"), "grouping enabled");
+    await closeOverview();
+  }
   await until(() => visible(row(first)) && visible(row(second)), "both same-name project groups");
   await overview(first);
   await chooseIcon();

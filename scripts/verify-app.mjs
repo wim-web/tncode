@@ -707,8 +707,8 @@ async function openDraftActions() {
 async function verifyExistingDraft(projectID, savedID, checkout) {
   const requestCount = targets.length;
   press("new-conversation");
-  await until(() => visible("new-thread-project-" + projectID), "project chooser for a new draft");
-  press("new-thread-project-" + projectID);
+  await until(() => visible("command-palette-new-thread-project-" + projectID), "project chooser for a new draft");
+  pressDismissal("command-palette-new-thread-project-" + projectID);
   await until(() => visible("composer").includes("focused=true"), "chosen project's draft");
   const readIndex = () => JSON.parse(readFileSync(join(workspace, "workspace.json"), "utf8"));
   const index = readIndex();
@@ -757,11 +757,11 @@ async function verifyDefaultWorktree(index, projectID, originalID, previousCheck
   await setWorktreeLocation(panelDriver, index, "");
   assert.equal(readFileSync(marker, "utf8"), "Keep this edit in the custom checkout.\n");
   press("new-conversation");
-  await until(() => visible("new-thread-project-" + projectID), "choose the project for another worktree");
-  press("new-thread-project-" + projectID);
+  await until(() => visible("command-palette-new-thread-project-" + projectID), "choose the project for another worktree");
+  pressDismissal("command-palette-new-thread-project-" + projectID);
   const thread = await until(() => {
     const selected = index().projects.find(p => p.id === projectID).selectedConversation;
-    return selected && selected !== originalID && !tree().includes('id="new-thread-project-') &&
+    return selected && selected !== originalID && !tree().includes('id="command-palette-new-thread-project-') &&
       panelDriver.value("composer").includes('value=""') && selected;
   }, "new draft after resetting storage");
   await until(() => visible("composer").includes("focused=true"), "new composer owns keyboard focus");
@@ -915,20 +915,27 @@ async function verifySidebar(savedID) {
   assert.equal(targets.length, requestCount);
   record("Two distinct unsent messages and their thread IDs survived quit, relaunch and switching, with no additional model request.");
   const row = (id) => 'id="thread-row-' + id + '"';
+  const scopeSearch = "project-filter-search";
+  const firstChoice = "project-filter-choice-" + first.id;
+  const secondChoice = "project-filter-choice-" + second.id;
   press("thread-filters");
-  await until(() => visible("project-filter-" + first.id), "project scope checkboxes");
-  press("project-filter-" + first.id);
-  press("project-filter-" + second.id);
-  press("close-thread-filters");
+  await until(() => visible(firstChoice) && visible(secondChoice), "project choices");
+  panelDriver.click(firstChoice, "shift");
+  await until(() => index().projects.find(p => p.id === first.id).inSidebarScope, "added the first project to the scope");
+  panelDriver.click(secondChoice, "shift");
+  await until(() => index().projects.find(p => p.id === second.id).inSidebarScope && visible(scopeSearch).includes("focused=true"),
+    "added the second project to the scope");
+  panelDriver.keyFor(scopeSearch, 53);
   await until(() => {
     const list = tree();
-    return list.includes(row(savedID)) && list.includes(row(second.selectedConversation)) && !list.includes(row(last.selectedConversation));
+    return !list.includes('id="' + scopeSearch + '"') && list.includes(row(savedID)) &&
+      list.includes(row(second.selectedConversation)) && !list.includes(row(last.selectedConversation));
   }, "two selected projects visible, third excluded");
   press("thread-filters");
   press("project-filter-all");
-  await until(() => !tree().includes('id="close-thread-filters"'), "All Projects closes its picker");
+  await until(() => !tree().includes('id="' + scopeSearch + '"'), "All Projects closes its picker");
   await until(() => visible("thread-row-" + last.selectedConversation), "All Projects restores third draft");
-  record("The project filter showed both checked projects, excluded the third, and restored all three on reset.");
+  record("The project picker showed both Shift-clicked projects, excluded the third, and restored all three on reset.");
   press("thread-row-" + last.selectedConversation);
   await until(() => composerHas(thirdText), "third draft before Discard");
   await openDraftActions();
@@ -943,8 +950,8 @@ async function verifySidebar(savedID) {
 async function verifyScratch(originalThread) {
   const index = () => JSON.parse(readFileSync(join(workspace, "workspace.json"), "utf8"));
   press("new-conversation");
-  await until(() => visible("new-thread-no-project"), "No project in the new-thread chooser");
-  press("new-thread-no-project");
+  await until(() => visible("command-palette-no-project"), "No project in the new-thread chooser");
+  pressDismissal("command-palette-no-project");
   const scratch = await until(() => {
     const data = index();
     return data.projects.find(p => p.kind === "scratch" && p.id === data.selectedProject);

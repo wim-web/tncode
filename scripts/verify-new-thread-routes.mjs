@@ -86,6 +86,7 @@ export async function verifyNewThreadRoutes(driver, context) {
     await until(() => active().conversations.find(t => t.id === active().selectedConversation)?.composerText === text, "saved " + text);
   }
   await launch("empty-open-project", root);
+  assert(visible("new-conversation").includes("enabled=false"), "The sidebar New Thread button requires a project.");
   for (const keys of [keyN, keyChoose, keyLocal]) {
     driver.appKey(...keys);
     await until(() => focused(field) && visible("command-palette-no-project"), "No project choice on the empty workspace");
@@ -96,6 +97,13 @@ export async function verifyNewThreadRoutes(driver, context) {
   record("With no project, Command-N, Command-Shift-O and Command-Shift-N opened the chooser. Escape returned Home with no new thread.");
   const alphaID = await openFolder(alpha, true);
   const first = active().selectedConversation;
+  const emptyDraft = readFileSync(indexPath);
+  driver.click("new-conversation");
+  await until(() => focused(field) && visible("command-palette-new-thread-project-" + alphaID),
+    "clicking New Thread on the only project's open empty draft shows the project picker");
+  keyFor(field, 53);
+  await until(() => !has(field) && focused("composer"), "Escape returned to the open empty draft");
+  assert.deepEqual(readFileSync(indexPath), emptyDraft);
   await fill("Keep Alpha's first draft.");
   await openFromComposer(keyN);
   await until(() => active().id === alphaID && active().selectedConversation !== first && focused("composer"), "Command-N with one project");
@@ -105,7 +113,7 @@ export async function verifyNewThreadRoutes(driver, context) {
   assert.equal(active().selectedConversation, second);
   assert.equal(await openFolder(alpha, true), alphaID);
   assert.equal(regular().length, 1);
-  record("With one project the two chooser shortcuts used Alpha. Add existing project reopened the same registered ID.");
+  record("With one project, clicking New Thread on its open empty draft showed the picker. Escape preserved the saved workspace. Both shortcuts used Alpha directly.");
   const betaID = await openFolder(beta);
   const originalBeta = active().selectedConversation;
   await fill("Keep Beta's first draft.");
@@ -134,10 +142,11 @@ export async function verifyNewThreadRoutes(driver, context) {
   await until(() => active().id === alphaID && active().selectedConversation !== header && focused("composer"), "palette opened a separate draft");
   const lastAlpha = active().selectedConversation;
   press("new-conversation");
-  await until(() => visible("new-thread-project-" + alphaID), "sidebar New Thread sheet in the selected empty draft");
-  dismiss("new-thread-project-" + alphaID);
-  await until(() => !has("new-thread-project-" + alphaID) && active().selectedConversation === lastAlpha, "the sheet reused the same draft");
-  await until(() => focused("composer"), "chosen composer owns keyboard focus after the sheet closed");
+  await until(() => focused(field) && visible("command-palette-new-thread-project-" + betaID), "sidebar New Thread palette");
+  await setField(field, "Alpha", () => !has("command-palette-new-thread-project-" + betaID));
+  dismiss("command-palette-new-thread-project-" + alphaID);
+  await until(() => !has(field) && active().selectedConversation === lastAlpha, "the palette reused the same draft");
+  await until(() => focused("composer"), "chosen composer owns keyboard focus after the palette closed");
   keyFor("composer", 7);
   await until(() => driver.value("composer").includes('value="x"') &&
     active().conversations.find(t => t.id === lastAlpha)?.composerText === "x", "ordinary X reached the chosen draft without refocusing");
@@ -147,14 +156,20 @@ export async function verifyNewThreadRoutes(driver, context) {
   await until(() => driver.value("composer").includes('value=""') && !active().conversations.find(t => t.id === lastAlpha)?.composerText,
     "Undo returned this same draft to its original contents");
   assert.deepEqual(index().projects.flatMap(p => p.conversations.map(t => t.id)).sort(), beforeUndo);
-  record("The sidebar New Thread sheet reused the current project's empty draft. The composer reported keyboard focus after the sheet closed. A key sent to the app inserted x, placed the caret at 1, and saved it to the same draft. Undo restored the empty text.");
+  driver.click("new-conversation", "shift");
+  await until(() => !has(field) && focused("composer") && active().selectedConversation === lastAlpha, "Shift-click opened the current project's draft directly");
+  record("The sidebar New Thread palette filtered projects by name. Choosing Alpha focused its empty draft. Typing x and undoing restored the draft. Shift-click focused the same draft directly.");
   await openFromComposer(keyScratch);
   await until(() => active().kind === "scratch" && focused("composer"), "Command-Option-N opened a private scratch");
   const scratchID = active().id;
   assert(realpathSync(active().path).startsWith(realpathSync(root) + "/"));
   await fill("Keep the private draft.");
+  press("thread-project-new-thread");
+  await until(() => active().kind === "scratch" && active().id !== scratchID && focused("composer"),
+    "the No project breadcrumb opened an empty private draft");
+  const emptyScratch = active().id;
   await openFromComposer(keyLocal);
-  await until(() => active().id === alphaID && active().selectedConversation === lastAlpha && focused("composer"), "Command-Shift-N used the last registered project");
+  await until(() => active().id === emptyScratch && focused("composer"), "Command-Shift-N reused the current empty private draft");
   const preserved = index();
   press("toggle-terminal");
   await until(() => focused("thread-terminal"), "the fixture terminal has keyboard focus");
@@ -165,7 +180,7 @@ export async function verifyNewThreadRoutes(driver, context) {
   assert.deepEqual(index(), preserved);
   press("hide-terminal");
   menuItem("New Thread Without a Project");
-  await until(() => active().kind === "scratch" && active().id !== scratchID, "File menu starts one more private scratch");
+  await until(() => active().id === emptyScratch && focused("composer"), "File menu reopens the same empty private draft");
   const saved = index();
   assert.equal(saved.projects.filter(p => p.kind === "scratch").length, 2);
   assert.equal(saved.projects.find(p => p.id === scratchID).conversations[0].composerText, "Keep the private draft.");

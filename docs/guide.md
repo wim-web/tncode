@@ -24,8 +24,12 @@ Open `tncode://settings/open-source-licenses` to go directly to the notices. `tn
 1. A new workspace starts on ChatGPT. If Pi on this Mac is already signed in to ChatGPT, select **Start** in Welcome. Otherwise, select **Sign in…** and sign in with your ChatGPT account under **Settings → Providers → ChatGPT → Setup**. To use Claude, GitHub Copilot, an API key, or a local model instead, set it up under **Settings → Providers** and choose its model under **Settings → Threads → New threads → Model**.
 2. Select **Add Project → Local folder**. Enter a path or select **Browse**, then select **Add Project**. In the path field, use the arrow keys to highlight a folder and Tab to enter it. With several matches, Tab completes their shared prefix. The draft opens with its message field focused. **New project** creates a Git repository in the parent folder you choose.
 3. Enter a message and select **Send**. Select **Stop** to cancel an active turn. On relaunch, the app reopens the selected conversation if it has unfinished text. Select a conversation in the sidebar to continue it.
-4. In **Thread filters**, check the projects to include or choose **All Projects**.
-5. Use the thread context menu to rename, pin, settle, or archive a thread. Use **Show Archive** in the filter menu to reopen or restore an archived thread. Use the project menu above the thread to manage its folder.
+4. Use the sidebar folder button to filter threads by project. Shift-click a project or highlight it and press Shift-Return to add or remove it from the filter. Choose **All projects** to clear the filter.
+5. Use the thread context menu to rename, pin, settle, or archive a thread. Right-click the sidebar folder button and choose **Show Archive** to reopen or restore an archived thread. Use the project menu above the thread to manage its folder.
+
+The **New Thread** button at the top of the sidebar opens the project picker when there are several project groups. Existing conversations without a project count as one **No project** group. With one group, or with the ungrouped sidebar filtered to one group, the button opens a draft in that group. If that draft is already open, the button opens the project picker. Shift-click the button to use the current conversation’s project directly.
+
+To start directly in a particular project, click **New Thread** on its sidebar folder row or click the project name above the conversation. This also works for **No project**. An empty draft can be reused. A draft with unsent text stays in the sidebar when you start another.
 
 **Settings → Archive** lists archived threads by project and checkout. Choose **Unarchive** to return a thread to the sidebar and keep editing the current conversation. Turn on **Archive confirmation** in **Settings → General** to see the thread name before archiving it.
 
@@ -223,10 +227,10 @@ To test which network connections the packaged Pi helper attempts during startup
 
 After `node scripts/verify-app.mjs "$PWD/.build/ax" --sidebar-and-checks-only` in the dedicated session, the report is in `dist/verification-*/logs/report.txt`. The fixture starts with Alpha and Beta threads, Gamma's active unsent draft, and an empty project.
 
-1. Open **Thread filters** (`thread-filters`). Enable **Group by Project**. Click Alpha to select its scope, then reopen the picker. Search for an unmatched title in **Search projects** (`project-filter-search`). Confirm **No matching projects** (`project-filter-no-results`) appears and Return keeps the picker open.
-2. Replace the query with `a`. Press Down to highlight Beta. Press Shift-Return to add Beta to Alpha. Press it again to remove Beta. Check the native checkboxes and confirm the query stays in the field.
-3. Add Beta again with its checkbox. Collapse Alpha, quit, and reopen the fixture. Confirm the saved scope contains exactly Alpha and Beta, Alpha stays collapsed, and Gamma's unsent draft is still active.
-4. Choose **All Projects** (`project-filter-all`). Reopen the picker, search for `EMPTY`, and press Return. Confirm the picker closes and the sidebar offers **Show All Projects** (`sidebar-clear-project-scope`). Press it to restore the full scope.
+1. Right-click the sidebar folder button (`thread-filters`) and enable **Group by Project**. Open the folder picker and press Return. Confirm **Add project** opens the project sources. Cancel to return to Gamma's draft.
+2. Open the picker and click Alpha. Reopen the picker and Shift-click Beta twice to add and remove it. Search for an unmatched title in **Search projects** (`project-filter-search`). Confirm **No matching projects** (`project-filter-no-results`) appears and Return keeps the picker open.
+3. Replace the query with `a`. Press Down to highlight Beta. Press Shift-Return to add Beta, then press it again to remove Beta. Confirm the query stays in the field. Add Beta again and press Escape to close the picker. Collapse Alpha, quit, and reopen the fixture. Confirm the saved scope contains Alpha and Beta, Alpha stays collapsed, and Gamma's unsent draft is still active.
+4. Choose **All projects** (`project-filter-all`). Reopen the picker, search for `EMPTY`, and press Return. Confirm the picker closes and the sidebar offers **Show All Projects** (`sidebar-clear-project-scope`). Press it to restore the full scope.
 5. Open the context menu on Beta's inactive thread. Choose **Filter by Beta**, then reopen the menu and choose **Show All Projects** (`thread-project-scope`). Confirm both actions keep Gamma's draft active.
 
 In the dedicated session, run `swift test --filter SidebarPersistenceTests` for the offscreen AppKit check that sends Shift-Return while the search field contains marked text.

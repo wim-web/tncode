@@ -31,35 +31,48 @@ export async function verifySidebarPersistence(driver, { root, git, launch, quit
   const scopedTo = (...expected) => included().sort().join() === expected.sort().join();
   const current = () => index().selectedProject === gamma.id && value("composer").includes("Gamma unsent");
   const search = "project-filter-search";
+  const add = "project-filter-add";
+  const all = "project-filter-all";
   async function filters() {
     press("thread-filters");
-    await until(() => visible(choice(alpha)), "the project choices");
+    await until(() => visible(search).includes("focused=true") && visible(add) && visible(all) && visible(choice(alpha)),
+      "focused project picker with its default choices");
   }
   await launch("model-settings", root);
   await until(() => current() && visible(row(alpha)), "the original workspace and Gamma's draft");
+  if (!has("project-group-" + alpha.id)) {
+    await until(() => { showMenu("thread-filters"); return true; }, "open the sidebar folder button's context menu");
+    await until(() => visible("group-threads-by-project"), "Group by Project");
+    dismiss("group-threads-by-project");
+    await until(() => visible("project-group-" + alpha.id), "grouped threads");
+  }
   await filters();
-  if (!/value=1\b/.test(value("group-threads-by-project"))) press("group-threads-by-project");
+  keyFor(search, 36);
+  await until(() => !has(search) && visible("project-source-local"), "Return on the initial row opens Add project");
+  dismiss("cancel-project");
+  await until(() => !has("project-source-local") && scopedTo() && current(), "cancelling Add project kept Gamma's draft");
+  await filters();
   click(choice(alpha));
   await until(() => !has(search) && scopedTo(alpha.id) && visible(row(alpha)) && !has(row(gamma)), "plain click selected one project and closed the picker");
   await filters();
   click(choice(beta), "shift");
-  await until(() => scopedTo(alpha.id, beta.id) && visible("close-thread-filters"), "Shift-click added Beta to the open picker");
+  await until(() => scopedTo(alpha.id, beta.id) && visible(search), "Shift-click added Beta to the open picker");
   click(choice(beta), "shift");
-  await until(() => scopedTo(alpha.id) && visible("close-thread-filters"), "Shift-click removed just Beta");
+  await until(() => scopedTo(alpha.id) && visible(search), "Shift-click removed just Beta");
   await setField(search, "no such project", () => has("project-filter-no-results"));
   keyFor(search, 36);
   await until(() => scopedTo(alpha.id) && visible("project-filter-no-results"), "Return on an unmatched query left the picker open");
   await setField(search, "a", () => has(choice(alpha)) && has(choice(beta)) && !has(choice(empty)));
-  assert(!has("project-filter-all"));
+  assert(!has(add) && !has(all));
   keyFor(search, 125);
-  await until(() => visible(choice(beta)).includes("selected=true"), "Down highlights Beta in the open project picker");
   keyFor(search, 36, "shift");
   await until(() => scopedTo(alpha.id, beta.id) && value(search).includes('value="a"'), "Down and Shift-Return added Beta without changing the query");
   keyFor(search, 36, "shift");
   await until(() => scopedTo(alpha.id) && visible(search), "Shift-Return removed Beta and kept the picker open");
-  press("project-filter-" + beta.id);
-  dismiss("close-thread-filters");
-  await until(() => visible(row(alpha)) && visible(row(beta)), "both selected folders");
+  keyFor(search, 36, "shift");
+  await until(() => scopedTo(alpha.id, beta.id), "Shift-Return added Beta again");
+  keyFor(search, 53);
+  await until(() => !has(search) && visible(row(alpha)) && visible(row(beta)), "Escape closed the picker and kept both selected folders");
   press("project-group-" + alpha.id);
   await until(() => !has(row(alpha)) && visible(row(beta)) && current(), "collapse kept the open draft in Gamma");
   await quit();
@@ -67,7 +80,7 @@ export async function verifySidebarPersistence(driver, { root, git, launch, quit
   await until(() => !has(row(alpha)) && visible(row(beta)) && !has(row(gamma)) && current(), "scope and disclosure across process restart");
   assert(scopedTo(alpha.id, beta.id));
   await filters();
-  press("project-filter-all");
+  press(all);
   await until(() => !has(search) && scopedTo() && visible(row(gamma)) && !has(row(alpha)) && current(),
     "All Projects restored Gamma and preserved Alpha disclosure");
   await filters();
@@ -80,8 +93,8 @@ export async function verifySidebarPersistence(driver, { root, git, launch, quit
     "Show All Projects recovered the empty sidebar");
   press("project-group-" + alpha.id);
   await until(() => visible(row(alpha)) && scopedTo() && current(), "reset and expand restored every row");
-  record("A plain click selected Alpha. Shift-click and Shift-Return each added and removed Beta in the open picker. Return on an unmatched query left the scope unchanged.");
-  record("A checkbox added Beta. Relaunch restored the exact scope, Alpha's collapsed folder, and Gamma's unsent draft. All Projects cleared the scope.");
+  record("Return on Add project opened the project sources. A plain click selected Alpha. Shift-click and Shift-Return each added and removed Beta in the open picker. Return on an unmatched query left the scope unchanged.");
+  record("Escape closed the picker and kept both projects selected. Relaunch restored the exact scope, Alpha's collapsed folder, and Gamma's unsent draft. All projects cleared the scope.");
   record("Searching for Empty and pressing Return hid the thread list. Show All Projects brought the threads back, and expanding Alpha restored its row.");
   async function betaMenu(title) {
     await until(() => { showMenu(row(beta)); return true; }, "open Beta's thread menu");

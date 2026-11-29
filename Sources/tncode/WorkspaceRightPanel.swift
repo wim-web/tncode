@@ -309,7 +309,9 @@ private struct PanelTabMiddleClick: NSViewRepresentable {
         return anchor
     }
 
-    func updateNSView(_ view: NSView, context: Context) { context.coordinator.closeTabAt = closeTabAt }
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.closeTabAt = context.environment.isEnabled ? closeTabAt : nil
+    }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }

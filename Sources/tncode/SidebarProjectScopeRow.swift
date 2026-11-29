@@ -1,21 +1,46 @@
 import SwiftUI
 
+struct SidebarScopeIcon<Icon: View>: View {
+    let selected: Bool
+    @ViewBuilder let icon: () -> Icon
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        icon()
+            .frame(width: 16, height: 16)
+            .overlay(alignment: .bottomTrailing) {
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8, weight: .heavy))
+                        .foregroundStyle(palette.primaryForeground)
+                        .frame(width: 12, height: 12)
+                        .background(palette.primary, in: Circle())
+                        .background(Circle().inset(by: -2).fill(palette.popover))
+                        .offset(x: 4, y: 4)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
 struct SidebarProjectScopeRow: View {
     let project: Project
     let setIncluded: (Bool) -> Void
     let selectOnly: () -> Void
+    let togglePin: () -> Void
     var highlighted = false
     var openSettings: (() -> Void)? = nil
 
     private var included: Bool { project.inSidebarScope == true }
+    private var pinned: Bool { project.pinned == true }
+    private var pinLabel: String {
+        pinned ? String(localized: "Unpin \(project.displayTitle)") : String(localized: "Pin \(project.displayTitle)")
+    }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Toggle(project.title, isOn: Binding(get: { included }, set: setIncluded))
-                .labelsHidden()
-                .toggleStyle(.checkbox)
-                .accessibilityLabel(project.title)
-                .accessibilityIdentifier("project-filter-\(project.id)")
+        ZStack(alignment: .trailing) {
             Button {
                 if let event = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(event.type),
                    event.modifierFlags.contains(.shift) {
@@ -25,29 +50,41 @@ struct SidebarProjectScopeRow: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    ProjectIconView(icon: project.icon, fallback: project.pinned == true ? "pin.fill" : "folder",
-                                    projectName: project.title)
-                        .accessibilityHidden(true)
-                    Text(project.title).font(.system(size: 14))
-                    if project.pinned == true {
-                        Image(systemName: "pin").font(.system(size: 10)).foregroundStyle(.secondary)
+                    SidebarScopeIcon(selected: included) {
+                        ProjectIconView(icon: project.icon, fallback: "bubble.left",
+                                        projectName: project.isScratch ? nil : project.title)
                     }
+                    Text(verbatim: project.displayTitle).font(.system(size: 14))
                 }
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.trailing, openSettings == nil ? 24 : 48)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Filter by \(project.title). Shift-click to add or remove this project.")
+            .help("Filter by \(project.displayTitle). Shift-click to add or remove this project.")
             .accessibilityIdentifier("project-filter-choice-\(project.id)")
-            .accessibilityAddTraits(highlighted ? .isSelected : [])
-            if let openSettings {
-                Button(action: openSettings) { Image(systemName: "gearshape").font(.system(size: 12)) }
+            .accessibilityAddTraits(included ? .isSelected : [])
+            HStack(spacing: 0) {
+                if let openSettings, highlighted {
+                    Button(action: openSettings) { Image(systemName: "gearshape").font(.system(size: 14)) }
+                        .buttonStyle(T3IconButtonStyle(size: 24))
+                        .help("Project settings for \(project.title)")
+                        .accessibilityLabel("Project settings for \(project.title)")
+                        .accessibilityIdentifier("project-filter-settings-\(project.id)")
+                }
+                if highlighted || pinned {
+                    Button(action: togglePin) {
+                        Image(systemName: pinned ? "pin.fill" : "pin").font(.system(size: 14))
+                    }
                     .buttonStyle(T3IconButtonStyle(size: 24))
-                    .help("Project settings for \(project.title)")
-                    .accessibilityLabel("Project settings for \(project.title)")
-                    .accessibilityIdentifier("project-filter-settings-\(project.id)")
+                    .help("\(pinLabel) (⌘⇧P)")
+                    .accessibilityLabel(pinLabel)
+                    .accessibilityIdentifier("project-filter-pin-\(project.id)")
+                }
             }
+            .padding(.trailing, 8)
         }
     }
 }

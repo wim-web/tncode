@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export async function verifyProjectSettings(driver, { root, git, launch, quit, record }) {
-  const { until, press, dismiss, visible, value, tree, showMenu, checkCopy, setField, menuItem } = driver;
+  const { until, press, dismiss, visible, value, tree, showMenu, checkCopy, setField, keyFor, menuItem } = driver;
   const uuid = () => randomUUID().toUpperCase();
   const model = name => ({ provider: "local", model: name, endpoint: "http://127.0.0.1:1/v1", contextWindow: 8192 });
   const makeProject = (folder, name, composerText) => {
@@ -47,10 +47,7 @@ export async function verifyProjectSettings(driver, { root, git, launch, quit, r
 
   await launch("model-settings", root);
   await until(current, "active draft in the linked checkout");
-  press("thread-filters");
-  await until(() => visible("group-threads-by-project"), "thread filters");
-  if (value("group-threads-by-project").includes("value=0")) press("group-threads-by-project");
-  dismiss("close-thread-filters");
+  if (!has(folder(alpha))) await context("thread-filters", "group-threads-by-project");
   await until(() => visible(folder(alpha)) && visible(folder(beta)), "both same-name project folders");
 
   for (const project of [alpha, beta]) {
@@ -83,7 +80,12 @@ export async function verifyProjectSettings(driver, { root, git, launch, quit, r
   assert.equal(saved.model.model, "workspace-model");
 
   press("thread-filters");
+  const search = "project-filter-search";
   const gear = "project-filter-settings-" + alpha.id;
+  const otherGear = "project-filter-settings-" + beta.id;
+  await until(() => visible(search).includes("focused=true"), "focused project search");
+  await setField(search, "Project", () => has(gear) || has(otherGear));
+  if (!has(gear)) keyFor(search, 125);
   await until(() => visible(gear), "settings for the other folder in the filter");
   press(gear);
   await overview(alpha);

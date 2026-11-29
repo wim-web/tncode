@@ -67,8 +67,8 @@ export async function verifyWorktreeBases(driver, { root, git, endpoint, credent
   async function draft() {
     const original = thread().id;
     press("new-conversation");
-    await until(() => thread().id !== original || tree().includes('id="new-thread-project-' + projectID + '"'), "new branch draft");
-    if (thread().id === original) press("new-thread-project-" + projectID);
+    await until(() => thread().id !== original || tree().includes('id="command-palette-new-thread-project-' + projectID + '"'), "new branch draft");
+    if (thread().id === original) driver.dismiss("command-palette-new-thread-project-" + projectID);
     await until(() => thread().id !== original && visible("composer"), "new draft ready");
   }
   async function choose(name, ref, fromRemote) {

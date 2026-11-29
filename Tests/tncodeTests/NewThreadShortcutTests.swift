@@ -28,9 +28,9 @@ final class NewThreadShortcutTests: XCTestCase {
         XCTAssertEqual(original?.composerAttachments, submitted.composerAttachments)
     }
 
-    func testSidebarProjectChoiceFocusesSelectedEmptyDraftAndCancelPreservesIt() async throws {
+    func testSidebarClickOnOnlyProjectsOpenEmptyDraftOffersPickerAndCancelPreservesDraft() async throws {
         try requireTestDesktop()
-        let fixture = try Fixture(projectCount: 2, keyable: true)
+        let fixture = try Fixture(projectCount: 1, keyable: true)
         defer { fixture.close() }
         let project = try XCTUnwrap(fixture.model.project)
         fixture.model.addConversation(in: project.id)
@@ -39,12 +39,31 @@ final class NewThreadShortcutTests: XCTestCase {
             (fixture.window.firstResponder as? ComposerTextField.Editor)?.owner?.composerTarget?.threadID == empty.id
         }
         let stored = try Data(contentsOf: fixture.index)
-        try await fixture.press("new-conversation")
-        _ = try await fixture.find("new-thread-project-\(project.id)")
-        try await fixture.cancelChooser()
-        try await fixture.resumeAfterSheet()
-        XCTAssertEqual(fixture.model.conversation?.id, empty.id)
-        XCTAssertEqual(try Data(contentsOf: fixture.index), stored)
+        let button = try await fixture.find("new-conversation")
+        let frame = try XCTUnwrap(button.accessibilityFrame?())
+        let clickPoint = fixture.window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+        for dismissWithClick in [true, false] {
+            try fixture.click(at: clickPoint)
+            _ = try await fixture.find("command-palette-new-thread-project-\(project.id)")
+            try await fixture.waitFor("chooser search focus") {
+                fixture.element("command-palette-search")?.isAccessibilityFocused?() == true
+            }
+            XCTAssertNil(fixture.window.attachedSheet)
+            XCTAssertTrue(fixture.window.isKeyWindow)
+            XCTAssertNotNil(fixture.element("command-palette-backdrop"))
+            XCTAssertNil(fixture.element("new-conversation"))
+            XCTAssertNil(fixture.element("composer"))
+            if dismissWithClick {
+                try fixture.click(at: clickPoint)
+            } else {
+                try await fixture.pressKey(kVK_Escape, "\u{1b}")
+            }
+            try await fixture.waitForChooserToClose()
+            try await fixture.waitFor("original draft's editor") {
+                (fixture.window.firstResponder as? ComposerTextField.Editor)?.owner?.composerTarget?.threadID == empty.id
+            }
+            XCTAssertEqual(try Data(contentsOf: fixture.index), stored)
+        }
 
         let draftID = try await fixture.chooseProjectAndType(project.id)
         XCTAssertEqual(draftID, empty.id)
@@ -96,6 +115,22 @@ final class NewThreadShortcutTests: XCTestCase {
         try await fixture.waitFor("draft in the chosen project") {
             fixture.model.project?.id == current.id && fixture.model.conversation?.isDraft == true
         }
+        XCTAssertEqual(fixture.model.sidebarProjectFilter.selection, [projects[0].id])
+    }
+
+    func testFolderSidebarNewThreadOffersAllProjectsWithASingleScope() async throws {
+        try requireTestDesktop()
+        let fixture = try Fixture(projectCount: 2, grouped: true)
+        defer { fixture.close() }
+        let projects = fixture.model.projects
+        fixture.model.updateSidebarScope { $0.selectOnly(projects[0].id) }
+        try await fixture.press("new-conversation")
+        _ = try await fixture.find("command-palette-search")
+        for project in projects {
+            _ = try await fixture.find("command-palette-new-thread-project-\(project.id)")
+        }
+        try await fixture.cancelChooser()
+        XCTAssertEqual(fixture.model.sidebarProjectFilter.selection, [projects[0].id])
     }
 
     func testNewThreadKeysWithOneOrZeroProjects() async throws {
@@ -111,6 +146,8 @@ final class NewThreadShortcutTests: XCTestCase {
         }
         let fixture = try Fixture(projectCount: 0)
         defer { fixture.close() }
+        let sidebarButton = try await fixture.find("new-conversation")
+        XCTAssertEqual(sidebarButton.isAccessibilityEnabled?(), false)
         let before = try Data(contentsOf: fixture.index)
         for (code, characters, modifiers) in Self.newThreadKeys.prefix(3) {
             try await fixture.pressKey(code, characters, modifiers)
@@ -153,7 +190,7 @@ final class NewThreadShortcutTests: XCTestCase {
         XCTAssertEqual(drafts.first { $0.id == paletteDraft }?.composerText, "Keep the palette draft")
     }
 
-    func testScratchRoutesEachRegisterOnePrivateDraft() async throws {
+    func testScratchRoutesReuseEmptyDraftAndKeepPopulatedDraftsInPrivateFolders() async throws {
         try requireTestDesktop()
         let fixture = try Fixture(projectCount: 2)
         defer { fixture.close() }
@@ -161,13 +198,18 @@ final class NewThreadShortcutTests: XCTestCase {
 
         try await fixture.pressKey(kVK_ANSI_N, "n", [.command, .option])
         try await fixture.assertScratch(count: 1)
+        let empty = try XCTUnwrap(fixture.model.conversation?.id)
+        try await fixture.press("thread-project-new-thread")
+        XCTAssertEqual(fixture.model.conversation?.id, empty)
 
         try await fixture.pressKey(kVK_ANSI_K, "k", .command)
         try await fixture.press("command-palette-new-thread-without-project")
-        try await fixture.assertScratch(count: 2)
-
+        try await fixture.waitForChooserToClose()
+        XCTAssertEqual(fixture.model.conversation?.id, empty)
+        fixture.model.draft = "First scratch draft"
         try await fixture.pressKey(kVK_ANSI_N, "N", [.command, .shift])
-        XCTAssertEqual(fixture.model.project?.id, registered.last)
+        try await fixture.assertScratch(count: 2)
+        fixture.model.draft = "Second scratch draft"
         try await fixture.pressKey(kVK_ANSI_O, "O", [.command, .shift])
         try await fixture.press("command-palette-no-project")
         try await fixture.assertScratch(count: 3)
@@ -351,7 +393,8 @@ final class NewThreadShortcutTests: XCTestCase {
         private let pasteboard = NSPasteboard.withUniqueName()
         var index: URL { root.appending(path: "workspace/workspace.json") }
 
-        init(projectCount: Int, fromWorktree: Bool = false, isDraft: Bool = false, keyable: Bool = false) throws {
+        init(projectCount: Int, fromWorktree: Bool = false, isDraft: Bool = false,
+             keyable: Bool = false, grouped: Bool = false) throws {
             try requireTestDesktop()
             let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
             self.root = root
@@ -381,6 +424,7 @@ final class NewThreadShortcutTests: XCTestCase {
             }
             if let failure = model.startupFailure { throw failure }
             defaults = try XCTUnwrap(UserDefaults(suiteName: namespace))
+            defaults.set(grouped, forKey: SidebarPreference.groupByProject)
             let host = NSHostingView(rootView: TestWorkspace(model: model, defaults: defaults, pasteboard: pasteboard)
                 .defaultAppStorage(defaults))
             policy = app.activationPolicy()
@@ -411,21 +455,30 @@ final class NewThreadShortcutTests: XCTestCase {
         }
 
         func pressKey(_ code: Int, _ characters: String, _ modifiers: NSEvent.ModifierFlags = [],
-                      target: NSWindow? = nil, responder: NSResponder? = nil) async throws {
-            let target = target ?? window
-            target.contentView?.layoutSubtreeIfNeeded()
+                      responder: NSResponder? = nil) async throws {
+            window.contentView?.layoutSubtreeIfNeeded()
             let event = try XCTUnwrap(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
-                windowNumber: target.windowNumber, context: nil, characters: characters,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: UInt16(code)
             ))
             if let responder {
-                XCTAssertTrue(target.makeFirstResponder(responder))
-                XCTAssertTrue(target.firstResponder === responder)
+                XCTAssertTrue(window.makeFirstResponder(responder))
+                XCTAssertTrue(window.firstResponder === responder)
             }
             app.sendEvent(event)
-            if let responder { XCTAssertTrue(target.firstResponder === responder) }
+            if let responder { XCTAssertTrue(window.firstResponder === responder) }
             try await Task.sleep(for: .milliseconds(30))
+        }
+
+        func click(at point: NSPoint) throws {
+            for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ))
+                app.sendEvent(event)
+            }
         }
 
         func saved() throws -> Workspace {
@@ -445,9 +498,15 @@ final class NewThreadShortcutTests: XCTestCase {
         }
 
         func cancelChooser() async throws {
-            let sheet = try XCTUnwrap(window.attachedSheet)
-            try await pressKey(kVK_Escape, "\u{1b}", target: sheet)
-            try await waitFor("project chooser to close") { !model.showingCommandPalette && window.attachedSheet == nil }
+            XCTAssertNil(window.attachedSheet)
+            try await pressKey(kVK_Escape, "\u{1b}")
+            try await waitForChooserToClose()
+        }
+
+        func waitForChooserToClose() async throws {
+            try await waitFor("project chooser to close") {
+                !model.showingCommandPalette && element("command-palette-search") == nil
+            }
         }
 
         func press(_ id: String) async throws {
@@ -464,24 +523,25 @@ final class NewThreadShortcutTests: XCTestCase {
 
         func chooseProjectAndType(_ projectID: UUID) async throws -> UUID {
             try await press("new-conversation")
-            try await press("new-thread-project-\(projectID)")
-            try await resumeAfterSheet()
+            try await press("command-palette-new-thread-project-\(projectID)")
+            try await waitForChooserToClose()
             let draft = try XCTUnwrap(model.conversation)
             XCTAssertEqual(model.project?.id, projectID)
             XCTAssertEqual(draft.isDraft, true)
             XCTAssertEqual(model.draft, "")
 
-            let editor = window.firstResponder as? ComposerTextField.Editor
-            let owner = editor?.owner
-            XCTAssertEqual(owner?.composerTarget?.threadID, draft.id)
+            try await waitFor("chooser's new composer focus") {
+                (window.firstResponder as? ComposerTextField.Editor)?.owner?.composerTarget?.threadID == draft.id
+            }
+            let editor = try XCTUnwrap(window.firstResponder as? ComposerTextField.Editor)
+            let owner = editor.owner
             XCTAssertEqual(owner?.accessibilityIdentifier(), "composer")
-            XCTAssertNotNil(editor)
             XCTAssertTrue(owner?.currentEditor() === editor)
-            XCTAssertEqual(editor?.selectedRange(), NSRange(location: 0, length: 0))
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 0))
             try await pressKey(kVK_ANSI_X, "x")
             XCTAssertEqual(model.draft, "x")
             XCTAssertEqual(model.conversation?.id, draft.id)
-            XCTAssertEqual(editor?.selectedRange(), NSRange(location: 1, length: 0))
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 1, length: 0))
             return draft.id
         }
 
@@ -503,21 +563,25 @@ final class NewThreadShortcutTests: XCTestCase {
         }
 
         func find(_ id: String) async throws -> AnyObject {
-            var element: AnyObject?
+            var match: AnyObject?
             try await waitFor(id) {
-                var visited = Set<ObjectIdentifier>()
-                func find(_ node: AnyObject) -> AnyObject? {
-                    guard visited.insert(ObjectIdentifier(node)).inserted else { return nil }
-                    if node.accessibilityIdentifier?() == id { return node }
-                    for child in node.accessibilityChildren?() ?? [] {
-                        if let match = find(child as AnyObject) { return match }
-                    }
-                    return nil
-                }
-                element = (window.attachedSheet?.contentView).flatMap(find) ?? window.contentView.flatMap(find)
-                return element != nil
+                match = element(id)
+                return match != nil
             }
-            return try XCTUnwrap(element)
+            return try XCTUnwrap(match)
+        }
+
+        func element(_ id: String) -> AnyObject? {
+            var visited = Set<ObjectIdentifier>()
+            func find(_ node: AnyObject) -> AnyObject? {
+                guard visited.insert(ObjectIdentifier(node)).inserted else { return nil }
+                if node.accessibilityIdentifier?() == id { return node }
+                for child in node.accessibilityChildren?() ?? [] {
+                    if let match = find(child as AnyObject) { return match }
+                }
+                return nil
+            }
+            return window.attachedSheet?.contentView.flatMap(find) ?? window.contentView.flatMap(find)
         }
 
         func waitFor(_ description: String, _ condition: () -> Bool) async throws {

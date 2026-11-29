@@ -57,7 +57,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         XCTAssertEqual(limited.matches.last?.destination.line, 100)
     }
 
-    func testNativePaletteReturnsAndOpensOnlyTheSelectedCheckout() async throws {
+    func testPaletteReturnsAndOpensOnlyTheSelectedCheckout() async throws {
         try requireTestDesktop()
         let fixture = try await Repository()
         defer { fixture.remove() }
@@ -166,7 +166,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         try app.type("discarded file query")
         try app.goToFile()
         try await app.waitFor("same shortcut closes and restores the composer") {
-            app.window.attachedSheet == nil && composer.currentEditor() === app.window.firstResponder
+            app.paletteClosed && composer.currentEditor() === app.window.firstResponder
         }
         XCTAssertEqual(app.model.draft, "Keep Alpha composer")
 
@@ -178,7 +178,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         try app.type(">search project contents")
         try await app.enterMode("project-content-search", command: "search-project-contents")
         try app.searchContents()
-        try await app.waitFor("same shortcut closes an action-opened search") { app.window.attachedSheet == nil }
+        try await app.waitFor("same shortcut closes an action-opened search") { app.paletteClosed }
 
         try await app.openPalette(">search project contents")
         try await app.enterMode("project-content-search", command: "search-project-contents")
@@ -203,7 +203,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         try await app.waitFor("exact path result") { app.element("command-palette-file-result-src/log.txt") != nil }
         try app.key(kVK_Return, "\r")
         try await app.waitFor("selected Alpha file opened in Files") {
-            app.window.attachedSheet == nil && app.editor?.string == Repository.alphaText
+            app.paletteClosed && app.editor?.string == Repository.alphaText
         }
         let editor = try XCTUnwrap(app.editor)
         XCTAssertTrue(app.window.makeFirstResponder(editor))
@@ -218,7 +218,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         try app.key(kVK_DownArrow, "\u{f701}")
         try app.key(kVK_Return, "\r")
         try await app.waitFor("selected Alpha file and exact line") {
-            app.window.attachedSheet == nil && app.selectedLine == "Alpha line OrBiTaL-lantern"
+            app.paletteClosed && app.selectedLine == "Alpha line OrBiTaL-lantern"
         }
         XCTAssertTrue(app.editor === editor)
         XCTAssertEqual(app.editor?.string, Repository.alphaText)
@@ -270,6 +270,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         try app.searchContents(in: app.window)
         XCTAssertFalse(app.model.showingCommandPalette)
         try await app.waitFor("settings sheet closed") { app.window.attachedSheet == nil }
+        app.window.makeKey()
 
         try app.goToFile()
         try await app.waitForMode("project-file-picker")
@@ -284,11 +285,11 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         XCTAssertEqual(paletteEditor.markedRange(), paletteMarked)
         paletteEditor.insertText("", replacementRange: paletteMarked)
         try app.goToFile()
-        try await app.waitFor("file picker closes after composition ends") { app.window.attachedSheet == nil }
+        try await app.waitFor("file picker closes after composition ends") { app.paletteClosed }
         XCTAssertEqual(app.model.draft, "Keep Alpha composer")
     }
 
-    func testNativePaletteOpensTheSelectedSettingWithoutChangingTheDraft() async throws {
+    func testPaletteOpensTheSelectedSettingSheetWithoutChangingTheDraft() async throws {
         try requireTestDesktop()
         let fixture = try await Repository()
         defer { fixture.remove() }
@@ -306,7 +307,8 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         try app.key(kVK_DownArrow, "\u{f701}")
         try app.key(kVK_Return, "\r")
         try await app.waitFor("Return opens the second result in Appearance") {
-            app.element("settings-heading-appearance") != nil && app.element("appearance-color-scheme") != nil
+            app.paletteClosed && app.window.attachedSheet != nil
+                && app.element("settings-heading-appearance") != nil && app.element("appearance-color-scheme") != nil
                 && app.model.settingsRequest?.destination.anchor == .colorScheme
         }
         try app.key(kVK_Escape, "\u{1b}")
@@ -318,7 +320,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         try await app.openPalette(">Chat width")
         try await app.waitFor("command-only search keeps settings out") { app.element("command-palette-empty") != nil }
         try app.key(kVK_Escape, "\u{1b}")
-        try await app.waitFor("Escape leaves the workspace open") { app.window.attachedSheet == nil }
+        try await app.waitFor("Escape leaves the workspace open") { app.paletteClosed }
         XCTAssertNil(app.model.settingsRequest)
 
         try await app.openPalette("Chat width")
@@ -436,7 +438,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
 
     private final class Panel: NSPanel {
         override var canBecomeMain: Bool { false }
-        override var canBecomeKey: Bool { false }
+        override var canBecomeKey: Bool { true }
         override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 
         override func beginSheet(_ sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
@@ -486,7 +488,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
             app.finishLaunching()
             if NSScreen.screens.isEmpty {
                 app.setActivationPolicy(policy)
-                throw XCTSkip("The offscreen AppKit sheet needs WindowServer.")
+                throw XCTSkip("The offscreen AppKit workspace needs WindowServer.")
             }
             let origin = NSPoint(x: (NSScreen.screens.map(\.frame.minX).min() ?? 0) - 2000, y: 0)
             let panel = Panel(contentRect: NSRect(origin: origin, size: CGSize(width: 1100, height: 740)),
@@ -500,6 +502,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
             panel.setFrameOrigin(origin)
             XCTAssertTrue(NSScreen.screens.allSatisfy { !$0.frame.intersects(panel.frame) })
             panel.orderBack(nil)
+            panel.makeKey()
             window = panel
         }
 
@@ -514,9 +517,19 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         }
 
         var input: NSTextView? {
-            guard let editor = window.attachedSheet?.firstResponder as? NSTextView, editor.isFieldEditor else { return nil }
+            if let sheet = window.attachedSheet {
+                return fieldEditor(in: sheet)
+            }
+            guard element("command-palette-search")?.isAccessibilityFocused?() == true else { return nil }
+            return fieldEditor(in: window)
+        }
+
+        private func fieldEditor(in window: NSWindow) -> NSTextView? {
+            guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else { return nil }
             return editor
         }
+
+        var paletteClosed: Bool { !model.showingCommandPalette && element("command-palette-search") == nil }
 
         var editor: NSTextView? { element("files-editor") as? NSTextView }
 
@@ -560,12 +573,15 @@ final class WorkspaceFilePaletteTests: XCTestCase {
             try await waitFor("\(identifier) with an empty query", file: file, line: line) {
                 element(identifier) != nil && input?.string == ""
             }
+            XCTAssertNil(window.attachedSheet, file: file, line: line)
         }
 
         func openPalette(_ query: String) async throws {
-            try await waitFor("previous sheet closed") { window.attachedSheet == nil }
+            try await waitFor("previous modal closed") { paletteClosed && window.attachedSheet == nil }
+            if !window.isKeyWindow { window.makeKey() }
             try key(kVK_ANSI_K, "k", modifiers: .command)
             try await waitFor("parent palette field takes focus") { element("command-palette") != nil && input != nil }
+            XCTAssertNil(window.attachedSheet)
             try type(query)
         }
 

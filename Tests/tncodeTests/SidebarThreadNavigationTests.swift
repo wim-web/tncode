@@ -123,17 +123,19 @@ final class SidebarThreadNavigationTests: XCTestCase {
         marked.unmarkText()
 
         try await ui.key(kVK_ANSI_K, "k")
-        try await ui.waitFor("command palette sheet") { ui.window.attachedSheet != nil }
-        let beforeSheet = try Data(contentsOf: ui.index)
+        try await ui.waitFor("command palette focus") {
+            ui.element("command-palette-search")?.isAccessibilityFocused?() == true
+        }
+        XCTAssertNil(ui.window.attachedSheet)
+        let beforePalette = try Data(contentsOf: ui.index)
         try await ui.jump(2)
         try await ui.next()
-        let sheet = try XCTUnwrap(ui.window.attachedSheet)
-        try await ui.key(kVK_ANSI_2, "2", target: sheet)
         try await ui.expect(ui.draft)
-        XCTAssertEqual(try Data(contentsOf: ui.index), beforeSheet)
-        try await ui.key(kVK_Escape, "\u{1b}", modifiers: [], target: sheet)
-        try await ui.waitFor("command palette closed") { ui.window.attachedSheet == nil }
-        ui.window.makeKey()
+        XCTAssertEqual(try Data(contentsOf: ui.index), beforePalette)
+        try await ui.key(kVK_Escape, "\u{1b}", modifiers: [])
+        try await ui.waitFor("command palette closed and the composer regained focus") {
+            ui.element("command-palette-search") == nil && ui.window.firstResponder === marked
+        }
 
         try await ui.press("active-model")
         try await ui.waitFor("model picker") { ui.element("composer-model-picker") != nil }
@@ -288,14 +290,13 @@ final class SidebarThreadNavigationTests: XCTestCase {
         }
 
         func key(_ code: Int, _ characters: String, modifiers: NSEvent.ModifierFlags = .command,
-                 repeatKey: Bool = false, target: NSWindow? = nil) async throws {
-            let target = target ?? window
+                 repeatKey: Bool = false) async throws {
             let event = try XCTUnwrap(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
-                windowNumber: target.windowNumber, context: nil, characters: characters,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
                 charactersIgnoringModifiers: characters, isARepeat: repeatKey, keyCode: UInt16(code)
             ))
-            XCTAssertTrue(event.window === target)
+            XCTAssertTrue(event.window === window)
             app.sendEvent(event)
             await settle()
         }
