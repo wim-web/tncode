@@ -97,6 +97,8 @@ Pi starts as the `pi` command does. It reads your extensions, skills, prompt tem
 
 A local model with tools enabled can ask a question during its turn. Select the options or type an answer, use **Next** and **Previous** to review the pages, then select **Submit**. **Dismiss** sends the model a declined response. **Stop** ends the turn. A supervised write requested after an answer still needs its own approval.
 
+With **Supervised** or **Shell and edits**, Pi asks for a password, token, PIN or pairing code in a card in the transcript instead of in chat. Type the value and select **Save securely**, or select **Decline**. The value is written to a file in `~/.tncode/secrets` that only your macOS user can read, and Pi receives only the file's path for its commands. The value stays out of the chat and the model's context unless a command prints it. Files are deleted 24 hours after they are written. A card closes after 10 minutes without an answer.
+
 Pi uses the bundled Pi SDK and the accounts saved in `~/.pi/agent`, which the Pi command line shares. **Settings → Providers** lists each provider; select one to sign in under **Setup**, rename it, hide or star its models, or add custom models. Turn a provider's switch off to keep it out of the model picker. API keys are stored in Keychain. The workspace index and Pi conversation files live in `~/.tncode`, and new worktrees go in `~/.tncode/worktrees` unless **Settings → Worktrees** names another folder.
 
 **Settings → Threads → New threads → Model** sets the model new threads start with. Choose a project in **Applying settings for** at the top of the page to give that project its own model; its reset button returns the project to the default.

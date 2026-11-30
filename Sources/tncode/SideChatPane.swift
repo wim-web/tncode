@@ -138,7 +138,13 @@ struct SideChatPane: View {
                     model.approveSideChatTool(approval, in: scope, decision: $0)
                 }
             }
-            if let question = session.question {
+            if let question = session.question, let secret = question.request.secret {
+                SecretRequestCard(request: secret, submitting: question.submitting, error: question.error,
+                                  save: { model.saveSideChatSecret($0, for: question.request.scope, in: scope) },
+                                  decline: { model.answerSideChatQuestion(question.request.scope, in: scope, decision: .decline) })
+                    .id(question.request.scope.requestID)
+                composerCard
+            } else if let question = session.question {
                 AgentQuestionCard(request: question.request, submitting: question.submitting, error: question.error,
                                   respond: { model.answerSideChatQuestion(question.request.scope, in: scope, decision: $0) },
                                   stop: { model.stopSideChat(scope) })

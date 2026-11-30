@@ -2230,3 +2230,12 @@
 "Artwork" = "アートワーク";
 "None" = "なし";
 "Reset environment identification to default" = "環境の識別をデフォルトにリセット";
+"Paste the secret" = "シークレットを貼り付け";
+"Save securely" = "安全に保存";
+"Show %@" = "%@を表示";
+"Kept out of chat, in a private file this agent's commands can read for 24 hours" = "チャットには表示せず、このエージェントのコマンドが 24 時間読み取れる非公開ファイルに保存します";
+"Kept out of chat, in private files this agent's commands can read for 24 hours" = "チャットには表示せず、このエージェントのコマンドが 24 時間読み取れる非公開ファイルに保存します";
+"Saved securely and kept private" = "安全に保存し、非公開にしました";
+"Declined" = "拒否しました";
+"Request ended" = "リクエストが終了しました";
+"Could not store the secret." = "シークレットを保存できませんでした。";

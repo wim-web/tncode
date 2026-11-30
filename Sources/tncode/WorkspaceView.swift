@@ -4151,6 +4151,14 @@ struct WorkspaceView: View {
                             .accessibilityIdentifier("streaming-reply")
                             .padding(.bottom, 8)
                     }
+                    // T3 Code shows a secret card in the timeline; the composer stays below it.
+                    if let question = model.pendingAgentQuestion, let secret = question.request.secret {
+                        SecretRequestCard(request: secret, submitting: question.submitting, error: question.error,
+                                          save: { model.saveSecret($0, for: question.request.scope) },
+                                          decline: { model.respond(to: question.request.scope, with: .decline) })
+                            .id(question.request.scope.requestID)
+                            .padding(.bottom, 12)
+                    }
                     if model.phase.isRunning {
                         workingRow
                     }
@@ -4182,6 +4190,9 @@ struct WorkspaceView: View {
             }
             .onChange(of: model.partial) { _, _ in
                 if target == nil, imagePreview == nil { reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom) }
+            }
+            .onChange(of: model.pendingAgentQuestion?.request.secret != nil) { _, secret in
+                if secret, target == nil, imagePreview == nil { reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom) }
             }
         }
     }
@@ -4641,10 +4652,13 @@ struct WorkspaceView: View {
     private func noticeRow(_ notice: PiNotice) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Group {
-                switch notice.level {
-                case .info: LucideIcon(.info, size: 14).foregroundStyle(palette.mutedForeground)
-                case .warning: LucideIcon(.triangleAlert, size: 14).foregroundStyle(palette.warning)
-                case .error: LucideIcon(.circleAlert, size: 14).foregroundStyle(palette.destructive)
+                switch (notice.code, notice.level) {
+                case (.secretSaved, _): LucideIcon(.check, size: 14).foregroundStyle(palette.mutedForeground)
+                case (.secretDeclined, _), (.secretEnded, _):
+                    LucideIcon(.minus, size: 14).foregroundStyle(palette.mutedForeground)
+                case (_, .info): LucideIcon(.info, size: 14).foregroundStyle(palette.mutedForeground)
+                case (_, .warning): LucideIcon(.triangleAlert, size: 14).foregroundStyle(palette.warning)
+                case (_, .error): LucideIcon(.circleAlert, size: 14).foregroundStyle(palette.destructive)
                 }
             }
             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
@@ -4732,7 +4746,7 @@ struct WorkspaceView: View {
                             model.respond(to: approval.requestID, with: $0)
                         }
                     }
-                    if let question {
+                    if let question, question.request.secret == nil {
                         AgentQuestionCard(request: question.request, submitting: question.submitting, error: question.error,
                                           respond: { model.respond(to: question.request.scope, with: $0) }, stop: model.cancel)
                             .id(question.request.scope.requestID)
