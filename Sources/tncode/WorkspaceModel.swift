@@ -679,6 +679,9 @@ final class WorkspaceModel: ObservableObject {
     let piLogins: PiSavedLogins
     /// Subscription limits of the signed-in Pi accounts, for Usage › Limits and the composer's limits panel.
     let providerLimits: ProviderLimitsStore
+    /// keybindings.json, merged with the default keybindings (Settings › Keybindings).
+    let keybindings: KeybindingStore
+    private var keybindingChanges: AnyCancellable?
     private let readCredential: (String) throws -> String?
     private let credentialExists: (String) throws -> Bool
     private let makeProcess: (URL, String) throws -> any PiConnection
@@ -733,7 +736,10 @@ final class WorkspaceModel: ObservableObject {
         }
         self.makeProcess = makeProcess ?? { try PiProcess(config: $0, cwd: $1, loginDirectory: logins.directory) }
         self.makeGitHubReader = makeGitHubReader
+        keybindings = KeybindingStore(root: root)
         openWorkspace()
+        // Shortcut hints across the window follow changed keybindings.
+        keybindingChanges = keybindings.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     deinit {
@@ -851,13 +857,13 @@ final class WorkspaceModel: ObservableObject {
     var canOpenModelSettings: Bool { startupFailure == nil }
 
     func openSettings(_ page: SettingsPage = .general, anchor: SettingsAnchor? = nil, projectID: UUID? = nil,
-                      focusDestination: Bool = false) {
+                      focusDestination: Bool = false, keybinding: KeybindingCommand? = nil) {
         guard settingsRequest == nil else { return }
         // Settings opens for all projects, like T3 Code; only the Projects page starts on the current one.
         let project = projects.first { $0.id == (projectID ?? (page == .project ? self.project?.id : nil)) }
         guard page != .project || project != nil else { return }
         settingsRequest = SettingsRequest(page: page, anchor: anchor, projectID: project?.id,
-                                          focusDestination: focusDestination)
+                                          focusDestination: focusDestination, keybinding: keybinding)
     }
 
     func openSettingsLink(_ url: URL) -> Bool {

@@ -15,6 +15,7 @@ struct SidebarProjectScopePicker: View {
     @FocusState private var searchFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.keybindings) private var keybindings
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
@@ -314,7 +315,7 @@ struct SidebarProjectScopePicker: View {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if modifiers == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "p",
+        if keybindings.command(for: event, in: CommandPaletteSession.Key.keybindingContext) == .threadPin,
            case .project(let id)? = activeChoice(in: results.choices),
            let project = model.sidebarProjectGroups.first(where: { $0.id == id }) {
             if !event.isARepeat { model.setProjectPinned(id, pinned: project.pinned != true) }

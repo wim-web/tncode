@@ -505,27 +505,36 @@ struct WorkspaceView: View {
                     showingComposerStash = false
                     return true
                 }
-                if handleFindKey(event, in: window) { return true }
+                let command = model.keybindings.config.command(for: event, in: keybindingContext(in: window))
+                if handleFindKey(event, command: command, in: window) { return true }
                 let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-                if modifiers == .command, event.keyCode == kVK_ANSI_W,
-                   acceptsWorkspaceKeys(in: window), let thread = model.conversation?.id,
+                if command == .rightPanelClose, acceptsWorkspaceKeys(in: window), let thread = model.conversation?.id,
                    let tab = rightPanels[thread]?.visibleTab {
                     if !event.isARepeat { requestRightPanelClose([tab], in: thread) }
                     return true
                 }
                 guard !event.isARepeat else { return false }
-                if modifiers == .command, event.keyCode == kVK_ANSI_B, acceptsWorkspaceKeys(in: window) {
+                if command == .sidebarToggle, acceptsWorkspaceKeys(in: window) {
                     toggleSidebar()
                     return true
                 }
-                if case .toggle(let mode)? = CommandPaletteSession.Key(event) {
-                    return openCommandPalette(in: window, startingAt: .init(fileSearchMode: mode))
+                if command == .terminalToggle, activeTerminal != nil,
+                   acceptsWorkspaceKeys(in: window, allowsTerminalFocus: true) {
+                    toggleTerminal()
+                    return true
                 }
-                if let shortcut = SidebarThreadShortcut(event) {
+                switch command {
+                case .commandPaletteToggle?: return openCommandPalette(in: window)
+                case .filePickerToggle?: return openCommandPalette(in: window, startingAt: .init(fileSearchMode: .files))
+                case .projectSearchToggle?:
+                    return openCommandPalette(in: window, startingAt: .init(fileSearchMode: .contents))
+                default: break
+                }
+                if let shortcut = SidebarThreadShortcut(command) {
                     return navigateSidebar(shortcut, shelves: shelves, in: window)
                 }
-                if handleNewThreadKey(event, in: window) { return true }
-                if handleRightPanelKey(event, modifiers: modifiers, in: window) { return true }
+                if handleNewThreadKey(command, in: window) { return true }
+                if handleRightPanelKey(event, command: command, modifiers: modifiers, in: window) { return true }
                 if modifiers == .command, event.keyCode == kVK_Return, acceptsWorkspaceKeys(in: window),
                    let editor = window.firstResponder as? ComposerTextField.Editor,
                    let id = editor.owner?.composerTarget?.threadID, let parent = model.conversation?.id,
@@ -535,34 +544,34 @@ struct WorkspaceView: View {
                     }
                     return true
                 }
-                if modifiers == .command {
-                    switch event.charactersIgnoringModifiers {
-                    case "[": return navigate(.back, in: window)
-                    case "]": return navigate(.forward, in: window)
-                    default: break
-                    }
+                switch command {
+                case .navigationBack?: return navigate(.back, in: window)
+                case .navigationForward?: return navigate(.forward, in: window)
+                default: break
                 }
+                let composing = (window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+                // ⌘S saves a file being edited, as an editor's own key does; the stash keybinding comes after it.
                 if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "s",
-                   acceptsWorkspaceKeys(in: window),
-                   (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true {
-                    if WorkspaceFilesView.saveFocusedFile(in: window) { return true }
+                   acceptsWorkspaceKeys(in: window), !composing, WorkspaceFilesView.saveFocusedFile(in: window) {
+                    return true
+                }
+                if command == .composerStash, acceptsWorkspaceKeys(in: window), !composing {
                     guard let editor = window.firstResponder as? ComposerTextField.Editor,
                           let target = editor.owner?.composerTarget, model.conversation?.id == target.threadID,
                           model.attachmentTarget(for: target.threadID) == target, model.conversation?.archived == false,
                           model.pendingToolApproval == nil, model.pendingAgentQuestion == nil else { return false }
                     return handleComposerStashShortcut()
                 }
-                if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "u",
-                   acceptsWorkspaceCommands(in: window) {
+                if command == .usageOpen, acceptsWorkspaceCommands(in: window) {
                     model.openSettings(.usage)
                     return true
                 }
-                guard modifiers == [.command, .shift], acceptsWorkspaceCommands(in: window) else { return false }
-                switch event.charactersIgnoringModifiers?.lowercased() {
-                case "x" where model.canChangeWorkspace:
+                guard acceptsWorkspaceCommands(in: window) else { return false }
+                switch command {
+                case .composerWorkspace? where model.canChangeWorkspace:
                     chooseWorkspace()
                     return true
-                case "g" where branchDisplay != nil:
+                case .composerBranch? where branchDisplay != nil:
                     return openBranchPicker()
                 default:
                     return false
@@ -571,7 +580,7 @@ struct WorkspaceView: View {
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
         }
-        .background(ThreadTerminalKeyboard())
+        .background(ThreadTerminalKeyboard(keybindings: model.keybindings.config))
     }
 
     private var workspaceContent: some View {
@@ -764,6 +773,7 @@ struct WorkspaceView: View {
         }
         // Menus, selects and popovers of the workspace and of its dialogs float over all of it.
         .t3PopupHost()
+        .environment(\.keybindings, model.keybindings.config)
     }
 
     private func finishSideChatDeletion(_ request: SideChatDeletion, confirmed: Bool) {
@@ -1038,12 +1048,18 @@ struct WorkspaceView: View {
         }
         .buttonStyle(T3IconButtonStyle(size: WorkspaceLayout.titlebarControlSize, hoverFill: palette.sidebarAccent,
                                        onBackdrop: !sidebarHidden && identification.artwork != nil))
-        .help("Toggle main sidebar (⌘B)")
+        .help(shortcutHint("Toggle main sidebar", .sidebarToggle))
         .accessibilityLabel("Toggle main sidebar")
         .accessibilityAddTraits(sidebarHidden ? [] : .isSelected)
         .accessibilityIdentifier("toggle-sidebar")
         .padding(.leading, WorkspaceLayout.sidebarToggleX)
         .frame(height: WorkspaceLayout.headerHeight)
+    }
+
+    /// A tooltip naming the command's key, such as "Toggle main sidebar (⌘B)"; just the text when it has none.
+    private func shortcutHint(_ text: String, _ command: KeybindingCommand,
+                              in context: KeybindingContext = .init()) -> String {
+        model.keybindings.config.hint(NSLocalizedString(text, comment: "Tooltip"), for: command, in: context)
     }
 
     private func toggleSidebar() {
@@ -1058,7 +1074,7 @@ struct WorkspaceView: View {
             LucideIcon(back ? .arrowLeft : .arrowRight, size: 14)
         }
         .buttonStyle(T3IconButtonStyle(hoverFill: palette.sidebarAccent, onBackdrop: onBackdrop))
-        .help(back ? "Go back (⌘[)" : "Go forward (⌘])")
+        .help(shortcutHint(label, back ? .navigationBack : .navigationForward))
         .accessibilityLabel(Text(localized: label))
         .accessibilityIdentifier(back ? "workspace-history-back" : "workspace-history-forward")
         .disabled(!model.canNavigate(direction))
@@ -1155,8 +1171,9 @@ struct WorkspaceView: View {
             }
             .buttonStyle(T3SidebarIconButtonStyle())
             .help(orderedProjects.count > 1
-                  ? Text("New thread (⌘N)\nNew thread in current project: Shift+click (⇧⌘N)")
-                  : Text("New thread (⌘N)"))
+                  ? shortcutHint("New thread", .chatNew) + "\n"
+                      + shortcutHint("New thread in current project: Shift+click", .chatNewLocal)
+                  : shortcutHint("New thread", .chatNew))
             .accessibilityLabel("New thread")
             .accessibilityIdentifier("new-conversation")
             .disabled(orderedProjects.isEmpty || model.blocksLeavingThread)
@@ -2968,7 +2985,7 @@ struct WorkspaceView: View {
             LucideIcon(.squareMenu)
         }
         .buttonStyle(T3ToggleButtonStyle(pressed: open))
-        .help("Toggle thread details (⇧⌘B)")
+        .help(shortcutHint("Toggle thread details", .threadPanelToggle))
         .accessibilityLabel("Toggle thread details panel")
         .accessibilityAddTraits(open ? .isSelected : [])
         .accessibilityIdentifier("thread-details")
@@ -3001,7 +3018,8 @@ struct WorkspaceView: View {
             LucideIcon(.panelBottom)
         }
         .buttonStyle(T3ToggleButtonStyle(pressed: terminalIsVisible))
-        .help(available ? "Toggle terminal drawer (⌘J)" : "Terminal drawer is unavailable")
+        .help(available ? shortcutHint("Toggle terminal drawer", .terminalToggle)
+              : String(localized: "Terminal drawer is unavailable"))
         .accessibilityLabel("Toggle terminal drawer")
         .accessibilityAddTraits(terminalIsVisible ? .isSelected : [])
         .accessibilityIdentifier("toggle-terminal")
@@ -3015,7 +3033,7 @@ struct WorkspaceView: View {
             LucideIcon(.panelRight)
         }
         .buttonStyle(T3ToggleButtonStyle(pressed: open))
-        .help("Toggle right panel (⌥⌘B)")
+        .help(shortcutHint("Toggle right panel", .rightPanelToggle))
         .accessibilityLabel("Toggle right panel")
         .accessibilityAddTraits(open ? .isSelected : [])
         .accessibilityIdentifier("toggle-right-panel")
@@ -3128,8 +3146,8 @@ struct WorkspaceView: View {
                     .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground, underline: true))
                     .font(.system(size: 14, weight: .medium))
                     .frame(height: 24)
-                    .help(Text(verbatim: "⌥⌘N"))
-                    .accessibilityHint(Text("Start without a project (⌥⌘N)"))
+                    .help(model.keybindings.config.label(for: .chatNewWithoutProject) ?? "")
+                    .accessibilityHint(shortcutHint("Start without a project", .chatNewWithoutProject))
                     .accessibilityIdentifier("draft-start-without-project")
                 }
             } else {
@@ -3973,7 +3991,8 @@ struct WorkspaceView: View {
         }
     }
 
-    private func handleRightPanelKey(_ event: NSEvent, modifiers: NSEvent.ModifierFlags, in window: NSWindow) -> Bool {
+    private func handleRightPanelKey(_ event: NSEvent, command: KeybindingCommand?, modifiers: NSEvent.ModifierFlags,
+                                     in window: NSWindow) -> Bool {
         guard let thread = model.conversation?.id, window.attachedSheet == nil, !model.showingSettings,
               NSApp.modalWindow == nil, !model.showingWelcome, !model.showingCommandPalette,
               model.projectPicker == nil else { return false }
@@ -3984,7 +4003,7 @@ struct WorkspaceView: View {
             setDetailsOpen(false, for: thread, .popover)
             return true
         }
-        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "d" {
+        if command == .diffToggle {
             guard model.conversation?.workingLocation.needsWorktree == false, acceptsWorkspaceKeys(in: window),
                   !documentHasFocus(in: window),
                   (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
@@ -4028,17 +4047,16 @@ struct WorkspaceView: View {
             default: break
             }
         }
-        if modifiers == [.command, .shift], event.keyCode == kVK_ANSI_B, acceptsWorkspaceKeys(in: window) {
+        if command == .threadPanelToggle, acceptsWorkspaceKeys(in: window) {
             toggleThreadDetails(thread)
             return true
         }
-        if modifiers == [.command, .option], event.keyCode == kVK_ANSI_B {
+        if command == .rightPanelToggle {
             addingPanelSurface = nil
             rightPanels[thread, default: .init()].isOpen.toggle()
             return true
         }
-        if modifiers == .command, event.keyCode == kVK_ANSI_T, rightPanels[thread]?.isOpen == true,
-           acceptsWorkspaceKeys(in: window) {
+        if command == .rightPanelNew, rightPanels[thread]?.isOpen == true, acceptsWorkspaceKeys(in: window) {
             addingPanelSurface = thread
             return true
         }
@@ -5220,6 +5238,7 @@ struct WorkspaceView: View {
             activeScratchProject: model.project.flatMap { $0.isScratch ? $0 : nil },
             sidebarProjectGroups: orderedProjects
         )
+        contents.keybindings = model.keybindings.config
         if includeSettings {
             contents.settings = SettingsSearch.availableResults(SettingsSearchAvailability(
                 model: model, project: settingsProject,
@@ -5235,21 +5254,35 @@ struct WorkspaceView: View {
         return tab
     }
 
-    private func handleNewThreadKey(_ event: NSEvent, in window: NSWindow) -> Bool {
-        guard acceptsWorkspaceKeys(in: window), !model.blocksLeavingThread,
+    private func handleNewThreadKey(_ command: KeybindingCommand?, in window: NSWindow) -> Bool {
+        guard [.chatNew, .chatNewLocal, .chatNewWithoutProject].contains(command), acceptsWorkspaceKeys(in: window),
+              !model.blocksLeavingThread,
               (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
-        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
-        case ("n", .command), ("o", [.command, .shift]):
+        switch command {
+        case .chatNew?:
             return openNewThread(in: window)
-        case ("n", [.command, .shift]):
+        case .chatNewLocal?:
             return openNewThread(in: window, local: true)
-        case ("n", [.command, .option]) where model.canStartScratchThread:
+        case .chatNewWithoutProject? where model.canStartScratchThread:
             startScratchThread()
             return true
         default:
             return false
         }
+    }
+
+    /// What is true in the workspace for keybindings' `when` clauses.
+    private func keybindingContext(in window: NSWindow) -> KeybindingContext {
+        let panel = model.conversation.flatMap { rightPanels[$0.id] }
+        return KeybindingContext(
+            terminalFocus: ThreadTerminal.hasFocus(in: window),
+            terminalOpen: terminalIsVisible,
+            previewFocus: documentHasFocus(in: window),
+            previewOpen: panel?.visibleTab == .browser,
+            composerFocus: window.firstResponder is ComposerTextField.Editor,
+            turnRunning: model.phase.isRunning,
+            rightPanelOpen: panel?.isOpen == true,
+            modelPickerOpen: composerModelPicker != nil)
     }
 
     @discardableResult
@@ -5314,7 +5347,7 @@ struct WorkspaceView: View {
         return false
     }
 
-    private func handleFindKey(_ event: NSEvent, in window: NSWindow) -> Bool {
+    private func handleFindKey(_ event: NSEvent, command: KeybindingCommand?, in window: NSWindow) -> Bool {
         guard acceptsWorkspaceKeys(in: window) else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
         let editor = window.firstResponder as? NSTextView
@@ -5323,7 +5356,7 @@ struct WorkspaceView: View {
         if editingOtherField, !findFocused { return false }
         guard !documentHasFocus(in: window) else { return false }
 
-        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "f" {
+        if command == .chatFind {
             guard let scope = model.threadFindScope else { return false }
             if editingOtherField, let editor {
                 editor.selectAll(nil)
@@ -5445,9 +5478,9 @@ struct WorkspaceView: View {
             model.openSettings()
         case .projectSettings(let id):
             openProjectSettings(id)
-        case .openSetting(let page, let anchor, let projectID):
+        case .openSetting(let page, let anchor, let projectID, let keybinding):
             guard projectID == nil || model.projects.contains(where: { $0.id == projectID }) else { return }
-            model.openSettings(page, anchor: anchor, projectID: projectID, focusDestination: true)
+            model.openSettings(page, anchor: anchor, projectID: projectID, focusDestination: true, keybinding: keybinding)
         case .openProject(let id):
             guard filteredProjects.contains(where: { $0.id == id }) else { return }
             model.selectProjectFromPalette(id)

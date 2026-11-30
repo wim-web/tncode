@@ -21,6 +21,7 @@ struct CommandPaletteView: View {
     @FocusState private var focusedField: SearchField?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.keybindings) private var keybindings
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
@@ -239,7 +240,7 @@ struct CommandPaletteView: View {
         }
         .background {
             WindowKeyMonitor { event, window in
-                guard let key = CommandPaletteSession.Key(event) else { return false }
+                guard let key = CommandPaletteSession.Key(event, keybindings: keybindings) else { return false }
                 switch key {
                 case .escape, .toggle: break
                 default:
@@ -380,7 +381,7 @@ struct CommandPaletteView: View {
     }
 
     private func projectChoiceRow(_ row: CommandPaletteRow, selected: Bool) -> some View {
-        let shortcut = row.projectShortcut?.projectShortcutLabel
+        let shortcut = row.projectShortcut?.shortcutLabel(in: keybindings)
         return ZStack(alignment: .trailing) {
             Button {
                 _ = handle(session.select(row.action))
@@ -426,7 +427,7 @@ struct CommandPaletteView: View {
                 }
                 .buttonStyle(T3IconButtonStyle(size: 24))
                 .padding(.trailing, shortcut == nil ? 4 : 34)
-                .help("\(label) (⌘⇧P)")
+                .help(keybindings.hint(label, for: .threadPin, in: CommandPaletteSession.Key.keybindingContext))
                 .accessibilityLabel(label)
                 .accessibilityIdentifier("command-palette-project-pin-\(project.id)")
             }

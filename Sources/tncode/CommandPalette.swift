@@ -9,7 +9,7 @@ enum CommandPaletteAction: Hashable {
     case home
     case settings
     case projectSettings(UUID)
-    case openSetting(SettingsPage, anchor: SettingsAnchor?, projectID: UUID?)
+    case openSetting(SettingsPage, anchor: SettingsAnchor?, projectID: UUID?, keybinding: KeybindingCommand? = nil)
     case findInCurrentThread(SidebarMessageSearch.Thread)
     case findInBrowser(UUID)
     case searchWorkspace(WorkspaceFileSearch.Mode)
@@ -27,7 +27,8 @@ enum CommandPaletteAction: Hashable {
         case .home: "home"
         case .settings: "settings"
         case .projectSettings(let id): "project-settings-\(id)"
-        case .openSetting(let page, let anchor, _): "setting-\(anchor?.rawValue ?? page.rawValue)"
+        case .openSetting(let page, let anchor, _, let keybinding):
+            "setting-\(keybinding.map { "keybinding-\($0.rawValue)" } ?? anchor?.rawValue ?? page.rawValue)"
         case .findInCurrentThread: "find-current-thread"
         case .findInBrowser: "find-in-browser-page"
         case .searchWorkspace(.files): "go-to-file"
@@ -120,6 +121,12 @@ struct CommandPaletteContents {
     var activeScratchProject: Project? = nil
     var sidebarProjectGroups: [Project]? = nil
     var settings: [SettingsSearchResult] = []
+    /// Where the commands' shortcut hints come from.
+    var keybindings = KeybindingConfig.defaults
+
+    private func shortcut(_ command: KeybindingCommand, in context: KeybindingContext = .init()) -> String? {
+        keybindings.label(for: command, in: context)
+    }
 
     var localThreadProject: Project? {
         let groups = sidebarProjectGroups ?? availableProjects
@@ -147,7 +154,7 @@ struct CommandPaletteContents {
         var rows: [CommandPaletteRow] = []
         if let project = localThreadProject {
             rows.append(.init(action: .newThread(project.id), title: String(localized: "New thread in \(project.displayTitle)"),
-                              icon: "square.and.pencil", searchTerms: "chat create draft", shortcut: "⇧⌘N",
+                              icon: "square.and.pencil", searchTerms: "chat create draft", shortcut: shortcut(.chatNewLocal),
                               titleEmphasis: project.displayTitle))
         }
         if !(sidebarProjectGroups ?? availableProjects).isEmpty {
@@ -156,21 +163,22 @@ struct CommandPaletteContents {
         }
         if canStartScratchThread {
             rows.append(.init(action: .newScratchThread, title: "New thread without a project",
-                              icon: "bubble.left", searchTerms: "no project scratch chat", shortcut: "⌥⌘N"))
+                              icon: "bubble.left", searchTerms: "no project scratch chat", shortcut: shortcut(.chatNewWithoutProject)))
         }
         if let findThread {
             rows.append(.init(action: .findInCurrentThread(findThread), title: "Find in current thread",
-                              icon: "text.magnifyingglass", searchTerms: "search messages", shortcut: "⌘F"))
+                              icon: "text.magnifyingglass", searchTerms: "search messages", shortcut: shortcut(.chatFind)))
         }
         if let findBrowserTab {
             rows.append(.init(action: .findInBrowser(findBrowserTab), title: "Find on page in browser",
-                              icon: "text.magnifyingglass", searchTerms: "find search browser preview page", shortcut: "⌘F"))
+                              icon: "text.magnifyingglass", searchTerms: "find search browser preview page",
+                              shortcut: shortcut(.previewFind, in: .init(previewFocus: true))))
         }
         rows.append(.init(action: .searchWorkspace(.files), title: "Go to file", icon: "doc.text.magnifyingglass",
-                          searchTerms: "open file file picker find file quick open", shortcut: "⌘P"))
+                          searchTerms: "open file file picker find file quick open", shortcut: shortcut(.filePickerToggle)))
         rows.append(.init(action: .searchWorkspace(.contents), title: "Search project contents",
                           icon: "text.magnifyingglass", searchTerms: "find in files grep content search text search",
-                          shortcut: "⇧⌘F"))
+                          shortcut: shortcut(.projectSearchToggle)))
         rows.append(.init(action: .addProject, title: "Add project", icon: "folder.badge.plus",
                           searchTerms: "open local folder directory repository new project"))
         if preferredProject != nil {
@@ -260,9 +268,11 @@ struct CommandPaletteContents {
         } : []
         let settingsRows = searching ? settings.map { result in
             CommandPaletteRow(action: .openSetting(result.page, anchor: result.anchor,
-                                                   projectID: result.page == .project ? settingsProject?.id : nil),
+                                                   projectID: result.page == .project ? settingsProject?.id : nil,
+                                                   keybinding: result.keybinding),
                               title: result.title, icon: result.page.icon,
-                              detail: result.anchor == nil ? nil : result.page.title, searchTerms: result.keywords,
+                              detail: result.anchor == nil && result.keybinding == nil ? nil : result.page.title,
+                              searchTerms: result.keywords,
                               subtitle: String(localized: "Settings · \(result.page.title)"))
         } : []
         let rows = CommandPaletteRow.matching(query, in: commands + visibleThreads.map(threadRow) + projectRows + settingsRows)
@@ -303,26 +313,37 @@ struct CommandPaletteSession {
         case escape, up, down, select, backspace
         case projectNumber(Int), newScratchThread, pinProject
 
-        var projectShortcutLabel: String? {
+        /// What keybindings' `when` clauses see while the palette has the keys.
+        static let keybindingContext = KeybindingContext()
+
+        var keybinding: KeybindingCommand? {
             switch self {
-            case .projectNumber(let number): "⌘\(number)"
-            case .newScratchThread: "⌥⌘N"
+            case .projectNumber(let number): KeybindingCommand.threadJumps[number - 1]
+            case .newScratchThread: .chatNewWithoutProject
+            case .pinProject: .threadPin
+            case .toggle(nil): .commandPaletteToggle
+            case .toggle(.files): .filePickerToggle
+            case .toggle(.contents): .projectSearchToggle
             default: nil
             }
         }
 
-        init?(_ event: NSEvent) {
-            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-            switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
-            case ("k", .command): self = .toggle(nil)
-            case ("p", .command): self = .toggle(.files)
-            case ("f", [.command, .shift]): self = .toggle(.contents)
-            case ("p", [.command, .shift]): self = .pinProject
-            case ("n", [.command, .option]): self = .newScratchThread
-            case (let digit?, .command):
-                guard let number = Int(digit), (1...9).contains(number) else { return nil }
-                self = .projectNumber(number)
+        func shortcutLabel(in keybindings: KeybindingConfig) -> String? {
+            keybinding.flatMap { keybindings.label(for: $0, in: Self.keybindingContext) }
+        }
+
+        init?(_ event: NSEvent, keybindings: KeybindingConfig = .defaults) {
+            switch keybindings.command(for: event, in: Self.keybindingContext) {
+            case .commandPaletteToggle?: self = .toggle(nil)
+            case .filePickerToggle?: self = .toggle(.files)
+            case .projectSearchToggle?: self = .toggle(.contents)
+            case .threadPin?: self = .pinProject
+            case .chatNewWithoutProject?: self = .newScratchThread
+            case let command? where command.isThreadJump:
+                guard let index = command.jumpIndex else { return nil }
+                self = .projectNumber(index + 1)
             default:
+                let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
                 guard modifiers.isEmpty else { return nil }
                 switch Int(event.keyCode) {
                 case kVK_Escape: self = .escape

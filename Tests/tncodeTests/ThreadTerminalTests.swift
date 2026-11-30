@@ -37,7 +37,7 @@ final class ThreadTerminalTests: XCTestCase {
         // No toolbar row: the drawer is its top border and the terminals.
         XCTAssertEqual(TerminalDrawerHeight.defaultContent, TerminalDrawerHeight.defaultHeight - 1)
         XCTAssertEqual(TerminalGroupChrome<EmptyView>.listWidth, 144)
-        XCTAssertEqual([ThreadTerminal.Command.split, .splitVertical, .new, .close].map(\.shortcut),
+        XCTAssertEqual([ThreadTerminal.Command.split, .splitVertical, .new, .close].map { $0.shortcut(in: .defaults) },
                        ["⌘D", "⇧⌘D", "⌘N", "⌘W"])
         XCTAssertEqual(WorkspacePanelTab.changes.title, "Diff")
         XCTAssertEqual([WorkspacePanelTab.browser, .files, .changes, .terminal(1), .sideChat(UUID())].map(\.glyph),

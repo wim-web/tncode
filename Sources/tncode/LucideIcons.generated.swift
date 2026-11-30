@@ -23,6 +23,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case circleAlert = "circle-alert"
     case circleCheck = "circle-check"
     case circleDot = "circle-dot"
+    case circleX = "circle-x"
     case clock = "clock"
     case codeXml = "code-xml"
     case copy = "copy"
@@ -37,6 +38,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case eye = "eye"
     case file = "file"
     case fileArchive = "file-archive"
+    case fileBraces = "file-braces"
     case fileCode = "file-code"
     case fileCog = "file-cog"
     case fileDiff = "file-diff"
@@ -63,6 +65,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case history = "history"
     case image = "image"
     case info = "info"
+    case keyboard = "keyboard"
     case laptop = "laptop"
     case layers = "layers"
     case link = "link"
@@ -130,6 +133,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .circleAlert: [.circle(cx: 12, cy: 12, r: 10), .line(x1: 12, y1: 8, x2: 12, y2: 12), .line(x1: 12, y1: 16, x2: 12.01, y2: 16)]
         case .circleCheck: [.circle(cx: 12, cy: 12, r: 10), .path("m9 12 2 2 4-4")]
         case .circleDot: [.circle(cx: 12, cy: 12, r: 10), .circle(cx: 12, cy: 12, r: 1)]
+        case .circleX: [.circle(cx: 12, cy: 12, r: 10), .path("m15 9-6 6"), .path("m9 9 6 6")]
         case .clock: [.path("M12 6v6l4 2"), .circle(cx: 12, cy: 12, r: 10)]
         case .codeXml: [.path("m18 16 4-4-4-4"), .path("m6 8-4 4 4 4"), .path("m14.5 4-5 16")]
         case .copy: [.rect(x: 8, y: 8, width: 14, height: 14, rx: 2, ry: 2), .path("M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2")]
@@ -144,6 +148,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .eye: [.path("M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"), .circle(cx: 12, cy: 12, r: 3)]
         case .file: [.path("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"), .path("M14 2v5a1 1 0 0 0 1 1h5")]
         case .fileArchive: [.path("M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5"), .path("M14 2v5a1 1 0 0 0 1 1h5"), .path("M8 12v-1"), .path("M8 18v-2"), .path("M8 7V6"), .circle(cx: 8, cy: 20, r: 2)]
+        case .fileBraces: [.path("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"), .path("M14 2v5a1 1 0 0 0 1 1h5"), .path("M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1"), .path("M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1")]
         case .fileCode: [.path("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"), .path("M14 2v5a1 1 0 0 0 1 1h5"), .path("M10 12.5 8 15l2 2.5"), .path("m14 12.5 2 2.5-2 2.5")]
         case .fileCog: [.path("M15 8a1 1 0 0 1-1-1V2a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8z"), .path("M20 8v12a2 2 0 0 1-2 2h-4.182"), .path("m3.305 19.53.923-.382"), .path("M4 10.592V4a2 2 0 0 1 2-2h8"), .path("m4.228 16.852-.924-.383"), .path("m5.852 15.228-.383-.923"), .path("m5.852 20.772-.383.924"), .path("m8.148 15.228.383-.923"), .path("m8.53 21.696-.382-.924"), .path("m9.773 16.852.922-.383"), .path("m9.773 19.148.922.383"), .circle(cx: 7, cy: 18, r: 3)]
         case .fileDiff: [.path("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"), .path("M9 10h6"), .path("M12 13V7"), .path("M9 17h6")]
@@ -170,6 +175,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .history: [.path("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"), .path("M3 3v5h5"), .path("M12 7v5l4 2")]
         case .image: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2), .circle(cx: 9, cy: 9, r: 2), .path("m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21")]
         case .info: [.circle(cx: 12, cy: 12, r: 10), .path("M12 16v-4"), .path("M12 8h.01")]
+        case .keyboard: [.path("M10 8h.01"), .path("M12 12h.01"), .path("M14 8h.01"), .path("M16 12h.01"), .path("M18 8h.01"), .path("M6 8h.01"), .path("M7 16h10"), .path("M8 12h.01"), .rect(x: 2, y: 4, width: 20, height: 16, rx: 2, ry: 2)]
         case .laptop: [.path("M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"), .path("M20.054 15.987H3.946")]
         case .layers: [.path("M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"), .path("M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"), .path("M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17")]
         case .link: [.path("M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"), .path("M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71")]

@@ -103,6 +103,8 @@ Pi uses the bundled Pi SDK and the accounts saved in `~/.pi/agent`, which the Pi
 
 Open **Settings** from the sidebar or press ⌘, to search the available controls. For example, search for **Default model** and press Return to change the model for new threads, or search for **Open source licenses** to read the packaged notices.
 
+**Settings → Keybindings** lists the keyboard shortcuts, grouped as in T3 Code; the keys in this guide are the defaults. Select a shortcut, press the new keys, then select **Save**; Escape keeps the old one. **When** limits where a shortcut works, for example `!terminalFocus` everywhere but the terminal, and a warning marks keys that another command also uses there. A row's **…** menu resets, unassigns or removes it, and **Add keybinding** gives a command another key. Changes are saved in `keybindings.json` in the data folder, in T3 Code's format. The file button opens it in your editor; tncode reads your edits when you return to it. Settings search also finds each command.
+
 **Settings → Threads → Snooze options** sets the choices in the Snooze menu. Add a duration or a local day and time. You can keep up to eight choices. **Reset to defaults** restores the preset list. Existing reminders keep their scheduled times.
 
 **Settings → Threads → Add project starts in** sets the initial folder for adding or cloning a project. **Help → Show Welcome** or **Settings → About → Welcome page** reopens onboarding. Closing it returns to the selected draft.

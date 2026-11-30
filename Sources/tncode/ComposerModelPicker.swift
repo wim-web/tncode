@@ -38,6 +38,7 @@ struct ComposerModelPicker: View {
     @Namespace private var rail
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.keybindings) private var keybindings
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
@@ -76,7 +77,9 @@ struct ComposerModelPicker: View {
         let rows = rows(searching: searching)
         let selectable = rows.filter { $0.unavailableReason == nil && !disabled }
         let highlighted = selectable.first { $0.id == highlight } ?? selectable.first
-        let jumps = Dictionary(uniqueKeysWithValues: selectable.prefix(9).enumerated().map { ($1.id, "⌘\($0 + 1)") })
+        let jumps = Dictionary(uniqueKeysWithValues: selectable.prefix(9).enumerated().compactMap { index, row in
+            keybindings.label(for: KeybindingCommand.modelPickerJumps[index], in: Self.keybindingContext).map { (row.id, $0) }
+        })
         let setup = searching ? nil : selectedProvider?.setupReason
         let showsRail = !searching && !providers.isEmpty
         VStack(spacing: 0) {
@@ -487,9 +490,25 @@ struct ComposerModelPicker: View {
 
     // MARK: Keyboard
 
+    /// What keybindings' `when` clauses see while the picker has the keys.
+    static let keybindingContext = KeybindingContext(modelPickerOpen: true)
+
     private func handleKey(_ event: NSEvent, in window: NSWindow, selectable: [ComposerModelOption],
                            highlighted: ComposerModelOption?) -> Bool {
         guard (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        switch keybindings.command(for: event, in: Self.keybindingContext) {
+        case .modelPickerPreviousProvider?:
+            switchProvider(by: -1)
+            return true
+        case .modelPickerNextProvider?:
+            switchProvider(by: 1)
+            return true
+        case let command? where command.isModelPickerJump:
+            guard let index = command.jumpIndex else { return false }
+            if index < selectable.count, !event.isARepeat { choose(selectable[index]) }
+            return true
+        default: break
+        }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         switch Int(event.keyCode) {
         case kVK_Escape where modifiers.isEmpty:
@@ -497,10 +516,6 @@ struct ComposerModelPicker: View {
             return true
         case kVK_UpArrow, kVK_DownArrow:
             let step = Int(event.keyCode) == kVK_UpArrow ? -1 : 1
-            if modifiers == [.command, .shift] {
-                switchProvider(by: step)
-                return true
-            }
             guard modifiers.isEmpty, searchFocused, let highlighted,
                   let index = selectable.firstIndex(where: { $0.id == highlighted.id }) else { return false }
             highlight = selectable[(index + step + selectable.count) % selectable.count].id
@@ -510,10 +525,7 @@ struct ComposerModelPicker: View {
             if let highlighted, !event.isARepeat { choose(highlighted) }
             return true
         default:
-            guard modifiers == .command, let digit = event.charactersIgnoringModifiers.flatMap({ Int($0) }),
-                  (1...9).contains(digit) else { return false }
-            if digit <= selectable.count, !event.isARepeat { choose(selectable[digit - 1]) }
-            return true
+            return false
         }
     }
 

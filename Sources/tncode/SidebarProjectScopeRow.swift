@@ -93,6 +93,7 @@ private struct ProjectPinButton: View {
     let label: String
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.keybindings) private var keybindings
 
     var body: some View {
         Button(action: action) {
@@ -100,7 +101,7 @@ private struct ProjectPinButton: View {
         }
         .buttonStyle(T3IconButtonStyle(size: 24))
         .onHover { hovering = $0 }
-        .help("\(label) (⇧⌘P)")
+        .help(keybindings.hint(label, for: .threadPin, in: CommandPaletteSession.Key.keybindingContext))
         .accessibilityLabel(label)
     }
 }

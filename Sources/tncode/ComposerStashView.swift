@@ -54,8 +54,10 @@ struct ComposerStashView: View {
     @State private var highlighted: UUID?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.keybindings) private var keybindings
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
+    private var stashShortcut: String? { keybindings.label(for: .composerStash, in: .init(composerFocus: true)) }
     private var highlightedEntry: StashedPrompt? { entries.first { $0.id == highlighted } ?? entries.first }
     private static let rowHeight: CGFloat = 24
     private static let maxListHeight: CGFloat = 384
@@ -98,7 +100,9 @@ struct ComposerStashView: View {
         if entries.isEmpty {
             HStack(spacing: 4) {
                 Color.clear.frame(width: 24, height: 1)
-                Text("Nothing stashed yet. Press ⌘S with a prompt in the composer to stash it.")
+                Text(stashShortcut.map { String(localized: "Nothing stashed yet.") + " "
+                        + String(localized: "Press \($0) with a prompt in the composer to stash it.") }
+                     ?? String(localized: "Nothing stashed yet."))
                     .foregroundStyle(palette.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

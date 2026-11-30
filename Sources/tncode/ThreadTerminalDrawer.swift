@@ -287,6 +287,7 @@ struct TerminalGroupChrome<Panes: View>: View {
     @ViewBuilder let panes: () -> Panes
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.keybindings) private var keybindings
 
     static var listWidth: CGFloat { 144 }
 
@@ -317,18 +318,20 @@ struct TerminalGroupChrome<Panes: View>: View {
 
     private func label(_ command: ThreadTerminal.Command) -> String {
         let max = ThreadTerminal.maxPanesPerGroup
-        let shortcut = command.shortcut
+        let shortcut = command.shortcut(in: keybindings)
         switch command {
         case .split:
-            return canSplit ? String(localized: "Split Terminal Horizontally (\(shortcut))")
-                : String(localized: "Split Terminal Horizontally (max \(max) per group)")
+            guard canSplit else { return String(localized: "Split Terminal Horizontally (max \(max) per group)") }
+            return shortcut.map { String(localized: "Split Terminal Horizontally (\($0))") }
+                ?? String(localized: "Split Terminal Horizontally")
         case .splitVertical:
-            return canSplit ? String(localized: "Split Terminal Vertically (\(shortcut))")
-                : String(localized: "Split Terminal Vertically (max \(max) per group)")
+            guard canSplit else { return String(localized: "Split Terminal Vertically (max \(max) per group)") }
+            return shortcut.map { String(localized: "Split Terminal Vertically (\($0))") }
+                ?? String(localized: "Split Terminal Vertically")
         case .new:
-            return String(localized: "New Terminal (\(shortcut))")
+            return shortcut.map { String(localized: "New Terminal (\($0))") } ?? String(localized: "New Terminal")
         case .close:
-            return String(localized: "Close Terminal (\(shortcut))")
+            return shortcut.map { String(localized: "Close Terminal (\($0))") } ?? String(localized: "Close Terminal")
         }
     }
 
@@ -488,14 +491,15 @@ private struct TerminalListRow: View {
     let close: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.keybindings) private var keybindings
     @State private var hovering = false
     @State private var hoveringClose = false
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         let title = String(localized: "Terminal \(pane)")
-        let closeLabel = active ? String(localized: "Close \(title) (\(ThreadTerminal.Command.close.shortcut))")
-            : String(localized: "Close \(title)")
+        let shortcut = active ? ThreadTerminal.Command.close.shortcut(in: keybindings) : nil
+        let closeLabel = shortcut.map { String(localized: "Close \(title) (\($0))") } ?? String(localized: "Close \(title)")
         HStack(spacing: 2) {
             Button(action: close) {
                 LucideIcon(hovering ? .x : .squareTerminal, size: 12)
