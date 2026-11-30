@@ -43,14 +43,14 @@ struct WorkspaceSQLiteView: View {
 
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                SQLiteTablePicker(
-                    titles: file.tables.map {
-                        "\($0.name) (\($0.rowCount.formatted()) "
-                            + ($0.rowCount == 1 ? String(localized: "row") : String(localized: "rows")) + ")"
-                    },
-                    selection: selection.table,
-                    select: { self.selection = Selection(table: $0) }
-                )
+                T3Select("Table", selection: Binding(get: { selection.table },
+                                                    set: { self.selection = Selection(table: $0) }),
+                         options: file.tables.enumerated().map { index, table in
+                             (index, "\(table.name) (\(table.rowCount.formatted()) "
+                                 + (table.rowCount == 1 ? String(localized: "row") : String(localized: "rows")) + ")")
+                         }, width: nil, align: .start, expands: true, verbatim: true, nativeAccessibility: false,
+                         optionIdentifier: { "files-sqlite-table-option-" + file.tables[$0].name })
+                    .accessibilityIdentifier("files-sqlite-table")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 6) {
                     fileButton("Previous Rows", "chevron.left", id: "files-sqlite-previous") {
@@ -109,41 +109,5 @@ struct WorkspaceSQLiteView: View {
     private func notice(_ message: String, id: String) -> some View {
         Text(localized: message).font(.callout).foregroundStyle(.secondary).padding(8)
             .accessibilityIdentifier(id)
-    }
-}
-
-private struct SQLiteTablePicker: NSViewRepresentable {
-    let titles: [String]
-    let selection: Int
-    let select: (Int) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSPopUpButton {
-        let picker = NSPopUpButton()
-        picker.controlSize = .small
-        picker.cell?.lineBreakMode = .byTruncatingMiddle
-        picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        picker.setAccessibilityElement(true)
-        picker.setAccessibilityRole(.popUpButton)
-        picker.setAccessibilityLabel(String(localized: "Table"))
-        picker.setAccessibilityIdentifier("files-sqlite-table")
-        picker.addItems(withTitles: titles)
-        picker.target = context.coordinator
-        picker.action = #selector(Coordinator.changed(_:))
-        return picker
-    }
-
-    func updateNSView(_ picker: NSPopUpButton, context: Context) {
-        context.coordinator.select = select
-        picker.selectItem(at: selection)
-    }
-
-    final class Coordinator: NSObject {
-        var select: ((Int) -> Void)?
-
-        @objc func changed(_ sender: NSPopUpButton) {
-            if sender.indexOfSelectedItem >= 0 { select?(sender.indexOfSelectedItem) }
-        }
     }
 }

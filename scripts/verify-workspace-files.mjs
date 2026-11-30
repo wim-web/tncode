@@ -14,7 +14,7 @@ async function openPanelSurface({ press, dismiss, visible, tree, until }, surfac
 }
 
 export async function verifySQLiteFiles(driver, { root, git, launch, quit, record }) {
-  const { press, dismiss, pick, visible, value, until, tree } = driver;
+  const { press, dismiss, visible, value, until, tree } = driver;
   const main = join(root, "Project"), linked = join(root, "Linked"), name = "fruit.sqlite";
   const database = folder => join(folder, name);
   const sqlite = (folder, sql) => execFileSync("/usr/bin/sqlite3", ["-batch", database(folder), sql]);
@@ -53,9 +53,13 @@ export async function verifySQLiteFiles(driver, { root, git, launch, quit, recor
   await until(() => cell("fruit-51") && visible("files-sqlite-next").includes("enabled=false"), "the final SQLite page");
   press("files-sqlite-previous");
   await until(() => cell("apple"), "first SQLite page restored");
-  pick("files-sqlite-table", "z_empty (0 rows)");
+  press("files-sqlite-table");
+  await until(() => visible("files-sqlite-table-option-z_empty"), "the table choices");
+  press("files-sqlite-table-option-z_empty");
   await until(() => visible("files-sqlite-no-rows"), "selected empty table");
-  pick("files-sqlite-table", "fruit (51 rows)");
+  press("files-sqlite-table");
+  await until(() => visible("files-sqlite-table-option-fruit"), "the table choices");
+  press("files-sqlite-table-option-fruit");
   await until(() => cell("apple"), "selected fruit table");
   try {
     writeFileSync(database(main), Buffer.from("SQLite format 3\0broken"));

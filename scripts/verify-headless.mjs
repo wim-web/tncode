@@ -85,6 +85,7 @@ async function verify() {
   // These tests run only from their own setup.
   const optIn = new Set([
     "DesignSnapshotTests/testRenderDesignSnapshots", // TNCODE_DESIGN_SNAPSHOTS
+    "T3PopupSnapshotTests/testRenderPopups", // TNCODE_DESIGN_SNAPSHOTS
   ]);
 
   try {

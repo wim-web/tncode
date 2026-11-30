@@ -135,24 +135,22 @@ struct ThinkingLevelPicker: View {
     private var level: ModelSettings.ThinkingLevel { effort.selected }
 
     var body: some View {
-        Menu {
-            // The levels the model offers, with the default marked as in the effort column.
-            ForEach(effort.levels) { option in
-                let title = option == effort.defaultLevel ? String(localized: "\(option.label) (default)") : option.label
-                Button { choose(option) } label: {
-                    if option == level { Label(title, systemImage: "checkmark") } else { Text(title) }
+        // TraitsMenuContent: the group label, then one radio row per level with a "Default" badge.
+        T3MenuButton(placement: T3PopupPlacement(align: .start), items: {
+            [.label("Effort")] + effort.levels.map { option in
+                .radio(option.label, verbatim: true, badge: option == effort.defaultLevel ? "Default" : nil,
+                       selected: option == level, identifier: "default-thinking-level-\(option.rawValue)") {
+                    choose(option)
                 }
             }
-        } label: {
+        }) { _ in
             HStack(spacing: 6) {
-                Image(systemName: "gauge.with.dots.needle.50percent").font(.system(size: 13))
+                LucideIcon(.gauge, size: 16)
                 Text(level.label).lineLimit(1)
             }
             .modifier(SettingsPickerTriggerChrome())
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel(Text("Reasoning effort: \(level.label)"))
         .accessibilityIdentifier("default-thinking-level")
@@ -165,10 +163,14 @@ private struct DefaultPermissionsRow: View {
     let project: Project?
     var settingsFocus: FocusState<SettingsFocus?>.Binding
     @State private var error: String?
+    @State private var choosing = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
 
     private var value: ToolPermission { project?.toolPermission ?? model.workspace.defaultToolPermission ?? .readFiles }
 
     var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
         SettingsRow("Permissions",
                     description: project == nil ? "Default permissions for new projects. Projects can override them."
                                                 : "Permissions for new threads in this project.",
@@ -176,30 +178,34 @@ private struct DefaultPermissionsRow: View {
                         SettingsResetButton("Reset default permissions to default", id: "reset-default-permissions") {
                             set(.readFiles)
                         }) {
-            Menu {
-                ForEach(ToolPermission.allCases, id: \.self) { permission in
-                    Button { set(permission) } label: {
-                        Label {
-                            Text(permission.title + "\n" + permission.summary)
-                        } icon: {
-                            Image(systemName: permission == value ? "checkmark" : permission.icon)
-                        }
+            // ProjectDefaultsSettings: a select whose rows show the mode's icon and name over its description.
+            Button { choosing.toggle() } label: {
+                T3SelectTrigger(width: nil, minWidth: 144, open: choosing) {
+                    HStack(spacing: 6) {
+                        LucideIcon(value.t3Glyph, size: 14).foregroundStyle(palette.mutedForeground)
+                        Text(verbatim: value.title)
                     }
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: value.icon).font(.system(size: 12))
-                    Text(value.title).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium)).opacity(0.7)
-                }
-                .frame(width: 142)
-                .modifier(T3FieldChrome())
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            .t3Popup(isPresented: $choosing, placement: T3PopupPlacement(align: .end, matchesAnchorWidth: true)) {
+                T3Menu(items: ToolPermission.allCases.map { permission in
+                    .custom(permission.title, selected: permission == value,
+                            identifier: "default-permissions-\(permission.rawValue)", action: { set(permission) }) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                LucideIcon(permission.t3Glyph, size: 14).foregroundStyle(palette.mutedForeground)
+                                Text(verbatim: permission.title).fontWeight(.medium)
+                            }
+                            Text(verbatim: permission.summary)
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.mutedForeground)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }, style: .select, minWidth: 264, highlighted: ToolPermission.allCases.firstIndex(of: value),
+                       dismiss: { choosing = false })
+            }
             .accessibilityLabel(Text("Default permissions: \(value.title)"))
             .settingsTarget(.defaultPermissions, focus: settingsFocus)
         } detail: {
@@ -326,7 +332,7 @@ struct SettingsModelPickerButton: View {
 
     var body: some View {
         let name = model.modelName(current)
-        Button { picking = true } label: {
+        Button { picking.toggle() } label: {
             HStack(spacing: 6) {
                 ProviderInstanceIcon(provider: current.provider,
                                      accent: model.workspace.preferences(for: current.provider).accentColor)
@@ -337,7 +343,7 @@ struct SettingsModelPickerButton: View {
         .buttonStyle(SettingsPickerTriggerStyle())
         .help(name)
         .accessibilityLabel(Text("\(NSLocalizedString(title, comment: "")): \(name)"))
-        .popover(isPresented: $picking, arrowEdge: .bottom) {
+        .t3Popup(isPresented: $picking, placement: T3PopupPlacement(align: .start)) {
             ComposerModelPicker(
                 providers: model.defaultModelProviders(current: current),
                 favorites: model.favoriteModels, current: current, currentName: name,

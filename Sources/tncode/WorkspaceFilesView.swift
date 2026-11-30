@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -299,7 +300,7 @@ struct WorkspaceFilesView: View {
             .help(Text(localized: "Unsaved Files"))
             .accessibilityLabel(Text(localized: "Unsaved Files"))
             .accessibilityIdentifier("files-unsaved-files")
-            .popover(isPresented: $showingUnsaved, arrowEdge: .bottom) {
+            .t3Popup(isPresented: $showingUnsaved, placement: T3PopupPlacement(align: .end)) {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(unsaved, id: \.target) { session in
                         let here = session.target.location == location
@@ -320,6 +321,7 @@ struct WorkspaceFilesView: View {
                 .buttonStyle(T3MenuRowStyle())
                 .padding(4)
                 .frame(minWidth: 200, maxWidth: 360, alignment: .leading)
+                .t3PopupSurface()
             }
         }
     }
@@ -953,7 +955,7 @@ private struct FileBreadcrumbChevron: View {
         .help(Text(String(localized: "Browse \(crumb.label)")))
         .accessibilityLabel(Text(String(localized: "Browse \(crumb.label)")))
         .accessibilityIdentifier("files-breadcrumb-browse-" + (crumb.path.isEmpty ? "root" : crumb.path))
-        .popover(isPresented: $open, arrowEdge: .bottom) {
+        .t3Popup(isPresented: $open, placement: T3PopupPlacement(align: .start)) {
             FileBreadcrumbMenu(root: crumb.path, projectName: projectName, currentFile: currentFile, tree: tree,
                                openFile: openFile, retry: retry, dismiss: { open = false })
         }
@@ -1007,10 +1009,17 @@ private struct FileBreadcrumbMenu: View {
         .buttonStyle(T3MenuRowStyle())
         .padding(4)
         .frame(minWidth: 200, maxWidth: 320, alignment: .leading)
-        .onKeyPress(.leftArrow) {
-            guard let parent else { return .ignored }
-            directory = parent
-            return .handled
+        .t3PopupSurface()
+        .background {
+            // The left arrow goes back up a folder, wherever the keyboard focus is.
+            WindowKeyMonitor { event, _ in
+                guard Int(event.keyCode) == kVK_LeftArrow, let parent,
+                      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+                directory = parent
+                return true
+            }
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
         }
     }
 
@@ -1147,7 +1156,7 @@ private struct FileOpenInButton: View {
                 .help(Text(localized: "Choose editor"))
                 .accessibilityLabel(Text(localized: "Choose editor"))
                 .accessibilityIdentifier("files-choose-editor")
-                .popover(isPresented: $choosing, arrowEdge: .bottom) { menu }
+                .t3Popup(isPresented: $choosing, placement: T3PopupPlacement(align: .end)) { menu }
         }
         .frame(height: 24)
         .background(palette.outlineFill, in: RoundedRectangle(cornerRadius: 8))
@@ -1180,6 +1189,7 @@ private struct FileOpenInButton: View {
         .buttonStyle(T3MenuRowStyle())
         .padding(4)
         .frame(minWidth: 180, alignment: .leading)
+        .t3PopupSurface()
     }
 
     @ViewBuilder

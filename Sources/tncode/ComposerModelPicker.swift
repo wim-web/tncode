@@ -445,30 +445,27 @@ struct ComposerModelPicker: View {
         HStack(spacing: 8) {
             Spacer(minLength: 0)
             if let permission {
-                Menu {
-                    Picker(selection: Binding(get: { permission }, set: setPermission)) {
-                        ForEach(ToolPermission.allCases, id: \.self) { option in
-                            Text(localized: option.title).tag(option)
+                T3MenuButton(placement: T3PopupPlacement(side: .top, align: .end), items: {
+                    ToolPermission.allCases.map { option in
+                        .radio(option.title, verbatim: true, icon: .lucide(option.t3Glyph), selected: option == permission,
+                               check: true, identifier: "composer-model-permission-\(option.rawValue)") {
+                            setPermission(option)
                         }
-                    } label: {
-                        EmptyView()
                     }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } label: {
+                }) { open in
                     HStack(spacing: 6) {
-                        Image(systemName: permission.icon).font(.system(size: 12))
+                        LucideIcon(permission.t3Glyph, size: 14)
                         Text(localized: permission.title)
-                        Image(systemName: "chevron.up").font(.system(size: 9, weight: .semibold))
+                        LucideIcon(.chevronUp, size: 12)
                     }
                     .font(.system(size: 12))
+                    .foregroundStyle(open ? palette.foreground : palette.mutedForeground)
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .background(open ? palette.accentFill : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .tint(palette.mutedForeground)
-                .foregroundStyle(palette.mutedForeground)
-                .padding(.horizontal, 8)
-                .frame(height: 28)
+                .buttonStyle(.plain)
                 .fixedSize()
                 .disabled(permissionDisabled)
                 .accessibilityLabel(Text("Permissions: \(permission.title)"))

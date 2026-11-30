@@ -813,18 +813,12 @@ final class WorkspaceFilesTests: XCTestCase {
             let button = try XCTUnwrap(element(id), id)
             XCTAssertEqual(button.accessibilityPerformPress?(), true, id)
         }
-        func selectTable(_ title: String) throws {
-            let picker = try XCTUnwrap(firstSubview(in: host) { view -> NSPopUpButton? in
-                guard let button = view as? NSPopUpButton,
-                      button.accessibilityIdentifier() == "files-sqlite-table" else { return nil }
-                return button
-            })
-            XCTAssertEqual(picker.accessibilityRole(), .popUpButton)
-            XCTAssertEqual(picker.accessibilityLabel(), "Table")
-            XCTAssertNotNil(element("files-sqlite-table"))
-            let index = try XCTUnwrap(picker.itemTitles.firstIndex(of: title))
-            picker.selectItem(at: index)
-            XCTAssertTrue(picker.sendAction(picker.action, to: picker.target))
+        /// Opens the table select and chooses the row of the table called `name`.
+        func selectTable(_ name: String) async throws {
+            XCTAssertEqual(element("files-sqlite-table")?.accessibilityLabel?(), "Table")
+            try await press("files-sqlite-table")
+            try await press("files-sqlite-table-option-" + name)
+            try await waitFor { element("files-sqlite-table-option-" + name) == nil }
         }
         func table() -> NSTableView? { element("files-sqlite-rows") as? NSTableView }
         func cell(_ column: Int) -> NSTextField? {
@@ -840,7 +834,7 @@ final class WorkspaceFilesTests: XCTestCase {
         XCTAssertNotNil(element("files-sqlite-preview"))
         XCTAssertEqual(table()?.tableColumns.map(\.title), ["quoted \"column\""])
         XCTAssertEqual(table()?.numberOfRows, 0)
-        try selectTable("fruit (51 rows)")
+        try await selectTable("fruit")
         try await waitFor { cell(1)?.stringValue == "apple" }
         XCTAssertEqual(cell(1)?.accessibilityIdentifier(), "files-sqlite-cell-1-2")
         XCTAssertEqual(cell(1)?.isEditable, false)
@@ -875,7 +869,7 @@ final class WorkspaceFilesTests: XCTestCase {
         try alphaBytes.write(to: alphaFile)
         try await press("files-preview-retry")
         try await waitFor { element("files-sqlite-no-rows") != nil }
-        try selectTable("fruit (51 rows)")
+        try await selectTable("fruit")
         try await waitFor { cell(1)?.stringValue == "apple" }
         try await press("files-breadcrumb-root")
         try await waitFor { fixture.selection == nil && element("files-row-data.sqlite") != nil }
@@ -896,7 +890,7 @@ final class WorkspaceFilesTests: XCTestCase {
         fixture.location = betaLocation
         try await press("files-row-data.sqlite")
         try await waitFor { element("files-sqlite-no-rows") != nil }
-        try selectTable("fruit (1 row)")
+        try await selectTable("fruit")
         try await waitFor { cell(1)?.stringValue == "pear" }
         try await press("files-breadcrumb-root")
         XCTAssertEqual(try Data(contentsOf: alphaFile), alphaBytes)
@@ -1608,5 +1602,6 @@ private struct FilesPanelFixtureView: View {
                            canAddToComposer: false, addToComposer: { _ in }, beginMentionDrag: { _ in nil },
                            selection: $fixture.selection)
             .id(fixture.location)
+            .t3PopupHost()
     }
 }

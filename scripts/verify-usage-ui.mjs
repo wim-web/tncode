@@ -57,9 +57,11 @@ export async function verifyUsage({ press, pick, segment, menuItem, visible, val
   await until(() => visible("usage-provider-local"), "local provider choice");
   press("usage-provider-local");
   await total("340 tokens");
-  press("usage-providers");
+  // The provider menu stays open while its rows are toggled, as T3 Code's does.
   press("usage-provider-all");
   await total("480 tokens + unreported");
+  press("usage-providers");
+  await until(() => !visible("usage-provider-all"), "the provider menu to close");
   press("usage-model-openai-usage-shared-model");
   await total("200 tokens", "usage-detail-total");
   assert(visible("usage-model-heading").includes('description="usage-shared-model"'));

@@ -883,7 +883,7 @@ private struct ProviderAccentColorButton: View {
 
     var body: some View {
         let color = value.flatMap(Color.init(hexString:))
-        Button { open = true } label: {
+        Button { open.toggle() } label: {
             ZStack {
                 if let color {
                     RoundedRectangle(cornerRadius: 8).fill(color)
@@ -896,7 +896,7 @@ private struct ProviderAccentColorButton: View {
         .buttonStyle(T3IconButtonStyle(size: 28))
         .accessibilityLabel(color == nil ? Text("Add accent color for \(name)") : Text("Change accent color for \(name)"))
         .accessibilityIdentifier("provider-accent-color")
-        .popover(isPresented: $open, arrowEdge: .bottom) {
+        .t3Popup(isPresented: $open, placement: T3PopupPlacement(align: .start, sideOffset: 6)) {
             ProviderAccentColorPanel(value: value ?? "#2563eb", hasColor: value != nil) { next in
                 commit(next)
             } clear: {
@@ -905,6 +905,7 @@ private struct ProviderAccentColorButton: View {
             } close: {
                 open = false
             }
+            .t3PopupSurface()
         }
     }
 }

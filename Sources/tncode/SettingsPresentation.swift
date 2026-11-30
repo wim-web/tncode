@@ -67,6 +67,8 @@ struct SettingsPresentation: ViewModifier {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: model.settingsRequest?.id)
+            // Selects, menus and popovers of the workspace and of Settings float over both.
+            .t3PopupHost()
     }
 }
 
