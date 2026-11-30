@@ -79,10 +79,7 @@ struct ThreadLink: Codable {
     var text: String { "\(Self.authority)v1/\(workspace)/\(projectID)/\(threadID)" }
 
     fileprivate static func components(_ text: String, authority: String) -> [Substring]? {
-        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Links copied before the rename use the former scheme.
-        let legacy = "\(RenameMigration.legacyLinkScheme)://"
-        if text.prefix(legacy.count).lowercased() == legacy { text = "\(scheme)://" + text.dropFirst(legacy.count) }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.prefix(authority.count).lowercased() == authority else { return nil }
         let parts = text.dropFirst(authority.count).split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count >= 2, parts[0] == "v1", parts[1].wholeMatch(of: #/[0-9a-f]{64}/#) != nil else { return nil }

@@ -1067,6 +1067,8 @@ final class WorkspaceModel: ObservableObject {
         try persist(updated)
     }
 
+    var defaultWorktreesDirectory: URL { WorkspaceStore.defaultWorktreesDirectory(in: root) }
+
     func updateWorktreesDirectory(_ input: String) throws {
         let path = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.utf8.contains(0) else { throw WorktreeDirectory.invalid }

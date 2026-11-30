@@ -921,6 +921,11 @@ final class WorkspaceStore {
         _ = unlinkat(directory, project.id.uuidString, AT_REMOVEDIR)
     }
 
+    /// Where new worktrees go while Settings → Worktrees leaves the location empty.
+    static func defaultWorktreesDirectory(in root: URL) -> URL {
+        root.resolvingSymlinksInPath().standardizedFileURL.appendingPathComponent("worktrees", isDirectory: true)
+    }
+
     func worktree(project: UUID, conversation: UUID, directory: String?) throws -> URL {
         let files = FileManager.default
         let worktrees: URL
@@ -932,8 +937,7 @@ final class WorkspaceStore {
             worktrees = requested.resolvingSymlinksInPath()
             guard worktrees.path != "/" else { throw WorktreeDirectory.invalid }
         } else {
-            worktrees = root.resolvingSymlinksInPath().standardizedFileURL
-                .appendingPathComponent("worktrees", isDirectory: true)
+            worktrees = Self.defaultWorktreesDirectory(in: root)
         }
         let parent = worktrees.appendingPathComponent(project.uuidString, isDirectory: true)
         let escaped = WorkspaceError("The project’s worktree folder must be inside the worktree location.")
