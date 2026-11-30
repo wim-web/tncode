@@ -26,6 +26,9 @@ struct ComposerTextField: NSViewRepresentable {
     var sendShortcut = ComposerSendShortcut.initial
     var isFollowingUp: () -> Bool = { false }
     var submit: ((Submission) -> Void)? = nil
+    /// The `@`, `/`, `$` and `#` suggestions this field drives: the thread's composer and its side chats'.
+    var commandMenu: ComposerCommandMenu? = nil
+    var commandMenuContext = ComposerCommandMenu.Context()
     let foldPastedText: (String, Int) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -48,6 +51,10 @@ struct ComposerTextField: NSViewRepresentable {
         field.maximumNumberOfLines = 7
         field.registerForDraggedTypes(drop.dragTypes)
         field.setAccessibilityIdentifier(identifier)
+        if let commandMenu {
+            // A new field is another thread's composer; whatever menu the last one had is not this one's.
+            DispatchQueue.main.async { [text] in commandMenu.reset(text: text) }
+        }
         return field
     }
 
@@ -60,6 +67,9 @@ struct ComposerTextField: NSViewRepresentable {
         field.sendShortcut = sendShortcut
         field.isFollowingUp = isFollowingUp
         field.submit = submit
+        field.commandMenu = commandMenu
+        if commandMenu?.field !== field { commandMenu?.field = field }
+        commandMenu?.context = commandMenuContext
         field.isEnabled = context.environment.isEnabled
         field.placeholderString = placeholder
         if let cell = field.cell as? Cell {
@@ -71,7 +81,17 @@ struct ComposerTextField: NSViewRepresentable {
         }
         let editor = field.currentEditor() as? NSTextView
         if field.stringValue != text, editor?.hasMarkedText() != true {
+            field.replacingText = true
             field.stringValue = text
+            field.replacingText = false
+            if let commandMenu {
+                // The draft changed outside the field (another thread, a restored stash, a send): no word is being typed.
+                if commandMenu.isOpen {
+                    DispatchQueue.main.async { [text] in commandMenu.reset(text: text) }
+                } else {
+                    commandMenu.reset(text: text)
+                }
+            }
         }
         if let fileMentionRevision, context.coordinator.fileMentionRevision != fileMentionRevision,
            editor?.hasMarkedText() != true {
@@ -125,6 +145,9 @@ struct ComposerTextField: NSViewRepresentable {
             if let field = notification.object as? Field {
                 parent.text = field.stringValue
                 field.invalidateIntrinsicContentSize()
+                if let editor = field.currentEditor() as? NSTextView {
+                    field.commandMenu?.update(text: editor.string, selection: editor.selectedRange())
+                }
             }
         }
     }
@@ -170,6 +193,9 @@ struct ComposerTextField: NSViewRepresentable {
         var sendShortcut = ComposerSendShortcut.initial
         var isFollowingUp: () -> Bool = { false }
         var submit: ((Submission) -> Void)?
+        var commandMenu: ComposerCommandMenu?
+        /// Set while the binding's text replaces the field's, so the caret moves it causes open no menu.
+        var replacingText = false
         private var pendingEnabled: Bool?
 
         override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
@@ -263,7 +289,16 @@ struct ComposerTextField: NSViewRepresentable {
         }
 
         override func keyDown(with event: NSEvent) {
+            if let field = owner, field.currentEditor() === self, !hasMarkedText(),
+               field.commandMenu?.handleKey(event) == true { return }
             if !handleReturn(event) { super.keyDown(with: event) }
+        }
+
+        override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+            super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+            guard !stillSelecting, let field = owner, !field.replacingText, field.currentEditor() === self,
+                  let menu = field.commandMenu else { return }
+            menu.update(text: string, selection: selectedRange())
         }
 
         private func handleReturn(_ event: NSEvent) -> Bool {

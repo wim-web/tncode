@@ -208,8 +208,9 @@ test("Read files and Shell and edits retain their tool sets and local tools stay
   const { server, requests, endpoint } = await fixture();
   t.after(() => { server.closeAllConnections(); server.close(); });
   const modes = [
-    ["readFiles", true, ["ask_user_questions", "find", "grep", "ls", "read"]],
-    ["shellAndEdits", true, ["ask_user_questions", "bash", "edit", "read", "write"]],
+    // read_thread reads only threads the user mentions; it is read-only, like Read files.
+    ["readFiles", true, ["ask_user_questions", "find", "grep", "ls", "read", "read_thread"]],
+    ["shellAndEdits", true, ["ask_user_questions", "bash", "edit", "read", "read_thread", "write"]],
     ["supervised", false, []],
   ];
   for (const [permission, localTools, expected] of modes) {

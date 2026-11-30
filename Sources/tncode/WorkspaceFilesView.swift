@@ -636,7 +636,7 @@ private struct FileTreeRowView: View {
 }
 
 /// File-type glyphs in the colors of T3's tree icons (pierre-icons.ts, PierreEntryIcon.tsx).
-private struct FileEntryIcon: View {
+struct FileEntryIcon: View {
     let path: String
     let kind: WorkspaceFileEntry.Kind
     var size: CGFloat = 14

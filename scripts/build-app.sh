@@ -34,7 +34,7 @@ app="$staging/tncode.app"
 mkdir -p "$app/Contents/"{MacOS,Helpers,Resources/Sidecar}
 cp "$binary" "$app/Contents/MacOS/tncode"
 cp "$node_binary" "$app/Contents/Helpers/node"
-cp Sidecar/{worker,login,limits,tool-approval,agent-questions}.mjs "$app/Contents/Resources/Sidecar/"
+cp Sidecar/{worker,login,limits,tool-approval,agent-questions,extension-ui,thread-reader,tncode-extension}.mjs "$app/Contents/Resources/Sidecar/"
 for localization in Localization/*.lproj; do
   [[ -d "$localization" ]] && ditto "$localization" "$app/Contents/Resources/$(basename "$localization")"
 done

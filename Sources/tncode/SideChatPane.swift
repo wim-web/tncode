@@ -13,9 +13,21 @@ struct SideChatPane: View {
     let close: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @State private var commandMenu = ComposerCommandMenu()
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
     private var scope: SideChatScope { session.scope }
+
+    /// The side chat's `@`, `/`, `$` and `#` menus: its parent's files, threads and pull requests, and Pi's commands
+    /// and skills for the folder. Model changes, side chats and `/clear` belong to the main composer.
+    private var commandMenuContext: ComposerCommandMenu.Context {
+        guard let project = model.project, let thread = model.conversation else { return .init() }
+        return .init(location: WorkspaceFilesLocation(thread: thread, project: project),
+                     piCommands: model.piCommands(in: model.workingDirectory),
+                     threads: model.composerThreadCandidates(excluding: thread.id),
+                     mentionThread: { [model] in model.composerThreadMention($0) },
+                     pullRequests: model.composerPullRequestSource)
+    }
     private var canSend: Bool {
         session.phase == .ready && child.submissionID == nil &&
             (!child.prompt.isEmpty || !(child.attachments ?? []).isEmpty)
@@ -167,6 +179,7 @@ struct SideChatPane: View {
                                   pasteboard: pasteboard,
                                   drop: .init(canDrop: false, perform: { _ in false }, isTargeted: { _ in }),
                                   fileMentionRevision: nil, identifier: "side-chat-composer",
+                                  commandMenu: commandMenu, commandMenuContext: commandMenuContext,
                                   foldPastedText: { _, _ in false })
                     .focused(focus, equals: scope.id)
                     .focusedValue(\.editingComposer, true)
@@ -207,6 +220,12 @@ struct SideChatPane: View {
                 .shadow(color: .black.opacity(palette.isDark ? 0 : 0.05), radius: 1, y: 1)
         }
         .overlay { shape.strokeBorder(palette.composerBorder).allowsHitTesting(false) }
+        .overlay(alignment: .top) {
+            ComposerTopMenu(menu: commandMenu, maxHeight: 240) { EmptyView() }
+                .padding(.horizontal, ComposerShoulder.inset)
+                .alignmentGuide(.top) { $0[.bottom] - ComposerShoulder.overlap }
+        }
+        .zIndex(1)
     }
 }
 

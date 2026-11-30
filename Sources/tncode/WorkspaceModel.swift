@@ -145,6 +145,14 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var activity = ""
     @Published private(set) var pendingToolApproval: ToolApproval?
     @Published private(set) var pendingAgentQuestion: PendingAgentQuestion?
+    /// Pi's commands and skills for the composer's `/` and `$` menus, from the last session opened in each folder.
+    @Published private(set) var piCommandsByDirectory: [String: [PiCommand]] = [:]
+    /// Lines Pi added to turns while the app was open: extension notifications and the app's own notices.
+    @Published private(set) var threadNotices: [UUID: [ThreadNotice]] = [:]
+    /// Status text the open thread's extensions publish, shown above the composer as in T3 Code.
+    @Published private(set) var extensionStatuses: [ExtensionStatus] = []
+    /// Threads whose next message starts a fresh Pi context, armed with `/clear`.
+    @Published private(set) var freshSessionThreads: Set<UUID> = []
     @Published private(set) var gitMutationInProgress = false
     @Published private(set) var preparingWorktree = false
     @Published private(set) var repositoryRevision = 0
@@ -977,6 +985,128 @@ final class WorkspaceModel: ObservableObject {
         showingWelcome = false
     }
 
+    // MARK: Composer menus and Pi's resources
+
+    /// Pi's commands and skills for a folder, from the last session opened there.
+    func piCommands(in directory: String?) -> [PiCommand] {
+        directory.flatMap { piCommandsByDirectory[$0] } ?? []
+    }
+
+    /// The threads the `@` menu may offer: started, unarchived threads other than this one.
+    func composerThreadCandidates(excluding threadID: UUID?) -> [ComposerThreadMention] {
+        threadProjects.flatMap { project in
+            project.conversations.compactMap { thread in
+                guard thread.id != threadID, !thread.archived, thread.isDraft != true,
+                      thread.importedPiSessionID == nil else { return nil }
+                return ComposerThreadMention(id: thread.id, projectID: project.id, title: thread.title,
+                                             lastActive: thread.lastActiveAt)
+            }
+        }
+    }
+
+    /// The Markdown link the `@` menu inserts for a thread.
+    func composerThreadMention(_ thread: ComposerThreadMention) -> String? {
+        guard let workspaceID = try? linkWorkspaceID() else { return nil }
+        let link = ThreadLink(workspaceID: workspaceID, root: root, projectID: thread.projectID, threadID: thread.id)
+        return ComposerThreadMention.text(title: thread.title, link: link.text)
+    }
+
+    private func readableThread(_ threadID: UUID, in projectID: UUID) -> PiThreadContext? {
+        guard let store, let project = threadProjects.first(where: { $0.id == projectID }),
+              let thread = project.conversations.first(where: { $0.id == threadID }),
+              thread.isDraft != true, thread.importedPiSessionID == nil else { return nil }
+        return PiThreadContext(threadID: thread.id, title: thread.title,
+                               sessionDir: store.history(project: project.id, conversation: thread.id).path)
+    }
+
+    /// The threads a message mentions with `@`, which go along so Pi can read them.
+    private func threadContexts(in text: String) -> [PiThreadContext] {
+        guard text.contains("\(ThreadLink.scheme)://thread/") else { return [] }
+        let links = text.matches(of: #/\]\((tncode://thread/[^\s)]+)\)/#).compactMap { ThreadLink(text: String($0.output.1)) }
+        var seen = Set<UUID>()
+        return links.compactMap { link in
+            guard seen.insert(link.threadID).inserted else { return nil }
+            return readableThread(link.threadID, in: link.projectID)
+        }
+    }
+
+    /// Every thread Pi's read_thread may open, so a mention from an earlier message still reads after a reopen.
+    private func readableThreads(excluding threadID: UUID) -> [PiThreadContext] {
+        threadProjects.flatMap { project in
+            project.conversations.compactMap { thread in
+                thread.id == threadID ? nil : readableThread(thread.id, in: project.id)
+            }
+        }
+    }
+
+    private func addNotice(_ notice: PiNotice, to threadID: UUID, after messageID: String?) {
+        guard !notice.message.isEmpty else { return }
+        threadNotices[threadID, default: []].append(ThreadNotice(notice: notice, afterMessageID: messageID))
+    }
+
+    /// `/clear` (T3 Code's fresh session): the thread has messages and no approval or question waits.
+    var canClearContext: Bool {
+        guard let conversation, !conversation.archived, conversation.importedPiSessionID == nil else { return false }
+        return messages.contains { $0.role == .user } && pendingToolApproval == nil && pendingAgentQuestion == nil
+    }
+
+    var freshSessionArmed: Bool { conversation.map { freshSessionThreads.contains($0.id) } ?? false }
+
+    func armFreshSession() {
+        guard canClearContext, let id = conversation?.id else { return }
+        freshSessionThreads.insert(id)
+    }
+
+    func disarmFreshSession() {
+        if let id = conversation?.id { freshSessionThreads.remove(id) }
+    }
+
+    /// A draft of just `/clear` arms a fresh session instead of sending, as T3 Code's send does.
+    private func armFreshSessionFromDraft() -> Bool {
+        guard let conversation, conversation.composerAttachments?.isEmpty != false,
+              draft.trimmingCharacters(in: .whitespacesAndNewlines) == "/clear", canClearContext else { return false }
+        do {
+            try saveThread(conversation.id) { $0.composerText = nil }
+        } catch {
+            self.error = error.localizedDescription
+            return true
+        }
+        armFreshSession()
+        return true
+    }
+
+    /// Where the `#` menu reads pull requests: the thread's checkout through the GitHub CLI, linked ones first
+    /// (useComposerMenuItems.ts).
+    var composerPullRequestSource: ComposerPullRequestSource {
+        guard let scope = gitHubScope, scope.canReadRepository, project?.isScratch != true else { return .unavailable }
+        let reader = makeGitHubReader(scope.directory)
+        let linked = conversation?.pullRequestLinks ?? []
+        return .repository(key: scope.directory) { query in
+            let repository = try await reader.repository()
+            let linkedHere = linked.filter { $0.reference.repository == repository }
+            let digits = !query.isEmpty && query.allSatisfy { $0.isASCII && $0.isNumber }
+            let page = try await reader.list(GitHubListQuery(.pullRequests, .all, text: digits ? "" : query))
+            var found = page.items.compactMap { item -> ComposerPullRequest? in
+                guard let reference = GitHubPullRequestReference(repository: repository, number: item.number) else { return nil }
+                return ComposerPullRequest(number: item.number, title: item.title, url: reference.url,
+                                           state: item.state, isDraft: item.isDraft == true)
+            }
+            if digits {
+                found = found.filter { String($0.number).hasPrefix(query) }
+                if let number = Int(query), !found.contains(where: { $0.number == number }),
+                   let details = try? await reader.pullRequestDetails(for: number, in: repository) {
+                    let pullRequest = details.pullRequest
+                    found.insert(ComposerPullRequest(number: pullRequest.number, title: pullRequest.title,
+                                                     url: details.reference.url, state: pullRequest.state,
+                                                     isDraft: pullRequest.isDraft), at: 0)
+                }
+            }
+            // Pull requests linked to the thread come first.
+            let linkedNumbers = Set(linkedHere.map(\.reference.number))
+            return found.filter { linkedNumbers.contains($0.number) } + found.filter { !linkedNumbers.contains($0.number) }
+        }
+    }
+
     func shutdown(keepingQueue: Bool = false) {
         stopTimeout?.cancel()
         stopTimeout = nil
@@ -995,6 +1125,7 @@ final class WorkspaceModel: ObservableObject {
         activeTurnID = nil
         pendingToolApproval = nil
         pendingAgentQuestion = nil
+        extensionStatuses = []
         queueDelivery = QueueDelivery(paused: !keepingQueue || queueDelivery.paused,
                                       skipAfterTurn: keepingQueue ? queueDelivery.skipAfterTurn : nil)
         if !keepingQueue { queueEdit = nil }
@@ -3655,6 +3786,7 @@ final class WorkspaceModel: ObservableObject {
             startSideChat(in: parentID, question: question)
             return
         }
+        if armFreshSessionFromDraft() { return }
         guard canSend, conversation != nil else { return }
         if isReopeningForSettings {
             sendsAfterReopening = true
@@ -3694,6 +3826,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func queueDraft(steering: Bool = false) {
+        if armFreshSessionFromDraft() { return }
         guard canQueueDraft, !steering || canSteer else { return }
         do {
             let text = promptText
@@ -4039,9 +4172,15 @@ final class WorkspaceModel: ObservableObject {
                            skippingCompaction: Bool = false, submissionID: UUID? = nil,
                            attachments: [ComposerAttachment]? = nil) throws {
         let turnID = UUID()
+        let thread = connectedThread?.threadID ?? conversation?.id
+        // Read once: a /clear armed while this message is on its way belongs to the next one.
+        let fresh = thread.map { freshSessionThreads.contains($0) } ?? false
+        let mentioned = threadContexts(in: text)
         try process.send(SendPrompt(turnID: turnID, text: text, queuedID: queuedID,
                                     skipCompaction: skippingCompaction ? true : nil, submissionID: submissionID,
-                                    attachments: attachments))
+                                    attachments: attachments, freshContext: fresh ? true : nil,
+                                    threadContexts: mentioned.isEmpty ? nil : mentioned))
+        if fresh, let thread { freshSessionThreads.remove(thread) }
         activeTurnID = turnID
         if let thread = connectedThread?.threadID ?? conversation?.id { turnStartTimes[thread] = now() }
         partial = ""
@@ -4212,7 +4351,8 @@ final class WorkspaceModel: ObservableObject {
                                     threadID: thread.id.uuidString,
                                     config: config,
                                     toolPermission: project.toolPermission, forkMessageID: thread.forkOrigin?.messageID,
-                                    requireHistory: imported)
+                                    requireHistory: imported,
+                                    readableThreads: imported ? nil : readableThreads(excluding: thread.id))
     }
 
     private func conversationWorker(_ store: WorkspaceStore, command: OpenConversation) throws -> any PiConnection {
@@ -4319,6 +4459,12 @@ final class WorkspaceModel: ObservableObject {
             turn.approval = approval
             backgroundTurns[id] = turn.status
             wakeThread(turn.thread)
+        case let .toolApprovalEnded(requestID):
+            guard turn.approval?.requestID == requestID else { return }
+            turn.approval = nil
+            backgroundTurns[id] = turn.status
+        case let .notice(notice):
+            addNotice(notice, to: id, after: turn.messages.last?.id)
         case let .agentQuestion(request):
             guard turn.phase == .running, request.scope.turnID == turn.turnID, request.scope.threadID == id,
                   !request.questions.isEmpty, turn.question == nil else { return }
@@ -4346,12 +4492,12 @@ final class WorkspaceModel: ObservableObject {
         case let .queueRejected(turnID, queuedID, _):
             guard turnID == turn.turnID, turn.queueDelivery.inFlight.remove(queuedID) != nil else { return }
             turn.queueDelivery.paused = true
-        case let .finished(turnID, _, error):
+        case let .finished(turnID, _, error, _):
             guard turnID == turn.turnID else { return }
             endParkedTurn(id, error: error)
         case let .fatal(error):
             endParkedTurn(id, error: error)
-        case .ready, .sentAttachment, .compactionSkipped, .forked, .commitMessage:
+        case .ready, .sentAttachment, .compactionSkipped, .forked, .commitMessage, .extensionStatus:
             break
         }
     }
@@ -4440,11 +4586,14 @@ final class WorkspaceModel: ObservableObject {
         return true
     }
 
-    private func reconcileComposerSubmission(in history: [ChatMessage], ended: Bool = false) {
+    private func reconcileComposerSubmission(in history: [ChatMessage], ended: Bool = false, handled: Bool = false) {
         guard let conversation, let submission = conversation.composerSubmission else { return }
         let text = conversation.composerText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let latest = history.last { $0.role == .user }
-        let accepted = if let id = submission.id {
+        // Pi took /compact or an extension's command without recording a message.
+        let accepted = if handled {
+            true
+        } else if let id = submission.id {
             history.contains { $0.role == .user && $0.submissionID == id }
         } else {
             latest.map { $0.id != submission.previousUserMessageID && $0.text == text } ?? false
@@ -4511,8 +4660,10 @@ final class WorkspaceModel: ObservableObject {
         case let .modelCatalog(catalog, levels):
             modelCatalog = catalog
             modelThinkingLevels = levels
-        case let .ready(history, supportsImages):
+        case let .ready(history, supportsImages, commands):
             guard phase == .connecting else { return }
+            if let directory = workingDirectory { piCommandsByDirectory[directory] = commands }
+            extensionStatuses = []
             let sendsAfter = sendsAfterReopening
             sendsAfterReopening = false
             reopeningForSettings = false
@@ -4554,6 +4705,15 @@ final class WorkspaceModel: ObservableObject {
                   approval.threadID == conversation?.id else { return }
             pendingToolApproval = approval
             wakeForRuntimeRequest()
+        case let .toolApprovalEnded(requestID):
+            if pendingToolApproval?.requestID == requestID { pendingToolApproval = nil }
+        case let .notice(notice):
+            if let thread = connectedThread?.threadID ?? conversation?.id {
+                addNotice(notice, to: thread, after: messages.last?.id)
+            }
+        case let .extensionStatus(key, text):
+            extensionStatuses.removeAll { $0.key == key }
+            if let text { extensionStatuses.append(ExtensionStatus(key: key, text: text)) }
         case let .agentQuestion(request):
             guard phase == .running, request.scope.turnID == activeTurnID,
                   request.scope.threadID == conversation?.id,
@@ -4599,7 +4759,7 @@ final class WorkspaceModel: ObservableObject {
             break
         case let .forked(threadID, error):
             finishFork(threadID, failure: error)
-        case let .finished(turnID, history, error):
+        case let .finished(turnID, history, error, handled):
             guard activeTurnID == turnID else { return }
             stopTimeout?.cancel()
             stopTimeout = nil
@@ -4622,7 +4782,7 @@ final class WorkspaceModel: ObservableObject {
             repositoryRevision += 1
             phase = .ready
             if error != nil { wakeForRuntimeRequest() }
-            reconcileComposerSubmission(in: history, ended: true)
+            reconcileComposerSubmission(in: history, ended: true, handled: handled && error == nil)
             reconcileQueue(history)
             if !confirmWorktreePrompt(in: history), conversation?.worktreeLaunch?.awaitingHistory == true {
                 self.error = nil
@@ -4762,7 +4922,8 @@ extension WorkspaceModel {
             }
             try worker.send(OpenConversation(cwd: cwd, sessionDir: directory.path, threadID: child.id.uuidString,
                                              config: config, toolPermission: project.toolPermission,
-                                             requireHistory: child.hasStarted, sideChatSource: source))
+                                             requireHistory: child.hasStarted, sideChatSource: source,
+                                             readableThreads: readableThreads(excluding: child.id)))
         } catch {
             sideChatFailed(session, error.localizedDescription)
         }
@@ -4830,8 +4991,10 @@ extension WorkspaceModel {
             try saveSideChat(scope) { $0.submissionID = id }
             let context = child.hasStarted ? nil : SideChat.context(after: child.cutoff, in: messages)
             do {
+                let mentioned = threadContexts(in: child.prompt)
                 try worker.send(SendPrompt(turnID: id, text: child.prompt, submissionID: id,
-                                           attachments: child.attachments, sideChatContext: context))
+                                           attachments: child.attachments, sideChatContext: context,
+                                           threadContexts: mentioned.isEmpty ? nil : mentioned))
             } catch {
                 sideChatFailed(session, String(localized: "Pi is unavailable. Reconnect to this side chat."))
                 return
@@ -5044,7 +5207,7 @@ extension WorkspaceModel {
         case let .credential(id, read):
             do { try replyToCredential(id, read: read, account: account, worker: worker) }
             catch { sideChatFailed(session, String(localized: "The Pi helper disconnected during Keychain access.")) }
-        case let .ready(history, supportsImages):
+        case let .ready(history, supportsImages, _):
             session.supportsImages = supportsImages
             session.messages = history
             session.phase = .ready
@@ -5065,6 +5228,8 @@ extension WorkspaceModel {
             session.partial = text
         case let .toolApproval(approval) where approval.threadID == scope.id && approval.turnID == session.turnID:
             session.approval = approval
+        case let .toolApprovalEnded(requestID) where session.approval?.requestID == requestID:
+            session.approval = nil
         case let .agentQuestion(question) where question.scope.threadID == scope.id && question.scope.turnID == session.turnID:
             session.question = PendingAgentQuestion(request: question)
         case let .agentQuestionEnded(end) where session.question?.request.scope == end.scope:
@@ -5072,7 +5237,7 @@ extension WorkspaceModel {
         case let .agentQuestionRejected(request) where session.question?.request.scope == request:
             session.question?.submitting = false
             session.question?.error = String(localized: "Pi rejected the response. Review your answers and try again.")
-        case let .finished(id, history, error) where id == session.turnID:
+        case let .finished(id, history, error, _) where id == session.turnID:
             session.messages = history
             session.partial = ""
             session.approval = nil

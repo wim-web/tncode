@@ -19,7 +19,8 @@ assert.equal(pi.version, lock.packages[sdk].version);
 const root = realpathSync(mkdtempSync("/private/tmp/pi-commit-writing-"));
 const worker = join(root, "sidecar", "worker.mjs");
 mkdirSync(join(root, "sidecar"));
-for (const path of ["worker.mjs", "agent-questions.mjs", "tool-approval.mjs"]) {
+for (const path of ["worker.mjs", "agent-questions.mjs", "tool-approval.mjs", "extension-ui.mjs", "thread-reader.mjs",
+  "tncode-extension.mjs"]) {
   copyFileSync(join(sidecar, path), join(root, "sidecar", path));
 }
 symlinkSync(modules, join(root, "sidecar", "node_modules"));

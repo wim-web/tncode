@@ -1,0 +1,316 @@
+import XCTest
+@testable import tncode
+
+/// Pi's commands, skills, threads and pull requests in the composer menus, and the events Pi sends for them.
+@MainActor
+final class ComposerPiMenusTests: XCTestCase {
+    private let piCommands = [
+        PiCommand(name: "compact", description: "Summarize the conversation and reduce context usage", source: .builtin),
+        PiCommand(name: "deploy", description: "Deploy the app", source: .extension),
+        PiCommand(name: "review", description: nil, source: .prompt),
+        PiCommand(name: "skill:pdf", description: "Read PDF files", source: .skill, scope: "user"),
+        PiCommand(name: "skill:lint", description: "Lint the project", source: .skill, scope: "project"),
+        PiCommand(name: "skill:pdf", description: "Duplicate", source: .skill, scope: "project"),
+    ]
+
+    func testSlashMenuListsPiCommandsThenSkillsAndOnlySkillsAwayFromTheStart() {
+        func ids(_ query: String, atStart: Bool = true, canClear: Bool = false) -> [String] {
+            ComposerCommandItem.commands(matching: query, atPromptStart: atStart, sideChat: .init(available: true),
+                                         canClear: canClear, piCommands: piCommands).map(\.id)
+        }
+        XCTAssertEqual(ids("", canClear: true), [
+            "slash:model", "slash:side", "slash:btw", "slash:clear",
+            "pi:builtin:compact", "pi:extension:deploy", "pi:prompt:review", "skill:pdf", "skill:lint",
+        ])
+        XCTAssertEqual(ids("", atStart: false, canClear: true), ["slash:model", "skill:pdf", "skill:lint"])
+        XCTAssertEqual(ids("dep"), ["pi:extension:deploy"])
+        XCTAssertEqual(ids("skill"), ["skill:lint", "skill:pdf"])
+        XCTAssertEqual(ids("skill:pd"), ["skill:pdf"])
+        XCTAssertEqual(ids("clear"), [])
+        XCTAssertEqual(ids("clear", canClear: true), ["slash:clear"])
+
+        let items = ComposerCommandItem.commands(matching: "", atPromptStart: true, sideChat: .init(),
+                                                 piCommands: piCommands)
+        XCTAssertEqual(items.first { $0.id == "pi:prompt:review" }?.description, String(localized: "Run provider command"))
+        XCTAssertEqual(items.first { $0.id == "pi:builtin:compact" }?.label, "/compact")
+        guard case .skill(let skill, true)? = items.first(where: { $0.id == "skill:pdf" })?.kind else {
+            return XCTFail("The slash menu lists Pi's skills.")
+        }
+        XCTAssertEqual(skill.description, "Read PDF files")
+        XCTAssertEqual(skill.badge(withSkillSuffix: false), String(localized: "Personal"))
+    }
+
+    func testDollarMenuSearchesSkillsLikeT3() {
+        func ids(_ query: String) -> [String] {
+            ComposerCommandItem.skills(matching: query, piCommands: piCommands).map(\.id)
+        }
+        XCTAssertEqual(ids(""), ["skill:pdf", "skill:lint"])
+        XCTAssertEqual(ids("li"), ["skill:lint"])
+        // The description and scope match after the name.
+        XCTAssertEqual(ids("project"), ["skill:lint"])
+        XCTAssertEqual(ids("zzz"), [])
+        let lint = ComposerCommandItem.skills(matching: "lint", piCommands: piCommands)[0]
+        guard case .skill(let skill, false) = lint.kind else { return XCTFail("The $ menu lists skills.") }
+        XCTAssertEqual(skill.badge(withSkillSuffix: true), String(localized: "Project Skill"))
+    }
+
+    func testAtMenuOffersAtMostFiveThreadsForAQueryBestFirst() {
+        let now = Date()
+        let threads = (0..<7).map { index in
+            ComposerThreadMention(id: UUID(), projectID: UUID(), title: "Login fix \(index)",
+                                  lastActive: now.addingTimeInterval(Double(index)))
+        } + [ComposerThreadMention(id: UUID(), projectID: UUID(), title: "Fix login", lastActive: nil)]
+        XCTAssertEqual(ComposerCommandItem.threads(matching: "", in: threads), [])
+        let found = ComposerCommandItem.threads(matching: "login", in: threads)
+        XCTAssertEqual(found.count, 5)
+        // Prefix matches first, the most recent among them first; a match later in the title after them.
+        XCTAssertEqual(found.map(\.label), ["Login fix 6", "Login fix 5", "Login fix 4", "Login fix 3", "Login fix 2"])
+        // The whole phrase first, then titles with every word.
+        XCTAssertEqual(ComposerCommandItem.threads(matching: "fix login", in: threads).first?.label, "Fix login")
+        XCTAssertEqual(found[0].description, String(localized: "thread.searchResult", defaultValue: "Thread"))
+    }
+
+    func testMentionsEscapeTheirLabels() throws {
+        XCTAssertEqual(ComposerThreadMention.text(title: "Fix [auth] \\ flow", link: "tncode://thread/v1/x"),
+                       #"[Fix \[auth\] \\ flow](tncode://thread/v1/x)"#)
+        let pullRequest = ComposerPullRequest(number: 42, title: "Use [brackets]",
+                                              url: try XCTUnwrap(URL(string: "https://github.com/o/r/pull/42")),
+                                              state: "OPEN", isDraft: false)
+        XCTAssertEqual(pullRequest.mention, #"[#42 Use \[brackets\]](https://github.com/o/r/pull/42)"#)
+    }
+
+    func testHashMenuReadsPullRequestsAfterAPauseAndExplainsAnEmptyList() async throws {
+        let menu = ComposerCommandMenu()
+        XCTAssertEqual(open(menu, "#").emptyText, String(localized: "Pull requests are not available for this project."))
+
+        var queries: [String] = []
+        var fails = false
+        let url = try XCTUnwrap(URL(string: "https://github.com/o/r/pull/7"))
+        menu.context.pullRequests = .repository(key: "/repo") { query in
+            queries.append(query)
+            if fails { throw WorkspaceError("offline") }
+            return query == "nothing" ? [] : [ComposerPullRequest(number: 7, title: "Seven", url: url, state: "MERGED", isDraft: false)]
+        }
+        menu.reset(text: "")
+        open(menu, "#")
+        XCTAssertTrue(menu.isLoading)
+        XCTAssertEqual(menu.emptyText, String(localized: "Finding pull request..."))
+        try await settle(menu)
+        XCTAssertEqual(menu.items.map(\.label), ["#7"])
+        XCTAssertEqual(queries, [""])
+
+        open(menu, "#nothing")
+        try await settle(menu)
+        XCTAssertEqual(menu.items, [])
+        XCTAssertEqual(menu.emptyText, String(localized: "No pull request matches \("nothing")."))
+        // A query already read is not read again while the menu stays open.
+        open(menu, "#")
+        XCTAssertEqual(menu.items.map(\.label), ["#7"])
+        XCTAssertEqual(queries, ["", "nothing"])
+
+        menu.dismiss()
+        menu.reset(text: "")
+        fails = true
+        open(menu, "#")
+        try await settle(menu)
+        XCTAssertEqual(menu.emptyText, String(localized: "Pull requests could not be read for this project."))
+    }
+
+    func testDollarMenuWithoutSkillsPointsToTheSlashMenu() {
+        let menu = ComposerCommandMenu()
+        open(menu, "$")
+        XCTAssertEqual(menu.items, [])
+        XCTAssertEqual(menu.emptyText, String(localized: "No skills found. Try / to browse provider commands."))
+        menu.context.piCommands = piCommands
+        let refreshed = expectation(description: "The open menu lists the skills.")
+        DispatchQueue.main.async { refreshed.fulfill() }
+        wait(for: [refreshed], timeout: 1)
+        XCTAssertEqual(menu.items.map(\.id), ["skill:pdf", "skill:lint"])
+    }
+
+    func testPiEventsDecodeCommandsNoticesStatusAndHandledTurns() throws {
+        func decode(_ json: String) throws -> PiEvent {
+            try JSONDecoder().decode(PiEvent.self, from: Data(json.utf8))
+        }
+        guard case .ready(_, _, let commands) = try decode("""
+        {"type":"ready","messages":[],"commands":[{"name":"compact","source":"builtin"},
+         {"name":"skill:pdf","description":"Read PDFs","source":"skill","scope":"user"},{"name":"x","source":"later"}]}
+        """) else { return XCTFail("ready") }
+        XCTAssertEqual(commands.map(\.name), ["compact", "skill:pdf"])
+        XCTAssertEqual(commands[1].skillName, "pdf")
+        guard case .ready(_, _, let none) = try decode(#"{"type":"ready","messages":[]}"#) else { return XCTFail("ready") }
+        XCTAssertEqual(none, [])
+
+        guard case .notice(let notice) = try decode(#"{"type":"notice","level":"warning","code":"projectUntrusted","text":"/repo"}"#)
+        else { return XCTFail("notice") }
+        XCTAssertEqual(notice.level, .warning)
+        XCTAssertTrue(notice.message.contains("/repo"))
+        guard case .notice(let plain) = try decode(#"{"type":"notice","level":"info","text":"Indexed"}"#) else { return XCTFail("notice") }
+        XCTAssertEqual(plain.message, "Indexed")
+
+        guard case .extensionStatus("index", nil) = try decode(#"{"type":"extensionStatus","key":"index","text":null}"#)
+        else { return XCTFail("status") }
+        guard case .toolApprovalEnded("R") = try decode(#"{"type":"toolApprovalEnded","requestID":"R"}"#) else { return XCTFail("ended") }
+        let turn = UUID()
+        guard case .finished(turn, let messages, nil, true) = try decode(#"{"type":"finished","turnID":"\#(turn)","messages":[],"handled":true}"#),
+              messages.isEmpty else { return XCTFail("finished") }
+
+        guard case .toolApproval(let approval) = try decode("""
+        {"type":"toolApproval","threadID":"\(UUID())","turnID":"\(turn)","requestID":"Q","tool":"extension","title":"Deploy now?","details":""}
+        """) else { return XCTFail("approval") }
+        XCTAssertEqual(approval.heading, "Deploy now?")
+
+        let scope = #"{"threadID":"\#(UUID())","turnID":"\#(turn)","requestID":"\#(UUID())"}"#
+        guard case .agentQuestion(let question) = try decode("""
+        {"type":"agentQuestion","source":"extension","scope":\(scope),"questions":[{"id":"1","header":"Question",
+         "prompt":"Pick","multiSelect":false,"options":[{"label":"Submit empty value","description":"Send an empty string to the extension."}]}]}
+        """) else { return XCTFail("question") }
+        XCTAssertEqual(question.questions[0].header, String(localized: "Question"))
+        XCTAssertEqual(question.questions[0].options[0].label, String(localized: "Submit empty value"))
+    }
+
+    func testClearArmsAFreshContextForTheNextMessageOnly() throws {
+        let fixture = try PiMenusFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open(history: [ChatMessage(id: "u1", role: .user, text: "Earlier")])
+        defer { model.shutdown() }
+        XCTAssertTrue(model.canClearContext)
+
+        model.draft = " /clear "
+        model.send()
+        XCTAssertTrue(model.freshSessionArmed)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertTrue(fixture.worker.prompts.isEmpty)
+        model.disarmFreshSession()
+        XCTAssertFalse(model.freshSessionArmed)
+
+        model.armFreshSession()
+        model.draft = "Start over"
+        model.send()
+        XCTAssertEqual(fixture.worker.prompts.last?.freshContext, true)
+        XCTAssertFalse(model.freshSessionArmed)
+        fixture.worker.emit(.finished(turnID: try XCTUnwrap(fixture.worker.prompts.last?.turnID),
+                                      [ChatMessage(id: "u2", role: .user, text: "Start over")], error: nil))
+        model.draft = "Next"
+        model.send()
+        XCTAssertNil(fixture.worker.prompts.last?.freshContext)
+    }
+
+    func testHandledCommandsClearTheComposerAndExtensionEventsReachTheThread() throws {
+        let fixture = try PiMenusFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open(commands: [PiCommand(name: "deploy", source: .extension)])
+        defer { model.shutdown() }
+        XCTAssertEqual(model.piCommands(in: model.workingDirectory).map(\.name), ["deploy"])
+
+        model.draft = "/deploy staging"
+        model.send()
+        let prompt = try XCTUnwrap(fixture.worker.prompts.last)
+        fixture.worker.emit(.notice(PiNotice(level: .info, text: "Deployed")))
+        fixture.worker.emit(.extensionStatus(key: "deploy", text: "Watching"))
+        XCTAssertEqual(model.extensionStatuses, [ExtensionStatus(key: "deploy", text: "Watching")])
+        let approval = ToolApproval(requestID: "R", threadID: fixture.thread, turnID: prompt.turnID, tool: "extension",
+                                    details: "", title: "Roll back?")
+        fixture.worker.emit(.toolApproval(approval))
+        XCTAssertEqual(model.pendingToolApproval?.requestID, "R")
+        fixture.worker.emit(.toolApprovalEnded(requestID: "R"))
+        XCTAssertNil(model.pendingToolApproval)
+        fixture.worker.emit(.finished(turnID: prompt.turnID, [], error: nil, handled: true))
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(model.threadNotices[fixture.thread]?.map(\.notice.message), ["Deployed"])
+        fixture.worker.emit(.extensionStatus(key: "deploy", text: nil))
+        XCTAssertEqual(model.extensionStatuses, [])
+    }
+
+    func testMentionedThreadsGoAlongForPiToRead() throws {
+        let fixture = try PiMenusFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let open = try XCTUnwrap(fixture.worker.commands.first as? OpenConversation)
+        // Every other thread, archived ones too: a message may mention a thread that was archived since.
+        XCTAssertTrue(open.readableThreads?.contains { $0.threadID == fixture.other } == true)
+        XCTAssertFalse(open.readableThreads?.contains { $0.threadID == fixture.thread } == true)
+
+        let candidates = model.composerThreadCandidates(excluding: fixture.thread)
+        XCTAssertEqual(candidates.map(\.title), ["Other thread"])
+        let mention = try XCTUnwrap(model.composerThreadMention(candidates[0]))
+        XCTAssertTrue(mention.hasPrefix("[Other thread](tncode://thread/v1/"))
+        model.draft = "Compare with \(mention) and \(mention)"
+        model.send()
+        let contexts = try XCTUnwrap(fixture.worker.prompts.last?.threadContexts)
+        XCTAssertEqual(contexts.map(\.threadID), [fixture.other])
+        XCTAssertEqual(contexts[0].title, "Other thread")
+        XCTAssertTrue(contexts[0].sessionDir.hasSuffix(fixture.other.uuidString.lowercased())
+                      || contexts[0].sessionDir.contains(fixture.other.uuidString))
+    }
+
+    @discardableResult
+    private func open(_ menu: ComposerCommandMenu, _ text: String) -> ComposerCommandMenu {
+        menu.update(text: text, selection: NSRange(location: text.utf16.count, length: 0))
+        return menu
+    }
+
+    private func settle(_ menu: ComposerCommandMenu) async throws {
+        for _ in 0..<200 where menu.isLoading { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(menu.isLoading)
+    }
+}
+
+@MainActor
+private final class PiMenusFixture {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    let thread = UUID()
+    let other = UUID()
+    let project = UUID()
+    private(set) var worker = PiMenusWorker()
+
+    init() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        try Data("""
+        {
+          "projects": [{
+            "id": "\(project)", "path": "\(root.path)", "title": "Fixture", "allowEdits": false,
+            "selectedConversation": "\(thread)", "conversations": [
+              {"id": "\(thread)", "title": "Current", "archived": false},
+              {"id": "\(other)", "title": "Other thread", "archived": false},
+              {"id": "\(UUID())", "title": "Archived", "archived": true}
+            ]
+          }],
+          "selectedProject": "\(project)",
+          "model": {"provider": "local", "model": "fixture", "endpoint": "http://127.0.0.1:12345/v1", "contextWindow": 8192}
+        }
+        """.utf8).write(to: root.appendingPathComponent("workspace.json"))
+    }
+
+    func cleanUp() {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func open(history: [ChatMessage] = [], commands: [PiCommand] = []) -> WorkspaceModel {
+        let model = WorkspaceModel(root: root, keychainService: "dev.tncode.pi-menus.fixture",
+                                   credentialExists: { _ in true }, readCredential: { _ in "key" }, makeProcess: { _, _ in
+            self.worker = PiMenusWorker()
+            return self.worker
+        })
+        model.connect()
+        worker.emit(.ready(history, commands: commands))
+        return model
+    }
+}
+
+@MainActor
+private final class PiMenusWorker: PiConnection {
+    var onEvent: ((PiEvent) -> Void)?
+    var onClose: (() -> Void)?
+    private(set) var commands: [any Encodable] = []
+
+    var prompts: [SendPrompt] { commands.compactMap { $0 as? SendPrompt } }
+
+    func send(_ command: any Encodable) throws { commands.append(command) }
+    func close() {
+        onEvent = nil
+        onClose = nil
+    }
+    func emit(_ event: PiEvent) { onEvent?(event) }
+}
