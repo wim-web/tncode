@@ -169,16 +169,16 @@ private struct DefaultPermissionsRow: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
 
-    private var value: ToolPermission { project?.toolPermission ?? model.workspace.defaultToolPermission ?? .readFiles }
+    private var value: ToolPermission { project?.toolPermission ?? model.workspace.defaultToolPermission ?? .fullAccess }
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         SettingsRow("Permissions",
                     description: project == nil ? "Default permissions for new projects. Projects can override them."
                                                 : "Permissions for new threads in this project.",
-                    reset: project != nil || value == .readFiles ? nil :
+                    reset: project != nil || value == .fullAccess ? nil :
                         SettingsResetButton("Reset default permissions to default", id: "reset-default-permissions") {
-                            set(.readFiles)
+                            set(.fullAccess)
                         }) {
             // ProjectDefaultsSettings: a select whose rows show the mode's icon and name over its description.
             Button { choosing.toggle() } label: {
@@ -277,9 +277,9 @@ private struct DefaultWorkspaceRow: View {
 extension ToolPermission {
     var summary: String {
         switch self {
-        case .readFiles: String(localized: "Read files without running commands or editing.")
         case .supervised: String(localized: "Ask before commands and file changes.")
-        case .shellAndEdits: String(localized: "Allow commands and edits without prompts.")
+        case .autoAcceptEdits: String(localized: "Auto-approve edits, ask before other actions.")
+        case .fullAccess: String(localized: "Allow commands and edits without prompts.")
         }
     }
 }

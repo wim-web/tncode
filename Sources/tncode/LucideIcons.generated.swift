@@ -86,6 +86,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case panelLeft = "panel-left"
     case panelLeftClose = "panel-left-close"
     case panelRight = "panel-right"
+    case penLine = "pen-line"
     case pencil = "pencil"
     case pictureInPicture2 = "picture-in-picture-2"
     case pin = "pin"
@@ -198,6 +199,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .panelLeft: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2), .path("M9 3v18")]
         case .panelLeftClose: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2), .path("M9 3v18"), .path("m16 15-3-3 3-3")]
         case .panelRight: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2), .path("M15 3v18")]
+        case .penLine: [.path("M13 21h8"), .path("M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z")]
         case .pencil: [.path("M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"), .path("m15 5 4 4")]
         case .pictureInPicture2: [.path("M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"), .rect(x: 12, y: 13, width: 10, height: 7, rx: 2, ry: 2)]
         case .pin: [.path("M12 17v5"), .path("M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z")]

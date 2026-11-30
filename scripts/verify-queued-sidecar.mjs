@@ -172,13 +172,13 @@ try {
   assert(!interrupted.messages.some(({ queuedID }) => queuedID === retry));
   await close();
 
-  const reopened = await open("readFiles");
+  const reopened = await open("fullAccess");
   assert.deepEqual(reopened.messages, interrupted.messages);
   const followUp = prompt("Retry explicitly", retry);
   await receive("partial");
   assert.equal(users().filter((text) => text === "Retry explicitly").length, 1);
   assert.deepEqual(requests.at(-1).body.tools.map(({ function: tool }) => tool.name).sort(),
-    ["ask_user_questions", "find", "grep", "ls", "read", "read_thread"]);
+    ["ask_user_questions", "bash", "edit", "read", "read_thread", "request_secret", "write"]);
   complete();
   const followed = await receive("finished");
   assert.equal(followed.turnID, followUp);
@@ -202,7 +202,7 @@ try {
   assert.equal(delivered.error, undefined);
   assert.equal(delivered.messages.filter((message) => message.queuedID === selected).length, 1);
   await close();
-  assert.deepEqual((await open("readFiles")).messages, delivered.messages);
+  assert.deepEqual((await open("fullAccess")).messages, delivered.messages);
   await close();
   for (const file of readdirSync(sessionDir)) {
     assert(!readFileSync(join(sessionDir, file), "utf8").includes(key));

@@ -197,7 +197,7 @@ async function exercise(name, config, { dir = join(root, name), threadID = rando
   const allowedPort = turn ? modelServer.address().port : undefined;
   const run = start([worker], { dir, result, allowedPort });
   send(run, { type: "open", cwd: run.cwd, sessionDir: join(dir, "session"), threadID,
-    config, toolPermission: "readFiles" });
+    config, toolPermission: "fullAccess" });
   assert.deepEqual((await receive(run, "ready", result)).messages, history);
   assert(result.observerNode, "Worker did not load the Node observer.");
 

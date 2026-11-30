@@ -20,6 +20,8 @@ const calls = {
   ],
   "stop write": [write("stopped.txt")],
   "disconnect write": [write("disconnected.txt")],
+  "auto edit": [edit, write("written.txt")],
+  "auto command": [{ name: "bash", args: { command: "printf '%s\\n' ran >> shell.txt" } }],
 };
 
 function chunk(delta, finish_reason = null) {
@@ -202,25 +204,53 @@ test("Supervised waits for each tool decision and drops pending work on stop or 
   assert.match(result.content[0].text, /aborted/i);
 });
 
-test("Read files and Shell and edits retain their tool sets and local tools stay opt-in", { timeout: 20_000 }, async (t) => {
+test("Auto-accept edits changes files without asking and asks before commands", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-auto-edits-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { server, endpoint } = await fixture();
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const project = join(directory, "project");
+  const worker = await openWorker(t, project, endpoint, "autoAcceptEdits");
+  writeFileSync(join(project, "edit.txt"), "before\n");
+
+  worker.prompt("auto edit");
+  await worker.receive("finished");
+  assert.equal(readFileSync(join(project, "edit.txt"), "utf8"), "after\n");
+  assert.equal(readFileSync(join(project, "written.txt"), "utf8"), "approved\n");
+
+  worker.prompt("auto command");
+  const command = await worker.receive("toolApproval");
+  assert.equal(command.tool, "bash");
+  worker.send(reply(command, "decline"));
+  await worker.receive("finished");
+  assert.equal(existsSync(join(project, "shell.txt")), false);
+  worker.child.stdin.end();
+  assert.deepEqual(await worker.exit, [0, null]);
+});
+
+test("Every mode gets Pi's own tools, local tools stay opt-in, and unknown modes do not open", { timeout: 20_000 }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "pi-tool-modes-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const { server, requests, endpoint } = await fixture();
   t.after(() => { server.closeAllConnections(); server.close(); });
+  // request_secret hands its value over as a file for commands, so it comes with bash.
+  const piTools = ["ask_user_questions", "bash", "edit", "read", "read_thread", "request_secret", "write"];
   const modes = [
-    // read_thread reads only threads the user mentions; it is read-only, like Read files.
-    ["readFiles", true, ["ask_user_questions", "find", "grep", "ls", "read", "read_thread"]],
-    // request_secret hands its value over as a file for commands, so it comes with bash.
-    ["shellAndEdits", true, ["ask_user_questions", "bash", "edit", "read", "read_thread", "request_secret", "write"]],
-    ["supervised", false, []],
+    ["fullAccess", true, piTools],
+    ["autoAcceptEdits", true, piTools],
+    ["supervised", true, piTools],
+    ["fullAccess", false, []],
   ];
-  for (const [permission, localTools, expected] of modes) {
-    const worker = await openWorker(t, join(directory, permission), endpoint, permission, localTools);
-    worker.prompt(permission);
+  for (const [index, [permission, localTools, expected]] of modes.entries()) {
+    const name = permission + index;
+    const worker = await openWorker(t, join(directory, name), endpoint, permission, localTools);
+    worker.prompt(name);
     await worker.receive("finished");
-    const tools = requests.get(permission)[0].tools ?? [];
+    const tools = requests.get(name)[0].tools ?? [];
     assert.deepEqual(tools.map(({ function: tool }) => tool.name).sort(), expected);
     worker.child.stdin.end();
     assert.deepEqual(await worker.exit, [0, null]);
   }
+  await assert.rejects(openWorker(t, join(directory, "readFiles"), endpoint, "readFiles"),
+    /This thread has unknown permissions/);
 });

@@ -103,7 +103,7 @@ function fixture(t) {
       }
     }
     send({
-      type, cwd: root, threadID, sessionDir, toolPermission: "readFiles",
+      type, cwd: root, threadID, sessionDir, toolPermission: "fullAccess",
       config: {
         provider: "pi:openai-codex", model: codexModel, contextWindow: 8192,
         piLoginProfile: profile(codexCredential().accountId),

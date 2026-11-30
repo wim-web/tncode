@@ -1,21 +1,27 @@
 import SwiftUI
 
+/// T3 Code's permission modes for Pi, in its order. Full access is the default.
 enum ToolPermission: String, CaseIterable, Codable {
-    case readFiles, supervised, shellAndEdits
+    case supervised, autoAcceptEdits, fullAccess
 
-    var title: String {
-        switch self {
-        case .readFiles: String(localized: "Read files")
-        case .supervised: String(localized: "Supervised")
-        case .shellAndEdits: String(localized: "Shell and edits")
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        // Earlier builds saved Full access as Shell and edits.
+        if value == "shellAndEdits" {
+            self = .fullAccess
+        } else if let permission = Self(rawValue: value) {
+            self = permission
+        } else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "Unknown permissions \(value)."))
         }
     }
 
-    var icon: String {
+    var title: String {
         switch self {
-        case .readFiles: "lock.shield"
-        case .supervised: "checkmark.shield"
-        case .shellAndEdits: "terminal"
+        case .supervised: String(localized: "Supervised")
+        case .autoAcceptEdits: String(localized: "Auto-accept edits")
+        case .fullAccess: String(localized: "Full access")
         }
     }
 }

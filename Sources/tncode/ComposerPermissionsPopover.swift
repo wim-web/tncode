@@ -96,13 +96,12 @@ struct ComposerPermissionsPopover: View {
 }
 
 extension ToolPermission {
-    /// The mode's icon as T3 Code draws it: Supervised is its lock, Shell and edits its Full access shield.
-    /// T3 Code has no read-only mode; Read files takes Lucide's eye.
+    /// The mode's icon as T3 Code draws it (runtimeModeConfig).
     var t3Glyph: LucideGlyph {
         switch self {
-        case .readFiles: .eye
         case .supervised: .lock
-        case .shellAndEdits: .shieldOff
+        case .autoAcceptEdits: .penLine
+        case .fullAccess: .shieldOff
         }
     }
 }

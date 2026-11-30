@@ -266,11 +266,44 @@ final class ProviderSettingsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         try model.updateDefaultToolPermission(.supervised)
         XCTAssertEqual(model.workspace.defaultToolPermission, .supervised)
-        XCTAssertEqual(model.workspace.projects.first?.toolPermission, .readFiles)
-        try model.updateToolPermission(.shellAndEdits, forProject: existing.id)
-        XCTAssertEqual(model.workspace.projects.first?.toolPermission, .shellAndEdits)
-        try model.updateDefaultToolPermission(.readFiles)
+        XCTAssertEqual(model.workspace.projects.first?.toolPermission, .fullAccess)
+        try model.updateToolPermission(.autoAcceptEdits, forProject: existing.id)
+        XCTAssertEqual(model.workspace.projects.first?.toolPermission, .autoAcceptEdits)
+        try model.updateDefaultToolPermission(.fullAccess)
         XCTAssertNil(model.workspace.defaultToolPermission)
+    }
+
+    /// Read files and Shell and edits load as Full access, and Supervised stays Supervised.
+    func testEarlierPermissionsLoadAsT3CodeModes() throws {
+        func load(defaultPermission: String) throws -> Workspace {
+            try JSONDecoder().decode(Workspace.self, from: Data("""
+            {"model": {}, "defaultToolPermission": "\(defaultPermission)", "projects": [
+              {"id": "\(UUID())", "path": "/a", "title": "Read files", "allowEdits": false, "conversations": []},
+              {"id": "\(UUID())", "path": "/b", "title": "Shell and edits", "allowEdits": true, "conversations": []},
+              {"id": "\(UUID())", "path": "/c", "title": "Supervised", "allowEdits": false, "supervisedTools": true,
+               "conversations": []}
+            ]}
+            """.utf8))
+        }
+        var workspace = try load(defaultPermission: "shellAndEdits")
+        XCTAssertEqual(workspace.projects.map(\.toolPermission), [.fullAccess, .fullAccess, .supervised])
+        XCTAssertEqual(workspace.defaultToolPermission, .fullAccess)
+        XCTAssertEqual(try load(defaultPermission: "supervised").defaultToolPermission, .supervised)
+
+        // Earlier builds still open the workspace, reading Full access as Shell and edits and the rest as Supervised.
+        func saved(_ permission: ToolPermission) throws -> [String: Any] {
+            workspace.projects[0].toolPermission = permission
+            let project = try JSONEncoder().encode(workspace.projects[0])
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: project) as? [String: Any])
+        }
+        let edits = try saved(.autoAcceptEdits)
+        XCTAssertEqual(edits["permission"] as? String, "autoAcceptEdits")
+        XCTAssertEqual(edits["allowEdits"] as? Bool, false)
+        XCTAssertEqual(edits["supervisedTools"] as? Bool, true)
+        let full = try saved(.fullAccess)
+        XCTAssertEqual(full["permission"] as? String, "fullAccess")
+        XCTAssertEqual(full["allowEdits"] as? Bool, true)
+        XCTAssertNil(full["supervisedTools"])
     }
 
     func testCheckedTimeReadsLikeT3Code() {
