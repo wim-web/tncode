@@ -13,7 +13,7 @@ struct PromptLinkView: View {
     @State private var reopening = false
     @State private var lookup = Lookup.idle
     @State private var selection: PromptLinkProject?
-    @State private var clone: (ProjectPickerRequest, ProjectCloneRemote)?
+    @State private var clone: (ProjectPickerRequest, GhqRemote)?
     @State private var error: String?
 
     private var alreadyOpened: Bool { review.alreadyOpened && !reopening }
@@ -23,8 +23,8 @@ struct PromptLinkView: View {
         if let reference = review.link.pullRequest {
             PullRequestPromptLinkView(model: model, review: review, reference: reference, didOpen: didOpen)
         } else if let (request, remote) = clone {
-            ProjectFolderView(request: request, cloneRemote: remote) { source in
-                try await model.openProject(source, request: request)
+            GhqCloneView(remote: remote, loadCatalog: model.ghqCatalog) {
+                try await model.openProject(.ghq(remote), request: request)
                 didOpen()
             }
         } else {

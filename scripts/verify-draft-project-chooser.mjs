@@ -103,13 +103,12 @@ export async function verifyDraftProjects(driver, { root, launch, quit }) {
   for (const cancel of [true, false]) {
     await openChooser();
     press("draft-add-project");
-    await until(() => visible("project-source-local"), "add-project sources from the draft");
-    press("project-source-local");
-    await until(() => visible("project-path"), "local folder path");
-    await setField("project-path", newProject);
-    press(cancel ? "cancel-project" : "confirm-project");
-    await until(() => !tree().includes('id="project-path"') && visible("composer").includes("focused=true"),
-                "composer focus after the project sheet closes");
+    await until(() => visible("add-project-search"), "Add project from the draft");
+    await setField("add-project-search", newProject);
+    await until(() => visible("add-project-folder"), "typed folder row");
+    press(cancel ? "add-project-backdrop" : "add-project-folder");
+    await until(() => !tree().includes('id="add-project-search"') && visible("composer").includes("focused=true"),
+                "composer focus after Add project closes");
     assert.equal(index().projects.some(p => p.path === newProject), !cancel);
     if (cancel) {
       assert.equal(selected().project.id, scratch.id);

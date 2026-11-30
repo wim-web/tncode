@@ -70,15 +70,16 @@ final class PromptLinkDestinationTests: XCTestCase {
         XCTAssertTrue(worker.opens.isEmpty)
     }
 
-    func testExplicitCloneDestinationPreservesTheParent() async throws {
-        let model = try makeWorkspace()
+    func testGhqCloneFromALinkPreservesTheParentDraft() async throws {
+        let ghq = try FakeGhq(in: root, source: checkout)
+        let model = try makeWorkspace(ghq: ghq)
         let parent = try XCTUnwrap(model.project)
         let review = try start(model, "repo=fixture/first")
         let (request, remote) = try model.promptLinkCloneRequest(for: review)
         XCTAssertEqual(remote.argument, "https://github.com/fixture/first.git")
-        let destination = root.appendingPathComponent("chosen clone")
-        let local = try ProjectCloneRemote(checkout.absoluteString, relativeTo: nil)
-        try await model.openProject(.clone(local, destination: destination), request: request)
+        XCTAssertEqual(remote.relativePath, "github.com/fixture/first")
+        try await model.openProject(.ghq(remote), request: request)
+        let destination = ghq.folder("github.com/fixture/first")
         XCTAssertEqual(model.project?.path, destination.resolvingSymlinksInPath().path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: destination.appendingPathComponent(".git/HEAD").path))
         XCTAssertEqual(model.draft, "Review me")
@@ -176,7 +177,8 @@ final class PromptLinkDestinationTests: XCTestCase {
 
     private func makeWorkspace(
         credentialExists: @escaping (String) -> Bool = { _ in true },
-        makeReader: @escaping (String) -> GitHubReader = { GitHubReader(directory: $0) }
+        makeReader: @escaping (String) -> GitHubReader = { GitHubReader(directory: $0) },
+        ghq: FakeGhq? = nil
     ) throws -> WorkspaceModel {
         try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
         try git("init", "-q")
@@ -186,7 +188,8 @@ final class PromptLinkDestinationTests: XCTestCase {
                               conversations: [draft], selectedConversation: draft.id)
         try WorkspaceStore(root: root).save(.init(projects: [project], selectedProject: project.id, welcomeCompleted: true))
         return WorkspaceModel(root: root, keychainService: "unused", credentialExists: credentialExists,
-                              readCredential: { _ in nil }, makeProcess: { [worker] _, _ in worker }, makeGitHubReader: makeReader)
+                              readCredential: { _ in nil }, makeProcess: { [worker] _, _ in worker }, makeGitHubReader: makeReader,
+                              makeGhq: { ghq?.client })
     }
 
     private func start(_ model: WorkspaceModel, _ query: String) throws -> PromptLinkReview {

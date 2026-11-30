@@ -17,7 +17,7 @@ function setUpMirror(root, gitConfigHome, git, remote, bare) {
   assert.equal(resolved, pathToFileURL(bare).href);
 }
 
-export async function verifyPromptLinks(driver, { root, gitConfigHome, git, endpoint, key, credential, removeFixtureCredential, launch, quit, record }) {
+export async function verifyPromptLinks(driver, { root, gitConfigHome, git, endpoint, key, credential, removeFixtureCredential, launch, quit, record, ghqRoot }) {
   const { press, dismiss, openPromptLink, visible, value, setField, tree, until } = driver;
   const uuid = () => randomUUID().toUpperCase();
   const project = (title, composerText) => {
@@ -39,7 +39,8 @@ export async function verifyPromptLinks(driver, { root, gitConfigHome, git, endp
   const remote = "https://github.com/" + newSlug + ".git", bare = join(root, "local-remote.git");
   git(root, "clone", "--bare", "--no-local", "--template=", "--", match.path, bare);
   setUpMirror(root, gitConfigHome, git, remote, bare);
-  const indexPath = join(root, "workspace.json"), clone = join(root, "Chosen clone");
+  // The app clones with the stand-in ghq (scripts/fixtures/ghq/ghq), so the checkout lands under its root.
+  const indexPath = join(root, "workspace.json"), clone = join(ghqRoot, "github.com", newSlug);
   writeFileSync(indexPath, JSON.stringify({ selectedProject: current.id, welcomeCompleted: true, addProjectBaseDirectory: root,
     projects: [current, match], model: { provider: "local", model: "prompt-link-fixture", endpoint, contextWindow: 8192 } }), { mode: 0o600 });
   const index = () => JSON.parse(readFileSync(indexPath, "utf8"));
@@ -48,7 +49,7 @@ export async function verifyPromptLinks(driver, { root, gitConfigHome, git, endp
   const count = () => index().projects.reduce((n, p) => n + p.conversations.length, 0);
   const url = fields => "tncode://new/v1?" + new URLSearchParams(fields);
   const has = id => tree().includes('id="' + id + '"');
-  const restored = id => !has("prompt-link-title") && !has("project-clone-destination") && draft().id === id;
+  const restored = id => !has("prompt-link-title") && !has("prompt-link-clone-destination") && draft().id === id;
   const text = "Compare the totals 🌱 + 1", link = url({ prompt: text, repo: slug });
   const cloneText = "Keep this draft in the clone.", cloneLink = url({ prompt: cloneText, repo: newSlug });
   async function beginClone() {
@@ -57,8 +58,8 @@ export async function verifyPromptLinks(driver, { root, gitConfigHome, git, endp
     press("prompt-link-find-project");
     await until(() => visible("prompt-link-no-match") && visible("prompt-link-clone"), "no registered project with that remote");
     press("prompt-link-clone");
-    await until(() => value("prompt-link-clone-remote").includes(remote), "prefilled repository in the clone form");
-    await setField("project-clone-destination", clone);
+    await until(() => value("prompt-link-clone-remote").includes(remote) && value("prompt-link-clone-destination").includes(clone),
+      "repository and its ghq folder in the clone form");
   }
   async function findMatch() {
     openPromptLink(link);
@@ -163,10 +164,10 @@ export async function verifyPromptLinks(driver, { root, gitConfigHome, git, endp
   } finally { removeFixtureCredential(root, "local:" + endpoint); }
 }
 
-export async function verifyPRPromptLinks(driver, { root, gitConfigHome, git, headFile, stateFile, app, launch, quit, record }) {
+export async function verifyPRPromptLinks(driver, { root, gitConfigHome, git, headFile, stateFile, app, launch, quit, record, ghqRoot }) {
   const { press, dismiss, openPromptLink, visible, value, setField, tree, until } = driver;
   const uuid = () => randomUUID().toUpperCase();
-  const original = join(root, "Original"), source = join(root, "Source"), clone = join(root, "Cloned project");
+  const original = join(root, "Original"), source = join(root, "Source"), clone = join(ghqRoot, "github.com/fixture/workspace");
   const bare = join(root, "remote.git"), remote = "https://github.com/fixture/workspace.git", projectID = uuid(), draftID = uuid();
   const initial = "Keep my existing project draft", firstPrompt = "Review the proposed change.", replacement = "Use this amended review prompt.";
   const link = text => "tncode://new/v1?" + new URLSearchParams({ pr: "fixture/workspace/42", prompt: text });
@@ -205,10 +206,10 @@ export async function verifyPRPromptLinks(driver, { root, gitConfigHome, git, he
   await until(() => visible("prompt-link-clone"), "explicit Clone Repository choice for the missing PR project");
   assert(!existsSync(clone));
   press("prompt-link-clone");
-  await until(() => value("prompt-link-clone-remote").includes(remote), "reviewed GitHub remote");
-  await setField("project-clone-destination", clone);
+  await until(() => value("prompt-link-clone-remote").includes(remote) && value("prompt-link-clone-destination").includes(clone),
+    "reviewed GitHub remote and its ghq folder");
   dismiss("confirm-project");
-  await until(() => existsSync(join(clone, ".git")) && index().projects.length === 2 && !has("project-clone-destination"),
+  await until(() => existsSync(join(clone, ".git")) && index().projects.length === 2 && !has("prompt-link-clone-destination"),
     "cloned project registered without a thread");
   assert.equal(selected().id, draftID);
   assert.equal(count(), 1);

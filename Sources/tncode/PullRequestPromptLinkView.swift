@@ -9,7 +9,7 @@ struct PullRequestPromptLinkView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var lookupID: UUID?
     @State private var target: PullRequestPromptLinkTarget?
-    @State private var clone: (ProjectPickerRequest, ProjectCloneRemote)?
+    @State private var clone: (ProjectPickerRequest, GhqRemote)?
     @State private var preparing = false
     @State private var error: String?
 
@@ -28,8 +28,8 @@ struct PullRequestPromptLinkView: View {
 
     var body: some View {
         if let (request, remote) = clone {
-            ProjectFolderView(request: request, cloneRemote: remote) { source in
-                try await model.openProject(source, request: request)
+            GhqCloneView(remote: remote, loadCatalog: model.ghqCatalog) {
+                try await model.openProject(.ghq(remote), request: request)
             }
         } else {
             VStack(alignment: .leading, spacing: 12) {
