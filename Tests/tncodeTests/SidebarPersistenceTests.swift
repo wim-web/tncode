@@ -144,7 +144,6 @@ final class SidebarPersistenceTests: XCTestCase {
         let alphaRow = "project-filter-choice-\(alpha.id)"
         let betaRow = "project-filter-choice-\(beta.id)"
         let gammaRow = "project-filter-choice-\(gamma.id)"
-        let add = "project-filter-add"
         let all = "project-filter-all"
         let search = "project-filter-search"
         let empty = "project-filter-no-results"
@@ -177,14 +176,14 @@ final class SidebarPersistenceTests: XCTestCase {
                 let window = try SidebarOffscreenPanel(SidebarPickerFixture(model: model))
                 defer { window.close() }
                 let editor = try await searchEditor(in: window, after: "opening")
-                XCTAssertNotNil(window.element(add))
                 XCTAssertNotNil(window.element(all))
+                XCTAssertNotNil(window.element("project-filter-new-group"))
                 replaceQuery(" CAFE ", in: editor)
                 try await window.waitFor("both matching project titles") {
                     window.element(alphaRow) != nil && window.element(betaRow) != nil && window.element(gammaRow) == nil
                 }
-                XCTAssertNil(window.element(add))
                 XCTAssertNil(window.element(all))
+                XCTAssertNil(window.element("project-filter-new-group"))
                 try window.key(kVK_Return, "\r")
                 try await window.waitFor("closed picker after plain Return") { window.element(search) == nil }
                 try checkScope([alpha.id])
@@ -247,7 +246,7 @@ final class SidebarPersistenceTests: XCTestCase {
         let restoredEditor = try await searchEditor(in: restoredWindow, after: "restoring the workspace")
         XCTAssertEqual(restoredEditor.string, "")
         XCTAssertNotNil(restoredWindow.element(all))
-        try restoredWindow.key(kVK_DownArrow, "\u{f701}")
+        // All projects is the first row now that Add project lives outside the filter.
         try restoredWindow.key(kVK_ANSI_KeypadEnter, "\u{3}")
         try await restoredWindow.waitFor("closed picker after All Projects") { restoredWindow.element(search) == nil }
         XCTAssertTrue(restored.sidebarProjectFilter.selection.isEmpty)
@@ -333,10 +332,10 @@ final class SidebarPersistenceTests: XCTestCase {
 
         _ = try await openPicker()
         try window.key(kVK_Return, "\r")
-        try await window.waitFor("Add project to open the project sources") {
-            window.element(search) == nil && model.projectPicker != nil
+        try await window.waitFor("Return on the first row to show all projects") {
+            window.element(search) == nil && model.sidebarProjectFilter.selection.isEmpty
         }
-        XCTAssertEqual(model.sidebarProjectFilter.selection, [beta.id])
+        XCTAssertNil(model.projectPicker, "The filter no longer adds projects.")
     }
 
     func testWorkspaceDraftProjectPopoverKeyboard() async throws {

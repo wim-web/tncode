@@ -31,11 +31,10 @@ export async function verifySidebarPersistence(driver, { root, git, launch, quit
   const scopedTo = (...expected) => included().sort().join() === expected.sort().join();
   const current = () => index().selectedProject === gamma.id && value("composer").includes("Gamma unsent");
   const search = "project-filter-search";
-  const add = "project-filter-add";
   const all = "project-filter-all";
   async function filters() {
     press("thread-filters");
-    await until(() => visible(search).includes("focused=true") && visible(add) && visible(all) && visible(choice(alpha)),
+    await until(() => visible(search).includes("focused=true") && visible(all) && visible(choice(alpha)),
       "focused project picker with its default choices");
   }
   await launch("model-settings", root);
@@ -48,9 +47,7 @@ export async function verifySidebarPersistence(driver, { root, git, launch, quit
   }
   await filters();
   keyFor(search, 36);
-  await until(() => !has(search) && visible("project-source-local"), "Return on the initial row opens Add project");
-  dismiss("cancel-project");
-  await until(() => !has("project-source-local") && scopedTo() && current(), "cancelling Add project kept Gamma's draft");
+  await until(() => !has(search) && scopedTo() && current(), "Return on the initial row chose All projects and kept Gamma's draft");
   await filters();
   click(choice(alpha));
   await until(() => !has(search) && scopedTo(alpha.id) && visible(row(alpha)) && !has(row(gamma)), "plain click selected one project and closed the picker");

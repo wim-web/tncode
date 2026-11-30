@@ -255,8 +255,18 @@ struct WorkspaceView: View {
         let pinned: [SidebarThread]
         let active: [SidebarThread]
         let groups: [SidebarProjectGroup]
+        /// The project groups' headings over `groups`, while the grouped sidebar shows every project.
+        var sections: [SidebarGroupSection] = []
         let snoozed: [SnoozedRow]
         let settled: [SidebarThread]
+
+        /// The folders' rows in the order the sidebar shows them, each thread once.
+        var folderRows: [SidebarThread] {
+            guard !sections.isEmpty else { return groups.flatMap(\.rows) }
+            var seen = Set<UUID>()
+            return sections.filter { !$0.collapsed }.flatMap { $0.folders.flatMap(\.rows) }
+                .filter { seen.insert($0.id).inserted }
+        }
     }
 
     private struct SidebarProjectGroup: Identifiable {
@@ -265,6 +275,16 @@ struct WorkspaceView: View {
         /// The threads a closed folder hides; its header counts them and shows their most urgent state.
         var hidden: [SidebarThread] = []
         var id: UUID { project.id }
+    }
+
+    /// A project group's heading and its folders, or the projects in no group.
+    private struct SidebarGroupSection: Identifiable {
+        let kind: SidebarGroupSections.Kind
+        let title: String
+        let folders: [SidebarProjectGroup]
+        let collapsed: Bool
+        var id: SidebarGroupSections.Kind { kind }
+        var threads: [SidebarThread] { folders.flatMap { $0.rows + $0.hidden } }
     }
 
     private enum TranscriptAnchor: Hashable {
@@ -1119,7 +1139,38 @@ struct WorkspaceView: View {
         } : []
         return SidebarShelves(hasThreads: !allThreads.isEmpty, drafts: drafts,
                               pinned: pinned, active: grouped ? [] : active,
-                              groups: groups, snoozed: snoozed, settled: settled)
+                              groups: groups, sections: groupSections(groups),
+                              snoozed: snoozed, settled: settled)
+    }
+
+    /// Project group headings, shown only while the grouped sidebar lists every project.
+    private var showsGroupSections: Bool {
+        grouped && !model.showArchive && projectFilter.selection.isEmpty && !model.projectGroups.isEmpty
+    }
+
+    private func groupSections(_ folders: [SidebarProjectGroup]) -> [SidebarGroupSection] {
+        guard showsGroupSections else { return [] }
+        let groups = model.projectGroups
+        return SidebarGroupSections.arrange(folders, groups: groups, project: \.project).map { section in
+            switch section.kind {
+            case .group(let id):
+                let group = groups.first { $0.id == id }
+                return SidebarGroupSection(kind: section.kind, title: group?.name ?? "", folders: section.folders,
+                                           collapsed: group?.sidebarCollapsed == true)
+            case .ungrouped:
+                return SidebarGroupSection(kind: section.kind, title: String(localized: "No group"),
+                                           folders: section.folders,
+                                           collapsed: model.workspace.ungroupedProjectsCollapsed == true)
+            }
+        }
+    }
+
+    /// The projects in the order the grouped sidebar shows their folders, each once.
+    private var groupedFolderOrder: [Project] {
+        guard showsGroupSections else { return filteredProjects }
+        var seen = Set<UUID>()
+        return SidebarGroupSections.arrange(filteredProjects, groups: model.projectGroups, project: { $0 })
+            .flatMap(\.folders).filter { seen.insert($0.id).inserted }
     }
 
     private func visibleSnoozedRows(_ rows: [SnoozedRow]) -> [SnoozedRow] {
@@ -1145,9 +1196,22 @@ struct WorkspaceView: View {
         ForEach(shelves.pinned) { link in threadRow(link, variant: .card, reorder: canReorderThreads) }
         if grouped {
             ForEach(shelves.active) { link in threadRow(link, variant: .card) }
-            ForEach(shelves.groups) { group in
-                projectGroup(group.project, items: group.rows, hidden: group.hidden,
-                             first: group.id == shelves.groups.first?.id && shelves.pinned.isEmpty && shelves.active.isEmpty)
+            if shelves.sections.isEmpty {
+                ForEach(shelves.groups) { group in
+                    projectGroup(group.project, items: group.rows, hidden: group.hidden,
+                                 first: group.id == shelves.groups.first?.id && shelves.pinned.isEmpty && shelves.active.isEmpty)
+                }
+            } else {
+                ForEach(shelves.sections) { section in
+                    groupSectionHeader(section,
+                                       first: section.id == shelves.sections.first?.id && shelves.pinned.isEmpty)
+                    if !section.collapsed {
+                        ForEach(section.folders) { group in
+                            projectGroup(group.project, items: group.rows, hidden: group.hidden,
+                                         first: group.id == section.folders.first?.id)
+                        }
+                    }
+                }
             }
         } else {
             if dragging {
@@ -1215,6 +1279,48 @@ struct WorkspaceView: View {
         .contentShape(Rectangle())
     }
 
+    /// A project group's heading in the grouped sidebar: a click opens or closes it, and a closed one keeps the
+    /// most urgent state of the threads under it in view.
+    private func groupSectionHeader(_ section: SidebarGroupSection, first: Bool) -> some View {
+        let groupID: UUID? = if case .group(let id) = section.kind { id } else { nil }
+        let identifier = groupID.map { "project-group-section-\($0)" } ?? "project-group-section-ungrouped"
+        return Button {
+            model.setProjectGroupCollapsed(groupID, collapsed: !section.collapsed)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .rotationEffect(.degrees(section.collapsed ? -90 : 0))
+                    .foregroundStyle(palette.sidebarIcon)
+                Text(verbatim: section.title)
+                    .font(.system(size: 12, weight: groupID == nil ? .medium : .semibold))
+                    .foregroundStyle(groupID == nil ? palette.sidebarMuted : palette.sidebarForeground.opacity(0.9))
+                    .lineLimit(1)
+                if section.collapsed, let dot = folderDot(section.threads) {
+                    Circle().fill(dot).frame(width: 6, height: 6).accessibilityHidden(true)
+                }
+                Rectangle().fill(palette.border).frame(height: 1).frame(maxWidth: .infinity)
+                    .accessibilityHidden(true)
+                Text(section.folders.count.formatted())
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.sidebarMuted)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, first ? 0 : 10)
+        .contextMenu {
+            if let groupID {
+                Button("Show only this group") { model.showProjectGroup(groupID) }
+            }
+        }
+        .accessibilityIdentifier(identifier)
+        .accessibilityValue(section.collapsed ? "Collapsed" : "Expanded")
+    }
+
     private func sidebarDrop(at placement: SidebarThreadPlacement) -> SidebarThreadDrag.Destination? {
         guard canReorderThreads else { return nil }
         return .init(drag: sidebarThreadDrag, placement: placement, order: { origin in
@@ -1250,13 +1356,30 @@ struct WorkspaceView: View {
         }
     }
 
+    /// The project filter. T3 Code shows a folder here; tncode shows a filter, or the name of the group it shows.
     private var sidebarOptions: some View {
         let selected = orderedProjects.filter { projectFilter.selection.contains($0.id) }
-        let label = selected.isEmpty ? String(localized: "Projects") :
+        let group = model.activeProjectGroup
+        let label = if let group {
+            String(localized: "Group: \(group.name)")
+        } else if selected.isEmpty {
+            String(localized: "Projects")
+        } else {
             String(localized: "Projects: \(selected.map(\.displayTitle).joined(separator: ", "))")
+        }
         return Button { showingSidebarFilters.toggle() } label: {
-            if selected.isEmpty {
-                LucideIcon(.folder)
+            if let group {
+                HStack(spacing: 4) {
+                    // Shortened by hand: a width cap would stretch a short name to the cap.
+                    Text(verbatim: group.name.count > 16 ? group.name.prefix(15) + "…" : group.name)
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.sidebarForeground)
+                        .lineLimit(1)
+                        .fixedSize()
+                    LucideIcon(.chevronDown, size: 12)
+                }
+            } else if selected.isEmpty {
+                LucideIcon(.listFilter)
             } else {
                 HStack(spacing: -4) {
                     ForEach(selected.prefix(2)) { project in
@@ -1267,7 +1390,7 @@ struct WorkspaceView: View {
                 }
             }
         }
-        .buttonStyle(T3SidebarIconButtonStyle())
+        .buttonStyle(T3SidebarIconButtonStyle(fitsLabel: group != nil))
         .focused($sidebarProjectsFocused)
         .help(label)
         .accessibilityLabel(label)
@@ -2216,7 +2339,7 @@ struct WorkspaceView: View {
         let pinned = candidates.filter { $0.thread.threadShelf == .pinned }
         let active = candidates.filter { $0.thread.threadShelf == .active }
         let ordered = pinned + (grouped
-            ? filteredProjects.flatMap { project in
+            ? groupedFolderOrder.flatMap { project in
                 active.filter { project.isScratch ? $0.project.isScratch : $0.project.id == project.id }
             }
             : active)
@@ -4553,7 +4676,7 @@ struct WorkspaceView: View {
               customSnooze == nil, model.promptLinkReview == nil,
               !model.blocksLeavingThread, model.editingQueuedMessageID == nil,
               (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
-        let rows = shelves.drafts + shelves.pinned + shelves.active + shelves.groups.flatMap(\.rows)
+        let rows = shelves.drafts + shelves.pinned + shelves.active + shelves.folderRows
             + visibleSnoozedRows(shelves.snoozed).map(\.link) + (settledExpanded ? shelves.settled : [])
         let selected = model.conversation.flatMap { thread in
             model.project?.isScratch == true || model.showsInSidebar(thread) ? thread.id : nil

@@ -2100,3 +2100,18 @@
 "No matches found." = "一致するものはありません。";
 "Go to the Previous Month" = "前の月へ";
 "Go to the Next Month" = "次の月へ";
+
+/* Sidebar project groups */
+"Group: %@" = "グループ: %@";
+"New group" = "新しいグループ";
+"No group" = "グループなし";
+"Show only this group" = "このグループだけ表示";
+"Groups" = "グループ";
+"Save %lld selected as a group…" = "選択中の %lld 件をグループとして保存…";
+"Create group…" = "グループを作成…";
+"Edit %@" = "%@ を編集";
+"%lld projects" = "%lld プロジェクト";
+"1 project" = "1 プロジェクト";
+"Edit group" = "グループを編集";
+"Group name" = "グループ名";
+"Delete group" = "グループを削除";
