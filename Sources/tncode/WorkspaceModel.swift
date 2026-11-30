@@ -1022,7 +1022,9 @@ final class WorkspaceModel: ObservableObject {
     /// The threads a message mentions with `@`, which go along so Pi can read them.
     private func threadContexts(in text: String) -> [PiThreadContext] {
         guard text.contains("\(ThreadLink.scheme)://thread/") else { return [] }
-        let links = text.matches(of: #/\]\((tncode://thread/[^\s)]+)\)/#).compactMap { ThreadLink(text: String($0.output.1)) }
+        // Any edition's scheme; ThreadLink keeps only this edition's links.
+        let links = text.matches(of: #/\]\(([A-Za-z][A-Za-z0-9+.\-]*://thread/[^\s)]+)\)/#)
+            .compactMap { ThreadLink(text: String($0.output.1)) }
         var seen = Set<UUID>()
         return links.compactMap { link in
             guard seen.insert(link.threadID).inserted else { return nil }

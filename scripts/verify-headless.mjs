@@ -86,6 +86,7 @@ async function verify() {
   const optIn = new Set([
     "DesignSnapshotTests/testRenderDesignSnapshots", // TNCODE_DESIGN_SNAPSHOTS
     "T3PopupSnapshotTests/testRenderPopups", // TNCODE_DESIGN_SNAPSHOTS
+    "EnvironmentIdentificationTests/testRenderStageArtworkSnapshots", // TNCODE_STAGE_SNAPSHOTS
   ]);
 
   try {

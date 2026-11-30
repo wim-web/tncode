@@ -23,9 +23,19 @@ struct TncodeApp: App {
         let override = args.firstIndex(of: "--workspace").flatMap { index in
             args.indices.contains(index + 1) ? args[index + 1] : nil
         }
-        // Like T3 Code's ~/.t3, the data folder sits in the home folder.
+        // Like T3 Code's ~/.t3, the data folder sits in the home folder. A Dev build has its own.
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let edition = AppEdition.current
         let root = override.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".tncode", isDirectory: true)
+            ?? home.appendingPathComponent(edition.dataFolder, isDirectory: true)
+        if override == nil, let seed = edition.seed {
+            do {
+                try AppEditionSeed.refresh(root: root, from: home.appendingPathComponent(seed.dataFolder, isDirectory: true),
+                                           seed: seed, bundleIdentifier: Bundle.main.bundleIdentifier)
+            } catch {
+                FileHandle.standardError.write(Data("Could not copy the release app's data: \(error)\n".utf8))
+            }
+        }
         launchProject = args.firstIndex(of: "--project").flatMap { index in
             args.indices.contains(index + 1) ? URL(fileURLWithPath: args[index + 1], isDirectory: true) : nil
         }
@@ -136,6 +146,7 @@ struct TncodeApp: App {
                 .frame(minWidth: 800, minHeight: 540)
                 // Outermost so Settings and other overlays use the chosen themes too.
                 .environment(\.t3Themes, appearance.themes)
+                .environment(\.environmentIdentification, appearance.identification)
         }
         .handlesExternalEvents(matching: [ThreadLink.scheme])
         .defaultSize(width: 1080, height: 720)

@@ -2226,3 +2226,13 @@
 "Send an empty string to the extension." = "拡張機能に空の文字列を送ります。";
 "Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for %@ because the folder is not trusted. To load them, run pi in that folder, trust it or its parent with /trust, then start a new thread in the same folder." = "%@ のフォルダーが信頼されていないため、Pi はプロジェクトの設定、拡張機能、スキル、プロンプト、MCP サーバー、システムプロンプトのファイルを読み込みませんでした。読み込むには、そのフォルダーで pi を実行し、/trust でフォルダーかその親フォルダーを信頼してから、同じフォルダーで新しいスレッドを始めてください。";
 "Could not load the skill at %@." = "%@ のスキルを読み込めませんでした。";
+
+"Environment identification" = "環境の識別";
+"Choose how Dev and Nightly environments are identified." = "Dev と Nightly の環境の見分け方を選択します。";
+"Show Dev or Nightly artwork in the sidebar header." = "サイドバーのヘッダーに Dev または Nightly のアートワークを表示します。";
+"Dev artwork" = "Dev のアートワーク";
+"Nightly artwork" = "Nightly のアートワーク";
+"Version pill" = "バージョン表示";
+"Artwork" = "アートワーク";
+"None" = "なし";
+"Reset environment identification to default" = "環境の識別をデフォルトにリセット";

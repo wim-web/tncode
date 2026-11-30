@@ -52,6 +52,10 @@ struct AppearanceSettingsView: View {
                 }
                 threadDetailsRow
                 sidebarLimitsRow
+                SettingsDivider()
+                SettingsAdvancedGroup(targets: [.environmentIdentification]) {
+                    environmentIdentificationRow
+                }
             }
             SettingsSection("Typography") {
                 SettingsRow("Word wrap", description: "Wrap long lines in code blocks, diffs, and file previews by default.",
@@ -67,6 +71,24 @@ struct AppearanceSettingsView: View {
         .foregroundStyle(palette.foreground)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("appearance-settings")
+    }
+
+    /// T3 Code's Environment identification: a Dev build's sidebar artwork, version pill, or nothing.
+    private var environmentIdentificationRow: some View {
+        var options = EnvironmentIdentification.options(for: settings.stage)
+        if !options.contains(where: { $0.0 == settings.environmentIdentification }) {
+            options.append((settings.environmentIdentification, settings.environmentIdentification.fallbackTitle))
+        }
+        return SettingsRow("Environment identification",
+                           description: EnvironmentIdentification.description(for: settings.stage),
+                           reset: settings.environmentIdentification == .defaultValue ? nil :
+                               SettingsResetButton("Reset environment identification to default",
+                                                   id: "reset-environment-identification") {
+                                   settings.environmentIdentification = .defaultValue
+                               }) {
+            T3Select("Environment identification", selection: $settings.environmentIdentification, options: options)
+                .settingsTarget(.environmentIdentification, focus: settingsFocus)
+        }
     }
 
     /// ThreadDetailsItemsRow: how many card items are on, opening the same menu as the card's right-click.

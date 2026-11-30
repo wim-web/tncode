@@ -235,7 +235,7 @@ final class ComposerPiMenusTests: XCTestCase {
         let candidates = model.composerThreadCandidates(excluding: fixture.thread)
         XCTAssertEqual(candidates.map(\.title), ["Other thread"])
         let mention = try XCTUnwrap(model.composerThreadMention(candidates[0]))
-        XCTAssertTrue(mention.hasPrefix("[Other thread](tncode://thread/v1/"))
+        XCTAssertTrue(mention.hasPrefix("[Other thread](\(ThreadLink.scheme)://thread/v1/"))
         model.draft = "Compare with \(mention) and \(mention)"
         model.send()
         let contexts = try XCTUnwrap(fixture.worker.prompts.last?.threadContexts)

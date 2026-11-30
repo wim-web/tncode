@@ -13,6 +13,15 @@ Xcode（Swift 6.2 以降）と Node.js 22.19 以降・npm を用意し、リポ�
 open dist/tncode.app
 ```
 
+`--install` を付けると `dist` ではなく `~/Applications/tncode.app` に入れる。checkout を消しても残り、Spotlight から開ける。入れ先の tncode が起動中なら入れ替えずに止まるので、終了してから入れ直す。
+
+tncode を使いながら手元の変更を試すときは、`--dev` を付けて Dev 版を作る。Dev 版（`dist/tncode Dev.app`）は bundle ID・データフォルダ（`~/.tncode-dev`）・リンクの scheme（`tncode-dev://`）が別なので、release 版を閉じずに並べて起動できる。新しいビルドを最初に起動したとき、release 版のスレッドと設定（`~/.tncode` と外観などの設定）を写す。Dev 版で変えた内容は次のビルドまで残る。サイドバーの上部と送信ボタンには T3 Code の Dev 版と同じアートワークが出る（設定 → 外観 → インターフェース → 詳細設定 → 環境の識別で、バージョン表示やなしに変えられる）。worktree は写さないので、写したスレッドは両方の版で同じ checkout を開く（Dev 版でそこのファイルを変えると release 版にも出る）。
+
+```sh
+./scripts/build-app.sh --dev
+open "dist/tncode Dev.app"
+```
+
 使い方は [docs/guide.md](docs/guide.md) にある。
 
 ## 構成
