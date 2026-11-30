@@ -593,6 +593,43 @@ struct Workspace: Codable {
     var effectiveSnoozeOptions: [ThreadSnoozeSchedule.Option] {
         snoozeOptions ?? ThreadSnoozeSchedule.defaultOptions
     }
+
+    private struct DeviceDefaultSetting {
+        let name: () -> String
+        let isChanged: (Workspace) -> Bool
+        let reset: (inout Workspace) -> Void
+    }
+
+    private static let deviceDefaultSettings: [DeviceDefaultSetting] = [
+        .init(name: { String(localized: "Snooze options") },
+              isChanged: { $0.effectiveSnoozeOptions != ThreadSnoozeSchedule.defaultOptions },
+              reset: { $0.snoozeOptions = nil }),
+        .init(name: { String(localized: "New thread mode") },
+              isChanged: { $0.defaultThreadEnvMode != nil },
+              reset: { $0.defaultThreadEnvMode = nil }),
+        .init(name: { String(localized: "Start from remote") },
+              isChanged: { !$0.startNewWorktreesFromRemote },
+              reset: { $0.newWorktreesStartFromRemote = nil }),
+        .init(name: { String(localized: "Add project base directory") },
+              isChanged: { $0.addProjectBaseDirectory?.isEmpty == false },
+              reset: { $0.addProjectBaseDirectory = nil }),
+        .init(name: { String(localized: "Archive confirmation") },
+              isChanged: { $0.confirmThreadArchive == true },
+              reset: { $0.confirmThreadArchive = nil }),
+    ]
+
+    var changedDeviceSettingNames: [String] {
+        Self.deviceDefaultSettings.compactMap { $0.isChanged(self) ? $0.name() : nil }
+    }
+
+    mutating func resetDeviceDefaults() -> Bool {
+        var changed = false
+        for setting in Self.deviceDefaultSettings where setting.isChanged(self) {
+            setting.reset(&self)
+            changed = true
+        }
+        return changed
+    }
 }
 
 /// A named set of projects, such as Personal or Work, that the sidebar's project filter switches to in one

@@ -1273,15 +1273,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func restoreDeviceWorkspaceDefaults() throws {
-        guard confirmsThreadArchive || workspace.addProjectBaseDirectory?.isEmpty == false ||
-              workspace.defaultThreadEnvMode != nil || !workspace.startNewWorktreesFromRemote ||
-              workspace.effectiveSnoozeOptions != ThreadSnoozeSchedule.defaultOptions else { return }
         var updated = workspace
-        updated.confirmThreadArchive = nil
-        updated.addProjectBaseDirectory = nil
-        updated.defaultThreadEnvMode = nil
-        updated.newWorktreesStartFromRemote = nil
-        updated.snoozeOptions = nil
+        guard updated.resetDeviceDefaults() else { return }
         try persist(updated)
     }
 
