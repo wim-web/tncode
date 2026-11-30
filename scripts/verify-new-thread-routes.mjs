@@ -63,17 +63,12 @@ export async function verifyNewThreadRoutes(driver, context) {
   const field = "command-palette-search";
   const regular = () => index().projects.filter(p => p.kind !== "scratch");
   const keyN = [45, "cmd"], keyChoose = [31, "cmd", "shift"], keyLocal = [45, "cmd", "shift"], keyScratch = [45, "cmd", "opt"];
-  async function openFolder(path, viaNew = false) {
+  async function openFolder(path) {
     press("open-project");
-    if (viaNew) {
-      press("project-source-new");
-      await until(() => visible("project-source-existing"), "Add existing project on the New project form");
-      press("project-source-existing");
-    }
-    await until(() => visible("project-source-local"), "select a project source");
-    press("project-source-local");
-    await setField("project-path", path);
-    dismiss("confirm-project");
+    await until(() => visible("add-project-search"), "Add project");
+    await setField("add-project-search", path);
+    await until(() => visible("add-project-folder"), "typed folder row");
+    dismiss("add-project-folder");
     await until(() => realpathSync(active().path) === realpathSync(path) && focused("composer"), "draft in the registered folder");
     return active().id;
   }
@@ -95,7 +90,7 @@ export async function verifyNewThreadRoutes(driver, context) {
     assert.equal(index().projects.length, 0);
   }
   record("With no project, Command-N, Command-Shift-O and Command-Shift-N opened the chooser. Escape returned Home with no new thread.");
-  const alphaID = await openFolder(alpha, true);
+  const alphaID = await openFolder(alpha);
   const first = active().selectedConversation;
   const emptyDraft = readFileSync(indexPath);
   driver.click("new-conversation");
@@ -111,7 +106,7 @@ export async function verifyNewThreadRoutes(driver, context) {
   await openFromComposer(keyChoose);
   await until(() => focused("composer") && !has(field), "Command-Shift-O reuses the empty draft with one project");
   assert.equal(active().selectedConversation, second);
-  assert.equal(await openFolder(alpha, true), alphaID);
+  assert.equal(await openFolder(alpha), alphaID);
   assert.equal(regular().length, 1);
   record("With one project, clicking New Thread on its open empty draft showed the picker. Escape preserved the saved workspace. Both shortcuts used Alpha directly.");
   const betaID = await openFolder(beta);

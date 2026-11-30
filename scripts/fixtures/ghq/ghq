@@ -1,0 +1,28 @@
+#!/bin/bash
+# A stand-in for ghq in tests and UI verification. It keeps checkouts under $FAKE_GHQ_ROOT and answers
+# `root`, `root --all`, `list --full-path` and `get <url>`. `get` clones $FAKE_GHQ_SOURCE, or the URL itself when
+# that is empty (git's url.<base>.insteadOf can point it at a local mirror). With $FAKE_GHQ_HANG set, `get` marks the
+# target as started and waits until it is stopped, removing the target on SIGTERM as git clone does.
+root="$FAKE_GHQ_ROOT"
+case "$1" in
+root) printf '%s\n' "$root" ;;
+list)
+  find "$root" -mindepth 3 -maxdepth 3 -type d | sort | while IFS= read -r dir; do
+    if [ -e "$dir/.git" ]; then printf '%s\n' "$dir"; fi
+  done ;;
+get)
+  rel="${2#*://}"; rel="${rel#*@}"; rel="${rel/://}"; rel="${rel%/}"; rel="${rel%.git}"
+  target="$root/$rel"
+  if [ -n "$FAKE_GHQ_HANG" ]; then
+    trap 'rm -rf "$target"; exit 143' TERM
+    mkdir -p "$target"
+    : > "$target/.started"
+    sleep 30 &
+    wait $!
+    exit 1
+  fi
+  if [ -e "$target/.git" ]; then echo "      exists $target" >&2; exit 0; fi
+  mkdir -p "$(dirname "$target")"
+  exec /usr/bin/git clone -q -- "${FAKE_GHQ_SOURCE:-$2}" "$target" ;;
+*) echo "unknown command $1" >&2; exit 2 ;;
+esac

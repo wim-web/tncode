@@ -276,7 +276,7 @@ final class NewThreadShortcutTests: XCTestCase {
         func openAdd() async throws {
             let (popover, _) = try await fixture.window.openSearchPopover("draft-project-trigger")
             try await fixture.pressKey(kVK_Return, "\r")
-            _ = try await fixture.find("project-source-local")
+            _ = try await fixture.find("add-project-search")
             XCTAssertFalse(popover.isShown)
         }
 
@@ -288,8 +288,8 @@ final class NewThreadShortcutTests: XCTestCase {
         }
 
         try await openAdd()
-        try await fixture.press("cancel-project")
-        try await fixture.resumeAfterSheet()
+        try await fixture.press("add-project-backdrop")
+        try await fixture.waitFor("Add project to close") { fixture.model.projectPicker == nil }
         let originEditor = try await editor(for: draft.id)
         let text = try XCTUnwrap(draft.composerText)
         XCTAssertEqual(originEditor.string, text)
@@ -301,9 +301,9 @@ final class NewThreadShortcutTests: XCTestCase {
         XCTAssertEqual(fixture.model.draft, unsent)
 
         try await openAdd()
-        try await fixture.press("project-source-local")
-        try await fixture.press("confirm-project")
-        try await fixture.resumeAfterSheet()
+        try fixture.enterAddProjectQuery(folder.path)
+        try await fixture.press("add-project-folder")
+        try await fixture.waitFor("Add project to close") { fixture.model.projectPicker == nil }
         XCTAssertEqual(fixture.model.project?.path, folder.path)
         let destination = try XCTUnwrap(fixture.model.conversation)
         XCTAssertNotEqual(destination.id, draft.id)
@@ -327,7 +327,7 @@ final class NewThreadShortcutTests: XCTestCase {
         XCTAssertEqual(fixture.model.composerAttachments, draft.composerAttachments)
     }
 
-    func testAddExistingProjectFromNewProjectForm() async throws {
+    func testAddingARegisteredFolderKeepsItsThread() async throws {
         try requireTestDesktop()
         let fixture = try Fixture(projectCount: 2)
         defer { fixture.close() }
@@ -335,14 +335,11 @@ final class NewThreadShortcutTests: XCTestCase {
         let projectIDs = fixture.model.projects.map(\.id)
         // What ⌘O does; the sidebar's project filter no longer adds projects.
         fixture.model.openFolder()
-        try await fixture.press("project-source-new")
-        _ = try await fixture.find("project-name")
-        try fixture.enterProjectName("Name already typed")
-        try await fixture.press("project-source-existing")
-        _ = try await fixture.find("project-source-clone")
-        try await fixture.press("project-source-local")
-        try await fixture.press("confirm-project")
-        try await fixture.waitFor("project picker to close") { fixture.model.projectPicker == nil }
+        _ = try await fixture.find("add-project-message-ghq")
+        try fixture.enterAddProjectQuery(original.path)
+        _ = try await fixture.find("add-project-added")
+        try await fixture.pressKey(kVK_Return, "\r")
+        try await fixture.waitFor("Add project to close") { fixture.model.projectPicker == nil }
         XCTAssertEqual(try fixture.saved().projects.map(\.id), projectIDs)
         XCTAssertEqual(fixture.model.project?.id, original.id)
         XCTAssertEqual(fixture.model.conversation?.id, original.selectedConversation)
@@ -420,9 +417,10 @@ final class NewThreadShortcutTests: XCTestCase {
                 Workspace(projects: projects, selectedProject: projects.last?.id, welcomeCompleted: true,
                           addProjectBaseDirectory: projects.last?.path)
             )
-            model = WorkspaceModel(root: workspaceRoot, keychainService: namespace, readCredential: { _ in nil }) { _, _ in
-                throw WorkspaceError("No Pi helper in this test.")
-            }
+            // Add project lists no ghq repositories here, so the user's ghq never runs.
+            model = WorkspaceModel(root: workspaceRoot, keychainService: namespace, readCredential: { _ in nil },
+                                   makeProcess: { _, _ in throw WorkspaceError("No Pi helper in this test.") },
+                                   makeGhq: { nil })
             if let failure = model.startupFailure { throw failure }
             defaults = try XCTUnwrap(UserDefaults(suiteName: namespace))
             defaults.set(grouped, forKey: SidebarPreference.groupByProject)
@@ -554,13 +552,12 @@ final class NewThreadShortcutTests: XCTestCase {
             return window.contentView.flatMap(find)
         }
 
-        func enterProjectName(_ name: String) throws {
-            let sheet = try XCTUnwrap(window.attachedSheet)
-            let field = try XCTUnwrap(textField("Enter a project name", in: sheet))
-            XCTAssertTrue(sheet.makeFirstResponder(field))
+        func enterAddProjectQuery(_ text: String) throws {
+            let field = try XCTUnwrap(textField(String(localized: "Search repositories or paste a Git URL"), in: window))
+            XCTAssertTrue(window.makeFirstResponder(field))
             let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
-            editor.insertText(name, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-            XCTAssertEqual(editor.string, name)
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            XCTAssertEqual(editor.string, text)
         }
 
         func find(_ id: String) async throws -> AnyObject {

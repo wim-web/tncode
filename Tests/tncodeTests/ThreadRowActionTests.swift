@@ -325,7 +325,7 @@ final class ThreadRowActionTests: XCTestCase {
             board.clearContents()
             board.setString(" \(localText)\n", forType: .string)
             try model.openProject(retargeted, request: .init(relinking: projectID, startThread: false,
-                                                           initialPath: retargeted.path, basePath: nil))
+                                                           initialPath: retargeted.path))
             model.renameProject(projectID, title: "Renamed project")
             model.renameConversation(localID, in: projectID, title: "Renamed local thread")
             model.selectConversation(fixture.scratchThread.id, in: fixture.scratch.id)

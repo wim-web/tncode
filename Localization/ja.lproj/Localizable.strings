@@ -415,14 +415,6 @@
 "The Git index is locked. Finish the other Git operation and try again." = "Git のインデックスがロックされています。ほかの Git 操作を完了してから、もう一度お試しください。";
 "Git created the commit, but could not save the updated index. %@" = "Git はコミットを作成しましたが、更新されたインデックスを保存できませんでした。%@";
 "A Git argument contains a NUL character." = "Git の引数に NUL 文字が含まれています。";
-"Enter a name that can be used for a new folder." = "新しいフォルダーに使用できる名前を入力してください。";
-"That name is already in use in the chosen folder." = "その名前は選択したフォルダー内ですでに使用されています。";
-"Choose a local destination folder for the cloned repository." = "クローンしたリポジトリのローカルの保存先フォルダーを選択してください。";
-"The clone destination must be an empty folder." = "クローン先は空のフォルダーである必要があります。";
-"The clone destination changed before the repository could be added." = "リポジトリを追加する前にクローン先が変更されました。";
-"Could not finish installing the clone at %@. Files already placed there were kept. %@" = "%@ へのクローンのインストールを完了できませんでした。すでに配置されたファイルは保持されています。%@";
-"The operation was cancelled." = "操作はキャンセルされました。";
-"%@ Could not remove the temporary repository at %@. %@" = "%@ %@ にある一時リポジトリを削除できませんでした。%@";
 "Git returned unreadable output for %@." = "Git が %@ に対して読み取れない出力を返しました。";
 "Git %@ exited with status %d." = "Git %@ がステータス %d で終了しました。";
 
@@ -528,30 +520,35 @@
 "Open a thread or draft link from the clipboard" = "クリップボードにあるスレッドまたは下書きのリンクを開く";
 "Command Palette…" = "コマンドパレット…";
 
-/* ProjectFolderView.swift */
-"Relink project" = "プロジェクトを再リンク";
+/* AddProjectView.swift */
+"Search repositories" = "リポジトリを検索";
+"Search repositories or paste a Git URL" = "リポジトリを検索、または Git URL を貼り付け";
+"Other" = "その他";
+"ghq repositories" = "ghq のリポジトリ";
+"ghq repositories · %lld" = "ghq のリポジトリ · %lld 件";
+"Loading ghq repositories…" = "ghq のリポジトリを読み込んでいます…";
+"ghq has no repositories yet." = "ghq にはまだリポジトリがありません。";
+"No matching repositories." = "一致するリポジトリはありません。";
+"Added" = "追加済み";
+"Cloning…" = "クローン中…";
+"Clone with ghq get and add" = "ghq get でクローンして追加";
+"Browse for a folder…" = "フォルダーを参照…";
+"Choose a folder outside ghq" = "ghq の外にあるフォルダーを選ぶ";
+"Stop clone" = "中止";
+"Stopping clone…" = "中止しています…";
 "Clone repository" = "リポジトリをクローン";
-"Repository URL" = "リポジトリの URL";
-"Enter a Git clone URL" = "Git のクローン URL を入力";
-"Project name" = "プロジェクト名";
-"Enter a project name" = "プロジェクト名を入力";
-"Add existing project" = "既存のプロジェクトを追加";
-"Open a folder or clone a repository" = "フォルダーを開くか、リポジトリをクローン";
 "Cancelling clone…" = "クローンをキャンセルしています…";
 "Cloning repository…" = "リポジトリをクローンしています…";
-"Local folder" = "ローカルフォルダー";
-"Git URL" = "Git URL";
-"New project" = "新しいプロジェクト";
-"Browse…" = "参照…";
-"Parent folder" = "親フォルダー";
 "Destination folder" = "保存先フォルダー";
-"Enter a folder path" = "フォルダーのパスを入力";
-"Folders" = "フォルダー";
-"↑ ↓ Highlight, Tab Complete" = "↑ ↓ で選択、Tab で補完";
-"Create Project" = "プロジェクトを作成";
-"Continue" = "続行";
 "Clone" = "クローン";
-"Relink" = "再リンク";
+
+/* Ghq.swift */
+"Enter an https, ssh or git URL." = "https、ssh、git のいずれかの URL を入力してください。";
+"Enter the repository's URL, such as https://github.com/owner/repo." = "https://github.com/owner/repo のような、リポジトリの URL を入力してください。";
+"ghq was not found. Install ghq, or choose a folder with Browse." = "ghq が見つかりません。ghq をインストールするか、「フォルダーを参照…」でフォルダーを選んでください。";
+"ghq get finished, but ghq list does not show %@." = "ghq get は終わりましたが、ghq list に %@ がありません。";
+"ghq root printed no folder." = "ghq root がフォルダーを返しませんでした。";
+"ghq %@ failed with status %d." = "ghq %@ がステータス %d で失敗しました。";
 
 /* ProjectIcon.swift */
 "Imported image" = "インポートした画像";
@@ -573,6 +570,7 @@
 
 /* ProjectOverviewSettingsView.swift */
 "Name" = "名前";
+"Project name" = "プロジェクト名";
 "Project folder" = "プロジェクトフォルダー";
 "The project folder is no longer available." = "プロジェクトフォルダーは利用できなくなりました。";
 "Copy path" = "パスをコピー";
@@ -1012,10 +1010,8 @@
 "Create worktree" = "ワークツリーを作成";
 "Open thread" = "スレッドを開く";
 "Send first message" = "最初のメッセージを送信";
-"Enter a Git clone URL or a local repository path." = "Git のクローン URL またはローカルリポジトリのパスを入力してください。";
 "Remove the password from the URL and use your Git credentials." = "URL からパスワードを削除し、Git の資格情報を使用してください。";
 "Enter a folder path." = "フォルダーのパスを入力してください。";
-"Enter an absolute path or open a project to use a relative path." = "絶対パスを入力するか、プロジェクトを開いて相対パスを使用してください。";
 "Choose a local folder." = "ローカルフォルダーを選択してください。";
 "Choose an existing folder." = "既存のフォルダーを選択してください。";
 "New thread" = "新しいスレッド";
@@ -1181,9 +1177,7 @@
 "Finish opening the workspace and try the Usage link again." = "ワークスペースを開き終えてから、もう一度使用量のリンクをお試しください。";
 "Update or cancel the queued message edit before switching threads." = "スレッドを切り替える前に、キュー内のメッセージの編集を更新またはキャンセルしてください。";
 "Choose a local folder to relink this project." = "このプロジェクトを再リンクするローカルフォルダーを選択してください。";
-"The destination already belongs to a project. Choose another destination." = "保存先はすでにプロジェクトに属しています。別の保存先を選択してください。";
-"The destination changed before it could be added." = "保存先が追加される前に変更されました。";
-"The repository is ready at %@. %@\nAfter resolving the error, add the repository with Local folder." = "リポジトリは %@ に用意されています。%@\nエラーを解決したら、「ローカルフォルダー」でリポジトリを追加してください。";
+"The repository is ready at %@. %@\nAfter resolving the error, choose it again in Add project." = "リポジトリは %@ に用意されています。%@\nエラーを解決したら、「プロジェクトを追加」でもう一度選んでください。";
 "The selected project changed. Try opening the session again." = "選択したプロジェクトが変更されました。もう一度セッションを開いてみてください。";
 "Wait for the current operation before switching projects." = "プロジェクトを切り替える前に、現在の操作が終わるまでお待ちください。";
 "That folder already belongs to a project." = "そのフォルダーはすでにプロジェクトに属しています。";
@@ -1402,7 +1396,6 @@
 "Undo" = "元に戻す";
 "Usage (⌘U)" = "使用量 (⌘U)";
 "Usage" = "使用量";
-"Add Project" = "プロジェクトを追加";
 "Drop folders to add projects" = "フォルダーをドロップしてプロジェクトを追加";
 "Go back" = "戻る";
 "Go forward" = "進む";
@@ -1729,6 +1722,7 @@
 "Enter code " = "コード ";
 " in your browser." = " をブラウザーで入力してください。";
 "If the final localhost page does not load, paste its full URL here." = "最後の localhost のページが読み込まれない場合は、その URL 全体をここに貼り付けてください。";
+"Continue" = "続行";
 "Saved in Keychain. Projects using this provider share it." = "キーチェーンに保存済みです。このプロバイダーを使うプロジェクトで共有されます。";
 "Stored secret, enter a new value to replace" = "保存済みのシークレットです。置き換えるには新しい値を入力してください";
 "Paste API key" = "API キーを貼り付け";

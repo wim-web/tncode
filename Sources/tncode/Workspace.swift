@@ -383,57 +383,24 @@ struct ProjectPickerRequest: Identifiable {
     let id = UUID()
     let relinking: UUID?
     let startThread: Bool
+    /// Where Browse opens: Settings › Add project starts in, or the folder of the project being relinked.
     let initialPath: String
-    let basePath: String?
     var draftOrigin: DraftProjectScope? = nil
     var promptLink: PromptLinkReview? = nil
+
+    /// `initialPath` as a folder; a path that is not absolute or under `~` counts from the home folder.
+    var browseDirectory: URL {
+        let path = (initialPath as NSString).expandingTildeInPath
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return (path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true)
+                                    : URL(fileURLWithPath: path, isDirectory: true, relativeTo: home)).standardizedFileURL
+    }
 }
 
 enum ProjectSource {
     case localFolder(URL)
-    case newProject(name: String, parent: URL)
-    case clone(ProjectCloneRemote, destination: URL)
-}
-
-struct ProjectCloneRemote: Sendable {
-    let argument: String
-    let suggestedName: String
-
-    init(_ input: String, relativeTo basePath: String?) throws {
-        let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let invalid = WorkspaceError("Enter a Git clone URL or a local repository path.")
-        guard !address.isEmpty,
-              !address.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw invalid }
-
-        let repositoryPath: String
-        if address.hasPrefix("/") || address.hasPrefix("~/") || address.hasPrefix("./") || address.hasPrefix("../") {
-            let folder = try ProjectFolder.resolve(address, relativeTo: basePath)
-            argument = folder.standardizedFileURL.path
-            repositoryPath = argument
-        } else if address.contains("://") {
-            guard let url = URLComponents(string: address), let scheme = url.scheme?.lowercased(),
-                  ["file", "git", "http", "https", "ssh"].contains(scheme),
-                  scheme == "file" ? url.path.hasPrefix("/") : url.host?.isEmpty == false else { throw invalid }
-            guard url.password == nil else {
-                throw WorkspaceError("Remove the password from the URL and use your Git credentials.")
-            }
-            argument = address
-            repositoryPath = url.path
-        } else {
-            // Git also accepts SSH addresses such as git@host:owner/repo.git.
-            guard let separator = address.firstIndex(of: ":"), separator != address.startIndex,
-                  address.index(after: separator) != address.endIndex else { throw invalid }
-            let host = address[..<separator]
-            let path = address[address.index(after: separator)...]
-            guard !host.contains("/"), !host.contains(where: \.isWhitespace), !path.hasPrefix(":") else { throw invalid }
-            argument = address
-            repositoryPath = String(path)
-        }
-
-        let leaf = repositoryPath.split(separator: "/").last.map(String.init) ?? ""
-        let name = leaf.hasSuffix(".git") ? String(leaf.dropLast(4)) : leaf
-        suggestedName = name == "." || name == ".." || name.utf8.contains(0) ? "" : name
-    }
+    /// Cloned with `ghq get`, or found under ghq's root when ghq already has it.
+    case ghq(GhqRemote)
 }
 
 enum ProjectFolder {
@@ -444,20 +411,6 @@ enum ProjectFolder {
             path.hasPrefix("./") || path.hasPrefix("../")
         let start = anchored ? path : "~/" + path
         return start.hasSuffix("/") ? start : start + "/"
-    }
-
-    static func resolve(_ input: String, relativeTo basePath: String?) throws -> URL {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.utf8.contains(0) else {
-            throw WorkspaceError("Enter a folder path.")
-        }
-        let path = (trimmed as NSString).expandingTildeInPath
-        if path.hasPrefix("/") { return URL(fileURLWithPath: path, isDirectory: true) }
-        guard let basePath else {
-            throw WorkspaceError("Enter an absolute path or open a project to use a relative path.")
-        }
-        let base = URL(fileURLWithPath: basePath, isDirectory: true)
-        return URL(fileURLWithPath: path, isDirectory: true, relativeTo: base).absoluteURL
     }
 
     static func existing(at url: URL) throws -> URL {
