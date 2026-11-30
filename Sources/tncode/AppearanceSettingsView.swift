@@ -6,6 +6,7 @@ struct AppearanceSettingsView: View {
     @ObservedObject var settings: AppearanceSettings
     var settingsFocus: FocusState<SettingsFocus?>.Binding
     @AppStorage(DiffPreferences.wordWrap) private var wordWrap = DiffPreferences.defaultWordWrap
+    @AppStorage(ThreadDetailsItems.storageKey) private var hiddenDetailsItems = ""
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
 
@@ -45,6 +46,7 @@ struct AppearanceSettingsView: View {
                              options: ChatWidth.allCases.map { ($0, $0.title) }, defaultValue: .comfortable)
                         .settingsTarget(.chatWidth, focus: settingsFocus)
                 }
+                threadDetailsRow
             }
             SettingsSection("Typography") {
                 SettingsRow("Word wrap", description: "Wrap long lines in code blocks, diffs, and file previews by default.",
@@ -60,6 +62,32 @@ struct AppearanceSettingsView: View {
         .foregroundStyle(palette.foreground)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("appearance-settings")
+    }
+
+    /// ThreadDetailsItemsRow: how many card items are on, opening the same menu as the card's right-click.
+    private var threadDetailsRow: some View {
+        let items = ThreadDetailsItems(stored: hiddenDetailsItems)
+        let total = ThreadDetailsItem.allCases.count
+        return SettingsRow("Thread details",
+                           description: "Choose what the thread details card shows. You can also right-click the card.",
+                           reset: items.isDefault ? nil :
+                               SettingsResetButton("Reset thread details to default", id: "reset-thread-details") {
+                                   hiddenDetailsItems = ""
+                               }) {
+            T3MenuButton(placement: T3PopupPlacement(align: .end),
+                         items: { ThreadDetailsItems.menuItems($hiddenDetailsItems) }) { _ in
+                HStack(spacing: 6) {
+                    Text("\(items.shownCount) of \(total) on").lineLimit(1)
+                    Spacer(minLength: 0)
+                    LucideIcon(.chevronDown, size: 16)
+                }
+                .frame(width: 141)
+            }
+            .buttonStyle(T3ButtonStyle(kind: .outline))
+            .accessibilityLabel(Text("Thread details: \(items.shownCount) of \(total) on"))
+            .accessibilityIdentifier("thread-details-items")
+            .settingsTarget(.threadDetailsItems, focus: settingsFocus)
+        }
     }
 
     private func heading(_ title: String) -> some View {
