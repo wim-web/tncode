@@ -62,6 +62,11 @@ struct WorkspaceLayout {
         max(0, workspaceSize.height - Self.headerHeight - Self.detailsInset * 2)
     }
 
+    /// The popover's `max-height: min(calc(100dvh - 6.5rem), calc(var(--available-height) - 1rem))`.
+    var detailsPopoverHeight: CGFloat {
+        max(0, min(workspaceSize.height - 104, workspaceSize.height - Self.headerHeight - 16))
+    }
+
     private var detailsLaneEnd: CGFloat {
         chatWidth - Self.detailsWidth - Self.detailsInset - Self.detailsClearance
     }

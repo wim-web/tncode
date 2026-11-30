@@ -91,6 +91,7 @@ enum SettingsAnchor: String {
     case startFromRemote = "start-from-origin"
     case colorScheme = "appearance-color-scheme"
     case chatWidth = "appearance-chat-width"
+    case threadDetailsItems = "thread-details-items"
     case wordWrap = "word-wrap"
     case hideWhitespaceChanges = "hide-whitespace-changes"
     case sendShortcut = "send-shortcut"
@@ -319,6 +320,8 @@ struct SettingsSearch {
         .init(page: .appearance, anchor: .theme, title: "Themes", keywords: "appearance colors palette custom import"),
         .init(page: .appearance, anchor: .chatWidth, title: "Chat width",
               keywords: "wide full width column layout messages composer monitor"),
+        .init(page: .appearance, anchor: .threadDetailsItems, title: "Thread details",
+              keywords: "customize show hide panel card environment editor branch pull request changes lineage side chats"),
         .init(page: .appearance, anchor: .wordWrap, title: "Word wrap", keywords: "long lines code blocks diffs file previews"),
         .init(page: .chat, title: "Chat", keywords: "composer follow-ups"),
         .init(page: .chat, anchor: .sendShortcut, title: "Send shortcut",

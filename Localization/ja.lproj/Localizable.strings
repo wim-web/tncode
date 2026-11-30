@@ -2122,3 +2122,23 @@
 "Edit group" = "グループを編集";
 "Group name" = "グループ名";
 "Delete group" = "グループを削除";
+
+/* Thread details card (T3 Code's ThreadDetailsPanel) */
+"Environment and worktree" = "環境とワークツリー";
+"Branch and pull request" = "ブランチとプルリクエスト";
+"Lineage" = "系譜";
+"Show in thread details" = "スレッドの詳細に表示";
+"Choose what to show" = "表示する項目を選択";
+"Thread details" = "スレッドの詳細";
+"Choose what the thread details card shows. You can also right-click the card." = "スレッドの詳細カードに表示する項目を選択します。カードを右クリックしても選択できます。";
+"Reset thread details to default" = "スレッドの詳細をデフォルトにリセット";
+"%lld of %lld on" = "%2$lld 個中 %1$lld 個がオン";
+"Thread details: %lld of %lld on" = "スレッドの詳細: %2$lld 個中 %1$lld 個がオン";
+"Show %lld more" = "さらに %lld 件表示";
+"vs %@" = "vs %@";
+"Current worktree" = "現在のワークツリー";
+"Previous worktree" = "前のワークツリー";
+"Run context: %@, %@" = "実行コンテキスト: %@, %@";
+"Open in %@" = "%@ で開く";
+"Issue #%lld: %@" = "Issue #%lld: %@";
+"Idle" = "アイドル";

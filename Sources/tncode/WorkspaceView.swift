@@ -39,7 +39,20 @@ struct WorkspaceView: View {
     @FocusState private var sidebarProjectsFocused: Bool
     @FocusState private var findFocused: Bool
     @State private var findSelection: ComposerTextField.FindSelection?
-    @State private var showingDetails = false
+    @AppStorage(ThreadDetailsVisibility.storageKey) private var closedDetailsThreads = ""
+    @State private var detailsPopovers: Set<UUID> = []
+    /// Whether the current thread's details show as the inline card or as the header's popover.
+    @State private var detailsPresentation = ThreadDetailsVisibility.Presentation.inline
+    @AppStorage(ThreadDetailsItems.storageKey) private var hiddenDetailsItems = ""
+    @AppStorage(ExternalEditor.storageKey) private var preferredEditor = ""
+    @State private var detailsMenu: DetailsMenu?
+    @State private var detailsExpanded: Set<String> = []
+    @State private var detailsListLimits: [String: Int] = [:]
+    @State private var detailsHeights = DetailsHeights()
+    /// The branch picker opened from the details card, so it hangs under that row instead of showing as a sheet.
+    @State private var branchPickerInDetails = false
+    /// A workspace chosen in the details card, applied once the thread's terminals are closed.
+    @State private var pendingWorkspaceChoice: ThreadLocationChoice?
     @State private var maximizedPanels: Set<UUID> = []
     @State private var panelAddButtonFrame: CGRect?
     @State private var detailsChanges: DetailsChanges?
@@ -666,12 +679,13 @@ struct WorkspaceView: View {
                 if confirmed { finishSnooze(request) }
             }
         }
-        .sheet(item: Binding(get: { branchPickerInStrip ? nil : choosingBranch },
+        .sheet(item: Binding(get: { branchPickerInStrip || branchPickerInDetails ? nil : choosingBranch },
                              set: { if $0 == nil { choosingBranch = nil } })) { scope in
             BranchPickerView(scope: scope, model: model, pasteboard: workspacePasteboard) { choosingBranch = nil }
         }
         .onChange(of: choosingBranch == nil) { _, closed in
             guard closed else { return }
+            branchPickerInDetails = false
             if restoreBranchComposerFocus { focusCurrentComposer() }
             restoreBranchComposerFocus = false
         }
@@ -695,7 +709,12 @@ struct WorkspaceView: View {
             guard model.conversation?.id == thread else { return }
             openTerminals.removeAll { $0.id.thread == thread }
             closePanelTerminals(in: thread)
-            choosingWorkspace = true
+            if let choice = pendingWorkspaceChoice {
+                pendingWorkspaceChoice = nil
+                applyWorkspaceChoice(choice)
+            } else {
+                choosingWorkspace = true
+            }
         }
         .t3ConfirmDialog(item: $closingTerminals, title: { $0.title }, message: { $0.message }, destructive: true,
                          identifier: { "close-\($0.accessibilitySuffix)" }) { request in
@@ -2499,40 +2518,40 @@ struct WorkspaceView: View {
     private func threadWorkspace(_ project: Project, _ thread: Conversation, viewportWidth: CGFloat, size: CGSize,
                                  panelOpen: Bool) -> some View {
         let browser = browserPanel(for: thread.id)
+        let inlineDetailsOpen = detailsVisibility.isOpen(thread.id, .inline)
         // The column already leaves room for a side-by-side panel, so the layout only places the chat in it.
         let layout = WorkspaceLayout(
             viewportWidth: viewportWidth,
             workspaceSize: size,
             preferredRightPanelWidth: nil,
             rightPanelDrag: 0,
-            showingDetails: showingDetails,
+            showingDetails: inlineDetailsOpen,
             miniPlayer: browser.wrappedValue.miniPlayer?.placement,
             chatWidthMode: chatWidthMode
         )
+        // ThreadDetailsCard: the card sits beside the chat while it fits, otherwise it opens from the header.
+        let presentation: ThreadDetailsVisibility.Presentation = layout.detailsFitInline ? .inline : .popover
+        let detailsOpen = detailsVisibility.isOpen(thread.id, presentation)
         return VStack(spacing: 0) {
             header(project, thread, panelOpen: panelOpen)
 
             conversation(project, thread, layout: layout)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .topTrailing) {
-                    if showingDetails {
+                    if detailsOpen {
                         ZStack(alignment: .topTrailing) {
-                            if !layout.detailsFitInline {
-                                // A narrow chat shows the card as a popover over the conversation.
+                            if presentation == .popover {
+                                // Base UI's outside press: a click anywhere else closes the popover.
                                 Color.clear.contentShape(Rectangle())
-                                    .onTapGesture { showingDetails = false }
+                                    .onTapGesture { setDetailsOpen(false, for: thread.id, .popover) }
                                     .accessibilityHidden(true)
                             }
-                            inspector(project, thread, width: WorkspaceLayout.detailsWidth)
-                                .anchorPreference(key: BrowserMiniPlayerObstacles.self, value: .bounds) { [.details: $0] }
-                                .frame(maxHeight: layout.detailsHeight, alignment: .topLeading)
-                                .clipShape(RoundedRectangle(cornerRadius: 16))
-                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-                                .background(palette.dropdownGlass, in: RoundedRectangle(cornerRadius: 16))
-                                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.dropdownBorder).allowsHitTesting(false) }
-                                .padding(layout.detailsFitInline ? WorkspaceLayout.detailsInset : 8)
-                                .padding(.trailing, layout.detailsFitInline ? 0 : 4)
+                            detailsCard(project, thread, presentation: presentation,
+                                        maxHeight: presentation == .inline ? layout.detailsHeight : layout.detailsPopoverHeight)
                         }
+                        // The inline card appears in place; the popover scales in from 98% like PopoverPopup.
+                        .transition(presentation == .popover
+                                    ? .scale(scale: 0.98, anchor: .topTrailing).combined(with: .opacity) : .identity)
                     }
                 }
                 .overlayPreferenceValue(BrowserMiniPlayerObstacles.self) { anchors in
@@ -2552,6 +2571,12 @@ struct WorkspaceView: View {
                         }
                     }
                 }
+        }
+        .onChange(of: thread.id) { _, _ in detailsMenu = nil }
+        .onChange(of: presentation, initial: true) { _, presentation in
+            detailsPresentation = presentation
+            // ThreadDetailsCard: a popover flag left set would reopen the popover unasked when the chat narrows again.
+            if presentation == .inline { detailsPopovers.removeAll() }
         }
         .background {
             if !model.showingWelcome, let tab = browser.wrappedValue.floatingTab {
@@ -2849,7 +2874,7 @@ struct WorkspaceView: View {
             }
             Spacer(minLength: panelOpen ? 16 : 24)
             HStack(spacing: 4) {
-                threadDetailsToggle
+                threadDetailsToggle(thread.id)
                 if !panelOpen {
                     terminalToggle(thread)
                     rightPanelToggle(thread, open: false)
@@ -2904,15 +2929,38 @@ struct WorkspaceView: View {
         }
     }
 
-    private var threadDetailsToggle: some View {
-        Button { showingDetails.toggle() } label: {
+    /// PanelLayoutControls' thread panel toggle: pressed while the card in its current presentation is open.
+    private func threadDetailsToggle(_ thread: UUID) -> some View {
+        let open = detailsVisibility.isOpen(thread, detailsPresentation)
+        return Button { toggleThreadDetails(thread) } label: {
             LucideIcon(.squareMenu)
         }
-        .buttonStyle(T3ToggleButtonStyle(pressed: showingDetails))
+        .buttonStyle(T3ToggleButtonStyle(pressed: open))
         .help("Toggle thread details (⇧⌘B)")
         .accessibilityLabel("Toggle thread details panel")
-        .accessibilityAddTraits(showingDetails ? .isSelected : [])
+        .accessibilityAddTraits(open ? .isSelected : [])
         .accessibilityIdentifier("thread-details")
+    }
+
+    private var detailsVisibility: ThreadDetailsVisibility {
+        ThreadDetailsVisibility(stored: closedDetailsThreads, openPopovers: detailsPopovers)
+    }
+
+    private func setDetailsOpen(_ open: Bool, for thread: UUID, _ presentation: ThreadDetailsVisibility.Presentation) {
+        var visibility = detailsVisibility
+        visibility.setOpen(thread, presentation, open)
+        visibility.retain(Set(model.projects.flatMap { $0.conversations.map(\.id) }))
+        let apply = {
+            closedDetailsThreads = visibility.stored
+            detailsPopovers = visibility.openPopovers
+        }
+        // Only the popover animates; the inline card appears and leaves in place.
+        if presentation == .popover { withAnimation(.easeOut(duration: 0.15), apply) } else { apply() }
+    }
+
+    /// useRightPanelActions' toggleThreadPanel: toggles the card in the presentation it has now.
+    private func toggleThreadDetails(_ thread: UUID) {
+        setDetailsOpen(!detailsVisibility.isOpen(thread, detailsPresentation), for: thread, detailsPresentation)
     }
 
     private func terminalToggle(_ thread: Conversation) -> some View {
@@ -3094,111 +3142,506 @@ struct WorkspaceView: View {
         }
     }
 
-    /// ThreadDetailsPanel: the workspace rows, the version control rows, then side chats.
-    private func inspector(_ project: Project, _ thread: Conversation, width: CGFloat) -> some View {
-        let path = thread.workingLocation.directory(in: project)
-        let locationTitle: String = switch thread.workingLocation {
-        case .project: String(localized: "Local checkout")
-        case .newWorktree: String(localized: "New worktree")
-        case let .worktree(worktree, _): URL(fileURLWithPath: worktree).lastPathComponent
+    /// ThreadDetailsCard: a 280pt dropdown-glass card with 16pt corners. Inline it sits 12pt inside the chat's
+    /// top-right corner; as a popover it hangs 8pt under the header's right end.
+    private func detailsCard(_ project: Project, _ thread: Conversation, presentation: ThreadDetailsVisibility.Presentation,
+                             maxHeight: CGFloat) -> some View {
+        inspector(project, thread, width: WorkspaceLayout.detailsWidth, maxHeight: maxHeight)
+            .anchorPreference(key: BrowserMiniPlayerObstacles.self, value: .bounds) { [.details: $0] }
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .background(palette.dropdownGlass, in: RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.dropdownBorder).allowsHitTesting(false) }
+            .padding(presentation == .inline ? WorkspaceLayout.detailsInset : 8)
+            .padding(.trailing, presentation == .inline ? 0 : 4)
+    }
+
+    private enum DetailsMenu { case workspace, editor, items }
+    private enum DetailsDensity: Hashable { case full, compact, essential }
+
+    /// ThreadDetailsCard's measured heights for one thread and set of items. Lists that scroll on their own
+    /// (side chats, lineage, more pull requests) do not count, so asking to see more never hides other rows.
+    private struct DetailsHeights: Equatable {
+        var key = ""
+        var content: [DetailsDensity: CGFloat] = [:]
+        var lists: [DetailsDensity: [String: CGFloat]] = [:]
+
+        func fitting(_ density: DetailsDensity) -> CGFloat {
+            guard let height = content[density] else { return 0 }
+            return height - (lists[density]?.values.reduce(0, +) ?? 0)
         }
-        let branch = branchDisplay?.branch
-        let changes = detailsChanges?.location == WorkspaceFilesLocation(thread: thread, project: project)
-            ? detailsChanges : nil
-        return VStack(alignment: .leading, spacing: 0) {
-            detailsSection(separated: false) {
-                DetailsRow(lucide: thread.workingLocation == .project ? .folder : .folderGit, title: locationTitle)
-                    .help(path)
-                    .contextMenu {
-                        Button("Copy full path") {
-                            workspacePasteboard.clearContents()
-                            workspacePasteboard.setString(path, forType: .string)
-                        }
-                        .accessibilityIdentifier("details-copy-full-path")
+    }
+
+    /// A parent or fork in the Lineage section.
+    private struct DetailsRelation: Identifiable {
+        let id: UUID
+        let glyph: LucideGlyph
+        let title: String
+        let status: ThreadRelationshipIcon.Status
+    }
+
+    /// threadDetailsCardLayout.ts: full while everything fits, then compact, then essential.
+    private func detailsDensity(key: String, height: CGFloat) -> DetailsDensity {
+        let heights = detailsHeights.key == key ? detailsHeights : DetailsHeights(key: key)
+        let full = heights.fitting(.full)
+        if full == 0 || full <= height { return .full }
+        let compact = heights.fitting(.compact)
+        if compact == 0 || compact <= height { return .compact }
+        return .essential
+    }
+
+    private func recordDetailsHeight(_ height: CGFloat, key: String, density: DetailsDensity, list: String? = nil) {
+        guard density != .essential else { return }
+        var heights = detailsHeights.key == key ? detailsHeights : DetailsHeights(key: key)
+        if let list { heights.lists[density, default: [:]][list] = height } else { heights.content[density] = height }
+        if heights != detailsHeights { detailsHeights = heights }
+    }
+
+    /// ThreadDetailsPanel: Run context and Open in, then the branch, its pull requests and issues and Changes,
+    /// then Lineage and Side chats. The card drops rows as it gets shorter, and scrolls once nothing more can go.
+    private func inspector(_ project: Project, _ thread: Conversation, width: CGFloat, maxHeight: CGFloat) -> some View {
+        let items = ThreadDetailsItems(stored: hiddenDetailsItems)
+        let key = "\(thread.id):\(items.stored)"
+        let density = detailsDensity(key: key, height: maxHeight)
+        return DetailsCardHeight(maxHeight: maxHeight) {
+            ScrollView(.vertical) {
+                detailsContent(project, thread, items: items, density: density, key: key)
+                    .frame(width: width, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        recordDetailsHeight(height, key: key, density: density)
                     }
-                    .accessibilityIdentifier("details-location")
-                Button {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
-                } label: {
-                    DetailsRow(appIcon: "/System/Library/CoreServices/Finder.app", title: "Open in Finder", interactive: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("details-open-in-finder")
             }
-            if branch != nil || !thread.pullRequestLinks.isEmpty || !thread.issueLinks.isEmpty || changes != nil {
-                detailsSection {
-                    if let branch {
-                        Button { openBranchPicker() } label: {
-                            DetailsRow(lucide: .gitBranch, title: branch, verbatim: true, interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Branch: \(branch)")
-                        .accessibilityIdentifier("details-branch")
-                    }
-                    ForEach(thread.pullRequestLinks) { link in
-                        Button { NSWorkspace.shared.open(link.reference.url) } label: {
-                            DetailsRow(lucide: .gitPullRequestArrow, title: "#\(link.reference.number): \(link.title)",
-                                       verbatim: true, interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                        .help(link.title)
-                        .accessibilityIdentifier("details-pull-request-\(link.reference.number)")
-                    }
-                    ForEach(thread.issueLinks) { link in
-                        Button { NSWorkspace.shared.open(link.reference.url) } label: {
-                            DetailsRow(lucide: .circleDot, title: "#\(link.reference.number): \(link.title)",
-                                       verbatim: true, interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                        .help(link.title)
-                        .accessibilityIdentifier("details-issue-\(link.reference.number)")
-                    }
-                    if let changes {
-                        Button { rightPanels[thread.id, default: .init()].show(.changes) } label: {
-                            DetailsChangesRow(base: changes.base, insertions: changes.insertions, deletions: changes.deletions)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("details-changes")
-                    }
-                }
-            }
-            if let chats = thread.sideChats, !chats.isEmpty {
-                detailsSection(separated: true) {
-                    let running = chats.filter {
-                        model.sideChatSession(.init(projectID: project.id, parentID: thread.id, id: $0.id))?.phase.isRunning == true
-                    }.count
-                    Text(running > 0 ? "Side chats · \(running) running" : "Side chats")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.mutedForeground)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 32, alignment: .leading)
-                        .padding(.bottom, 4)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(chats) { chat in
-                                let scope = SideChatScope(projectID: project.id, parentID: thread.id, id: chat.id)
-                                Button {
-                                    model.openSideChat(scope)
-                                } label: {
-                                    DetailsSideChatRow(title: chat.title, running: model.sideChatSession(scope)?.phase.isRunning == true)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Open side chat: \(chat.title)")
-                                .accessibilityIdentifier("open-side-chat-\(chat.id)")
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 216)
-                }
-            }
+            .scrollIndicators(.automatic)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .frame(width: width, alignment: .leading)
+        .contextMenu {
+            // ThreadDetailsPanel's right-click menu (ThreadDetailsItemsMenuItems).
+            Section("Show in thread details") {
+                ForEach(ThreadDetailsItem.allCases, id: \.self) { item in
+                    Toggle(isOn: Binding(get: { items.shows(item) }, set: { visible in
+                        var next = ThreadDetailsItems(stored: hiddenDetailsItems)
+                        next.set(item, visible: visible)
+                        hiddenDetailsItems = next.stored
+                    })) { Text(localized: item.label) }
+                }
+            }
+            Divider()
+            Button("Reset to default") { hiddenDetailsItems = "" }
+                .disabled(items.isDefault)
+        }
         .task(id: DetailsChangesRequest(location: WorkspaceFilesLocation(thread: thread, project: project),
                                         revision: model.repositoryRevision)) {
             await loadDetailsChanges(WorkspaceFilesLocation(thread: thread, project: project))
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Thread details")
         .accessibilityIdentifier("workspace-details")
+    }
+
+    @ViewBuilder
+    private func detailsContent(_ project: Project, _ thread: Conversation, items: ThreadDetailsItems,
+                                density: DetailsDensity, key: String) -> some View {
+        let path = thread.workingLocation.directory(in: project)
+        let branch = branchDisplay
+        let isRepo = branch != nil
+        let editor = ExternalEditor.preferred(preferredEditor)
+        let changes = detailsChanges?.location == WorkspaceFilesLocation(thread: thread, project: project)
+            ? detailsChanges : nil
+        let drafting = !thread.archived && thread.isDraft == true
+        // GitActionsControl's quietEmptyDraft: a thread with no turns shows no Changes row until there is work.
+        let quietChanges = (drafting || model.messages.isEmpty) && (changes?.insertions ?? 0) == 0 &&
+            (changes?.deletions ?? 0) == 0
+        let lineage = detailsLineage(project, thread)
+        let sideChats = thread.sideChats ?? []
+        let showEnvironment = density == .full && items.shows(.environment)
+        let showOpenIn = density != .essential && items.shows(.openIn) && editor != nil
+        let showBranch = isRepo && items.shows(.branch)
+        // Without a branch row, linked pull requests still need somewhere to show.
+        let showPullRequests = !isRepo && items.shows(.branch) && !thread.pullRequestLinks.isEmpty
+        let showChanges = isRepo && items.shows(.changes) && changes != nil && !quietChanges
+        let showLineage = density == .full && !drafting && items.shows(.lineage) && !lineage.isEmpty
+        let showSideChats = density == .full && !drafting && items.shows(.sideChats) && !sideChats.isEmpty
+        let workspace = showEnvironment || showOpenIn
+        let versionControl = showBranch || showPullRequests || showChanges
+        VStack(alignment: .leading, spacing: 0) {
+            if workspace {
+                detailsSection(separated: false) {
+                    if showEnvironment { detailsRunContext(project, thread, path: path, isRepo: isRepo) }
+                    if showOpenIn, let editor { detailsOpenIn(editor.editor, app: editor.app, path: path) }
+                }
+            }
+            if versionControl {
+                detailsSection(separated: density == .full && workspace) {
+                    if showBranch, let branch {
+                        detailsBranchRow(branch)
+                    }
+                    if showBranch || showPullRequests {
+                        detailsPullRequests(thread, key: key, density: density)
+                    }
+                    if showBranch { detailsIssues(thread) }
+                    if showChanges, let changes {
+                        Button { rightPanels[thread.id, default: .init()].show(.changes) } label: {
+                            DetailsChangesRow(baseLabel: changes.base.map { String(localized: "vs \($0)") }
+                                                  ?? String(localized: "Uncommitted"),
+                                              insertions: changes.insertions, deletions: changes.deletions)
+                        }
+                        .buttonStyle(ThreadDetailsRowStyle())
+                        .accessibilityIdentifier("details-changes")
+                    }
+                }
+            }
+            if showLineage {
+                detailsSection(separated: workspace || versionControl) {
+                    ThreadDetailsHeading(title: String(localized: "Lineage"))
+                    detailsRelationList(lineage, key: "\(thread.id):lineage", measure: key, density: density) { relation in
+                        model.openForkLink(relation.id)
+                    }
+                    .accessibilityIdentifier("details-lineage")
+                }
+            }
+            if showSideChats {
+                let running = sideChats.filter {
+                    model.sideChatSession(.init(projectID: project.id, parentID: thread.id, id: $0.id))?.phase.isRunning == true
+                }.count
+                detailsSection(separated: workspace || versionControl || showLineage) {
+                    ThreadDetailsHeading(title: running > 0 ? String(localized: "Side chats · \(running) running")
+                                                            : String(localized: "Side chats"))
+                    let relations = sideChats.map { chat in
+                        let scope = SideChatScope(projectID: project.id, parentID: thread.id, id: chat.id)
+                        return DetailsRelation(id: chat.id, glyph: .messagesSquare, title: chat.title,
+                                               status: model.sideChatSession(scope)?.phase.isRunning == true ? .running : .done)
+                    }
+                    detailsRelationList(relations, key: "\(thread.id):side-chats", measure: key, density: density,
+                                        identifier: { "open-side-chat-\($0.id)" },
+                                        label: { String(localized: "Open side chat: \($0.title)") }) { relation in
+                        model.openSideChat(.init(projectID: project.id, parentID: thread.id, id: relation.id))
+                    }
+                }
+            }
+            if !(workspace || versionControl || showLineage || showSideChats) {
+                // Shown only when every item is hidden, so an emptied card can be filled again.
+                Button { detailsMenu = .items } label: {
+                    HStack(spacing: 10) {
+                        ThreadDetailsIcon(glyph: .slidersHorizontal)
+                        Text("Choose what to show").padding(.leading, 2)
+                    }
+                }
+                .buttonStyle(ThreadDetailsRowStyle())
+                .t3Popup(isPresented: detailsMenuBinding(.items), placement: T3PopupPlacement(align: .start)) {
+                    T3Menu(items: ThreadDetailsItems.menuItems($hiddenDetailsItems), dismiss: { detailsMenu = nil })
+                }
+                .padding(8)
+                .accessibilityIdentifier("details-choose-items")
+            }
+        }
+    }
+
+    private func detailsMenuBinding(_ menu: DetailsMenu) -> Binding<Bool> {
+        Binding(get: { detailsMenu == menu }, set: { if !$0, detailsMenu == menu { detailsMenu = nil } })
+    }
+
+    /// BranchToolbar's RunContextSelector in the panel: this Mac's name between its icon and the workspace icon.
+    /// Before the first message it opens the Workspace choices; afterwards the row is fixed.
+    @ViewBuilder
+    private func detailsRunContext(_ project: Project, _ thread: Conversation, path: String, isRepo: Bool) -> some View {
+        let location = thread.workingLocation
+        // T3 Code locks the row once the thread has a message (envLocked).
+        let unlocked = model.canChangeWorkspace && isRepo && model.messages.isEmpty
+        let workspaceLabel: String = switch location {
+        case .newWorktree: String(localized: "New worktree")
+        case let .worktree(worktree, _):
+            unlocked ? String(localized: "Current worktree") : URL(fileURLWithPath: worktree).lastPathComponent
+        case .project: unlocked ? String(localized: "Current checkout") : String(localized: "Local checkout")
+        }
+        let glyph: LucideGlyph = switch location {
+        case .newWorktree: .folderGit2
+        case .worktree: .folderGit
+        case .project: .folder
+        }
+        let content = Group {
+            ThisMacIcon()
+                .foregroundStyle(palette.mutedForeground)
+                .help(Text(verbatim: ThisMac.name))
+            Text(verbatim: ThisMac.name)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ThreadDetailsIcon(glyph: glyph)
+                .help(Text(verbatim: location.needsWorktree ? workspaceLabel : path))
+        }
+        Group {
+            if unlocked {
+                ThreadDetailsSelectRow(open: detailsMenu == .workspace, action: { detailsMenu = .workspace }) { content }
+                    .t3Popup(isPresented: detailsMenuBinding(.workspace),
+                             placement: T3PopupPlacement(align: .start, matchesAnchorWidth: true)) {
+                        T3Menu(items: detailsWorkspaceItems(project, thread), dismiss: { detailsMenu = nil })
+                    }
+            } else {
+                ThreadDetailsLockedRow { content }
+            }
+        }
+        .contextMenu {
+            if !location.needsWorktree {
+                Button("Copy full path") {
+                    workspacePasteboard.clearContents()
+                    workspacePasteboard.setString(path, forType: .string)
+                }
+                .accessibilityIdentifier("details-copy-full-path")
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("Run context: \(ThisMac.name), \(workspaceLabel)"))
+        .accessibilityIdentifier("details-location")
+    }
+
+    /// RunContextSelector's Workspace group: the checkout the thread is in, a new worktree, or the worktree another
+    /// thread of the project used last.
+    private func detailsWorkspaceItems(_ project: Project, _ thread: Conversation) -> [T3MenuItem] {
+        let location = thread.workingLocation
+        var items: [T3MenuItem] = [
+            .label("Workspace"),
+            .radio(location.isExistingWorktree ? "Current worktree" : "Current checkout",
+                   icon: .lucide(location.isExistingWorktree ? .folderGit : .folder), selected: !location.needsWorktree,
+                   identifier: "details-workspace-current") {
+                if location.needsWorktree { changeDetailsWorkspace(.project) }
+            },
+            .radio("New worktree", icon: .lucide(.folderGit2), selected: location.needsWorktree,
+                   identifier: "details-workspace-new-worktree") {
+                guard !location.needsWorktree else { return }
+                Task {
+                    do {
+                        let git = GitWorkspace(path: project.path)
+                        let refs = try await git.branchRefs()
+                        let base = GitBranchRef.defaultWorktreeBase(in: refs, current: try await git.currentBranch())
+                        changeDetailsWorkspace(.create(branch: "thread-" + thread.id.uuidString.prefix(8).lowercased(),
+                                                       base: base?.id ?? ""))
+                    } catch {
+                        model.error = error.localizedDescription
+                    }
+                }
+            },
+        ]
+        let previous = project.conversations
+            .filter { $0.id != thread.id && !$0.archived }
+            .sorted { ($0.lastActiveAt ?? .distantPast) > ($1.lastActiveAt ?? .distantPast) }
+            .lazy.compactMap { conversation -> String? in
+                if case let .worktree(path, _) = conversation.workingLocation { return path }
+                return nil
+            }
+            .first
+        if let previous, location.directory(in: project) != previous {
+            items.append(.radio("Previous worktree", subtitle: URL(fileURLWithPath: previous).lastPathComponent,
+                                icon: .lucide(.history), selected: false,
+                                identifier: "details-workspace-previous") {
+                changeDetailsWorkspace(.existing(path: previous))
+            })
+        }
+        return items
+    }
+
+    /// Moves the draft, after asking to close its terminals as the composer's workspace control does.
+    private func changeDetailsWorkspace(_ choice: ThreadLocationChoice) {
+        guard let thread = model.conversation else { return }
+        if openTerminals.contains(where: { $0.id.thread == thread.id }) || rightPanels[thread.id]?.terminals.isEmpty == false {
+            pendingWorkspaceChoice = choice
+            terminalWorkspaceChange = thread.id
+            return
+        }
+        applyWorkspaceChoice(choice)
+    }
+
+    private func applyWorkspaceChoice(_ choice: ThreadLocationChoice) {
+        Task {
+            do {
+                try await model.changeThreadLocation(choice)
+            } catch {
+                model.error = error.localizedDescription
+            }
+        }
+    }
+
+    /// OpenInPicker in the panel: opens the folder in the preferred editor; the chevron picks another one.
+    private func detailsOpenIn(_ editor: ExternalEditor, app: URL, path: String) -> some View {
+        ThreadDetailsSplitRow(menuOpen: detailsMenu == .editor, secondaryLabel: "Choose editor",
+                              primaryAction: {
+                                  preferredEditor = editor.id
+                                  editor.open(path, with: app)
+                              }, secondaryAction: { detailsMenu = .editor }) {
+            ExternalEditorIcon(app: app)
+            Text("Open in \(editor.label)")
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .t3Popup(isPresented: detailsMenuBinding(.editor),
+                 placement: T3PopupPlacement(align: .start, matchesAnchorWidth: true)) {
+            // Choosing an editor only makes it the preferred one; the row opens it.
+            T3Menu(items: ExternalEditor.installed.map { entry in
+                .item(entry.editor.label, verbatim: true, icon: .view(AnyView(ExternalEditorIcon(app: entry.app))),
+                      identifier: "details-editor-\(entry.editor.id)") {
+                    preferredEditor = entry.editor.id
+                }
+            }, dismiss: { detailsMenu = nil })
+        }
+        .accessibilityIdentifier("details-open-in")
+    }
+
+    /// BranchToolbarBranchSelector in the panel: a select row whose picker opens under it.
+    private func detailsBranchRow(_ branch: (branch: String?, label: String?)) -> some View {
+        let title = branch.label ?? branch.branch ?? String(localized: "Select ref")
+        return ThreadDetailsSelectRow(open: branchPickerInDetails && choosingBranch != nil, action: {
+            if openBranchPicker() { branchPickerInDetails = true }
+        }) {
+            ThreadDetailsIcon(glyph: .gitBranch)
+            Text(verbatim: title)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .t3Popup(item: Binding(get: { branchPickerInDetails ? choosingBranch : nil },
+                               set: { if $0 == nil { choosingBranch = nil } }),
+                 placement: T3PopupPlacement(align: .start, matchesAnchorWidth: true),
+                 dismissDisabled: branchPickerApplying) { scope in
+            BranchPickerView(scope: scope, model: model, pasteboard: workspacePasteboard,
+                             applyingChanged: { branchPickerApplying = $0 }) { choosingBranch = nil }
+                .t3PopupSurface()
+        }
+        .contextMenu {
+            if let name = branch.branch {
+                Button("Copy branch name") { copyBranch(name) }
+                    .accessibilityIdentifier("details-copy-branch")
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("Branch: \(title)"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("details-branch")
+    }
+
+    /// ThreadDetailsThreadPrRows: the first linked pull request, the others behind Show N more.
+    @ViewBuilder
+    private func detailsPullRequests(_ thread: Conversation, key: String, density: DetailsDensity) -> some View {
+        let links = thread.pullRequestLinks
+        let expandedKey = "\(thread.id):pull-requests"
+        let expanded = detailsExpanded.contains(expandedKey)
+        ForEach(Array(links.prefix(1))) { link in detailsPullRequestRow(link) }
+        if links.count > 1 {
+            if expanded {
+                VStack(spacing: 0) {
+                    ForEach(Array(links.dropFirst())) { link in detailsPullRequestRow(link) }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    recordDetailsHeight(height, key: key, density: density, list: "pull-requests")
+                }
+            }
+            ThreadDetailsMoreButton(expanded: expanded, remaining: links.count - 1) {
+                if expanded { detailsExpanded.remove(expandedKey) } else { detailsExpanded.insert(expandedKey) }
+                if expanded { recordDetailsHeight(0, key: key, density: density, list: "pull-requests") }
+            }
+            .accessibilityIdentifier("details-more-pull-requests")
+        }
+    }
+
+    private func detailsPullRequestRow(_ link: ThreadPullRequestLink) -> some View {
+        Button { NSWorkspace.shared.open(link.reference.url) } label: {
+            ThreadDetailsRowLabel("#\(link.reference.number): \(link.title)", verbatim: true, lucide: .gitPullRequestArrow)
+        }
+        .buttonStyle(ThreadDetailsRowStyle())
+        .help(link.title)
+        .accessibilityIdentifier("details-pull-request-\(link.reference.number)")
+    }
+
+    /// ThreadDetailsIssueRows: the first linked issue as a two-line title over its key, the others behind Show N more.
+    @ViewBuilder
+    private func detailsIssues(_ thread: Conversation) -> some View {
+        let links = thread.issueLinks
+        let expandedKey = "\(thread.id):issues"
+        let expanded = detailsExpanded.contains(expandedKey)
+        ForEach(Array((expanded ? links : Array(links.prefix(1))))) { link in
+            VStack(alignment: .leading, spacing: 0) {
+                Button { NSWorkspace.shared.open(link.reference.url) } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        ThreadDetailsIcon(glyph: .circleDot).padding(.top, 1)
+                        Text(verbatim: link.title)
+                            .lineLimit(2)
+                            .lineSpacing(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .buttonStyle(ThreadDetailsRowStyle(multiline: true))
+                .help(link.title)
+                .accessibilityLabel(Text("Issue #\(link.reference.number): \(link.title)"))
+                .accessibilityIdentifier("details-issue-\(link.reference.number)")
+                HStack(spacing: 6) {
+                    Text(verbatim: "#\(link.reference.number)").monospacedDigit()
+                    ProviderLogoShape(logo: .gitHub).fill(style: FillStyle(eoFill: true)).frame(width: 12, height: 12)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(palette.mutedForeground)
+                .padding(.leading, 36)
+                .padding(.trailing, 10)
+                .frame(height: 20)
+                .accessibilityHidden(true)
+            }
+            .padding(.bottom, 6)
+        }
+        if links.count > 1 {
+            ThreadDetailsMoreButton(expanded: expanded, remaining: links.count - 1) {
+                if expanded { detailsExpanded.remove(expandedKey) } else { detailsExpanded.insert(expandedKey) }
+            }
+            .accessibilityIdentifier("details-more-issues")
+        }
+    }
+
+    /// The thread this one was forked from, then the threads forked from it.
+    private func detailsLineage(_ project: Project, _ thread: Conversation) -> [DetailsRelation] {
+        func status(_ conversation: Conversation) -> ThreadRelationshipIcon.Status {
+            if model.turnStatus(of: conversation.id) != nil { return .running }
+            return conversation.isDraft == true ? .other : .done
+        }
+        var relations: [DetailsRelation] = []
+        if let origin = thread.forkOrigin, let parent = project.conversations.first(where: { $0.id == origin.threadID }) {
+            relations.append(DetailsRelation(id: parent.id, glyph: .cornerLeftUp, title: parent.displayTitle,
+                                             status: status(parent)))
+        }
+        relations += project.conversations.filter { $0.forkOrigin?.threadID == thread.id }.map {
+            DetailsRelation(id: $0.id, glyph: .gitFork, title: $0.displayTitle, status: status($0))
+        }
+        return relations
+    }
+
+    /// ThreadLineageGroup and ThreadLineageRowList: six rows, then Show N more in pages of twelve, in a list that
+    /// scrolls past 216pt.
+    private func detailsRelationList(_ relations: [DetailsRelation], key listKey: String, measure key: String,
+                                     density: DetailsDensity, identifier: ((DetailsRelation) -> String)? = nil,
+                                     label: ((DetailsRelation) -> String)? = nil,
+                                     open: @escaping (DetailsRelation) -> Void) -> some View {
+        let limit = detailsListLimits[listKey] ?? 6
+        let hidden = max(0, relations.count - limit)
+        return VStack(alignment: .leading, spacing: 0) {
+            DetailsCardHeight(maxHeight: 216) {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(relations.prefix(limit)) { relation in
+                            Button { open(relation) } label: {
+                                ThreadRelationshipRow(glyph: relation.glyph, title: relation.title, status: relation.status)
+                            }
+                            .buttonStyle(ThreadDetailsRowStyle())
+                            .disabled(relation.glyph != .messagesSquare && !model.canOpenForkLink(relation.id))
+                            .help(relation.title)
+                            .accessibilityLabel(Text(verbatim: label?(relation) ?? relation.title))
+                            .accessibilityIdentifier(identifier?(relation) ?? "details-relation-\(relation.id)")
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                recordDetailsHeight(height, key: key, density: density, list: listKey)
+            }
+            if hidden > 0 {
+                ThreadLineageShowMore(count: min(hidden, 12)) { detailsListLimits[listKey] = limit + 12 }
+            }
+        }
     }
 
     private struct DetailsChangesRequest: Equatable {
@@ -3502,6 +3945,13 @@ struct WorkspaceView: View {
         guard let thread = model.conversation?.id, window.attachedSheet == nil, !model.showingSettings,
               NSApp.modalWindow == nil, !model.showingWelcome, !model.showingCommandPalette,
               model.projectPicker == nil else { return false }
+        // Base UI closes the details popover on Escape before anything under it sees the key.
+        if modifiers.isEmpty, event.keyCode == kVK_Escape, detailsPresentation == .popover,
+           detailsPopovers.contains(thread),
+           (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true {
+            setDetailsOpen(false, for: thread, .popover)
+            return true
+        }
         if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "d" {
             guard model.conversation?.workingLocation.needsWorktree == false, acceptsWorkspaceKeys(in: window),
                   !documentHasFocus(in: window),
@@ -3547,7 +3997,7 @@ struct WorkspaceView: View {
             }
         }
         if modifiers == [.command, .shift], event.keyCode == kVK_ANSI_B, acceptsWorkspaceKeys(in: window) {
-            showingDetails.toggle()
+            toggleThreadDetails(thread)
             return true
         }
         if modifiers == [.command, .option], event.keyCode == kVK_ANSI_B {
@@ -4867,6 +5317,7 @@ struct WorkspaceView: View {
     }
 
     private func chooseWorkspace() {
+        pendingWorkspaceChoice = nil
         if let thread = model.conversation, openTerminals.contains(where: { $0.id.thread == thread.id }) ||
             rightPanels[thread.id]?.terminals.isEmpty == false {
             terminalWorkspaceChange = thread.id
@@ -5197,85 +5648,23 @@ private struct TranscriptHoverRow<Content: View, Actions: View>: View {
     }
 }
 
-/// Thread details row: h32, radius 8, 16pt muted icon, 13/500 text at 80%.
-private struct DetailsRow: View {
-    enum Icon {
-        case lucide(LucideGlyph)
-        case app(String)
-    }
-
-    let icon: Icon
-    let title: String
-    var verbatim = false
-    var interactive = false
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
-    @State private var hovering = false
-
-    init(lucide: LucideGlyph, title: String, verbatim: Bool = false, interactive: Bool = false) {
-        icon = .lucide(lucide)
-        self.title = title
-        self.verbatim = verbatim
-        self.interactive = interactive
-    }
-
-    init(appIcon path: String, title: String, interactive: Bool = false) {
-        icon = .app(path)
-        self.title = title
-        self.interactive = interactive
-    }
-
-    var body: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
-        HStack(spacing: 10) {
-            Group {
-                switch icon {
-                case .lucide(let glyph):
-                    LucideIcon(glyph).foregroundStyle(palette.mutedForeground)
-                case .app(let path):
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: 16, height: 16)
-                }
-            }
-            .frame(width: 16)
-            .accessibilityHidden(true)
-            Group {
-                if verbatim { Text(verbatim: title) } else { Text(localized: title) }
-            }
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(palette.foreground.opacity(0.8))
-            .lineLimit(1)
-            .truncationMode(.middle)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 32)
-        .background(interactive && hovering
-                    ? (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.035)) : .clear,
-                    in: RoundedRectangle(cornerRadius: 8))
-        .contentShape(RoundedRectangle(cornerRadius: 8))
-        .onHover { hovering = $0 }
-    }
-}
-
-/// The Changes row: FileDiff, "Changes", the comparison base, then +added −removed in monospaced digits.
+/// GitActionsControl's Changes row: FileDiff, "Changes", "vs {ref}" or "Uncommitted", then +added −removed in
+/// monospaced digits.
 private struct DetailsChangesRow: View {
-    let base: String?
+    let baseLabel: String
     let insertions: Int
     let deletions: Int
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
-    @State private var hovering = false
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 10) {
-            LucideIcon(.fileDiff).foregroundStyle(palette.mutedForeground).frame(width: 16).accessibilityHidden(true)
+            ThreadDetailsIcon(glyph: .fileDiff).frame(width: 16)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("Changes").foregroundStyle(palette.foreground.opacity(0.8)).fixedSize()
-                if let base {
-                    Text(verbatim: base).fontWeight(.regular).foregroundStyle(palette.mutedForeground)
-                        .lineLimit(1).truncationMode(.middle).help(base)
-                }
+                Text("Changes").fixedSize()
+                Text(verbatim: baseLabel).fontWeight(.regular).foregroundStyle(palette.mutedForeground)
+                    .lineLimit(1).truncationMode(.tail).help(baseLabel)
                 Spacer(minLength: 8)
                 HStack(spacing: 8) {
                     Text(verbatim: "+\(insertions)")
@@ -5287,48 +5676,7 @@ private struct DetailsChangesRow: View {
                 .monospacedDigit()
                 .fixedSize()
             }
-            .font(.system(size: 13, weight: .medium))
         }
-        .padding(.horizontal, 10)
-        .frame(height: 32)
-        .background(hovering ? (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.035)) : .clear,
-                    in: RoundedRectangle(cornerRadius: 8))
-        .contentShape(RoundedRectangle(cornerRadius: 8))
-        .onHover { hovering = $0 }
-    }
-}
-
-/// ThreadRelationshipsControl's side chat row: an arrow on hover and the chat's state on the right.
-private struct DetailsSideChatRow: View {
-    let title: String
-    let running: Bool
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
-    @State private var hovering = false
-
-    var body: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
-        HStack(spacing: 10) {
-            LucideIcon(.messagesSquare).foregroundStyle(palette.mutedForeground).frame(width: 16).accessibilityHidden(true)
-            Text(verbatim: title)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(palette.foreground.opacity(0.85))
-                .lineLimit(1)
-            if hovering {
-                Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(palette.mutedForeground)
-                    .accessibilityHidden(true)
-            }
-            Spacer(minLength: 0)
-            Text(running ? "Running" : "Done")
-                .font(.system(size: 11))
-                .foregroundStyle(palette.mutedForeground)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 32)
-        .background(hovering ? (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.035)) : .clear,
-                    in: RoundedRectangle(cornerRadius: 8))
-        .contentShape(RoundedRectangle(cornerRadius: 8))
-        .onHover { hovering = $0 }
     }
 }
 
