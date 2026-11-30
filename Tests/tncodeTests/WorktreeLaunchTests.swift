@@ -258,6 +258,79 @@ final class WorktreeLaunchTests: XCTestCase {
                        "original edit\n")
     }
 
+    func testWorkspaceSettingStartsDraftsInANewWorktreeFromTheDefaultBase() async throws {
+        let fixture = try await Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        try model.updateDefaultThreadEnvMode(.worktree)
+        try model.openProject(fixture.repo)
+        await ready(model)
+        let first = try XCTUnwrap(model.conversation)
+        XCTAssertEqual(first.workingLocation,
+                       .newWorktree(branch: ThreadLocation.defaultWorktreeBranch(for: first.id), base: ""))
+        XCTAssertEqual(first.worktreeStartsFromRemote, true)
+        let base = try await fixture.defaultBase()
+
+        // Sending before the composer filled in the base reads it from Git.
+        model.draft = Fixture.draft
+        model.send()
+        await recorded(model)
+        let checkout = try fixture.target()
+        XCTAssertEqual(try fixture.prompts(), [.init(cwd: checkout.path, text: Fixture.prompt)])
+        guard case let .worktree(_, savedBase) = try fixture.savedThread().workingLocation else {
+            return XCTFail("The thread should run in its new worktree.")
+        }
+        XCTAssertEqual(savedBase, base)
+        XCTAssertTrue(try fixture.branches().contains(ThreadLocation.defaultWorktreeBranch(for: first.id)))
+
+        // A project's own setting wins over All projects.
+        let projectID = try XCTUnwrap(model.project?.id)
+        try model.updateThreadEnvMode(.local, forProject: projectID)
+        model.addConversation(in: projectID)
+        await ready(model)
+        XCTAssertEqual(model.conversation?.workingLocation, .project)
+        XCTAssertNil(model.conversation?.worktreeStartsFromRemote)
+
+        // The composer's branch read fills in the base of a draft that is waiting for one.
+        try model.updateThreadEnvMode(nil, forProject: projectID)
+        model.draft = Fixture.draft
+        model.send()
+        await recorded(model)
+        model.addConversation(in: projectID)
+        await ready(model)
+        let scope = try XCTUnwrap(model.branchPickerScope)
+        XCTAssertTrue(scope.location.awaitsDefaultBase)
+        await model.chooseDefaultWorktreeBase(in: scope)
+        XCTAssertEqual(model.conversation?.workingLocation,
+                       .newWorktree(branch: ThreadLocation.defaultWorktreeBranch(for: scope.threadID), base: base))
+        XCTAssertEqual(try fixture.savedThread().workingLocation, model.conversation?.workingLocation)
+
+        try model.updateDefaultThreadEnvMode(.local)
+        XCTAssertNil(model.workspace.defaultThreadEnvMode)
+        try model.updateDefaultThreadEnvMode(.worktree)
+        try model.restoreDeviceWorkspaceDefaults()
+        XCTAssertNil(model.workspace.defaultThreadEnvMode)
+    }
+
+    func testWorkspaceSettingSendsLocallyOutsideAGitRepository() async throws {
+        let fixture = try await Fixture()
+        let folder = fixture.root.appendingPathComponent("plain")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let model = fixture.open()
+        defer { model.terminate() }
+        try model.updateDefaultThreadEnvMode(.worktree)
+        try model.openProject(folder)
+        await ready(model)
+        XCTAssertEqual(model.conversation?.workingLocation.awaitsDefaultBase, true)
+
+        model.draft = Fixture.draft
+        model.send()
+        await recorded(model)
+        XCTAssertEqual(try fixture.prompts(), [.init(cwd: folder.path, text: Fixture.prompt)])
+        XCTAssertEqual(try fixture.savedThread().workingLocation, .project)
+        XCTAssertNil(try fixture.savedThread().worktreeStartsFromRemote)
+    }
+
     func testRemoteStartsFallBackToTheLocalRefWhenTheRemoteBranchIsMissing() async throws {
         let fixture = try await Fixture()
         let remote = try fixture.installRemote()

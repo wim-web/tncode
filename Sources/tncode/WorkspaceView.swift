@@ -677,6 +677,10 @@ struct WorkspaceView: View {
         }
         .task(id: BranchReadRequest(scope: model.branchPickerScope, revision: model.repositoryRevision)) {
             guard let scope = model.branchPickerScope else { return }
+            if scope.location.awaitsDefaultBase {
+                await model.chooseDefaultWorktreeBase(in: scope)
+                return
+            }
             do {
                 let branch = try await GitWorkspace(path: scope.directory).currentBranch()
                 if !Task.isCancelled { loadedBranch = (scope, branch) }
@@ -4874,6 +4878,8 @@ struct WorkspaceView: View {
     private var branchDisplay: (branch: String?, label: String?)? {
         guard let scope = model.branchPickerScope else { return nil }
         if case let .newWorktree(_, base) = scope.location {
+            // An empty base is waiting for Git (chooseDefaultWorktreeBase); show no branch until it is known.
+            guard !base.isEmpty else { return nil }
             let branch = GitBranchRef.displayName(base)
             let useRemote = model.conversation?.worktreeStartsFromRemote == true
             let label = useRemote && base.hasPrefix("refs/heads/")

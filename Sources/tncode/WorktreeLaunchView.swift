@@ -100,7 +100,7 @@ struct WorktreeLaunchView: View {
             if let branch = checkout.branch {
                 detailRow("Branch", branch, id: "worktree-launch-branch")
             }
-            if let base = checkout.base {
+            if let base = checkout.base, !base.isEmpty {
                 detailRow("Base", base, id: "worktree-launch-base")
             }
             if let path = checkout.path {

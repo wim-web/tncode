@@ -405,6 +405,7 @@ struct SettingsView: View {
             ("Snooze options", workspace.effectiveSnoozeOptions != ThreadSnoozeSchedule.defaultOptions),
             ("Send shortcut", sendShortcut != .initial),
             ("Follow-up behavior", followUpBehavior != .initial),
+            ("New thread mode", workspace.defaultThreadEnvMode != nil),
             ("Start from remote", !workspace.startNewWorktreesFromRemote),
             ("Add project base directory", workspace.addProjectBaseDirectory?.isEmpty == false),
             ("Archive confirmation", model.confirmsThreadArchive),

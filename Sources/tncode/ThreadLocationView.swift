@@ -99,11 +99,13 @@ struct ThreadLocationView: View {
                 checkouts = try await git.worktrees()
                 refs = branches
                 base = GitBranchRef.defaultWorktreeBase(in: branches, current: current)?.id ?? ""
-                branch = "thread-" + (model.conversation?.id.uuidString.prefix(8).lowercased() ?? "work")
+                branch = model.conversation.map { ThreadLocation.defaultWorktreeBranch(for: $0.id) } ?? "thread-work"
                 if case let .newWorktree(savedBranch, savedBase) = model.conversation?.workingLocation {
                     branch = savedBranch
-                    base = branches.first { $0.id == savedBase }?.id
-                        ?? branches.first { $0.name == savedBase }?.id ?? savedBase
+                    if !savedBase.isEmpty {
+                        base = branches.first { $0.id == savedBase }?.id
+                            ?? branches.first { $0.name == savedBase }?.id ?? savedBase
+                    }
                 }
             } catch {
                 refs = nil

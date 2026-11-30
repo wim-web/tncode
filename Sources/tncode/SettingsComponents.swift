@@ -260,6 +260,8 @@ struct T3Select<Value: Hashable>: View {
     let options: [Option]
     /// Nil fits the trigger to its value, like T3 Code's `w-auto` selects.
     var width: CGFloat? = 160
+    /// With `width` nil, the least the trigger measures.
+    var minWidth: CGFloat?
     /// The popup marks this option "(default)", as T3 Code's popups do; the trigger keeps the plain label.
     var defaultValue: Value?
     /// Which edge of the trigger the popup lines up with; T3 Code's settings rows use the trailing edge.
@@ -282,13 +284,14 @@ struct T3Select<Value: Hashable>: View {
     @Environment(\.t3PopupHosted) private var hosted
 
     init(_ title: String, selection: Binding<Value>, options: [(Value, String)], width: CGFloat? = 160,
-         defaultValue: Value? = nil, align: T3PopupPlacement.Align = .end, height: CGFloat = 28,
+         minWidth: CGFloat? = nil, defaultValue: Value? = nil, align: T3PopupPlacement.Align = .end, height: CGFloat = 28,
          expands: Bool = false, verbatim: Bool = false, alignsItemWithTrigger: Bool = false,
          nativeAccessibility: Bool = true, optionIdentifier: ((Value) -> String)? = nil) {
         self.title = title
         _selection = selection
         self.options = options.map { Option(value: $0.0, label: $0.1) }
         self.width = width
+        self.minWidth = minWidth
         self.defaultValue = defaultValue
         self.align = align
         self.height = height
@@ -324,7 +327,7 @@ struct T3Select<Value: Hashable>: View {
                 selection = options[index].value
             }
         } label: {
-            T3SelectTrigger(width: width, height: height, expands: expands, open: open) {
+            T3SelectTrigger(width: width, minWidth: minWidth, height: height, expands: expands, open: open) {
                 if verbatim { Text(verbatim: current) } else { Text(localized: current) }
             }
         }

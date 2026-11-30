@@ -36,6 +36,8 @@ struct ThreadsSettingsView: View {
                 DefaultModelRow(model: model, project: project, settingsFocus: settingsFocus)
                 SettingsDivider()
                 DefaultPermissionsRow(model: model, project: project, settingsFocus: settingsFocus)
+                SettingsDivider()
+                DefaultWorkspaceRow(model: model, project: project, settingsFocus: settingsFocus)
             }
             if project == nil {
                 SnoozeOptionsSettingsView(model: model, settingsFocus: settingsFocus)
@@ -219,6 +221,51 @@ private struct DefaultPermissionsRow: View {
                 try model.updateToolPermission(permission, forProject: project.id)
             } else {
                 try model.updateDefaultToolPermission(permission)
+            }
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// "Workspace": where new threads start, for All projects or one project (T3 Code's ProjectDefaultsSettings).
+private struct DefaultWorkspaceRow: View {
+    @ObservedObject var model: WorkspaceModel
+    let project: Project?
+    var settingsFocus: FocusState<SettingsFocus?>.Binding
+    @State private var error: String?
+
+    private var value: ThreadEnvMode { project?.threadEnvMode ?? model.workspace.defaultThreadEnvMode ?? .local }
+    private var canReset: Bool {
+        project.map { $0.threadEnvMode != nil } ?? (model.workspace.defaultThreadEnvMode != nil)
+    }
+
+    var body: some View {
+        SettingsRow("Workspace",
+                    description: project == nil ? "Where new threads start. Projects can override it."
+                                                : "Where new threads in this project start.",
+                    reset: !canReset ? nil :
+                        SettingsResetButton("Reset default workspace to default", id: "reset-default-workspace") {
+                            set(nil)
+                        }) {
+            T3Select("Default workspace", selection: Binding(get: { value }, set: { set($0) }),
+                     options: ThreadEnvMode.allCases.map { ($0, $0.title) }, width: nil, minWidth: 144,
+                     optionIdentifier: { "default-workspace-\($0.rawValue)" })
+                .settingsTarget(.newThreads, focus: settingsFocus)
+                .accessibilityIdentifier("default-workspace")
+        } detail: {
+            if let error { SettingsMessage(error) }
+        }
+    }
+
+    /// Nil returns a project to All projects, or All projects to the current checkout.
+    private func set(_ mode: ThreadEnvMode?) {
+        do {
+            if let project {
+                try model.updateThreadEnvMode(mode, forProject: project.id)
+            } else {
+                try model.updateDefaultThreadEnvMode(mode ?? .local)
             }
             error = nil
         } catch {

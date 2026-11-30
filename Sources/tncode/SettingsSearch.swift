@@ -80,6 +80,7 @@ enum SettingsAnchor: String {
     case language
     case defaultModel = "default-model"
     case defaultPermissions = "default-permissions"
+    case newThreads = "new-threads"
     case theme
     case archiveConfirmation = "archive-confirmation"
     case terminalCloseConfirmation = "terminal-close-confirmation"
@@ -337,6 +338,8 @@ struct SettingsSearch {
               keywords: "new thread project provider reasoning effort"),
         .init(page: .threads, anchor: .defaultPermissions, title: "Permissions",
               keywords: "new thread default runtime mode supervised approvals read files shell edits full access"),
+        .init(page: .threads, anchor: .newThreads, title: "New threads",
+              keywords: "default workspace mode draft local worktree current checkout"),
         .init(page: .threads, anchor: .snoozeOptions, title: "Snooze options",
               keywords: "snooze presets times later tonight tomorrow next week remind"),
         .init(page: .browser, title: "Browser", keywords: "web preview browsing"),

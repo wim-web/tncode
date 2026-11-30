@@ -402,12 +402,12 @@ final class CommandPaletteTests: XCTestCase {
                                  composerText: "  ", modelSelection: .chatGPT)
         var project = Project(id: UUID(), path: "/example", title: "Example", conversations: [empty],
                               selectedConversation: empty.id)
-        project.selectNewThreadDraft(viewedThread: empty.id)
+        project.selectNewThreadDraft(viewedThread: empty.id, startingIn: .local)
         XCTAssertEqual(project.selectedConversation, empty.id)
         XCTAssertEqual(project.conversations.first?.workingLocation, choice)
         XCTAssertEqual(project.conversations.first?.worktreeStartsFromRemote, true)
 
-        project.selectNewThreadDraft(viewedThread: nil)
+        project.selectNewThreadDraft(viewedThread: nil, startingIn: .local)
         XCTAssertEqual(project.selectedConversation, empty.id)
         XCTAssertEqual(project.conversations.first?.workingLocation, .project)
         XCTAssertNil(project.conversations.first?.worktreeStartsFromRemote)
@@ -415,11 +415,53 @@ final class CommandPaletteTests: XCTestCase {
 
         let checkout = ThreadLocation.worktree(path: "/prepared-checkout", base: "main")
         project.conversations[0].location = checkout
-        project.selectNewThreadDraft(viewedThread: nil)
+        project.selectNewThreadDraft(viewedThread: nil, startingIn: .local)
         XCTAssertNotEqual(project.selectedConversation, empty.id)
         XCTAssertEqual(project.conversations.first?.workingLocation, .project)
         XCTAssertEqual(project.conversations.last?.workingLocation, checkout)
         XCTAssertEqual(project.conversations.last?.modelSelection, empty.modelSelection)
+    }
+
+    func testNewThreadDraftsStartInTheProjectsWorkspaceSetting() throws {
+        var workspace = Workspace()
+        var project = Project(id: UUID(), path: "/example", title: "Example")
+        let scratch = Project(id: UUID(), path: "/scratch", title: "No project", kind: .scratch)
+        XCTAssertEqual(workspace.newThreadWorkspace(for: project).mode, .local)
+        workspace.defaultThreadEnvMode = .worktree
+        XCTAssertEqual(workspace.newThreadWorkspace(for: project), .init(mode: .worktree, startsFromRemote: true))
+        XCTAssertEqual(workspace.newThreadWorkspace(for: scratch).mode, .local)
+        project.threadEnvMode = .local
+        XCTAssertEqual(workspace.newThreadWorkspace(for: project).mode, .local)
+        workspace.defaultThreadEnvMode = nil
+        project.threadEnvMode = .worktree
+        workspace.newWorktreesStartFromRemote = false
+        let worktree = workspace.newThreadWorkspace(for: project)
+        XCTAssertEqual(worktree, .init(mode: .worktree, startsFromRemote: false))
+
+        project.selectNewThreadDraft(viewedThread: nil, startingIn: worktree)
+        let draft = try XCTUnwrap(project.conversations.first)
+        XCTAssertEqual(project.selectedConversation, draft.id)
+        XCTAssertEqual(draft.workingLocation,
+                       .newWorktree(branch: "thread-" + draft.id.uuidString.prefix(8).lowercased(), base: ""))
+        XCTAssertTrue(draft.workingLocation.awaitsDefaultBase)
+        XCTAssertEqual(draft.worktreeStartsFromRemote, false)
+
+        // The open draft keeps the workspace chosen for it; a stored one starts over in the setting.
+        project.conversations[0].location = .project
+        project.conversations[0].worktreeStartsFromRemote = nil
+        project.selectNewThreadDraft(viewedThread: draft.id, startingIn: worktree)
+        XCTAssertEqual(project.conversations[0].workingLocation, .project)
+        project.selectNewThreadDraft(viewedThread: nil, startingIn: worktree)
+        XCTAssertEqual(project.conversations.count, 1)
+        XCTAssertEqual(project.conversations[0].workingLocation, draft.workingLocation)
+        XCTAssertEqual(project.conversations[0].worktreeStartsFromRemote, false)
+
+        var other = Project(id: UUID(), path: "/other", title: "Other")
+        other.selectDraft(startingIn: worktree)
+        XCTAssertTrue(try XCTUnwrap(other.conversations.first).workingLocation.awaitsDefaultBase)
+        other.openSavedDraft(startingIn: .local)
+        XCTAssertEqual(other.conversations.count, 1)
+        XCTAssertTrue(other.conversations[0].workingLocation.awaitsDefaultBase)
     }
 
     func testNewThreadOnTheOpenEmptyDraftKeepsTheConnectionAndSavedWorkspace() throws {
