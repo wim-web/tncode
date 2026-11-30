@@ -78,27 +78,13 @@ struct ThreadTerminal: View {
     }
 }
 
-struct ThreadTerminalKeyboard: NSViewRepresentable {
-    final class Coordinator { var monitor: Any? }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSView {
-        let anchor = NSView()
-        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak anchor] event in
-            guard let window = anchor?.window, event.window === window,
-                  window.attachedSheet == nil, NSApp.modalWindow == nil,
-                  let terminal = window.firstResponder as? TerminalSessionView,
-                  terminal.handleShortcut(event) else { return event }
-            return nil
+struct ThreadTerminalKeyboard: View {
+    var body: some View {
+        WindowKeyMonitor { event, window in
+            guard window.attachedSheet == nil, NSApp.modalWindow == nil,
+                  let terminal = window.firstResponder as? TerminalSessionView else { return false }
+            return terminal.handleShortcut(event)
         }
-        return anchor
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
-        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
     }
 }
 

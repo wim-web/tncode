@@ -4,10 +4,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { requireDedicatedDesktop } from "./fixtures/desktop-session.mjs";
 import { seedPaletteMessageHistory } from "./fixtures/palette-message-history.mjs";
 
 const [ax, builtApp = resolve(import.meta.dirname, "../dist/tncode.app"), mode] = process.argv.slice(2);
 assert(ax && (!mode || mode === "--baseline"), "Usage: node verify-draft-links.mjs AX_BINARY [TNCODE_APP] [--baseline]");
+requireDedicatedDesktop();
 assert.match(execFileSync(ax, ["trust"], { encoding: "utf8" }), /accessibility=true/);
 process.umask(0o077);
 const root = mkdtempSync("/private/tmp/tncode-verification-");

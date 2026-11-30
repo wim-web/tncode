@@ -7,9 +7,11 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeF
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { requireDedicatedDesktop } from "./fixtures/desktop-session.mjs";
 
 const [packagePath, driverPath] = process.argv.slice(2);
 assert(packagePath && driverPath, "Pass the signed app bundle and compiled macOS AX driver.");
+requireDedicatedDesktop();
 const packagedApp = realpathSync(packagePath);
 const ax = realpathSync(driverPath);
 const run = (file, args, options = {}) =>

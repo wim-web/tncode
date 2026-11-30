@@ -72,12 +72,38 @@ final class AppearanceSettings: ObservableObject {
         darkTheme = defaults?.string(forKey: Self.darkThemeKey).flatMap(T3ThemeID.init(rawValue:)) ?? .t3Code
     }
 
+    private struct DefaultSetting {
+        let name: () -> String
+        let isChanged: (AppearanceSettings) -> Bool
+        let reset: (AppearanceSettings) -> Void
+    }
+
+    private static let defaultSettings: [DefaultSetting] = [
+        .init(name: { String(localized: "Color scheme") },
+              isChanged: { $0.colorScheme != .system },
+              reset: { $0.colorScheme = .system }),
+        .init(name: { String(localized: "Chat width") },
+              isChanged: { $0.chatWidth != .comfortable },
+              reset: { $0.chatWidth = .comfortable }),
+        .init(name: { String(localized: "Theme") },
+              isChanged: { $0.themes != T3ThemeChoice() },
+              reset: {
+                  $0.lightTheme = .t3Code
+                  $0.darkTheme = .t3Code
+              }),
+        .init(name: { String(localized: "Environment identification") },
+              isChanged: { $0.environmentIdentification != .defaultValue },
+              reset: { $0.environmentIdentification = .defaultValue }),
+    ]
+
+    var changedSettingNames: [String] {
+        Self.defaultSettings.compactMap { $0.isChanged(self) ? $0.name() : nil }
+    }
+
     func restoreDefaults() {
-        colorScheme = .system
-        chatWidth = .comfortable
-        lightTheme = .t3Code
-        darkTheme = .t3Code
-        environmentIdentification = .defaultValue
+        for setting in Self.defaultSettings where setting.isChanged(self) {
+            setting.reset(self)
+        }
     }
 }
 

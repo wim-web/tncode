@@ -9,12 +9,7 @@ import XCTest
 @MainActor
 final class T3PopupSnapshotTests: XCTestCase {
     func testRenderPopups() throws {
-        guard let output = ProcessInfo.processInfo.environment["TNCODE_DESIGN_SNAPSHOTS"] else {
-            throw XCTSkip("Set TNCODE_DESIGN_SNAPSHOTS to render design snapshots.")
-        }
-        let directory = URL(fileURLWithPath: output, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        NSApplication.shared.setActivationPolicy(.prohibited)
+        let snapshots = try DesignSnapshotSession.open()
         for scheme in [ColorScheme.dark, .light] {
             let size = NSSize(width: 1180, height: 460)
             let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)!
@@ -23,10 +18,7 @@ final class T3PopupSnapshotTests: XCTestCase {
                 .frame(width: size.width, height: size.height))
             host.sizingOptions = []
             host.appearance = appearance
-            let window = NSWindow(contentRect: NSRect(origin: .init(x: -10000, y: -10000), size: size),
-                                  styleMask: [.titled], backing: .buffered, defer: true)
-            window.isReleasedWhenClosed = false
-            window.appearance = appearance
+            let window = snapshots.makeOffscreenWindow(size: size, appearance: appearance)
             window.contentView = host
             for _ in 0..<6 {
                 host.layoutSubtreeIfNeeded()
@@ -38,7 +30,7 @@ final class T3PopupSnapshotTests: XCTestCase {
             bitmap.size = size
             appearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: bitmap) }
             let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-            try data.write(to: directory.appending(path: "popups-\(scheme == .dark ? "dark" : "light").png"))
+            try data.write(to: snapshots.directory.appending(path: "popups-\(scheme == .dark ? "dark" : "light").png"))
             window.close()
         }
     }

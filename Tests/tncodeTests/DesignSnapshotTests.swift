@@ -20,13 +20,7 @@ final class DesignSnapshotTests: XCTestCase {
     }
 
     func testRenderDesignSnapshots() throws {
-        guard let output = ProcessInfo.processInfo.environment["TNCODE_DESIGN_SNAPSHOTS"] else {
-            throw XCTSkip("Set TNCODE_DESIGN_SNAPSHOTS to render design snapshots.")
-        }
-        let directory = URL(fileURLWithPath: output, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
+        let snapshots = try DesignSnapshotSession.open()
         // TNCODE_DESIGN_LOCALE=ja renders with Localization/ja.lproj, as the packaged app does.
         if let locale = ProcessInfo.processInfo.environment["TNCODE_DESIGN_LOCALE"] {
             let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -39,12 +33,12 @@ final class DesignSnapshotTests: XCTestCase {
         }
         for scheme in [ColorScheme.dark, .light] {
             for state in (ProcessInfo.processInfo.environment["TNCODE_DESIGN_STATES"]?.split(separator: ",").map(String.init) ?? ["empty", "draft", "thread"]) {
-                try render(state: state, scheme: scheme, to: directory)
+                try render(state: state, scheme: scheme, in: snapshots)
             }
         }
     }
 
-    private func render(state name: String, scheme: ColorScheme, to directory: URL) throws {
+    private func render(state name: String, scheme: ColorScheme, in snapshots: DesignSnapshotSession) throws {
         // "thread@ocean" renders the state with a built-in theme in both modes.
         let parts = name.split(separator: "@").map(String.init)
         let theme = parts.count > 1 ? T3ThemeID(rawValue: parts[1]) ?? .t3Code : .t3Code
@@ -194,10 +188,9 @@ final class DesignSnapshotTests: XCTestCase {
         let host = NSHostingView(rootView: product)
         host.sizingOptions = []
         host.appearance = appearance
-        let window = NSWindow(contentRect: NSRect(origin: .init(x: -10000, y: -10000), size: Self.size),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.appearance = appearance
+        let window = snapshots.makeOffscreenWindow(size: Self.size,
+                                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                                   appearance: appearance)
         window.contentView = host
         window.styleMask.insert(.fullSizeContentView)
         window.setFrame(NSRect(origin: .init(x: -10000, y: -10000), size: Self.size), display: false)
@@ -236,7 +229,7 @@ final class DesignSnapshotTests: XCTestCase {
         let frameView = host.superview ?? host
         appearance.performAsCurrentDrawingAppearance { frameView.cacheDisplay(in: frameView.bounds, to: bitmap) }
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        try data.write(to: directory.appending(path: "\(name)-\(scheme == .dark ? "dark" : "light").png"))
+        try data.write(to: snapshots.directory.appending(path: "\(name)-\(scheme == .dark ? "dark" : "light").png"))
         window.close()
     }
 }

@@ -63,6 +63,53 @@ final class AppearanceSettingsTests: XCTestCase {
         XCTAssertEqual(settings.chatWidth, .comfortable)
     }
 
+    func testChangedSettingNamesTracksEveryRestorableAppearancePreference() throws {
+        let suite = "AppearanceSettingsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppearanceSettings(defaults: defaults, stage: .dev)
+        XCTAssertTrue(settings.changedSettingNames.isEmpty)
+
+        let mutations: [(String, (AppearanceSettings) -> Void)] = [
+            ("colorScheme", { $0.colorScheme = .dark }),
+            ("chatWidth", { $0.chatWidth = .wide }),
+            ("lightTheme", { $0.lightTheme = .ocean }),
+            ("darkTheme", { $0.darkTheme = .grove }),
+            ("environmentIdentification", { $0.environmentIdentification = .pill }),
+        ]
+        for (label, mutate) in mutations {
+            mutate(settings)
+            XCTAssertFalse(settings.changedSettingNames.isEmpty, "Changing \(label) must appear in changedSettingNames.")
+            settings.restoreDefaults()
+            XCTAssertTrue(settings.changedSettingNames.isEmpty, "restoreDefaults must clear \(label).")
+            XCTAssertEqual(settings.environmentIdentification, .defaultValue)
+        }
+    }
+
+    func testWorkspaceDeviceDefaultsReportAndResetTheSameFields() {
+        var clean = Workspace(selectedProject: UUID(), worktreesDirectory: "/fixture/worktrees")
+        XCTAssertTrue(clean.changedDeviceSettingNames.isEmpty)
+        XCTAssertFalse(clean.resetDeviceDefaults())
+
+        let mutations: [(String, (inout Workspace) -> Void)] = [
+            ("snoozeOptions", { $0.snoozeOptions = Array(ThreadSnoozeSchedule.defaultOptions.prefix(1)) }),
+            ("defaultThreadEnvMode", { $0.defaultThreadEnvMode = .worktree }),
+            ("newWorktreesStartFromRemote", { $0.newWorktreesStartFromRemote = false }),
+            ("addProjectBaseDirectory", { $0.addProjectBaseDirectory = "/fixture/projects" }),
+            ("confirmThreadArchive", { $0.confirmThreadArchive = true }),
+        ]
+        for (label, mutate) in mutations {
+            var workspace = clean
+            mutate(&workspace)
+            XCTAssertFalse(workspace.changedDeviceSettingNames.isEmpty, "Changing \(label) must report a changed device setting.")
+            XCTAssertTrue(workspace.resetDeviceDefaults(), "resetDeviceDefaults must reset \(label).")
+            XCTAssertTrue(workspace.changedDeviceSettingNames.isEmpty, "resetDeviceDefaults must clear \(label).")
+            XCTAssertEqual(workspace.worktreesDirectory, clean.worktreesDirectory)
+            XCTAssertEqual(workspace.selectedProject, clean.selectedProject)
+        }
+    }
+
     func testNativeWindowAndSwiftUIHostingInheritAppAppearance() async throws {
         try requireTestDesktop()
         let app = NSApplication.shared

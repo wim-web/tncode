@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "nod
 import { constants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { withModelRoutingFixture } from "./fixtures/model-routing.mjs";
+import { sidecarTestFiles } from "./fixtures/sidecar-files.mjs";
 
 const usage = `Usage: node scripts/verify-headless.mjs
 Runs Pi worker and session fixtures on loopback HTTP, checkout Git, and every
@@ -90,14 +91,12 @@ async function verify() {
   ]);
 
   try {
+    await run("Repository invariant checks", process.execPath, ["scripts/check-repo.mjs"]);
     for (const fixture of ["sidecar", "queued-sidecar", "conversation-fork"]) {
       await run(`Pi ${fixture} fixture`, process.execPath, [`scripts/verify-${fixture}.mjs`]);
     }
     const tap = await run("Pi logins, tool approvals and questions", process.execPath,
-      ["--test", "--test-reporter=tap", "Sidecar/login.test.mjs", "Sidecar/saved-login.test.mjs",
-        "Sidecar/limits.test.mjs", "Sidecar/tool-approval.test.mjs", "Sidecar/agent-questions.test.mjs",
-        "Sidecar/secret-requests.test.mjs", "Sidecar/extension-ui.test.mjs", "Sidecar/thread-reader.test.mjs",
-        "Sidecar/tncode-extension.test.mjs"]);
+      ["--test", "--test-reporter=tap", ...sidecarTestFiles(sidecar).map(name => `Sidecar/${name}`)]);
     assert.match(tap, /^# pass [1-9]\d*$/m, "The Node test runner reported no passes.");
     assert.match(tap, /^# skipped 0$/m, "The Node test runner must report zero skips.");
     assert.match(tap, /^# todo 0$/m, "The Node test runner must report zero pending tests.");
@@ -107,6 +106,8 @@ async function verify() {
       ["-module-cache-path", join(root, "module-cache"),
         "Sources/tncode/GitWorkspace.swift", "scripts/verify-selected-commit.swift", "-o", selectedCommit]);
     await run("Selected commits in disposable checkouts", selectedCommit, []);
+    await run("Typecheck the macOS AX driver", "/usr/bin/swiftc",
+      ["-module-cache-path", join(root, "module-cache"), "-typecheck", "scripts/ax.swift"]);
 
     await withModelRoutingFixture(process.execPath, join(sidecar, "worker.mjs"), async fixture => {
       const log = await run("Swift tests without AppKit windows", "/usr/bin/swift",
