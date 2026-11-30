@@ -169,6 +169,7 @@ struct WorkspaceTerminalGroupView: View {
     let select: (Int) -> Void
     let cycle: (Int) -> Bool
     let command: (ThreadTerminal.Command, Int) -> Void
+    let hide: () -> Void
     @State private var lastBounds = CGRect(x: 0, y: 0, width: 360, height: TerminalDrawerHeight.defaultContent)
 
     var body: some View {
@@ -185,7 +186,8 @@ struct WorkspaceTerminalGroupView: View {
                     ThreadTerminal(directory: directory, number: pane, visible: visible,
                                    focusRequest: visible && active ? focusRequest : nil,
                                    onFocus: { if !active { select(pane) } }, onCycle: cycle,
-                                   identifier: "right-terminal-pane-\(pane)", onCommand: { command($0, pane) })
+                                   identifier: "right-terminal-pane-\(pane)", onCommand: { command($0, pane) },
+                                   onHide: hide)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .modifier(TerminalPaneSeparator(index: index, direction: group.direction, active: active))
                 }

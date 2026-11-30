@@ -207,7 +207,7 @@ struct ThreadTerminalDrawer: View {
                               focusRequest: presented && active ? drawer.focusRequest : nil,
                               onFocus: { if drawer.activePane != pane { drawer.select(pane) } },
                               onCycle: { drawer.cycle(by: $0) },
-                              onCommand: { handle($0, in: pane) })
+                              onCommand: { handle($0, in: pane) }, onHide: { drawer.isOpen = false })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -331,7 +331,7 @@ struct TerminalGroupChrome<Panes: View>: View {
         case .new:
             return shortcut.map { String(localized: "New Terminal (\($0))") } ?? String(localized: "New Terminal")
         case .close:
-            return shortcut.map { String(localized: "Close Terminal (\($0))") } ?? String(localized: "Close Terminal")
+            return String(localized: "Close Terminal")
         }
     }
 
@@ -481,7 +481,7 @@ struct TerminalGroupChrome<Panes: View>: View {
 }
 
 /// Terminal list row: h24, radius 6, 12pt, 6/8 side insets, accent when selected. Its 12pt terminal icon turns into ×
-/// while the row is hovered; the close tooltip names the shortcut for the selected terminal.
+/// while the row is hovered.
 private struct TerminalListRow: View {
     let pane: Int
     let active: Bool
@@ -491,15 +491,13 @@ private struct TerminalListRow: View {
     let close: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
-    @Environment(\.keybindings) private var keybindings
     @State private var hovering = false
     @State private var hoveringClose = false
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         let title = String(localized: "Terminal \(pane)")
-        let shortcut = active ? ThreadTerminal.Command.close.shortcut(in: keybindings) : nil
-        let closeLabel = shortcut.map { String(localized: "Close \(title) (\($0))") } ?? String(localized: "Close \(title)")
+        let closeLabel = String(localized: "Close \(title)")
         HStack(spacing: 2) {
             Button(action: close) {
                 LucideIcon(hovering ? .x : .squareTerminal, size: 12)

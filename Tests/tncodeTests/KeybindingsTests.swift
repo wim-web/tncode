@@ -58,7 +58,8 @@ final class KeybindingsTests: XCTestCase {
         let config = KeybindingConfig.defaults
         XCTAssertEqual(config.command(for: press("b", command: true), in: .init()), .sidebarToggle)
         XCTAssertEqual(config.command(for: press("w", command: true), in: .init()), .rightPanelClose)
-        XCTAssertEqual(config.command(for: press("w", command: true), in: .init(terminalFocus: true)), .terminalClose)
+        XCTAssertEqual(config.command(for: press("w", command: true), in: .init(terminalFocus: true)), .terminalToggle)
+        XCTAssertEqual(config.command(for: press("j", command: true), in: .init(terminalFocus: true)), .terminalToggle)
         XCTAssertEqual(config.command(for: press("n", command: true), in: .init()), .chatNew)
         XCTAssertEqual(config.command(for: press("n", command: true), in: .init(terminalFocus: true)), .terminalNew)
         XCTAssertEqual(config.command(for: press("[", command: true, shift: true), in: .init()), .threadPrevious)
@@ -181,7 +182,8 @@ final class KeybindingsTests: XCTestCase {
 
         try file.upsert(KeybindingRule(key: "mod+shift+y", command: "terminal.toggle"), replacing: nil)
         rows = KeybindingRow.rows(for: KeybindingConfig(custom: file.bindings))
-        XCTAssertEqual(rows.filter { $0.command == .terminalToggle }.map(\.key).sorted(), ["mod+j", "mod+shift+y"])
+        // Adding a key keeps both defaults: ⌘J everywhere and ⌘W in a terminal.
+        XCTAssertEqual(rows.filter { $0.command == .terminalToggle }.map(\.key).sorted(), ["mod+j", "mod+shift+y", "mod+w"])
         let added = try XCTUnwrap(rows.first { $0.key == "mod+shift+y" })
         XCTAssertEqual(added.source, .custom)
         file.remove(added.rule)
@@ -294,7 +296,8 @@ final class KeybindingsTests: XCTestCase {
                        .previous)
         XCTAssertNil(SidebarThreadShortcut(config.command(for: press("[", command: true, shift: true), in: .init())))
         XCTAssertEqual(SidebarThreadShortcut(KeybindingCommand.threadJumps[4]), .number(4))
-        XCTAssertEqual(ThreadTerminal.Command.close.shortcut(in: .defaults), "⌘W")
+        XCTAssertNil(ThreadTerminal.Command.close.shortcut(in: .defaults))
+        XCTAssertEqual(ThreadTerminal.Command.new.shortcut(in: .defaults), "⌘N")
     }
 
     // MARK: Store

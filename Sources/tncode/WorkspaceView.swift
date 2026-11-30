@@ -577,8 +577,8 @@ struct WorkspaceView: View {
                     toggleSidebar()
                     return true
                 }
-                if command == .terminalToggle, activeTerminal != nil,
-                   acceptsWorkspaceKeys(in: window, allowsTerminalFocus: true) {
+                // A focused terminal hides itself (TerminalSessionView.onHide).
+                if command == .terminalToggle, activeTerminal != nil, acceptsWorkspaceKeys(in: window) {
                     toggleTerminal()
                     return true
                 }
@@ -3946,7 +3946,8 @@ struct WorkspaceView: View {
                                                        bounds: visible ? bounds : nil, focusRequest: panel.focusRequest,
                                                        select: { rightPanels[thread]?.selectPane($0, in: tab) },
                                                        cycle: { rightPanels[thread]?.cycle(by: $0) ?? false },
-                                                       command: { handleRightTerminalCommand($0, pane: $1, tab: tab, thread: thread) })
+                                                       command: { handleRightTerminalCommand($0, pane: $1, tab: tab, thread: thread) },
+                                                       hide: { hideRightPanel(thread) })
                         }
                     }
                 }
@@ -3967,6 +3968,12 @@ struct WorkspaceView: View {
         case .close:
             requestTerminalClose(.rightPane(thread: thread, tab: tab, pane: pane))
         }
+    }
+
+    /// terminal.toggle in a right panel terminal: hides the panel and keeps its shells, as ⌥⌘B does.
+    private func hideRightPanel(_ thread: UUID) {
+        addingPanelSurface = nil
+        rightPanels[thread]?.isOpen = false
     }
 
     private func requestRightPanelClose(_ tabs: [WorkspacePanelTab], in thread: UUID) {
