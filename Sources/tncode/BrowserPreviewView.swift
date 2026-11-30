@@ -356,11 +356,16 @@ private struct BrowserMoreMenu: View {
     let dismiss: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.keybindings) private var keybindings
+
+    /// A focused browser page: what keybindings' `when` clauses see there.
+    static let keybindingContext = KeybindingContext(previewFocus: true, previewOpen: true)
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 0) {
-            row("Find on page", shortcut: "⌘F", id: "browser-find", action: session.openFind)
+            row("Find on page", shortcut: keybindings.label(for: .previewFind, in: Self.keybindingContext),
+                id: "browser-find", action: session.openFind)
             row("Hard reload", id: "browser-hard-reload", action: session.hardReload)
                 .disabled(!session.canReload)
             switch location {
@@ -514,6 +519,7 @@ struct BrowserPageContent: View {
     let surface: BrowserSurface
     var addressFocused = false
     @FocusState private var findFocused: Bool
+    @Environment(\.keybindings) private var keybindings
 
     var body: some View {
         page
@@ -580,8 +586,8 @@ struct BrowserPageContent: View {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
         let editingField = (window.firstResponder as? NSTextView)?.isFieldEditor == true
         let editingFindField = editingField && findFocused
-        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "f",
-           session.hasPageFocus(in: window) || editingFindField || (editingField && addressFocused) {
+        if session.hasPageFocus(in: window) || editingFindField || (editingField && addressFocused),
+           keybindings.command(for: event, in: BrowserMoreMenu.keybindingContext) == .previewFind {
             if editingFindField { (window.firstResponder as? NSTextView)?.selectAll(nil) }
             else { session.openFind() }
             return true

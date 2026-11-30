@@ -7,10 +7,13 @@ struct BrowserFloatingWindow: NSViewRepresentable {
     let dismiss: () -> Void
 
     func makeNSView(context: Context) -> Anchor {
-        Anchor(panel: BrowserFloatingPanel(session: session, dock: dock, dismiss: dismiss))
+        Anchor(panel: BrowserFloatingPanel(session: session, dock: dock, dismiss: dismiss,
+                                           keybindings: context.environment.keybindings))
     }
 
-    func updateNSView(_ view: Anchor, context: Context) {}
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.panel?.update(keybindings: context.environment.keybindings)
+    }
 
     static func dismantleNSView(_ view: Anchor, coordinator: ()) {
         view.panel?.detach()
@@ -41,11 +44,27 @@ struct BrowserFloatingWindow: NSViewRepresentable {
     }
 }
 
+/// The floating window's content, with the workspace's keybindings.
+private struct BrowserFloatingRoot: View {
+    let session: BrowserPreviewSession
+    let dock: () -> Void
+    let keybindings: KeybindingConfig
+
+    var body: some View {
+        BrowserSessionView(session: session, location: .window(dock: dock))
+            .t3PopupHost()
+            .environment(\.keybindings, keybindings)
+    }
+}
+
 final class BrowserFloatingPanel: NSPanel, NSWindowDelegate {
     private let dismissPreview: () -> Void
+    private let host: NSHostingView<BrowserFloatingRoot>
 
-    init(session: BrowserPreviewSession, dock: @escaping () -> Void, dismiss: @escaping () -> Void) {
+    init(session: BrowserPreviewSession, dock: @escaping () -> Void, dismiss: @escaping () -> Void,
+         keybindings: KeybindingConfig = .defaults) {
         dismissPreview = dismiss
+        host = NSHostingView(rootView: BrowserFloatingRoot(session: session, dock: dock, keybindings: keybindings))
         super.init(contentRect: NSRect(x: 0, y: 0, width: 500, height: 360),
                    styleMask: [.titled, .closable, .resizable, .utilityWindow],
                    backing: .buffered, defer: true)
@@ -56,8 +75,13 @@ final class BrowserFloatingPanel: NSPanel, NSWindowDelegate {
         isReleasedWhenClosed = false
         contentMinSize = NSSize(width: 320, height: 200)
         delegate = self
-        contentView = NSHostingView(rootView: BrowserSessionView(session: session, location: .window(dock: dock))
-            .t3PopupHost())
+        contentView = host
+    }
+
+    func update(keybindings: KeybindingConfig) {
+        guard host.rootView.keybindings != keybindings else { return }
+        let root = host.rootView
+        host.rootView = BrowserFloatingRoot(session: root.session, dock: root.dock, keybindings: keybindings)
     }
 
     func present(relativeTo workspace: NSWindow) {

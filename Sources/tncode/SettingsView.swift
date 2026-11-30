@@ -107,7 +107,9 @@ struct SettingsView: View {
                     .task(id: request.destination) {
                         await Task.yield()
                         guard !Task.isCancelled else { return }
-                        if let anchor = request.destination.anchor {
+                        if let command = request.destination.keybinding {
+                            reader.scrollTo(KeybindingsSettingsView.anchorID(command), anchor: .center)
+                        } else if let anchor = request.destination.anchor {
                             reader.scrollTo(anchor)
                         } else {
                             focus = request.destination.navigationID == nil && page != .usage ? .search : .heading
@@ -124,7 +126,7 @@ struct SettingsView: View {
         .buttonStyle(T3SmallButtonStyle())
         .frame(minWidth: 784, idealWidth: 1000, maxWidth: .infinity, minHeight: 474, idealHeight: 640, maxHeight: .infinity)
         .background(palette.canvas)
-        .environment(\.closeSettings, CloseSettingsAction(closeSettings))
+        .environment(\.closeSettings, CloseSettingsAction(request: request.id, closeSettings))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings")
         .environment(\.settingsDestination, request.destination)
@@ -260,8 +262,9 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(rows) { result in
                                     navigationRow(title: result.title, page: result.page, selected: result.id == selected,
-                                                  subtitle: result.anchor == nil ? nil : result.page.title) {
-                                        navigate(to: result.page, anchor: result.anchor)
+                                                  subtitle: result.anchor == nil && result.keybinding == nil
+                                                      ? nil : result.page.title) {
+                                        navigate(to: result.page, anchor: result.anchor, keybinding: result.keybinding)
                                     }
                                     .accessibilityIdentifier("settings-result-\(result.id)")
                                     .id(result.id)
@@ -338,6 +341,8 @@ struct SettingsView: View {
                         .settingsTarget(.hideWhitespaceChanges, focus: $focus)
                 }
             }
+        case .keybindings:
+            KeybindingsSettingsView(store: model.keybindings)
         case .worktrees:
             SettingsSection("Creation") {
                 worktreeDirectorySetting
@@ -608,8 +613,8 @@ struct SettingsView: View {
         if model.settingsRequest === request { model.settingsRequest = nil }
     }
 
-    private func navigate(to page: SettingsPage, anchor: SettingsAnchor? = nil) {
-        request.navigate(to: page, anchor: anchor, projectID: nil)
+    private func navigate(to page: SettingsPage, anchor: SettingsAnchor? = nil, keybinding: KeybindingCommand? = nil) {
+        request.navigate(to: page, anchor: anchor, projectID: nil, keybinding: keybinding)
     }
 
     private func clearSearch() {
@@ -618,7 +623,8 @@ struct SettingsView: View {
     }
 
     private func handleKey(_ event: NSEvent, window: NSWindow) -> Bool {
-        guard !confirmingDeviceRestore else { return false }
+        // A keybinding's key field records every key, Escape and ⌘F included.
+        guard !confirmingDeviceRestore, !(window.firstResponder is KeybindingCaptureView) else { return false }
         let editor = window.firstResponder as? NSTextView
         guard editor?.hasMarkedText() != true else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -659,7 +665,7 @@ struct SettingsView: View {
             search.move(by: key == kVK_UpArrow ? -1 : 1, in: rows)
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if !event.isARepeat, let result = search.selected(in: rows) {
-                navigate(to: result.page, anchor: result.anchor)
+                navigate(to: result.page, anchor: result.anchor, keybinding: result.keybinding)
             }
         default:
             return false
@@ -708,10 +714,24 @@ extension View {
 }
 
 /// Closes Settings from a page. Settings is an in-window modal, so `\.dismiss` has nothing to dismiss.
-struct CloseSettingsAction {
+///
+/// Actions for the same Settings request are equal: a fresh closure on every redraw would otherwise count as a new
+/// environment and redraw every text on the page, which a long page like Keybindings feels.
+struct CloseSettingsAction: Equatable {
+    private let id: UUID?
     private let action: () -> Void
 
-    init(_ action: @escaping () -> Void = {}) { self.action = action }
+    init(_ action: @escaping () -> Void = {}) {
+        id = nil
+        self.action = action
+    }
+
+    init(request: UUID, _ action: @escaping () -> Void) {
+        id = request
+        self.action = action
+    }
+
+    static func == (left: Self, right: Self) -> Bool { left.id != nil && left.id == right.id }
 
     func callAsFunction() { action() }
 }

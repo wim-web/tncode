@@ -14,14 +14,18 @@ struct ThreadTerminal: View {
     enum Command {
         case new, split, splitVertical, close
 
-        /// The key `TerminalSessionView.handleShortcut` binds to the command while a terminal has focus.
-        var shortcut: String {
+        var keybinding: KeybindingCommand {
             switch self {
-            case .new: "⌘N"
-            case .split: "⌘D"
-            case .splitVertical: "⇧⌘D"
-            case .close: "⌘W"
+            case .new: .terminalNew
+            case .split: .terminalSplit
+            case .splitVertical: .terminalSplitVertical
+            case .close: .terminalClose
             }
+        }
+
+        /// The key `TerminalSessionView.handleShortcut` runs the command with while a terminal has focus.
+        func shortcut(in keybindings: KeybindingConfig) -> String? {
+            keybindings.label(for: keybinding, in: TerminalSessionView.keybindingContext)
         }
     }
 
@@ -79,11 +83,13 @@ struct ThreadTerminal: View {
 }
 
 struct ThreadTerminalKeyboard: View {
+    var keybindings = KeybindingConfig.defaults
+
     var body: some View {
         WindowKeyMonitor { event, window in
             guard window.attachedSheet == nil, NSApp.modalWindow == nil,
                   let terminal = window.firstResponder as? TerminalSessionView else { return false }
-            return terminal.handleShortcut(event)
+            return terminal.handleShortcut(event, keybindings: keybindings)
         }
     }
 }
@@ -146,26 +152,28 @@ final class TerminalSessionView: LocalProcessTerminalView {
         super.mouseDown(with: event)
     }
 
-    func cycleFocus(for event: NSEvent) -> Bool {
-        guard presented, window?.firstResponder === self,
-              event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift] else { return false }
-        switch event.charactersIgnoringModifiers {
-        case "[", "{": return onCycle?(-1) ?? false
-        case "]", "}": return onCycle?(1) ?? false
+    /// A focused terminal: what keybindings' `when` clauses see while one has the keys.
+    static let keybindingContext = KeybindingContext(terminalFocus: true, terminalOpen: true)
+
+    /// terminal.previous and terminal.next: the pane before or after this one.
+    func cycleFocus(for event: NSEvent, keybindings: KeybindingConfig = .defaults) -> Bool {
+        guard presented, window?.firstResponder === self else { return false }
+        switch keybindings.command(for: event, in: Self.keybindingContext) {
+        case .terminalPrevious?: return onCycle?(-1) ?? false
+        case .terminalNext?: return onCycle?(1) ?? false
         default: return false
         }
     }
 
-    func handleShortcut(_ event: NSEvent) -> Bool {
-        if cycleFocus(for: event) { return true }
+    func handleShortcut(_ event: NSEvent, keybindings: KeybindingConfig = .defaults) -> Bool {
+        if cycleFocus(for: event, keybindings: keybindings) { return true }
         guard presented, window?.firstResponder === self, let onCommand else { return false }
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let command: ThreadTerminal.Command
-        switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
-        case ("n", .command): command = .new
-        case ("d", .command): command = .split
-        case ("d", [.command, .shift]): command = .splitVertical
-        case ("w", .command): command = .close
+        switch keybindings.command(for: event, in: Self.keybindingContext) {
+        case .terminalNew?: command = .new
+        case .terminalSplit?: command = .split
+        case .terminalSplitVertical?: command = .splitVertical
+        case .terminalClose?: command = .close
         default: return false
         }
         if !event.isARepeat { onCommand(command) }

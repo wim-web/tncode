@@ -268,7 +268,7 @@ private struct WorkspaceSidebarCommands: Commands {
                 .accessibilityIdentifier("open-thread-link-from-clipboard")
                 .disabled(!workspaceOpen || model.projectPicker != nil)
             Button("Command Palette…", action: model.requestCommandPalette)
-                .keyboardShortcut("k")
+                .keyboardShortcut(model.keybindings.config.shortcut(for: .commandPaletteToggle)?.keyboardShortcut)
                 .accessibilityIdentifier("open-command-palette")
                 .disabled(!model.canOpenCommandPalette || model.showingCommandPalette)
         }

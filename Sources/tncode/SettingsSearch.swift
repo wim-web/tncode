@@ -3,7 +3,7 @@ import Foundation
 
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general, threads, appearance, chat, project, model, sourceControl = "source-control"
-    case diffs, worktrees, usage, browser, labs, archived, about
+    case diffs, keybindings, worktrees, usage, browser, labs, archived, about
 
     var id: String { rawValue }
 
@@ -17,6 +17,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .model: String(localized: "Providers")
         case .sourceControl: String(localized: "Source control & issues")
         case .diffs: String(localized: "Diffs & pull requests")
+        case .keybindings: String(localized: "Keybindings")
         case .worktrees: String(localized: "Worktrees")
         case .usage: String(localized: "Usage")
         case .browser: String(localized: "Browser")
@@ -36,6 +37,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .model: "cpu"
         case .sourceControl: "arrow.triangle.branch"
         case .diffs: "plus.forwardslash.minus"
+        case .keybindings: "keyboard"
         case .worktrees: "folder"
         case .usage: "chart.bar"
         case .browser: "globe"
@@ -61,7 +63,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
     /// Navigation groups in T3 Code's order. Untitled groups are separated by space only.
     static let navigationGroups: [(title: String?, pages: [SettingsPage])] = [
-        (nil, [.general, .appearance, .chat, .diffs]),
+        (nil, [.general, .appearance, .chat, .diffs, .keybindings]),
         ("Agents", [.model, .threads, .browser]),
         ("Code", [.project, .sourceControl, .worktrees]),
         (nil, [.labs, .about, .archived])
@@ -111,6 +113,7 @@ enum SettingsAnchor: String {
     case appVersion = "app-version"
     case licenses = "licenses-search"
     case welcomePage = "welcome-page"
+    case keybindings
 }
 
 enum SettingsDeepLink: Equatable {
@@ -127,7 +130,7 @@ enum SettingsDeepLink: Equatable {
     private static let pages: [String: SettingsPage] = [
         "": .general, "/": .general, "/general": .general, "/threads": .threads,
         "/appearance": .appearance, "/chat": .chat, "/model": .model, "/source-control": .sourceControl,
-        "/diffs": .diffs, "/worktrees": .worktrees, "/usage": .usage, "/browser": .browser,
+        "/diffs": .diffs, "/keybindings": .keybindings, "/worktrees": .worktrees, "/usage": .usage, "/browser": .browser,
         "/archived": .archived, "/labs": .labs, "/about": .about
     ]
 
@@ -209,6 +212,8 @@ final class SettingsRequest: ObservableObject, Identifiable {
         let page: SettingsPage
         let anchor: SettingsAnchor?
         let projectID: UUID?
+        /// A command whose row on Settings › Keybindings to scroll to.
+        var keybinding: KeybindingCommand? = nil
     }
 
     let id = UUID()
@@ -221,13 +226,15 @@ final class SettingsRequest: ObservableObject, Identifiable {
     var page: SettingsPage { destination.page }
     var projectID: UUID? { destination.projectID }
 
-    init(page: SettingsPage, anchor: SettingsAnchor?, projectID: UUID?, focusDestination: Bool = false) {
+    init(page: SettingsPage, anchor: SettingsAnchor?, projectID: UUID?, focusDestination: Bool = false,
+         keybinding: KeybindingCommand? = nil) {
         destination = Destination(navigationID: focusDestination ? UUID() : nil,
-                                  page: page, anchor: anchor, projectID: projectID)
+                                  page: page, anchor: anchor, projectID: projectID, keybinding: keybinding)
     }
 
-    func navigate(to page: SettingsPage, anchor: SettingsAnchor?, projectID: UUID?) {
-        destination = Destination(navigationID: UUID(), page: page, anchor: anchor, projectID: projectID ?? destination.projectID)
+    func navigate(to page: SettingsPage, anchor: SettingsAnchor?, projectID: UUID?, keybinding: KeybindingCommand? = nil) {
+        destination = Destination(navigationID: UUID(), page: page, anchor: anchor,
+                                  projectID: projectID ?? destination.projectID, keybinding: keybinding)
     }
 
     /// The scope sentence's project menu: a project, or nil for All projects.
@@ -248,7 +255,10 @@ struct SettingsSearchResult: Identifiable {
     var anchor: SettingsAnchor? = nil
     let title: String
     let keywords: String
-    var id: String { anchor?.rawValue ?? page.rawValue }
+    /// A keybinding's row; such results come after the settings themselves, as in T3 Code.
+    var keybinding: KeybindingCommand? = nil
+    var id: String { keybinding.map { "keybinding-\($0.rawValue)" } ?? anchor?.rawValue ?? page.rawValue }
+    var secondary: Bool { keybinding != nil }
 }
 
 struct SettingsSearchAvailability {
@@ -298,7 +308,7 @@ struct SettingsSearch {
             if titles.contains(where: { title in words.allSatisfy(title.contains) }) { return (2, result) }
             let fields = Self.fold("\(shownTitle) \(result.title) \(result.page.title) \(result.page.searchAliases) \(result.keywords)")
             return words.allSatisfy(fields.contains) ? (3, result) : nil
-        }.sorted { $0.rank < $1.rank }.map(\.result)
+        }.sorted { ($0.result.secondary ? 1 : 0, $0.rank) < ($1.result.secondary ? 1 : 0, $1.rank) }.map(\.result)
     }
 
     static func availableResults(_ availability: SettingsSearchAvailability) -> [SettingsSearchResult] {
@@ -309,7 +319,18 @@ struct SettingsSearch {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
 
-    private static let index: [SettingsSearchResult] = [
+    private static let index: [SettingsSearchResult] = baseIndex + keybindingIndex
+
+    /// Each command's row on Settings › Keybindings, found by its label, its name and its default keys.
+    private static let keybindingIndex: [SettingsSearchResult] = KeybindingCommand.supported
+        .sorted { $0.englishTitle.localizedStandardCompare($1.englishTitle) == .orderedAscending }
+        .map { command in
+            let keys = KeybindingCommand.defaultRules.filter { $0.command == command.rawValue }.map(\.key)
+            return SettingsSearchResult(page: .keybindings, title: command.englishTitle,
+                                        keywords: ([command.rawValue] + keys).joined(separator: " "), keybinding: command)
+        }
+
+    private static let baseIndex: [SettingsSearchResult] = [
         .init(page: .general, title: "General", keywords: "preferences confirmations display"),
         .init(page: .general, anchor: .archiveConfirmation, title: "Archive confirmation",
               keywords: "ask before thread second click inline action"),
@@ -337,6 +358,7 @@ struct SettingsSearch {
         .init(page: .diffs, title: "Diffs & pull requests", keywords: "git changes"),
         .init(page: .diffs, anchor: .hideWhitespaceChanges, title: "Hide whitespace changes",
               keywords: "diff ignore spaces edits default"),
+        .init(page: .keybindings, title: "Keybindings", keywords: "keyboard shortcuts hotkeys commands bindings json"),
         .init(page: .model, title: "Providers",
               keywords: "provider pi claude chatgpt copilot openai anthropic local endpoint models favorites"),
         .init(page: .model, anchor: .apiKey, title: "API key", keywords: "provider credentials authentication keychain"),

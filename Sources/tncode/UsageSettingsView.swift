@@ -11,6 +11,7 @@ struct UsageSettingsView: View {
     /// Reads limits again; `true` skips a check while the last one is recent.
     let refreshLimits: (_ automatic: Bool) -> Void
     @Environment(\.closeSettings) private var dismiss
+    @Environment(\.keybindings) private var keybindings
 
     @AppStorage("usagePeriod") private var period = UsagePeriod.month
     @AppStorage(Self.metricKey) private var metric = UsageMetric.tokens
@@ -98,31 +99,27 @@ struct UsageSettingsView: View {
         guard !event.isARepeat, window.attachedSheet == nil,
               !(window.firstResponder is NSText), !(window.firstResponder is NSTextField),
               !(window.firstResponder is NSPopUpButton) else { return false }
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        let key = event.charactersIgnoringModifiers?.lowercased()
-        if modifiers == .command, key == "u" {
+        let selected: UsagePeriod
+        switch keybindings.command(for: event, in: KeybindingContext(usagePageOpen: true)) {
+        case .usageOpen?:
             dismiss()
             return true
-        }
-        if modifiers == [.command, .shift] {
-            let selected: UsagePeriod
-            switch Int(event.keyCode) {
-            case kVK_ANSI_1: selected = .pastDay
-            case kVK_ANSI_2: selected = .week
-            case kVK_ANSI_3: selected = .month
-            case kVK_ANSI_4: selected = .quarter
-            default: return false
-            }
-            if metric != .limits { period = selected }
+        case .usageCost?:
+            metric = .cost
             return true
-        }
-        guard modifiers.isEmpty else { return false }
-        switch key {
-        case "c": metric = .cost
-        case "t": metric = .tokens
-        case "l": metric = .limits
+        case .usageTokens?:
+            metric = .tokens
+            return true
+        case .usageLimits?:
+            metric = .limits
+            return true
+        case .usagePeriodDay?: selected = .pastDay
+        case .usagePeriodWeek?: selected = .week
+        case .usagePeriodMonth?: selected = .month
+        case .usagePeriodQuarter?: selected = .quarter
         default: return false
         }
+        if metric != .limits { period = selected }
         return true
     }
 

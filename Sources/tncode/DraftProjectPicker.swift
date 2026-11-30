@@ -45,6 +45,7 @@ struct DraftProjectPicker: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.keybindings) private var keybindings
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
@@ -121,13 +122,12 @@ struct DraftProjectPicker: View {
         .background {
             WindowKeyMonitor(includesPopoverFieldEditor: true) { event, window in
                 guard (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
-                let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-                if searchFocused, modifiers == [.command, .shift],
-                   event.charactersIgnoringModifiers?.lowercased() == "p", case .project(let id)? = currentDestination {
+                let key = CommandPaletteSession.Key(event, keybindings: keybindings)
+                if searchFocused, key == .pinProject, case .project(let id)? = currentDestination {
                     if !event.isARepeat { togglePin(id) }
                     return true
                 }
-                guard let key = CommandPaletteSession.Key(event) else { return false }
+                guard let key else { return false }
                 if key == .escape {
                     if !event.isARepeat { finish(nil) }
                     return true
@@ -202,7 +202,7 @@ struct DraftProjectPicker: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("\(action) (⌘⇧P)")
+                .help(keybindings.hint(action, for: .threadPin, in: CommandPaletteSession.Key.keybindingContext))
                 .accessibilityLabel(action)
                 .accessibilityIdentifier("draft-project-pin-\(project.id)")
             }

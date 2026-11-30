@@ -65,6 +65,7 @@ struct ComposerTextField: NSViewRepresentable {
         field.drop = drop
         field.foldPastedText = foldPastedText
         field.sendShortcut = sendShortcut
+        field.keybindings = context.environment.keybindings
         field.isFollowingUp = isFollowingUp
         field.submit = submit
         field.commandMenu = commandMenu
@@ -191,6 +192,7 @@ struct ComposerTextField: NSViewRepresentable {
         var drop: AttachmentDropDestination?
         var foldPastedText: ((String, Int) -> Bool)?
         var sendShortcut = ComposerSendShortcut.initial
+        var keybindings = KeybindingConfig.defaults
         var isFollowingUp: () -> Bool = { false }
         var submit: ((Submission) -> Void)?
         var commandMenu: ComposerCommandMenu?
@@ -291,7 +293,20 @@ struct ComposerTextField: NSViewRepresentable {
         override func keyDown(with event: NSEvent) {
             if let field = owner, field.currentEditor() === self, !hasMarkedText(),
                field.commandMenu?.handleKey(event) == true { return }
+            if handleOppositeSend(event) { return }
             if !handleReturn(event) { super.keyDown(with: event) }
+        }
+
+        /// composer.sendAlternate: while a turn runs, queue instead of steering or the reverse, for one message.
+        private func handleOppositeSend(_ event: NSEvent) -> Bool {
+            guard let field = owner, let submit = field.submit, field.isEnabled, isEditable,
+                  window?.firstResponder === self, field.currentEditor() === self, !hasMarkedText(),
+                  field.isFollowingUp() else { return false }
+            let context = KeybindingContext(composerFocus: true, turnRunning: true,
+                                            composerRequiresModifier: field.sendShortcut.requiresModifier(for: string))
+            guard field.keybindings.command(for: event, in: context) == .composerSendAlternate else { return false }
+            if !event.isARepeat { submit(.alternate) }
+            return true
         }
 
         override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
@@ -307,10 +322,7 @@ struct ComposerTextField: NSViewRepresentable {
                   window?.firstResponder === self, field.currentEditor() === self, !hasMarkedText() else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .control, .shift, .option])
             let needsModifier = field.sendShortcut.requiresModifier(for: string)
-            let alternateKey: NSEvent.ModifierFlags = needsModifier ? [.command, .shift] : .command
-            if field.isFollowingUp() && modifiers == alternateKey {
-                if !event.isARepeat { submit(.alternate) }
-            } else if modifiers == .command || modifiers == .control || (modifiers.isEmpty && !needsModifier) {
+            if modifiers == .command || modifiers == .control || (modifiers.isEmpty && !needsModifier) {
                 if !event.isARepeat { submit(.primary) }
             } else if !modifiers.contains(.command) {
                 insertNewlineIgnoringFieldEditor(nil)
