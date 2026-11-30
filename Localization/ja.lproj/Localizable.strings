@@ -2094,3 +2094,9 @@
 "This thread has no linked items." = "このスレッドにリンクされた項目はありません。";
 "Toggle main sidebar (⌘B)" = "メインサイドバーの切り替え (⌘B)";
 "Toggle main sidebar" = "メインサイドバーの切り替え";
+
+/* T3 popups: searchable menus and the calendar */
+"Search environments" = "環境を検索";
+"No matches found." = "一致するものはありません。";
+"Go to the Previous Month" = "前の月へ";
+"Go to the Next Month" = "次の月へ";

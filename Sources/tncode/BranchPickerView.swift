@@ -46,6 +46,8 @@ struct BranchPickerView: View {
     let scope: WorkspaceModel.BranchPickerScope
     @ObservedObject var model: WorkspaceModel
     let pasteboard: NSPasteboard
+    /// Told while a branch change runs, so the presenter keeps the picker open until it ends.
+    var applyingChanged: (Bool) -> Void = { _ in }
     let finish: () -> Void
 
     @State private var choices: GitBranchChoices?
@@ -131,6 +133,8 @@ struct BranchPickerView: View {
         .accessibilityLabel("Branch picker")
         .accessibilityIdentifier("git-branch-picker")
         .interactiveDismissDisabled(applying)
+        .onChange(of: applying) { _, applying in applyingChanged(applying) }
+        .onDisappear { applyingChanged(false) }
         .defaultFocus($searchFocused, true)
         .task { await loadBranches() }
         .background {

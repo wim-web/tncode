@@ -7,8 +7,10 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case arrowLeft = "arrow-left"
     case arrowRight = "arrow-right"
     case arrowUp = "arrow-up"
+    case arrowUpRight = "arrow-up-right"
     case bookmark = "bookmark"
     case braces = "braces"
+    case calendar = "calendar"
     case chartNoAxesColumn = "chart-no-axes-column"
     case check = "check"
     case chevronDown = "chevron-down"
@@ -26,6 +28,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case cornerUpRight = "corner-up-right"
     case database = "database"
     case earth = "earth"
+    case ellipsis = "ellipsis"
     case ellipsisVertical = "ellipsis-vertical"
     case externalLink = "external-link"
     case eye = "eye"
@@ -46,11 +49,13 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case folderGit2 = "folder-git-2"
     case folderPlus = "folder-plus"
     case folderTree = "folder-tree"
+    case gauge = "gauge"
     case gitBranch = "git-branch"
     case gitPullRequestArrow = "git-pull-request-arrow"
     case globe = "globe"
     case history = "history"
     case image = "image"
+    case laptop = "laptop"
     case link = "link"
     case link2 = "link-2"
     case listPlus = "list-plus"
@@ -93,8 +98,10 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .arrowLeft: [.path("m12 19-7-7 7-7"), .path("M19 12H5")]
         case .arrowRight: [.path("M5 12h14"), .path("m12 5 7 7-7 7")]
         case .arrowUp: [.path("m5 12 7-7 7 7"), .path("M12 19V5")]
+        case .arrowUpRight: [.path("M7 7h10v10"), .path("M7 17 17 7")]
         case .bookmark: [.path("M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z")]
         case .braces: [.path("M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"), .path("M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1")]
+        case .calendar: [.path("M8 2v4"), .path("M16 2v4"), .rect(x: 3, y: 4, width: 18, height: 18, rx: 2, ry: 2), .path("M3 10h18")]
         case .chartNoAxesColumn: [.path("M5 21v-6"), .path("M12 21V3"), .path("M19 21V9")]
         case .check: [.path("M20 6 9 17l-5-5")]
         case .chevronDown: [.path("m6 9 6 6 6-6")]
@@ -112,6 +119,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .cornerUpRight: [.path("m15 14 5-5-5-5"), .path("M4 20v-7a4 4 0 0 1 4-4h12")]
         case .database: [.ellipse(cx: 12, cy: 5, rx: 9, ry: 3), .path("M3 5V19A9 3 0 0 0 21 19V5"), .path("M3 12A9 3 0 0 0 21 12")]
         case .earth: [.path("M21.54 15H17a2 2 0 0 0-2 2v4.54"), .path("M7 3.34V5a3 3 0 0 0 3 3a2 2 0 0 1 2 2c0 1.1.9 2 2 2a2 2 0 0 0 2-2c0-1.1.9-2 2-2h3.17"), .path("M11 21.95V18a2 2 0 0 0-2-2a2 2 0 0 1-2-2v-1a2 2 0 0 0-2-2H2.05"), .circle(cx: 12, cy: 12, r: 10)]
+        case .ellipsis: [.circle(cx: 12, cy: 12, r: 1), .circle(cx: 19, cy: 12, r: 1), .circle(cx: 5, cy: 12, r: 1)]
         case .ellipsisVertical: [.circle(cx: 12, cy: 12, r: 1), .circle(cx: 12, cy: 5, r: 1), .circle(cx: 12, cy: 19, r: 1)]
         case .externalLink: [.path("M15 3h6v6"), .path("M10 14 21 3"), .path("M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6")]
         case .eye: [.path("M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"), .circle(cx: 12, cy: 12, r: 3)]
@@ -132,11 +140,13 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .folderGit2: [.path("M18 19a5 5 0 0 1-5-5v8"), .path("M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"), .circle(cx: 13, cy: 12, r: 2), .circle(cx: 20, cy: 19, r: 2)]
         case .folderPlus: [.path("M12 10v6"), .path("M9 13h6"), .path("M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z")]
         case .folderTree: [.path("M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"), .path("M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"), .path("M3 5a2 2 0 0 0 2 2h3"), .path("M3 3v13a2 2 0 0 0 2 2h3")]
+        case .gauge: [.path("m12 14 4-4"), .path("M3.34 19a10 10 0 1 1 17.32 0")]
         case .gitBranch: [.path("M15 6a9 9 0 0 0-9 9V3"), .circle(cx: 18, cy: 6, r: 3), .circle(cx: 6, cy: 18, r: 3)]
         case .gitPullRequestArrow: [.circle(cx: 5, cy: 6, r: 3), .path("M5 9v12"), .circle(cx: 19, cy: 18, r: 3), .path("m15 9-3-3 3-3"), .path("M12 6h5a2 2 0 0 1 2 2v7")]
         case .globe: [.circle(cx: 12, cy: 12, r: 10), .path("M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"), .path("M2 12h20")]
         case .history: [.path("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"), .path("M3 3v5h5"), .path("M12 7v5l4 2")]
         case .image: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2), .circle(cx: 9, cy: 9, r: 2), .path("m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21")]
+        case .laptop: [.path("M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"), .path("M20.054 15.987H3.946")]
         case .link: [.path("M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"), .path("M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71")]
         case .link2: [.path("M9 17H7A5 5 0 0 1 7 7h2"), .path("M15 7h2a5 5 0 1 1 0 10h-2"), .line(x1: 8, y1: 12, x2: 16, y2: 12)]
         case .listPlus: [.path("M16 5H3"), .path("M11 12H3"), .path("M16 19H3"), .path("M18 9v6"), .path("M21 12h-6")]

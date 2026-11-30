@@ -18,7 +18,6 @@ struct CustomSnoozeView: View {
     @State private var unit: ThreadSnoozeSchedule.Unit = .hours
     @State private var error: String?
     @State private var choosingDate = false
-    @State private var unitMenu = T3MenuAnchor()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
 
@@ -159,31 +158,27 @@ struct CustomSnoozeView: View {
         let calendar = ThreadSnoozeSchedule.localCalendar
         let day = selectedDay ?? model.initialCustomSnoozeDate
         let style = Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: calendar.timeZone)
-        return Button { choosingDate = true } label: {
+        return Button { choosingDate.toggle() } label: {
             HStack(spacing: 8) {
                 Text(verbatim: day.formatted(style)).lineLimit(1)
                 Spacer(minLength: 0)
-                Image(systemName: "calendar")
-                    .font(.system(size: 14))
-                    .foregroundStyle(palette.mutedForeground)
+                LucideIcon(.calendar, size: 16).foregroundStyle(palette.mutedForeground)
             }
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(T3DialogButtonStyle(kind: .outline))
         .accessibilityValue(Text(verbatim: day.formatted(style)))
         .accessibilityIdentifier("snooze-date")
-        .popover(isPresented: $choosingDate, arrowEdge: .bottom) {
-            DatePicker("Choose snooze date", selection: Binding(get: { day }, set: { picked in
+        .t3Popup(isPresented: $choosingDate, placement: T3PopupPlacement(align: .start)) {
+            T3Calendar(selection: day, calendar: calendar, minimum: Date()) { picked in
                 date = ThreadSnoozeSchedule.localFields(for: picked, calendar: calendar).date
                 choosingDate = false
                 error = nil
-            }), in: calendar.startOfDay(for: Date())..., displayedComponents: .date)
-                .datePickerStyle(.graphical)
-                .labelsHidden()
-                .environment(\.calendar, calendar)
-                .environment(\.timeZone, calendar.timeZone)
-                .padding(12)
-                .accessibilityIdentifier("snooze-date-calendar")
+            }
+            .padding(8)
+            .t3PopupSurface(radius: 12)
+            .accessibilityLabel("Choose snooze date")
+            .accessibilityIdentifier("snooze-date-calendar")
         }
     }
 
@@ -223,38 +218,14 @@ struct CustomSnoozeView: View {
         .accessibilityIdentifier(id)
     }
 
-    /// Select trigger (32pt, chevron) that opens the unit menu below itself.
+    /// The unit select (default size, 32pt), opening over itself with the chosen unit on the trigger.
     private var unitSelect: some View {
-        let units = ThreadSnoozeSchedule.Unit.allCases
-        return Button {
-            unitMenu.popUp(units.map { NSLocalizedString($0.rawValue, comment: "") },
-                           selected: units.firstIndex(of: unit)) { index in
-                unit = units[index]
-                error = nil
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Text(localized: unit.rawValue)
-                    .font(.system(size: 14))
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(palette.mutedForeground.opacity(0.7))
-            }
-            .modifier(T3FieldChrome(height: 32))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background(T3MenuAnchorView(anchor: unitMenu))
-        .accessibilityRepresentation {
-            Picker("Unit", selection: $unit) {
-                ForEach(ThreadSnoozeSchedule.Unit.allCases) { item in Text(localized: item.rawValue).tag(item) }
-            }
-            .pickerStyle(.menu)
-        }
-        .accessibilityIdentifier("snooze-duration-unit")
+        T3Select("Unit", selection: Binding(get: { unit }, set: { picked in
+            unit = picked
+            error = nil
+        }), options: ThreadSnoozeSchedule.Unit.allCases.map { ($0, $0.rawValue) }, width: nil, height: 32,
+                 expands: true, alignsItemWithTrigger: true)
+            .accessibilityIdentifier("snooze-duration-unit")
     }
 
     private func submit() {

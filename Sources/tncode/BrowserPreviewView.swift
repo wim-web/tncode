@@ -69,17 +69,15 @@ struct BrowserPreviewView: View {
 
     /// Opens another tab in this thread, in the default or the alternate website-data profile.
     private var newTabMenu: some View {
-        Menu {
-            ForEach(BrowserProfile.allCases, id: \.self) { profile in
-                Button(profile.label) { preview.addTab(profile: profile) }
-                    .accessibilityIdentifier("browser-new-tab-\(profile.rawValue.lowercased())")
+        T3MenuButton(placement: T3PopupPlacement(align: .end), items: {
+            BrowserProfile.allCases.map { profile in
+                .item(profile.label, verbatim: true,
+                      identifier: "browser-new-tab-\(profile.rawValue.lowercased())") { preview.addTab(profile: profile) }
             }
-        } label: {
+        }) { _ in
             BrowserMenuIconLabel(glyph: .plus)
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .help("New Browser Tab")
         .accessibilityLabel("New Browser Tab")

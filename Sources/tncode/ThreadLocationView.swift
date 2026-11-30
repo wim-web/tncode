@@ -27,13 +27,15 @@ struct ThreadLocationView: View {
             } else if let refs {
                 Divider()
                 Text("New worktree").font(.callout.weight(.semibold))
-                Picker("Base branch", selection: $base) {
-                    if !refs.contains(where: { $0.id == base }) {
-                        Text(base.isEmpty ? String(localized: "Select ref") : GitBranchRef.displayName(base)).tag(base)
-                    }
-                    ForEach(refs) { ref in Text(ref.name).tag(ref.id) }
+                HStack(spacing: 8) {
+                    Text("Base branch")
+                    T3Select("Base branch", selection: $base,
+                             options: (refs.contains { $0.id == base } ? [] : [
+                                 (base, base.isEmpty ? String(localized: "Select ref") : GitBranchRef.displayName(base))
+                             ]) + refs.map { ($0.id, $0.name) },
+                             width: nil, align: .start, expands: true, verbatim: true)
+                        .accessibilityIdentifier("worktree-base")
                 }
-                .accessibilityIdentifier("worktree-base")
                 TextField("New branch name", text: $branch)
                     .textFieldStyle(.roundedBorder)
                     .focused($branchFocused)
@@ -88,6 +90,7 @@ struct ThreadLocationView: View {
         .interactiveDismissDisabled(model.gitMutationInProgress)
         .padding(22)
         .frame(width: 435)
+        .t3PopupHost()
         .task {
             let git = GitWorkspace(path: project.path)
             do {

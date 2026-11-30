@@ -245,7 +245,7 @@ private struct SnoozeOptionFields: View {
         HStack(spacing: 8) {
             T3Select("When", selection: Binding(get: { when }, set: changeWhen),
                      options: [(When.after, String(localized: "In"))] + Schedule.Day.allCases.map { (When.at($0), $0.label) },
-                     width: 128)
+                     width: 128, alignsItemWithTrigger: true)
             .accessibilityIdentifier("snooze-option-when-\(number)")
             .focused(focus, equals: .when(id))
 
@@ -283,7 +283,8 @@ private struct SnoozeOptionFields: View {
                 .accessibilityIdentifier("snooze-option-step-\(number)")
                 .focused(focus, equals: .step(id))
                 T3Select("Unit", selection: Binding(get: { unit }, set: { changeUnit($0, amount: amount) }),
-                         options: Schedule.Unit.allCases.map { ($0, $0.label(for: amount)) }, width: 112)
+                         options: Schedule.Unit.allCases.map { ($0, $0.label(for: amount)) }, width: 112,
+                         alignsItemWithTrigger: true)
                 .accessibilityIdentifier("snooze-option-unit-\(number)")
                 .focused(focus, equals: .unit(id))
             case let .at(day, time):

@@ -263,15 +263,10 @@ private struct GitHubListView: View {
                     .onSubmit { model.applySearch(filter: model.query.filter) }
                 Button("Search") { model.applySearch(filter: model.query.filter) }
                     .accessibilityIdentifier("\(prefix)-search-submit")
-                Picker("State", selection: Binding(
+                T3Select("State", selection: Binding(
                     get: { model.query.filter },
                     set: { model.applySearch(filter: $0) }
-                )) {
-                    ForEach(model.kind.filters) { filter in
-                        Text(filter.title).tag(filter)
-                    }
-                }
-                .fixedSize()
+                ), options: model.kind.filters.map { ($0, $0.title) }, width: nil, verbatim: true)
                 .accessibilityIdentifier("\(prefix)-filter")
                 Button { model.refresh() } label: {
                     Image(systemName: "arrow.clockwise")
@@ -439,22 +434,24 @@ private struct PullRequestFilterButton: View {
     }
 
     var body: some View {
-        Button { isPresented = true } label: {
+        Button { isPresented.toggle() } label: {
             HStack(spacing: 6) {
                 Text(title)
                 Text(verbatim: summary).foregroundStyle(.secondary).lineLimit(1)
-                Image(systemName: "chevron.down").imageScale(.small).foregroundStyle(.secondary)
+                LucideIcon(.chevronDown, size: 14).opacity(0.7)
             }
         }
+        .buttonStyle(T3SmallButtonStyle())
         .disabled(model.repository == nil)
         .accessibilityLabel(title)
         .accessibilityValue(summary)
         .accessibilityIdentifier("pr-\(kind.rawValue)-filter")
-        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+        .t3Popup(isPresented: $isPresented, placement: T3PopupPlacement(align: .start)) {
             if let repository = model.repository {
                 PullRequestFilterChoices(kind: kind, model: model, repository: repository) {
                     isPresented = false
                 }
+                .t3PopupSurface()
                 .id(repository)
             }
         }
@@ -495,7 +492,7 @@ private struct PullRequestFilterChoices: View {
         let values = choices(options, matching: request.text)
         VStack(alignment: .leading, spacing: 8) {
             TextField(kind == .author ? "Search authors" : "Search labels", text: $text)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(T3TextFieldStyle())
                 .focused($searchFocused)
                 .accessibilityIdentifier("\(prefix)-search")
             if kind == .author {
@@ -507,6 +504,7 @@ private struct PullRequestFilterChoices: View {
                 .accessibilityIdentifier("pr-author-anyone")
             } else {
                 Button("Clear labels") { model.clearLabels(in: repository) }
+                    .buttonStyle(T3SmallButtonStyle())
                     .disabled(selected.isEmpty)
                     .accessibilityIdentifier("pr-label-clear")
             }
@@ -539,6 +537,7 @@ private struct PullRequestFilterChoices: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("\(prefix)-options-error")
                 Button("Retry") { retry += 1 }
+                    .buttonStyle(T3SmallButtonStyle())
                     .accessibilityIdentifier("\(prefix)-options-retry")
             }
         }

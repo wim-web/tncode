@@ -138,23 +138,23 @@ struct UsageSettingsView: View {
                          width: 176)
                     .accessibilityIdentifier("usage-project")
 
-                Menu {
-                    Button("All providers") { saveHiddenProviders([]) }
-                        .accessibilityIdentifier("usage-provider-all")
-                    ForEach((snapshot?.providers ?? []).sorted(by: providerOrder), id: \.self) { provider in
-                        Toggle(providerName(provider), isOn: Binding(
-                            get: { !hiddenProviders.contains(provider) },
-                            set: { visible in
-                                var hidden = hiddenProviders
-                                if visible { hidden.remove(provider) } else { hidden.insert(provider) }
-                                saveHiddenProviders(hidden)
-                            }
-                        ))
-                        .accessibilityIdentifier("usage-provider-\(provider ?? "unidentified")")
+                // UsageProviderFilter: an inline trigger and a menu of checkbox rows that stays open.
+                T3MenuButton(placement: T3PopupPlacement(align: .start), items: {
+                    let providers = (snapshot?.providers ?? []).sorted(by: providerOrder)
+                    return [.checkbox("All providers", checked: hiddenProviders.isEmpty, identifier: "usage-provider-all") {
+                        saveHiddenProviders(hiddenProviders.isEmpty ? Set(providers) : [])
+                    }, .separator] + providers.map { provider in
+                        .checkbox(providerName(provider), verbatim: true, checked: !hiddenProviders.contains(provider),
+                                  identifier: "usage-provider-\(provider ?? "unidentified")") {
+                            var hidden = hiddenProviders
+                            if hidden.contains(provider) { hidden.remove(provider) } else { hidden.insert(provider) }
+                            saveHiddenProviders(hidden)
+                        }
                     }
-                } label: {
-                    Text(providerFilterTitle)
+                }) { open in
+                    UsageInlineTrigger(title: providerFilterTitle, open: open)
                 }
+                .buttonStyle(.plain)
                 .fixedSize()
                 .accessibilityLabel("Usage providers")
                 .accessibilityValue(providerFilterTitle)
@@ -407,5 +407,33 @@ private enum UsageMetric: String, CaseIterable, Identifiable {
             ? amount.sum.formatted(.currency(code: "USD").precision(.fractionLength(2...8)))
             : String(localized: "\(amount.sum.formatted(.number.precision(.fractionLength(0)))) tokens")
         return amount.recorded < responses ? String(localized: "\(value) + unreported") : value
+    }
+}
+
+/// T3 Code's InlineButton as a menu trigger: 14pt medium text that underlines on hover and while its menu is
+/// open, with a 14pt chevron that brightens with it.
+private struct UsageInlineTrigger: View {
+    let title: String
+    let open: Bool
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        HStack(spacing: 2) {
+            Text(verbatim: title)
+                .font(.system(size: 14, weight: .medium))
+                .underline(hovering || open)
+                .foregroundStyle(palette.foreground)
+                .lineLimit(1)
+            LucideIcon(.chevronDown, size: 14)
+                .foregroundStyle(palette.mutedForeground.opacity(hovering || open ? 1 : 0.6))
+        }
+        .frame(height: 28)
+        .contentShape(Rectangle())
+        .opacity(isEnabled ? 1 : 0.64)
+        .onHover { hovering = $0 && isEnabled }
     }
 }
