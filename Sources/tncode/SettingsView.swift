@@ -532,14 +532,15 @@ struct SettingsView: View {
 
     private var worktreeDirectorySetting: some View {
         SettingsRow("Worktree location",
-                    description: "Folder where new worktrees are created, on any drive, such as ~/worktrees. Existing worktrees stay where they are. Leave empty to use the workspace’s worktrees folder.",
+                    description: "Folder where new worktrees are created, on any drive, such as ~/worktrees. Existing worktrees stay where they are. Leave empty to use the tncode home folder.",
                     reset: model.workspace.worktreesDirectory?.isEmpty == false ?
                         SettingsResetButton("Reset worktree location to default", id: "reset-worktree-location") {
                             commitWorktreeDirectory("")
                         } : nil) {
+            // The empty field shows the folder it stands for, rather than T3 Code's "Default".
             TextField("Worktree location", text: Binding(get: { worktreeDirectory }, set: { value in
                 worktreeDirectory = WorktreeDirectory.replacingPastedPath(previous: worktreeDirectory, next: value)
-            }), prompt: Text("Default"))
+            }), prompt: Text(verbatim: (model.defaultWorktreesDirectory.path as NSString).abbreviatingWithTildeInPath))
                 .labelsHidden()
                 .frame(width: 256)
                 .accessibilityLabel("Worktree location")

@@ -81,7 +81,7 @@ Pi can read files with models that support tools. Choose **Supervised** to appro
 
 A local model with tools enabled can ask a question during its turn. Select the options or type an answer, use **Next** and **Previous** to review the pages, then select **Submit**. **Dismiss** sends the model a declined response. **Stop** ends the turn. A supervised write requested after an answer still needs its own approval.
 
-Pi uses the bundled Pi SDK and the accounts saved in `~/.pi/agent`, which the Pi command line shares. **Settings → Providers** lists each provider; select one to sign in under **Setup**, rename it, hide or star its models, or add custom models. Turn a provider's switch off to keep it out of the model picker. API keys are stored in Keychain. The workspace index and Pi conversation files live in `~/Library/Application Support/tncode`.
+Pi uses the bundled Pi SDK and the accounts saved in `~/.pi/agent`, which the Pi command line shares. **Settings → Providers** lists each provider; select one to sign in under **Setup**, rename it, hide or star its models, or add custom models. Turn a provider's switch off to keep it out of the model picker. API keys are stored in Keychain. The workspace index and Pi conversation files live in `~/.tncode`, and new worktrees go in `~/.tncode/worktrees` unless **Settings → Worktrees** names another folder.
 
 **Settings → Threads → New threads → Model** sets the model new threads start with. Choose a project in **Applying settings for** at the top of the page to give that project its own model; its reset button returns the project to the default.
 

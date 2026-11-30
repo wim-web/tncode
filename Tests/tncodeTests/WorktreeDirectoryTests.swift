@@ -23,6 +23,24 @@ final class WorktreeDirectoryTests: XCTestCase {
         XCTAssertEqual(WorktreeDirectory.replacingPastedPath(previous: "/tmp/", next: "/tmp/W"), "/tmp/W")
     }
 
+    // Settings → Worktrees names this folder as the default, so it must be where an empty location puts worktrees.
+    func testEmptyLocationUsesTheDefaultFolderShownInSettings() throws {
+        let files = FileManager.default
+        let fixture = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: fixture) }
+        let root = fixture.appendingPathComponent("workspace")
+        let store = try WorkspaceStore(root: root)
+        let project = UUID()
+        let thread = UUID()
+        let expected = WorkspaceStore.defaultWorktreesDirectory(in: root)
+            .appendingPathComponent(project.uuidString).appendingPathComponent(thread.uuidString)
+        XCTAssertEqual(WorkspaceStore.defaultWorktreesDirectory(in: root).lastPathComponent, "worktrees")
+        for directory in [nil, ""] {
+            XCTAssertEqual(try store.worktree(project: project, conversation: thread, directory: directory).path,
+                           expected.path)
+        }
+    }
+
     func testCustomRootMayBeASymlinkButItsProjectFolderCannotEscapeIt() throws {
         let files = FileManager.default
         let fixture = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
