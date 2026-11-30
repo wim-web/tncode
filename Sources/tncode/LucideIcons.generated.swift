@@ -35,6 +35,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case eraser = "eraser"
     case externalLink = "external-link"
     case eye = "eye"
+    case eyeOff = "eye-off"
     case file = "file"
     case fileArchive = "file-archive"
     case fileCode = "file-code"
@@ -92,6 +93,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case search = "search"
     case server = "server"
     case settings = "settings"
+    case shieldCheck = "shield-check"
     case shieldOff = "shield-off"
     case slidersHorizontal = "sliders-horizontal"
     case square = "square"
@@ -142,6 +144,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .eraser: [.path("M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21"), .path("m5.082 11.09 8.828 8.828")]
         case .externalLink: [.path("M15 3h6v6"), .path("M10 14 21 3"), .path("M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6")]
         case .eye: [.path("M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"), .circle(cx: 12, cy: 12, r: 3)]
+        case .eyeOff: [.path("M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"), .path("M14.084 14.158a3 3 0 0 1-4.242-4.242"), .path("M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"), .path("m2 2 20 20")]
         case .file: [.path("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"), .path("M14 2v5a1 1 0 0 0 1 1h5")]
         case .fileArchive: [.path("M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5"), .path("M14 2v5a1 1 0 0 0 1 1h5"), .path("M8 12v-1"), .path("M8 18v-2"), .path("M8 7V6"), .circle(cx: 8, cy: 20, r: 2)]
         case .fileCode: [.path("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"), .path("M14 2v5a1 1 0 0 0 1 1h5"), .path("M10 12.5 8 15l2 2.5"), .path("m14 12.5 2 2.5-2 2.5")]
@@ -199,6 +202,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .search: [.path("m21 21-4.34-4.34"), .circle(cx: 11, cy: 11, r: 8)]
         case .server: [.rect(x: 2, y: 2, width: 20, height: 8, rx: 2, ry: 2), .rect(x: 2, y: 14, width: 20, height: 8, rx: 2, ry: 2), .line(x1: 6, y1: 6, x2: 6.01, y2: 6), .line(x1: 6, y1: 18, x2: 6.01, y2: 18)]
         case .settings: [.path("M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"), .circle(cx: 12, cy: 12, r: 3)]
+        case .shieldCheck: [.path("M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"), .path("m9 12 2 2 4-4")]
         case .shieldOff: [.path("m2 2 20 20"), .path("M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.67 8.94a1 1 0 0 0 .67.01c2.35-.82 4.48-1.97 5.9-3.71"), .path("M9.309 3.652A12.252 12.252 0 0 0 11.24 2.28a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1v7a9.784 9.784 0 0 1-.08 1.264")]
         case .slidersHorizontal: [.path("M10 5H3"), .path("M12 19H3"), .path("M14 3v4"), .path("M16 17v4"), .path("M21 12h-9"), .path("M21 19h-5"), .path("M21 5h-7"), .path("M8 10v4"), .path("M8 12H3")]
         case .square: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2)]

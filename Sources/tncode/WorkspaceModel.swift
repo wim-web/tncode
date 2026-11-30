@@ -172,6 +172,8 @@ final class WorkspaceModel: ObservableObject {
     let fileSaves = WorkspaceFileSaves()
     private let now: () -> Date
     private var snoozeTimer: Timer?
+    /// Removes secret card files a day after they were written, as T3 Code sweeps its own every hour.
+    private var secretSweepTimer: Timer?
     private(set) var nextSnoozeUpdate: Date?
     private var snoozeUndo: SnoozeUndo?
     private var composerDirty = false
@@ -738,6 +740,23 @@ final class WorkspaceModel: ObservableObject {
 
     deinit {
         snoozeTimer?.invalidate()
+        secretSweepTimer?.invalidate()
+    }
+
+    /// Where secret cards write their values, beside the workspace's other private data.
+    var secretFiles: SecretFiles { SecretFiles(directory: root.appendingPathComponent("secrets", isDirectory: true)) }
+
+    private func startSecretSweep() {
+        guard secretSweepTimer == nil else { return }
+        secretFiles.sweep(now: now())
+        let timer = Timer(timeInterval: 60 * 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.secretFiles.sweep(now: self.now())
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        secretSweepTimer = timer
     }
 
     func openWorkspace(restoringPrevious: Bool = false) {
@@ -749,6 +768,7 @@ final class WorkspaceModel: ObservableObject {
             try? store.recoverHistory(in: workspace)
             self.store = store
             refreshSnoozes()
+            startSecretSweep()
             showingWelcome = workspace.projects.isEmpty && workspace.welcomeCompleted != true
             startupFailure = nil
         } catch {
@@ -4280,6 +4300,23 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    /// Saves a secret card: the values go to owner-only files and Pi gets only their paths.
+    func saveSecret(_ values: [String], for scope: AgentQuestionScope) {
+        guard phase == .running, let pending = pendingAgentQuestion, pending.request.scope == scope,
+              pending.request.secret?.inputs.count == values.count, scope.turnID == activeTurnID,
+              scope.threadID == conversation?.id, !pending.submitting else { return }
+        guard let files = writeSecretFiles(values) else {
+            pendingAgentQuestion?.error = String(localized: "Could not store the secret.")
+            return
+        }
+        respond(to: scope, with: .save(files))
+    }
+
+    private func writeSecretFiles(_ values: [String]) -> [String]? {
+        secretFiles.sweep(now: now())
+        return try? secretFiles.write(values)
+    }
+
     private var selectedProjectIndex: Int? {
         workspace.projects.firstIndex { $0.id == workspace.selectedProject }
     }
@@ -4469,7 +4506,7 @@ final class WorkspaceModel: ObservableObject {
             addNotice(notice, to: id, after: turn.messages.last?.id)
         case let .agentQuestion(request):
             guard turn.phase == .running, request.scope.turnID == turn.turnID, request.scope.threadID == id,
-                  !request.questions.isEmpty, turn.question == nil else { return }
+                  !request.questions.isEmpty || request.secret != nil, turn.question == nil else { return }
             turn.question = PendingAgentQuestion(request: request)
             backgroundTurns[id] = turn.status
             wakeThread(turn.thread)
@@ -4719,7 +4756,7 @@ final class WorkspaceModel: ObservableObject {
         case let .agentQuestion(request):
             guard phase == .running, request.scope.turnID == activeTurnID,
                   request.scope.threadID == conversation?.id,
-                  !request.questions.isEmpty, pendingAgentQuestion == nil else { return }
+                  !request.questions.isEmpty || request.secret != nil, pendingAgentQuestion == nil else { return }
             pendingAgentQuestion = PendingAgentQuestion(request: request)
             wakeForRuntimeRequest()
         case let .agentQuestionEnded(end):
@@ -5064,6 +5101,19 @@ extension WorkspaceModel {
         } catch {
             sideChatFailed(session, String(localized: "The Pi helper disconnected while sending the question response."))
         }
+    }
+
+    /// A side chat's secret card, saved as `saveSecret` saves the thread's own.
+    func saveSideChatSecret(_ values: [String], for request: AgentQuestionScope, in scope: SideChatScope) {
+        guard project?.id == scope.projectID, conversation?.id == scope.parentID, let session = sideChatSessions[scope],
+              let pending = session.question, pending.request.scope == request, !pending.submitting,
+              pending.request.secret?.inputs.count == values.count, request.turnID == session.turnID,
+              request.threadID == scope.id, session.process != nil else { return }
+        guard let files = writeSecretFiles(values) else {
+            session.question?.error = String(localized: "Could not store the secret.")
+            return
+        }
+        answerSideChatQuestion(request, in: scope, decision: .save(files))
     }
 
     func canAddSideChatToParent(_ scope: SideChatScope) -> Bool {

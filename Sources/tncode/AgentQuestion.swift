@@ -22,17 +22,25 @@ struct AgentQuestionRequest: Decodable {
 
     let scope: AgentQuestionScope
     let questions: [Question]
+    /// Set for Pi's request_secret, whose card has inputs instead of questions.
+    let secret: SecretRequest?
 
-    private enum Field: String, CodingKey { case scope, questions, source }
+    private enum Field: String, CodingKey { case scope, questions, source, secret }
 
-    init(scope: AgentQuestionScope, questions: [Question]) {
+    init(scope: AgentQuestionScope, questions: [Question], secret: SecretRequest? = nil) {
         self.scope = scope
         self.questions = questions
+        self.secret = secret
     }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: Field.self)
         scope = try fields.decode(AgentQuestionScope.self, forKey: .scope)
+        secret = try fields.decodeIfPresent(SecretRequest.self, forKey: .secret)
+        if secret != nil {
+            questions = []
+            return
+        }
         let questions = try fields.decode([Question].self, forKey: .questions)
         // A Pi extension's dialog arrives with T3 Code's English labels for its fixed parts.
         guard try fields.decodeIfPresent(String.self, forKey: .source) == "extension" else {
@@ -89,9 +97,11 @@ struct AgentQuestionReply: Encodable {
     enum Decision {
         case answer([Answer])
         case decline
+        /// A secret card's files, in input order. The values stay in the files.
+        case save([String])
     }
 
-    private enum Field: String, CodingKey { case type, scope, decision, answers }
+    private enum Field: String, CodingKey { case type, scope, decision, answers, files }
     let scope: AgentQuestionScope
     let decision: Decision
 
@@ -105,6 +115,9 @@ struct AgentQuestionReply: Encodable {
             try fields.encode(answers, forKey: .answers)
         case .decline:
             try fields.encode("decline", forKey: .decision)
+        case .save(let files):
+            try fields.encode("save", forKey: .decision)
+            try fields.encode(files, forKey: .files)
         }
     }
 }

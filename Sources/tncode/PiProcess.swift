@@ -31,7 +31,11 @@ struct PiCommand: Codable, Equatable {
 /// A line Pi adds to the turn: an extension's notification, or a notice from the app's own extension.
 struct PiNotice: Decodable, Equatable {
     enum Level: String, Decodable { case info, warning, error }
-    enum Code: String, Decodable { case projectUntrusted, skillUnreadable, compacted }
+    enum Code: String, Decodable {
+        case projectUntrusted, skillUnreadable, compacted
+        /// A secret card that ended, with its label: T3 Code's answered secret request in the work log.
+        case secretSaved, secretDeclined, secretEnded
+    }
     let level: Level
     var code: Code? = nil
     var text: String? = nil
@@ -42,6 +46,9 @@ struct PiNotice: Decodable, Equatable {
             String(localized: "Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for \(text ?? "") because the folder is not trusted. To load them, run pi in that folder, trust it or its parent with /trust, then start a new thread in the same folder.")
         case .skillUnreadable: String(localized: "Could not load the skill at \(text ?? "").")
         case .compacted: String(localized: "Context compacted")
+        case .secretSaved: "\(text ?? "") · " + String(localized: "Saved securely and kept private")
+        case .secretDeclined: "\(text ?? "") · " + String(localized: "Declined")
+        case .secretEnded: "\(text ?? "") · " + String(localized: "Request ended")
         case nil: text ?? ""
         }
     }

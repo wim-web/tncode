@@ -210,7 +210,8 @@ test("Read files and Shell and edits retain their tool sets and local tools stay
   const modes = [
     // read_thread reads only threads the user mentions; it is read-only, like Read files.
     ["readFiles", true, ["ask_user_questions", "find", "grep", "ls", "read", "read_thread"]],
-    ["shellAndEdits", true, ["ask_user_questions", "bash", "edit", "read", "read_thread", "write"]],
+    // request_secret hands its value over as a file for commands, so it comes with bash.
+    ["shellAndEdits", true, ["ask_user_questions", "bash", "edit", "read", "read_thread", "request_secret", "write"]],
     ["supervised", false, []],
   ];
   for (const [permission, localTools, expected] of modes) {
