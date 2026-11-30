@@ -52,8 +52,20 @@ final class AppearanceSettings: ObservableObject {
 
     var themes: T3ThemeChoice { T3ThemeChoice(light: lightTheme, dark: darkTheme) }
 
-    init(defaults: UserDefaults?) {
+    /// Interface → Advanced → Environment identification.
+    @Published var environmentIdentification: EnvironmentIdentification {
+        didSet { defaults?.set(environmentIdentification.rawValue, forKey: EnvironmentIdentification.storageKey) }
+    }
+
+    let stage: AppEdition.Stage
+
+    var identification: EnvironmentIdentificationDisplay { environmentIdentification.display(for: stage) }
+
+    init(defaults: UserDefaults?, stage: AppEdition.Stage = AppEdition.current.stage) {
         self.defaults = defaults
+        self.stage = stage
+        environmentIdentification = defaults?.string(forKey: EnvironmentIdentification.storageKey)
+            .flatMap(EnvironmentIdentification.init(rawValue:)) ?? .defaultValue
         colorScheme = defaults?.string(forKey: Self.colorSchemeKey).flatMap(AppColorScheme.init(rawValue:)) ?? .system
         chatWidth = defaults?.string(forKey: Self.chatWidthKey).flatMap(ChatWidth.init(rawValue:)) ?? .comfortable
         lightTheme = defaults?.string(forKey: Self.lightThemeKey).flatMap(T3ThemeID.init(rawValue:)) ?? .t3Code
@@ -65,6 +77,7 @@ final class AppearanceSettings: ObservableObject {
         chatWidth = .comfortable
         lightTheme = .t3Code
         darkTheme = .t3Code
+        environmentIdentification = .defaultValue
     }
 }
 

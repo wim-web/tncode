@@ -247,13 +247,16 @@ struct T3IconButtonStyle: ButtonStyle {
     var active = false
     var foreground: Color? = nil
     var hoverFill: Color? = nil
+    /// T3 Code's `media-navigation` button, on the Dev build's sidebar artwork: white icon, white 10% fill on hover.
+    var onBackdrop = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        T3HoverChrome(configuration: configuration, size: size, active: active, foreground: foreground,
-                      hoverFill: hoverFill, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
+        T3HoverChrome(configuration: configuration, size: size, active: active,
+                      foreground: onBackdrop ? nil : foreground, hoverFill: onBackdrop ? .white.opacity(0.1) : hoverFill,
+                      onBackdrop: onBackdrop, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
 
     private struct T3HoverChrome: View {
@@ -262,16 +265,20 @@ struct T3IconButtonStyle: ButtonStyle {
         let active: Bool
         let foreground: Color?
         let hoverFill: Color?
+        let onBackdrop: Bool
         let palette: T3Palette
         let isEnabled: Bool
         @State private var hovering = false
 
         var body: some View {
+            let lit = hovering || active
             configuration.label
                 .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(foreground ?? (hovering || active ? palette.foreground : palette.mutedForeground))
+                .foregroundStyle(foreground ?? (onBackdrop ? .white.opacity(lit ? 1 : 0.9)
+                                                : lit ? palette.foreground : palette.mutedForeground))
                 .frame(width: size, height: size)
-                .background(hovering || active || configuration.isPressed ? (hoverFill ?? palette.accentFill) : .clear,
+                .background(hovering || (active && !onBackdrop) || configuration.isPressed
+                                ? (hoverFill ?? palette.accentFill) : .clear,
                             in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(RoundedRectangle(cornerRadius: 8))
                 .scaleEffect(configuration.isPressed ? 0.97 : 1)
@@ -459,28 +466,57 @@ struct T3SendGlyph: View {
     }
 }
 
-/// 32pt primary circle used for Send/Steer/Update. Disabled turns grey instead of fading.
+/// 32pt primary circle used for Send/Steer/Update. Disabled turns grey instead of fading. On a Dev build the circle
+/// shows the stage artwork with a white glyph and fades when disabled (ComposerPrimaryActions).
 struct T3SendButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.environmentIdentification) private var identification
 
     func makeBody(configuration: Configuration) -> some View {
-        Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
+        Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled,
+               artwork: identification.artwork)
     }
 
     private struct Chrome: View {
         let configuration: ButtonStyleConfiguration
         let palette: T3Palette
         let isEnabled: Bool
+        let artwork: StageArtwork?
         @State private var hovering = false
 
         var body: some View {
-            configuration.label
-                .foregroundStyle(isEnabled ? palette.primaryForeground : palette.mutedForeground)
-                .frame(width: 32, height: 32)
-                .background(isEnabled ? palette.primary.opacity(hovering ? 0.9 : 1) : palette.disabledSendFill,
-                            in: Circle())
+            if let artwork {
+                configuration.label
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background {
+                        StageArtworkView(artwork: artwork, compact: true)
+                            .brightness(hovering ? 0.06 : 0)
+                            .clipShape(Circle())
+                    }
+                    .modifier(Finish(configuration: configuration, isEnabled: isEnabled, hovering: $hovering))
+                    .opacity(isEnabled ? 1 : 0.64)
+            } else {
+                configuration.label
+                    .foregroundStyle(isEnabled ? palette.primaryForeground : palette.mutedForeground)
+                    .frame(width: 32, height: 32)
+                    .background(isEnabled ? palette.primary.opacity(hovering ? 0.9 : 1) : palette.disabledSendFill,
+                                in: Circle())
+                    .modifier(Finish(configuration: configuration, isEnabled: isEnabled, hovering: $hovering))
+            }
+        }
+    }
+
+    /// The highlight edge, shadow, hover and press shared by both fills.
+    private struct Finish: ViewModifier {
+        let configuration: ButtonStyleConfiguration
+        let isEnabled: Bool
+        @Binding var hovering: Bool
+
+        func body(content: Content) -> some View {
+            content
                 .overlay {
                     if isEnabled {
                         Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.16), .clear],

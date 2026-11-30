@@ -9,11 +9,11 @@
 - `swift build`、`swift build --build-tests`
 - `swift test`（`--filter` 付きも含む）。ウィンドウを作るテストは、`TNCODE_TEST_DESKTOP=dedicated` がないと最初に skip する
 - `node scripts/verify-headless.mjs`（ウィンドウを作らないテストをすべて走らせ、ウィンドウを作るテスト以外の skip を失敗にする）
-- `./scripts/build-app.sh` でのビルド（起動はしない）
+- `./scripts/build-app.sh` でのビルド（起動はしない。`--install` は付けない。ユーザーが使っている `~/Applications` のアプリを入れ替えるため）
 
 しないこと:
 
-- `dist/tncode.app` やその実行ファイルを起動するスクリプト、`scripts/ax.swift`（`.build/ax`）でアプリを操作するスクリプトを実行する。`verify-app.mjs` とそのすべてのシナリオ（`--*-only` も含む）、`verify-commit-generation.mjs`、`verify-default-telemetry.mjs`、`verify-draft-links.mjs`、`verify-file-drops.mjs`、`verify-native-paste.mjs`、`verify-side-chat.mjs`、`verify-sidebar-thread-pointer.swift`、`verify-startup-recovery.mjs`、`verify-stop-retry.mjs`、`verify-text-attachment-save.mjs`、`verify-welcome-projects.mjs` などが当たる
+- `dist/tncode.app`、`dist/tncode Dev.app`、`~/Applications` に入れたアプリやその実行ファイルを起動するスクリプト、`scripts/ax.swift`（`.build/ax`）でアプリを操作するスクリプトを実行する。`verify-app.mjs` とそのすべてのシナリオ（`--*-only` も含む）、`verify-commit-generation.mjs`、`verify-default-telemetry.mjs`、`verify-draft-links.mjs`、`verify-file-drops.mjs`、`verify-native-paste.mjs`、`verify-side-chat.mjs`、`verify-sidebar-thread-pointer.swift`、`verify-startup-recovery.mjs`、`verify-stop-retry.mjs`、`verify-text-attachment-save.mjs`、`verify-welcome-projects.mjs` などが当たる
 - `open` などでビルドしたアプリを開いて、見た目や動きを確かめる
 - ガードを抜けるために `TNCODE_TEST_DESKTOP=dedicated` を設定する
 

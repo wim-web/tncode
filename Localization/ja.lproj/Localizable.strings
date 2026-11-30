@@ -2185,3 +2185,12 @@
 "No limits have been read yet." = "まだ上限を読み取っていません。";
 "Choose limits…" = "表示する上限を選ぶ…";
 "Open Usage" = "使用量を開く";
+"Environment identification" = "環境の識別";
+"Choose how Dev and Nightly environments are identified." = "Dev と Nightly の環境の見分け方を選択します。";
+"Show Dev or Nightly artwork in the sidebar header." = "サイドバーのヘッダーに Dev または Nightly のアートワークを表示します。";
+"Dev artwork" = "Dev のアートワーク";
+"Nightly artwork" = "Nightly のアートワーク";
+"Version pill" = "バージョン表示";
+"Artwork" = "アートワーク";
+"None" = "なし";
+"Reset environment identification to default" = "環境の識別をデフォルトにリセット";

@@ -53,7 +53,8 @@ struct ThreadCopyTarget {
 }
 
 struct ThreadLink: Codable {
-    static let scheme = "tncode"
+    /// `tncode`, or a Dev build's own scheme so its links open the Dev build.
+    static let scheme = AppEdition.current.linkScheme
     private static let authority = "\(scheme)://thread/"
 
     let workspace: String
