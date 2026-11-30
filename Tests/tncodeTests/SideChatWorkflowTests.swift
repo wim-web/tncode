@@ -118,8 +118,7 @@ final class SideChatWorkflowTests: XCTestCase {
 
             try await ui.press("close-side-chat")
             try await ui.until("side pane closed") { ui.element("side-chat-pane") == nil }
-            try await ui.press("thread-details")
-            try await ui.press("open-side-chat-\(child.id)")
+            try await ui.openSideChat(child.id)
             try await ui.until("existing side chat restored") { first.sideChatSession(childScope)?.messages.count == 2 }
             XCTAssertEqual(try history(sideDirectory), childHistory)
             XCTAssertNotNil(ui.element("side-chat-parent"))
@@ -353,6 +352,7 @@ private final class SideChatOffscreenWorkspace {
 
     func openSideChat(_ id: UUID, line: UInt = #line) async throws {
         let row = "open-side-chat-\(id)"
+        // Thread details start open, as in T3 Code; press the toggle only when this thread's card was closed.
         if !enabled(row) { try await press("thread-details", line: line) }
         try await press(row, line: line)
     }

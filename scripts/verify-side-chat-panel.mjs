@@ -70,7 +70,8 @@ export async function verifySideChatPanel(driver, { root, launch, quit, credenti
     assert.equal(parent().composerText, followup);
     assert.deepEqual(parent().composerAttachments, [attachment]);
     assert.deepEqual(history(parentDirectory), before);
-    press("thread-details");
+    // Thread details start open, as in T3 Code.
+    if (!enabled("open-side-chat-" + child.id)) press("thread-details");
     await until(() => enabled("open-side-chat-" + child.id), "existing child in details");
     dismiss("open-side-chat-" + child.id);
     await until(() => driver.subtree("side-chat-transcript", 7).includes("Reply from side-fixture turn 2"), "child restored");
