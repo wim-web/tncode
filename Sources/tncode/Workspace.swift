@@ -567,6 +567,10 @@ struct Workspace: Codable {
     var providers: [String: ProviderPreferences]?
     /// Settings → Threads → Permissions for projects added from now on. Nil reads files only.
     var defaultToolPermission: ToolPermission?
+    /// Named sets of projects the sidebar's project filter switches between, in the order they were made.
+    var projectGroups: [ProjectGroup]?
+    /// Whether the grouped sidebar's last heading, the projects in no group, is closed.
+    var ungroupedProjectsCollapsed: Bool?
 
     var startNewWorktreesFromRemote: Bool { newWorktreesStartFromRemote ?? true }
     func preferences(for provider: Provider) -> ProviderPreferences {
@@ -574,6 +578,27 @@ struct Workspace: Codable {
     }
     var effectiveSnoozeOptions: [ThreadSnoozeSchedule.Option] {
         snoozeOptions ?? ThreadSnoozeSchedule.defaultOptions
+    }
+}
+
+/// A named set of projects, such as Personal or Work, that the sidebar's project filter switches to in one
+/// step. T3 Code has no such thing. A project can belong to several groups. Threads without a project count as
+/// one member, kept as `includesScratch` because the folder that stands for them changes as they come and go.
+struct ProjectGroup: Codable, Identifiable, Equatable {
+    let id: UUID
+    var name: String
+    var projectIDs: [UUID] = []
+    var includesScratch: Bool?
+    /// Whether the group's heading in the grouped sidebar is closed.
+    var sidebarCollapsed: Bool?
+
+    func contains(_ project: Project) -> Bool {
+        project.isScratch ? includesScratch == true : projectIDs.contains(project.id)
+    }
+
+    /// The group's projects among `projects`, in their order.
+    func members(in projects: [Project]) -> [Project] {
+        projects.filter(contains)
     }
 }
 

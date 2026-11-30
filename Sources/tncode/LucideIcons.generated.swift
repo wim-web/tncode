@@ -51,8 +51,10 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case globe = "globe"
     case history = "history"
     case image = "image"
+    case layers = "layers"
     case link = "link"
     case link2 = "link-2"
+    case listFilter = "list-filter"
     case listPlus = "list-plus"
     case loaderCircle = "loader-circle"
     case lock = "lock"
@@ -137,8 +139,10 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .globe: [.circle(cx: 12, cy: 12, r: 10), .path("M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"), .path("M2 12h20")]
         case .history: [.path("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"), .path("M3 3v5h5"), .path("M12 7v5l4 2")]
         case .image: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2), .circle(cx: 9, cy: 9, r: 2), .path("m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21")]
+        case .layers: [.path("M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"), .path("M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"), .path("M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17")]
         case .link: [.path("M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"), .path("M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71")]
         case .link2: [.path("M9 17H7A5 5 0 0 1 7 7h2"), .path("M15 7h2a5 5 0 1 1 0 10h-2"), .line(x1: 8, y1: 12, x2: 16, y2: 12)]
+        case .listFilter: [.path("M2 5h20"), .path("M6 12h12"), .path("M9 19h6")]
         case .listPlus: [.path("M16 5H3"), .path("M11 12H3"), .path("M16 19H3"), .path("M18 9v6"), .path("M21 12h-6")]
         case .loaderCircle: [.path("M21 12a9 9 0 1 1-6.219-8.56")]
         case .lock: [.rect(x: 3, y: 11, width: 18, height: 11, rx: 2, ry: 2), .path("M7 11V7a5 5 0 0 1 10 0v4")]

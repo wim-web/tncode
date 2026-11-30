@@ -24,8 +24,39 @@ struct SidebarProjectFilter {
         selection = [id]
     }
 
+    mutating func select(_ ids: Set<UUID>) {
+        selection = ids
+    }
+
     mutating func clear() {
         selection.removeAll()
+    }
+}
+
+/// The headings of the grouped sidebar while it shows every project: one per project group, then the projects
+/// in no group. A project in several groups has a folder under each.
+enum SidebarGroupSections {
+    enum Kind: Hashable {
+        case group(UUID)
+        case ungrouped
+    }
+
+    struct Section<Folder> {
+        let kind: Kind
+        let folders: [Folder]
+    }
+
+    /// Groups without a folder to show are left out, and so is the ungrouped heading when no project needs it.
+    static func arrange<Folder>(_ folders: [Folder], groups: [ProjectGroup],
+                                project: (Folder) -> Project) -> [Section<Folder>] {
+        guard !groups.isEmpty else { return [] }
+        var sections = groups.compactMap { group -> Section<Folder>? in
+            let members = folders.filter { group.contains(project($0)) }
+            return members.isEmpty ? nil : Section(kind: .group(group.id), folders: members)
+        }
+        let ungrouped = folders.filter { folder in !groups.contains { $0.contains(project(folder)) } }
+        if !ungrouped.isEmpty { sections.append(Section(kind: .ungrouped, folders: ungrouped)) }
+        return sections
     }
 }
 

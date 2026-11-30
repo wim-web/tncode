@@ -1544,6 +1544,102 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    // MARK: Project groups
+
+    var projectGroups: [ProjectGroup] { workspace.projectGroups ?? [] }
+
+    /// The group's projects as the sidebar lists them, with threads without a project as one entry.
+    func projectGroupMembers(_ group: ProjectGroup) -> [Project] {
+        group.members(in: sidebarProjectGroups)
+    }
+
+    /// The group the sidebar shows: the first whose projects are exactly the filter's selection.
+    var activeProjectGroup: ProjectGroup? {
+        let selection = sidebarProjectFilter.selection
+        guard !selection.isEmpty else { return nil }
+        return projectGroups.first { Set(projectGroupMembers($0).map(\.id)) == selection }
+    }
+
+    func showProjectGroup(_ id: UUID) {
+        guard let group = projectGroups.first(where: { $0.id == id }) else { return }
+        let members = Set(projectGroupMembers(group).map(\.id))
+        guard !members.isEmpty else { return }
+        updateSidebarScope { $0.select(members) }
+    }
+
+    /// Makes a group of the given sidebar projects under a name no other group has, and returns its id.
+    @discardableResult
+    func createProjectGroup(with sidebarIDs: Set<UUID> = []) -> UUID? {
+        let base = String(localized: "New group")
+        let names = Set(projectGroups.map(\.name))
+        let name = names.contains(base)
+            ? (2...).lazy.map { "\(base) \($0)" }.first { !names.contains($0) } ?? base
+            : base
+        let scratchID = scratchSidebarProject?.id
+        let group = ProjectGroup(
+            id: UUID(), name: name,
+            projectIDs: sidebarProjectGroups.filter { !$0.isScratch && sidebarIDs.contains($0.id) }.map(\.id),
+            includesScratch: scratchID.map(sidebarIDs.contains) == true ? true : nil)
+        return save { $0.projectGroups = ($0.projectGroups ?? []) + [group] } ? group.id : nil
+    }
+
+    /// Keeps the old name when the new one is blank.
+    func renameProjectGroup(_ id: UUID, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let index = projectGroups.firstIndex(where: { $0.id == id }),
+              projectGroups[index].name != name else { return }
+        save { $0.projectGroups?[index].name = name }
+    }
+
+    /// Adds a sidebar project to the group or takes it out. While the sidebar shows the group, it follows the edit.
+    func setProjectGroupMember(_ id: UUID, project sidebarID: UUID, included: Bool) {
+        guard let index = projectGroups.firstIndex(where: { $0.id == id }),
+              let project = sidebarProjectGroups.first(where: { $0.id == sidebarID }),
+              projectGroups[index].contains(project) != included else { return }
+        let shown = activeProjectGroup?.id == id
+        var group = projectGroups[index]
+        if project.isScratch {
+            group.includesScratch = included ? true : nil
+        } else if included {
+            group.projectIDs.append(project.id)
+        } else {
+            group.projectIDs.removeAll { $0 == project.id }
+        }
+        let members = Set(projectGroupMembers(group).map(\.id))
+        let includesScratch = scratchSidebarProject.map { members.contains($0.id) } ?? false
+        save { workspace in
+            workspace.projectGroups?[index] = group
+            guard shown else { return }
+            for item in workspace.projects.indices {
+                let member = workspace.projects[item]
+                let inScope = member.detached != true && (member.isScratch ? includesScratch : members.contains(member.id))
+                workspace.projects[item].inSidebarScope = inScope ? true : nil
+            }
+        }
+    }
+
+    /// The sidebar keeps showing the group's projects; only the name for them goes.
+    func deleteProjectGroup(_ id: UUID) {
+        guard projectGroups.contains(where: { $0.id == id }) else { return }
+        save { workspace in
+            workspace.projectGroups?.removeAll { $0.id == id }
+            if workspace.projectGroups?.isEmpty == true { workspace.projectGroups = nil }
+        }
+    }
+
+    /// Opens or closes a heading of the grouped sidebar; `nil` is the heading for projects in no group.
+    func setProjectGroupCollapsed(_ id: UUID?, collapsed: Bool) {
+        let value: Bool? = collapsed ? true : nil
+        if let id {
+            guard let index = projectGroups.firstIndex(where: { $0.id == id }),
+                  projectGroups[index].sidebarCollapsed != value else { return }
+            save { $0.projectGroups?[index].sidebarCollapsed = value }
+        } else {
+            guard workspace.ungroupedProjectsCollapsed != value else { return }
+            save { $0.ungroupedProjectsCollapsed = value }
+        }
+    }
+
     func setSidebarFolderCollapsed(_ collapsed: Bool, for id: UUID) {
         setSidebarGroupFlag(\.sidebarFolderCollapsed, for: id, to: collapsed ? true : nil)
     }

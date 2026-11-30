@@ -560,18 +560,22 @@ struct T3TextLinkStyle: ButtonStyle {
 struct T3SidebarIconButtonStyle: ButtonStyle {
     var size: CGFloat = 28
     var active = false
+    /// Grows with a text label, such as the sidebar filter showing a group's name, instead of staying square.
+    var fitsLabel = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        Chrome(configuration: configuration, size: size, active: active, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
+        Chrome(configuration: configuration, size: size, active: active, fitsLabel: fitsLabel,
+               palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
 
     private struct Chrome: View {
         let configuration: ButtonStyleConfiguration
         let size: CGFloat
         let active: Bool
+        let fitsLabel: Bool
         let palette: T3Palette
         let isEnabled: Bool
         @State private var hovering = false
@@ -580,7 +584,8 @@ struct T3SidebarIconButtonStyle: ButtonStyle {
             configuration.label
                 .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(hovering || active ? palette.sidebarForeground : palette.sidebarIcon)
-                .frame(width: size, height: size)
+                .padding(.horizontal, fitsLabel ? 8 : 0)
+                .frame(width: fitsLabel ? nil : size, height: size)
                 .background(configuration.isPressed || active ? palette.rowActive : hovering ? palette.rowHover : .clear,
                             in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(RoundedRectangle(cornerRadius: 8))

@@ -2095,3 +2095,18 @@
 "This thread has no linked items." = "このスレッドにリンクされた項目はありません。";
 "Toggle main sidebar (⌘B)" = "メインサイドバーの切り替え (⌘B)";
 "Toggle main sidebar" = "メインサイドバーの切り替え";
+
+/* Sidebar project groups */
+"Group: %@" = "グループ: %@";
+"New group" = "新しいグループ";
+"No group" = "グループなし";
+"Show only this group" = "このグループだけ表示";
+"Groups" = "グループ";
+"Save %lld selected as a group…" = "選択中の %lld 件をグループとして保存…";
+"Create group…" = "グループを作成…";
+"Edit %@" = "%@ を編集";
+"%lld projects" = "%lld プロジェクト";
+"1 project" = "1 プロジェクト";
+"Edit group" = "グループを編集";
+"Group name" = "グループ名";
+"Delete group" = "グループを削除";
