@@ -84,7 +84,16 @@ app="$staging/$app_name.app"
 mkdir -p "$app/Contents/"{MacOS,Helpers,Resources/Sidecar}
 cp "$binary" "$app/Contents/MacOS/tncode"
 cp "$node_binary" "$app/Contents/Helpers/node"
-cp Sidecar/{worker,login,limits,tool-approval,agent-questions,secret-requests,extension-ui,thread-reader,tncode-extension}.mjs "$app/Contents/Resources/Sidecar/"
+copied_sidecar=0
+for module in Sidecar/*.mjs; do
+  [[ "$module" == *.test.mjs ]] && continue
+  cp "$module" "$app/Contents/Resources/Sidecar/"
+  copied_sidecar=$((copied_sidecar + 1))
+done
+[[ $copied_sidecar -gt 0 && -f "$app/Contents/Resources/Sidecar/worker.mjs" ]] || {
+  echo "Expected Sidecar runtime modules under Sidecar/*.mjs." >&2
+  exit 1
+}
 for localization in Localization/*.lproj; do
   [[ -d "$localization" ]] && ditto "$localization" "$app/Contents/Resources/$(basename "$localization")"
 done

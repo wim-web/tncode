@@ -5,6 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symli
 import { withCommitWritingFixture } from "./fixtures/commit-writing.mjs";
 import { join, resolve } from "node:path";
 import { requireDedicatedDesktop } from "./fixtures/desktop-session.mjs";
+import { sidecarRuntimeFiles } from "./fixtures/sidecar-files.mjs";
 
 requireDedicatedDesktop();
 
@@ -19,8 +20,7 @@ assert.equal(pi.version, lock.packages[sdk].version);
 const root = realpathSync(mkdtempSync("/private/tmp/pi-commit-writing-"));
 const worker = join(root, "sidecar", "worker.mjs");
 mkdirSync(join(root, "sidecar"));
-for (const path of ["worker.mjs", "agent-questions.mjs", "tool-approval.mjs", "extension-ui.mjs", "thread-reader.mjs",
-  "tncode-extension.mjs"]) {
+for (const path of sidecarRuntimeFiles(sidecar)) {
   copyFileSync(join(sidecar, path), join(root, "sidecar", path));
 }
 symlinkSync(modules, join(root, "sidecar", "node_modules"));
