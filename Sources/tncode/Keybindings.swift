@@ -368,7 +368,6 @@ struct KeybindingCommand: RawRepresentable, Hashable, Comparable {
     static let terminalSplit = Self("terminal.split")
     static let terminalSplitVertical = Self("terminal.splitVertical")
     static let terminalNew = Self("terminal.new")
-    static let terminalClose = Self("terminal.close")
     static let terminalPrevious = Self("terminal.previous")
     static let terminalNext = Self("terminal.next")
     static let diffToggle = Self("diff.toggle")
@@ -419,7 +418,9 @@ struct KeybindingCommand: RawRepresentable, Hashable, Comparable {
 
     var isSupported: Bool { Self.supported.contains(self) }
 
-    /// T3 Code's DEFAULT_KEYBINDINGS for the commands tncode has, in its order: later rules win.
+    /// T3 Code's DEFAULT_KEYBINDINGS for the commands tncode has, in its order: later rules win. One change: ⌘W in a
+    /// terminal hides it like ⌘J instead of running T3's terminal.close, so the terminal opens and closes with one
+    /// command. Its × and trash buttons still end the shell.
     static let defaultRules: [KeybindingRule] = {
         var rules: [KeybindingRule] = [
             .init(key: "mod+b", command: "sidebar.toggle"),
@@ -432,7 +433,7 @@ struct KeybindingCommand: RawRepresentable, Hashable, Comparable {
             .init(key: "mod+d", command: "terminal.split", when: "terminalFocus"),
             .init(key: "mod+shift+d", command: "terminal.splitVertical", when: "terminalFocus"),
             .init(key: "mod+n", command: "terminal.new", when: "terminalFocus"),
-            .init(key: "mod+w", command: "terminal.close", when: "terminalFocus"),
+            .init(key: "mod+w", command: "terminal.toggle", when: "terminalFocus"),
             .init(key: "ctrl+alt+[", command: "terminal.previous", when: "terminalFocus && !isMac"),
             .init(key: "ctrl+alt+]", command: "terminal.next", when: "terminalFocus && !isMac"),
             .init(key: "mod+w", command: "rightPanel.close", when: "!terminalFocus"),
@@ -499,7 +500,6 @@ struct KeybindingCommand: RawRepresentable, Hashable, Comparable {
         "terminal.split": "Terminal: Split",
         "terminal.splitVertical": "Terminal: Split Vertical",
         "terminal.new": "Terminal: New",
-        "terminal.close": "Terminal: Close",
         "terminal.previous": "Terminal: Previous",
         "terminal.next": "Terminal: Next",
         "rightPanel.toggle": "Right Panel: Toggle",

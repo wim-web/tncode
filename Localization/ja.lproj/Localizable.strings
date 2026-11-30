@@ -1903,8 +1903,6 @@
 "Split Terminal Horizontally (max %lld per group)" = "ターミナルを水平に分割 (グループあたり最大 %lld 個)";
 "Split Terminal Vertically (max %lld per group)" = "ターミナルを垂直に分割 (グループあたり最大 %lld 個)";
 "New Terminal (%@)" = "新しいターミナル (%@)";
-"Close Terminal (%@)" = "ターミナルを閉じる (%@)";
-"Close %@ (%@)" = "%1$@ を閉じる (%2$@)";
 "Single" = "単一";
 "Side by side" = "左右に分割";
 "Stacked" = "上下に分割";
@@ -2279,7 +2277,6 @@
 "Terminal: Split" = "ターミナル: 分割";
 "Terminal: Split Vertical" = "ターミナル: 縦に分割";
 "Terminal: New" = "ターミナル: 新規";
-"Terminal: Close" = "ターミナル: 閉じる";
 "Terminal: Previous" = "ターミナル: 前へ";
 "Terminal: Next" = "ターミナル: 次へ";
 "Right Panel: Toggle" = "右パネル: 開閉";

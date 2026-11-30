@@ -14,18 +14,19 @@ struct ThreadTerminal: View {
     enum Command {
         case new, split, splitVertical, close
 
-        var keybinding: KeybindingCommand {
+        /// Nil for close: its keys hide the terminal instead (terminal.toggle), and only its buttons end the shell.
+        var keybinding: KeybindingCommand? {
             switch self {
             case .new: .terminalNew
             case .split: .terminalSplit
             case .splitVertical: .terminalSplitVertical
-            case .close: .terminalClose
+            case .close: nil
             }
         }
 
         /// The key `TerminalSessionView.handleShortcut` runs the command with while a terminal has focus.
         func shortcut(in keybindings: KeybindingConfig) -> String? {
-            keybindings.label(for: keybinding, in: TerminalSessionView.keybindingContext)
+            keybinding.flatMap { keybindings.label(for: $0, in: TerminalSessionView.keybindingContext) }
         }
     }
 
@@ -37,6 +38,8 @@ struct ThreadTerminal: View {
     let onCycle: (Int) -> Bool
     var identifier: String? = nil
     var onCommand: ((Command) -> Void)? = nil
+    /// terminal.toggle while this terminal has focus: hides the drawer or panel it sits in.
+    var onHide: (() -> Void)? = nil
 
     static func hasFocus(in window: NSWindow) -> Bool {
         window.firstResponder is TerminalSessionView
@@ -67,6 +70,7 @@ struct ThreadTerminal: View {
             view.onFocus = terminal.onFocus
             view.onCycle = terminal.onCycle
             view.onCommand = terminal.onCommand
+            view.onHide = terminal.onHide
             view.setAccessibilityIdentifier(terminal.identifier ??
                 (terminal.focusRequest != nil ? "thread-terminal" : "terminal-pane-\(terminal.number)"))
             view.setPresentation(terminal.visible, focusRequest: terminal.focusRequest)
@@ -76,6 +80,7 @@ struct ThreadTerminal: View {
             terminal.onFocus = nil
             terminal.onCycle = nil
             terminal.onCommand = nil
+            terminal.onHide = nil
             terminal.setPresentation(false, focusRequest: nil)
             terminal.closeSession()
         }
@@ -98,6 +103,7 @@ final class TerminalSessionView: LocalProcessTerminalView {
     var onFocus: (() -> Void)?
     var onCycle: ((Int) -> Bool)?
     var onCommand: ((ThreadTerminal.Command) -> Void)?
+    var onHide: (() -> Void)?
     private var presented = false
     private var focusRequest: Int?
 
@@ -167,15 +173,19 @@ final class TerminalSessionView: LocalProcessTerminalView {
 
     func handleShortcut(_ event: NSEvent, keybindings: KeybindingConfig = .defaults) -> Bool {
         if cycleFocus(for: event, keybindings: keybindings) { return true }
-        guard presented, window?.firstResponder === self, let onCommand else { return false }
+        guard presented, window?.firstResponder === self else { return false }
         let command: ThreadTerminal.Command
         switch keybindings.command(for: event, in: Self.keybindingContext) {
+        case .terminalToggle?:
+            guard let onHide else { return false }
+            if !event.isARepeat { onHide() }
+            return true
         case .terminalNew?: command = .new
         case .terminalSplit?: command = .split
         case .terminalSplitVertical?: command = .splitVertical
-        case .terminalClose?: command = .close
         default: return false
         }
+        guard let onCommand else { return false }
         if !event.isARepeat { onCommand(command) }
         return true
     }

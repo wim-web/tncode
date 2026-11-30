@@ -38,7 +38,7 @@ final class ThreadTerminalTests: XCTestCase {
         XCTAssertEqual(TerminalDrawerHeight.defaultContent, TerminalDrawerHeight.defaultHeight - 1)
         XCTAssertEqual(TerminalGroupChrome<EmptyView>.listWidth, 144)
         XCTAssertEqual([ThreadTerminal.Command.split, .splitVertical, .new, .close].map { $0.shortcut(in: .defaults) },
-                       ["⌘D", "⇧⌘D", "⌘N", "⌘W"])
+                       ["⌘D", "⇧⌘D", "⌘N", nil])
         XCTAssertEqual(WorkspacePanelTab.changes.title, "Diff")
         XCTAssertEqual([WorkspacePanelTab.browser, .files, .changes, .terminal(1), .sideChat(UUID())].map(\.glyph),
                        [.earth, .files, .fileDiff, .squareTerminal, .messagesSquare])
@@ -239,7 +239,14 @@ final class ThreadTerminalTests: XCTestCase {
         }
         drawerSplit.setAccessibilityFocused(true)
         try key(kVK_ANSI_W, "w", modifiers: .command)
-        try await waitFor("Cmd+W confirms the focused drawer pane") { element("confirm-close-terminal") != nil }
+        try await waitFor("Cmd+W hides the drawer like Cmd+J, keeping its shells without a prompt") {
+            drawerSplit.isHidden && window.attachedSheet == nil && drawerJobs.allSatisfy { kill($0, 0) == 0 }
+        }
+        try await press("toggle-terminal")
+        let reshownSplit = try await focused("thread-terminal")
+        XCTAssertTrue(reshownSplit === drawerSplit)
+        try await press("close-terminal")
+        try await waitFor("Close Terminal confirms the focused drawer pane") { element("confirm-close-terminal") != nil }
         model.selectConversation(sameCheckout.id, in: project.id)
         try await waitFor("switch threads while the drawer confirmation is open") {
             model.conversation?.id == sameCheckout.id && drawerSplit.isHidden
@@ -321,6 +328,14 @@ final class ThreadTerminalTests: XCTestCase {
         let verticalPID = try await readyPID(of: vertical)
         XCTAssertGreaterThanOrEqual(split.convert(split.bounds, to: nil).minY, vertical.convert(vertical.bounds, to: nil).maxY)
         try key(kVK_ANSI_W, "w", modifiers: .command)
+        try await waitFor("Cmd+W in a right panel terminal hides the panel and keeps its shells") {
+            vertical.isHidden && element("right-panel-tab-terminal-2") == nil && window.attachedSheet == nil &&
+                kill(verticalPID, 0) == 0
+        }
+        try await press("toggle-right-panel")
+        let reshownVertical = try await focused("right-terminal-pane-5")
+        XCTAssertTrue(reshownVertical === vertical)
+        try await press("close-right-terminal-pane")
         try await press("confirm-close-right-terminal")
         try await waitFor("only the vertical pane closed") { kill(verticalPID, 0) == -1 }
         for pid in [drawerPID, rightPID, linkedPID, splitPID, background, foreground] { XCTAssertEqual(kill(pid, 0), 0) }
