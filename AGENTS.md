@@ -9,7 +9,8 @@
 - `swift build`、`swift build --build-tests`
 - `swift test`（`--filter` 付きも含む）。ウィンドウを作るテストは、`TNCODE_TEST_DESKTOP=dedicated` がないと最初に skip する
 - `node scripts/verify-headless.mjs`（ウィンドウを作らないテストをすべて走らせ、ウィンドウを作るテスト以外の skip を失敗にする）
-- `./scripts/build-app.sh` でのビルド（起動はしない。`--install` は付けない。ユーザーが使っている `~/Applications` のアプリを入れ替えるため）
+- `./scripts/build-app.sh` でのビルド（起動はしない。`--install` は付けない。ユーザーが使っている `~/Applications` のアプリを入れ替えるため。ユーザーが正式版のインストールを頼んだときだけ、`release-install` スキルに従って付ける）
+- Dev 版のビルドは `dev-build` スキルに従う（ビルドして、開けるリンクを返信に貼る）
 
 しないこと:
 
