@@ -5,6 +5,10 @@ import SwiftUI
 struct AppearanceSettingsView: View {
     @ObservedObject var settings: AppearanceSettings
     var settingsFocus: FocusState<SettingsFocus?>.Binding
+    /// Subscription limits, for choosing which show in the sidebar.
+    @ObservedObject var limits: ProviderLimitsStore
+    let refreshLimits: () -> Void
+    @AppStorage(SidebarLimitsSelection.storageKey) private var sidebarLimits = ""
     @AppStorage(DiffPreferences.wordWrap) private var wordWrap = DiffPreferences.defaultWordWrap
     @AppStorage(ThreadDetailsItems.storageKey) private var hiddenDetailsItems = ""
     @Environment(\.colorScheme) private var colorScheme
@@ -47,6 +51,7 @@ struct AppearanceSettingsView: View {
                         .settingsTarget(.chatWidth, focus: settingsFocus)
                 }
                 threadDetailsRow
+                sidebarLimitsRow
             }
             SettingsSection("Typography") {
                 SettingsRow("Word wrap", description: "Wrap long lines in code blocks, diffs, and file previews by default.",
@@ -88,6 +93,35 @@ struct AppearanceSettingsView: View {
             .accessibilityIdentifier("thread-details-items")
             .settingsTarget(.threadDetailsItems, focus: settingsFocus)
         }
+    }
+
+    /// Which accounts' limits show above the sidebar's footer buttons. Beyond T3 Code, after the ChatGPT app.
+    private var sidebarLimitsRow: some View {
+        let readings = limits.readings
+        let selection = SidebarLimitsSelection(stored: sidebarLimits)
+        let total = readings.count
+        let shown = selection.shown(in: readings).count
+        return SettingsRow("Usage limits in sidebar",
+                           description: "Choose which accounts' limits show above the buttons at the bottom of the sidebar.",
+                           reset: selection.isDefault ? nil :
+                               SettingsResetButton("Reset usage limits in sidebar to default", id: "reset-sidebar-limits") {
+                                   sidebarLimits = ""
+                               }) {
+            T3MenuButton(placement: T3PopupPlacement(align: .end),
+                         items: { SidebarLimitsSelection.menuItems($sidebarLimits, readings: limits.readings) }) { _ in
+                HStack(spacing: 6) {
+                    Text("\(shown) of \(total) on").lineLimit(1)
+                    Spacer(minLength: 0)
+                    LucideIcon(.chevronDown, size: 16)
+                }
+                .frame(width: 141)
+            }
+            .buttonStyle(T3ButtonStyle(kind: .outline))
+            .accessibilityLabel(Text("Usage limits in sidebar: \(shown) of \(total) on"))
+            .accessibilityIdentifier("sidebar-limits")
+            .settingsTarget(.sidebarLimits, focus: settingsFocus)
+        }
+        .task { refreshLimits() }
     }
 
     private func heading(_ title: String) -> some View {

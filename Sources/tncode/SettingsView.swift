@@ -84,7 +84,9 @@ struct SettingsView: View {
                             AboutView(showingLicenses: showingLicenses, settingsFocus: $focus,
                                       openWelcome: openWelcome, welcomeEnabled: model.canOpenWelcome)
                         } else if page == .usage {
-                            UsageSettingsView(root: model.root, projects: model.workspace.projects)
+                            UsageSettingsView(root: model.root, projects: model.workspace.projects,
+                                              limits: model.providerLimits, limitsProviders: model.limitsProviders,
+                                              refreshLimits: { model.refreshProviderLimits(automatic: $0) })
                                 .padding(.horizontal, 24)
                                 .padding(.top, 24)
                                 .frame(maxWidth: 1024, maxHeight: .infinity, alignment: .top)
@@ -306,7 +308,8 @@ struct SettingsView: View {
             ThreadsSettingsView(model: model, request: request, settingsFocus: $focus)
                 .id(request.projectID)
         case .appearance:
-            AppearanceSettingsView(settings: appearance, settingsFocus: $focus)
+            AppearanceSettingsView(settings: appearance, settingsFocus: $focus, limits: model.providerLimits,
+                                   refreshLimits: { model.refreshProviderLimits(automatic: true) })
         case .chat:
             chatSettings
         case .project:

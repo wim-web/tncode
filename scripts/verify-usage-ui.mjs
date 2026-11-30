@@ -23,7 +23,7 @@ export async function verifyUsage({ press, pick, segment, menuItem, visible, val
   keyFor(heading, 8);
   await until(() => value("usage-total").includes("0.0082 + unreported"), "C chooses cost");
   keyFor(heading, 37);
-  await until(() => visible("usage-limits-unavailable"), "L chooses limits");
+  await until(() => visible("usage-limits-empty"), "L chooses limits");
   keyFor(heading, 18, "cmd", "shift");
   keyFor(heading, 17);
   await total("480 tokens + unreported");
@@ -48,7 +48,7 @@ export async function verifyUsage({ press, pick, segment, menuItem, visible, val
   segment("usage-metric", "Cost");
   await until(() => /0\.0082 \+ unreported/.test(value("usage-total")) && visible("usage-cost-basis"), "saved USD cost and missing costs");
   segment("usage-metric", "Limits");
-  await until(() => visible("usage-limits-unavailable"), "limits availability for the local workspace");
+  await until(() => visible("usage-limits-empty"), "limits without a signed-in account");
   segment("usage-metric", "Tokens");
   await project("Usage Alpha", "330 tokens");
   await project("Usage Beta", "150 tokens + unreported");
