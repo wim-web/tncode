@@ -26,6 +26,13 @@ struct ToolApproval: Decodable {
     let turnID: UUID
     let tool: String
     let details: String
+    /// An extension's confirm names its own question, as T3 Code shows a Pi extension's approval.
+    var title: String? = nil
+
+    var heading: String {
+        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return title }
+        return String(localized: "Allow \(tool)?")
+    }
 }
 
 enum ToolApprovalDecision: String, Encodable {
@@ -54,7 +61,7 @@ struct ToolApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Allow \(approval.tool)?", systemImage: "checkmark.shield")
+            Label(approval.heading, systemImage: "checkmark.shield")
                 .font(.callout.weight(.semibold))
             Text(verbatim: directory)
                 .font(.caption)

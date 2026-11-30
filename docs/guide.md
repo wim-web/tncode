@@ -56,6 +56,15 @@ Select a text attachment to read its contents. **Remove from Draft** removes the
 
 Pasting at least 32 KiB of UTF-8 text creates a text attachment when it fits. Press ⌘⇧V or choose **Edit → Paste and Match Style** to paste text inline. If a normal paste exceeds the 64 KiB text attachment limit, it stays inline when the resulting draft fits within 120,000 UTF-16 units.
 
+Type `@` in the composer to list the files and folders of the thread's checkout, `/` to list commands, `$` to list Pi's skills, or `#` to list the repository's pull requests. Keep typing to narrow the list. Use the arrow keys to highlight a row and press Return or Tab to choose it. Escape closes the list until you start another word. When a row's description is cut off, the highlighted row shows it in full above the row.
+
+- `@`: a file or folder goes into the message as a link to its path. After a few letters, the list also offers up to five other threads. A thread goes in as a link, and Pi can read that thread's conversation as reference material.
+- `/`: `/model` opens the model picker. Once the thread has a first message, `/side` and `/btw` at the start of a message ask in a side chat, and `/clear` makes the next message start a fresh session: Pi won't see the earlier messages, which stay in the transcript. Select the banner's close button to keep the current session. The list also offers Pi's `/compact`, which summarizes the conversation to save context, the commands Pi's extensions add, your prompt templates, and your skills as `/skill:name`. Except `/model` and the skills, these work only at the start of a message.
+- `$`: a skill goes in as `$name`, and Pi adds the skill's instructions to the message. A skill row shows whether the skill is yours or the project's.
+- `#`: pull requests linked to the thread come first. Type a number or words from the title to search. A pull request goes in as a link with its number and title. The list needs the GitHub CLI described under Pull Requests.
+
+The side chat composer has the same lists, without the model, side chat and `/clear` commands.
+
 With the composer focused, press ⌘S to stash its text and attachments. Select **Stash** on the composer's top edge to restore an entry into the current draft or delete it. If the composer is empty and the stash has one entry, ⌘S restores it. The stash holds up to 100 prompts. When it is full, stashing leaves the composer as it is; restore or delete a stash to make room. Stashes are never discarded automatically.
 
 For a submitted conversation, right-click its sidebar row and choose **Copy → Thread**. **Edit → Open Thread Link from Clipboard** and macOS can open this link in the same local workspace. If you move the workspace itself, copy a new link.
@@ -82,7 +91,9 @@ Choose **Start without a project** on the empty home screen to work in a private
 
 Unsent composer text stays with its thread when you switch threads or quit. If saving fails, the app keeps the draft open. Restore write access, then select **Retry Saving** or **Retry and Quit**. Right-click a draft in the sidebar to copy its working path or selected branch, open its project settings, or discard it.
 
-Pi can read files with models that support tools. Choose **Supervised** to approve or decline individual shell and edit requests. **Shell and edits** enables those tools for the project. They use the permissions of your macOS user.
+Pi can read files with models that support tools. Choose **Supervised** to approve or decline individual shell and edit requests, and requests for tools from Pi's extensions and MCP servers. **Shell and edits** enables those tools for the project. They use the permissions of your macOS user.
+
+Pi starts as the `pi` command does. It reads your extensions, skills, prompt templates, settings and `AGENTS.md` files from your Pi folder (`~/.pi/agent`, or `PI_CODING_AGENT_DIR`), `~/.agents/skills`, and the project. A project's own `.pi` resources and `.agents/skills` load only after you trust the folder: run `pi` in it and choose `/trust`, then start a new thread there. Until then the first reply notes that they were skipped. When an extension asks for confirmation, a choice or text, the composer shows it like a tool approval or a question. Its notifications appear in the transcript, and its status text appears above the composer.
 
 A local model with tools enabled can ask a question during its turn. Select the options or type an answer, use **Next** and **Previous** to review the pages, then select **Submit**. **Dismiss** sends the model a declined response. **Stop** ends the turn. A supervised write requested after an answer still needs its own approval.
 

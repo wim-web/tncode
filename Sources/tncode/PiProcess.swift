@@ -14,15 +14,72 @@ struct ChatMessage: Decodable, Identifiable {
     var attachments: [SentAttachment]? = nil
 }
 
+/// A command Pi offers in the composer's `/` and `$` menus: Pi RPC's get_commands, with /compact first.
+struct PiCommand: Codable, Equatable {
+    enum Source: String, Codable { case builtin, `extension`, prompt, skill }
+    let name: String
+    var description: String? = nil
+    let source: Source
+    var scope: String? = nil
+
+    /// A skill's own name, without Pi's `skill:` prefix.
+    var skillName: String? {
+        source == .skill && name.hasPrefix("skill:") ? String(name.dropFirst("skill:".count)) : nil
+    }
+}
+
+/// A line Pi adds to the turn: an extension's notification, or a notice from the app's own extension.
+struct PiNotice: Decodable, Equatable {
+    enum Level: String, Decodable { case info, warning, error }
+    enum Code: String, Decodable { case projectUntrusted, skillUnreadable, compacted }
+    let level: Level
+    var code: Code? = nil
+    var text: String? = nil
+
+    var message: String {
+        switch code {
+        case .projectUntrusted:
+            String(localized: "Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for \(text ?? "") because the folder is not trusted. To load them, run pi in that folder, trust it or its parent with /trust, then start a new thread in the same folder.")
+        case .skillUnreadable: String(localized: "Could not load the skill at \(text ?? "").")
+        case .compacted: String(localized: "Context compacted")
+        case nil: text ?? ""
+        }
+    }
+}
+
+/// A notice shown in the transcript after the message it followed. Kept while the app runs, as T3 Code keeps
+/// them in the thread's work log.
+struct ThreadNotice: Identifiable, Equatable {
+    let id = UUID()
+    let notice: PiNotice
+    let afterMessageID: String?
+}
+
+/// Text a Pi extension shows near the composer with `ctx.ui.setStatus`.
+struct ExtensionStatus: Equatable {
+    let key: String
+    let text: String
+}
+
+/// A thread a message mentions with `@`. Pi reads it with its read_thread tool.
+struct PiThreadContext: Encodable, Equatable {
+    let threadID: UUID
+    let title: String
+    let sessionDir: String
+}
+
 enum PiEvent: Decodable {
     case credential(id: String, read: Bool)
     case modelCatalog([Provider: [String: String]], thinkingLevels: [Provider: [String: [ModelSettings.ThinkingLevel]]] = [:])
-    case ready([ChatMessage], supportsImages: Bool = false)
+    case ready([ChatMessage], supportsImages: Bool = false, commands: [PiCommand] = [])
     case history([ChatMessage])
     case sentAttachment(requestID: UUID, ComposerAttachment.Payload?)
     case partial(String)
     case activity(String)
     case toolApproval(ToolApproval)
+    case toolApprovalEnded(requestID: String)
+    case notice(PiNotice)
+    case extensionStatus(key: String, text: String?)
     case agentQuestion(AgentQuestionRequest)
     case agentQuestionEnded(AgentQuestionEnd)
     case agentQuestionRejected(AgentQuestionScope)
@@ -30,19 +87,21 @@ enum PiEvent: Decodable {
     case queueRejected(turnID: UUID, queuedID: UUID, error: String? = nil)
     case compactionSkipped(turnID: UUID, queuedID: UUID)
     case forked(threadID: UUID, error: String?)
-    case finished(turnID: UUID, [ChatMessage], error: String?)
+    /// `handled` is a message Pi took without recording it: /compact or an extension's command.
+    case finished(turnID: UUID, [ChatMessage], error: String?, handled: Bool = false)
     case commitMessage(String)
     case fatal(String)
 
     private enum Field: String, CodingKey {
         case type, requestID, operation, messages, image, file, text, error, turnID, queuedID, mode, threadID, scope, models
-        case thinkingLevels
+        case thinkingLevels, commands, key, handled
     }
     private enum Capability: String, CodingKey { case supportsImages }
     private enum Kind: String, Decodable {
         case credential, modelCatalog, ready, history, sentImage, sentFile, partial, activity, toolApproval, finished, fatal
         case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage
         case inputMode, queueRejected, compactionSkipped, forked
+        case toolApprovalEnded, notice, extensionStatus
     }
     private enum Operation: String, Decodable { case exists, read }
 
@@ -65,8 +124,11 @@ enum PiEvent: Decodable {
             }))
         case .ready:
             let capabilities = try decoder.container(keyedBy: Capability.self)
+            // A command Pi adds later with a source this app does not know is left out, not the whole list.
+            let commands = (try? fields.decodeIfPresent([Lenient<PiCommand>].self, forKey: .commands))??.compactMap(\.value)
             self = .ready(try fields.decode([ChatMessage].self, forKey: .messages),
-                          supportsImages: try capabilities.decodeIfPresent(Bool.self, forKey: .supportsImages) ?? false)
+                          supportsImages: try capabilities.decodeIfPresent(Bool.self, forKey: .supportsImages) ?? false,
+                          commands: commands ?? [])
         case .history: self = .history(try fields.decode([ChatMessage].self, forKey: .messages))
         case .sentImage, .sentFile:
             self = .sentAttachment(requestID: try fields.decode(UUID.self, forKey: .requestID),
@@ -74,6 +136,11 @@ enum PiEvent: Decodable {
         case .partial: self = .partial(try fields.decode(String.self, forKey: .text))
         case .activity: self = .activity(try fields.decode(String.self, forKey: .text))
         case .toolApproval: self = .toolApproval(try ToolApproval(from: decoder))
+        case .toolApprovalEnded: self = .toolApprovalEnded(requestID: try fields.decode(String.self, forKey: .requestID))
+        case .notice: self = .notice(try PiNotice(from: decoder))
+        case .extensionStatus:
+            self = .extensionStatus(key: try fields.decode(String.self, forKey: .key),
+                                    text: try fields.decodeIfPresent(String.self, forKey: .text))
         case .agentQuestion: self = .agentQuestion(try AgentQuestionRequest(from: decoder))
         case .agentQuestionEnded: self = .agentQuestionEnded(try AgentQuestionEnd(from: decoder))
         case .agentQuestionRejected:
@@ -94,7 +161,8 @@ enum PiEvent: Decodable {
         case .finished:
             self = .finished(turnID: try fields.decode(UUID.self, forKey: .turnID),
                              try fields.decode([ChatMessage].self, forKey: .messages),
-                             error: try fields.decodeIfPresent(String.self, forKey: .error))
+                             error: try fields.decodeIfPresent(String.self, forKey: .error),
+                             handled: try fields.decodeIfPresent(Bool.self, forKey: .handled) ?? false)
         case .commitMessage: self = .commitMessage(try fields.decode(String.self, forKey: .text))
         case .fatal: self = .fatal(try fields.decode(String.self, forKey: .error))
         }
@@ -117,6 +185,8 @@ struct OpenConversation: Encodable, Equatable {
     var forkMessageID: String?
     var requireHistory = false
     var sideChatSource: SideChatSource?
+    /// The threads Pi's read_thread may open when a message mentions them.
+    var readableThreads: [PiThreadContext]?
 }
 
 struct ForkConversation: Encodable {
@@ -142,6 +212,15 @@ struct SendPrompt: Encodable {
     var submissionID: UUID?
     var attachments: [ComposerAttachment]?
     var sideChatContext: String?
+    /// After /clear: Pi starts this message on a fresh context. The transcript keeps the earlier messages.
+    var freshContext: Bool?
+    var threadContexts: [PiThreadContext]?
+}
+
+/// Decodes what it can and leaves the rest out.
+struct Lenient<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 struct SendQueuedInput: Encodable {
     enum Kind: String, Encodable { case steer, skipCompaction }
@@ -208,6 +287,8 @@ final class PiJSONProcess<Event: Decodable> {
         child.environment = [
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
             "PI_CODING_AGENT_DIR": config.path,
+            // The user's own Pi folder: Pi reads its extensions, skills, prompt templates and folder trust there.
+            "TNCODE_PI_HOME": PiHistoryDiscovery.localAgentDirectory.path,
             "PI_OFFLINE": "1",
             "PI_TELEMETRY": "0"
         ]

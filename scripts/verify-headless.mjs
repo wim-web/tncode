@@ -95,7 +95,8 @@ async function verify() {
     }
     const tap = await run("Pi logins, tool approvals and questions", process.execPath,
       ["--test", "--test-reporter=tap", "Sidecar/login.test.mjs", "Sidecar/saved-login.test.mjs",
-        "Sidecar/limits.test.mjs", "Sidecar/tool-approval.test.mjs", "Sidecar/agent-questions.test.mjs"]);
+        "Sidecar/limits.test.mjs", "Sidecar/tool-approval.test.mjs", "Sidecar/agent-questions.test.mjs",
+        "Sidecar/extension-ui.test.mjs", "Sidecar/thread-reader.test.mjs", "Sidecar/tncode-extension.test.mjs"]);
     assert.match(tap, /^# pass [1-9]\d*$/m, "The Node test runner reported no passes.");
     assert.match(tap, /^# skipped 0$/m, "The Node test runner must report zero skips.");
     assert.match(tap, /^# todo 0$/m, "The Node test runner must report zero pending tests.");

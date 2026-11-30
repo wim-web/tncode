@@ -102,6 +102,10 @@ struct WorkspaceView: View {
     @State private var focusScratchHeadline: DraftProjectScope?
     @State private var composerFileMentionRevision: Int?
     @State private var showingComposerStash = false
+    /// The `@` and `/` suggestions of the main composer; only the menu's own view observes it.
+    @State private var composerMenu = ComposerCommandMenu()
+    /// The composer card's top edge in the window, which bounds the `@` and `/` menu's height.
+    @State private var composerCardTop: CGFloat = .infinity
     /// The composer's limits panel stays open, across threads and launches, until its tab closes it.
     @AppStorage("composerLimitsOpen") private var showingComposerLimits = false
     @AppStorage(SidebarLimitsSelection.storageKey) private var sidebarLimits = ""
@@ -4058,6 +4062,7 @@ struct WorkspaceView: View {
                             .padding(.bottom, 16)
                     }
                     let messages = model.messages
+                    let notices = model.threadNotices[thread.id] ?? []
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                         let isMatch = message.id == target?.messageID
                         let endsTurn = index == messages.count - 1 ? model.partial.isEmpty
@@ -4082,6 +4087,14 @@ struct WorkspaceView: View {
                         }
                         .padding(.bottom, message.role == .user || endsTurn ? 16 : 8)
                         .id(TranscriptAnchor.message(message.id))
+                        ForEach(notices.filter { $0.afterMessageID == message.id }) { notice in
+                            noticeRow(notice.notice)
+                        }
+                    }
+                    ForEach(notices.filter { notice in
+                        !messages.contains { $0.id == notice.afterMessageID }
+                    }) { notice in
+                        noticeRow(notice.notice)
                     }
                     if let origin = thread.forkOrigin, model.phase == .closed,
                        !model.messages.contains(where: { $0.id == origin.messageID }) {
@@ -4552,6 +4565,57 @@ struct WorkspaceView: View {
         .frame(height: 24)
     }
 
+    /// T3 Code limits the menu to the room above the composer: below the header, with the menu's own margins.
+    private var composerMenuMaxHeight: CGFloat {
+        guard composerCardTop.isFinite else { return .infinity }
+        return max(0, composerCardTop - WorkspaceLayout.headerHeight - 24 - ComposerShoulder.overlap)
+    }
+
+    /// The banners attached above the composer card (T3 Code's ComposerBannerStack): an extension's status text and
+    /// the fresh session `/clear` armed.
+    @ViewBuilder
+    private func composerBanners(_ thread: Conversation) -> some View {
+        if !model.extensionStatuses.isEmpty {
+            ComposerBanner(icon: .text("▸"),
+                           title: "Pi · " + model.extensionStatuses.map(\.text).joined(separator: " · "))
+                .padding(.horizontal, ComposerShoulder.inset)
+                .accessibilityIdentifier("composer-extension-status")
+        }
+        if model.freshSessionArmed && model.pendingToolApproval == nil {
+            ComposerBanner(icon: .glyph(.eraser), title: String(localized: "Your next message starts a fresh session"),
+                           description: String(localized: "The agent won't see earlier messages in this thread."),
+                           dismissLabel: String(localized: "Keep the current session"),
+                           dismiss: { model.disarmFreshSession() })
+                .padding(.horizontal, ComposerShoulder.inset)
+                .accessibilityIdentifier("composer-fresh-session")
+        }
+    }
+
+    /// A line Pi added to the turn, as T3 Code's work log shows a system notice.
+    private func noticeRow(_ notice: PiNotice) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Group {
+                switch notice.level {
+                case .info: LucideIcon(.info, size: 14).foregroundStyle(palette.mutedForeground)
+                case .warning: LucideIcon(.triangleAlert, size: 14).foregroundStyle(palette.warning)
+                case .error: LucideIcon(.circleAlert, size: 14).foregroundStyle(palette.destructive)
+                }
+            }
+            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+            .accessibilityHidden(true)
+            Text(verbatim: notice.message)
+                .font(.system(size: 13))
+                .foregroundStyle(palette.mutedForeground)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 4)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("transcript-notice")
+    }
+
     @ViewBuilder
     private func composerError(for threadID: UUID) -> some View {
         if let notice = model.errorNotice, notice.threadID == threadID {
@@ -4662,22 +4726,34 @@ struct WorkspaceView: View {
                                         if !running { model.refreshProviderLimits(automatic: true) }
                                     }
                             }
+                            composerBanners(thread)
                             inputCard(threadID: thread.id)
                                 .overlay(alignment: .top) {
-                                    if showingComposerStash, let scope = model.draftProjectScope {
-                                        ComposerStashView(entries: model.stashedPrompts, canRestore: model.canMoveStashedPrompt,
-                                                          restore: { restoreStashedPrompt($0, to: scope) },
-                                                          delete: { id in
-                                                              if model.deleteStashedPrompt(id), model.stashedPrompts.isEmpty {
-                                                                  showingComposerStash = false
-                                                              }
-                                                          },
-                                                          close: { showingComposerStash = false })
-                                            .padding(.horizontal, ComposerShoulder.inset)
-                                            .alignmentGuide(.top) { $0[.bottom] - ComposerShoulder.overlap }
+                                    // An open `@` or `/` menu hides the stash menu, as in T3 Code.
+                                    ComposerTopMenu(menu: composerMenu, maxHeight: composerMenuMaxHeight) {
+                                        if showingComposerStash, let scope = model.draftProjectScope {
+                                            ComposerStashView(entries: model.stashedPrompts, canRestore: model.canMoveStashedPrompt,
+                                                              restore: { restoreStashedPrompt($0, to: scope) },
+                                                              delete: { id in
+                                                                  if model.deleteStashedPrompt(id), model.stashedPrompts.isEmpty {
+                                                                      showingComposerStash = false
+                                                                  }
+                                                              },
+                                                              close: { showingComposerStash = false })
+                                        }
                                     }
+                                    .padding(.horizontal, ComposerShoulder.inset)
+                                    .alignmentGuide(.top) { $0[.bottom] - ComposerShoulder.overlap }
                                 }
                                 .zIndex(1)
+                                .background {
+                                    // How much room the window leaves above the card for the `@` and `/` menu.
+                                    GeometryReader { proxy in
+                                        Color.clear
+                                            .onAppear { composerCardTop = proxy.frame(in: .global).minY }
+                                            .onChange(of: proxy.frame(in: .global).minY) { _, top in composerCardTop = top }
+                                    }
+                                }
                         }
                     }
                 }
@@ -4872,7 +4948,7 @@ struct WorkspaceView: View {
                 } else {
                     model.send()
                 }
-            }) { text, inlineLength in
+            }, commandMenu: composerMenu, commandMenuContext: composerMenuContext()) { text, inlineLength in
                 model.foldPastedText(text, inlineLength: inlineLength, in: target) { attachment in
                     let size = ByteCountFormatter.string(fromByteCount: Int64(text.utf8.count), countStyle: .binary)
                     notice = Notice(id: attachment.id,
@@ -4931,6 +5007,31 @@ struct WorkspaceView: View {
         }
     }
 
+    private func openComposerModelPicker() {
+        guard model.canChooseComposerModel, let scope = model.draftProjectScope else { return }
+        composerModelPicker = ComposerModelPresentation(scope: scope, providers: model.composerModelProviders())
+    }
+
+    /// What the composer's `@` and `/` menu can offer in the open thread: its files, `/model`, and `/side` and
+    /// `/btw` once it has a first message (T3 Code's ChatView `sideChatDisabledReason`).
+    private func composerMenuContext() -> ComposerCommandMenu.Context {
+        guard let project = model.project, let thread = model.conversation else { return .init() }
+        let started = model.messages.contains { $0.role == .user }
+        let worktreePending = thread.worktreeLaunch != nil || thread.workingLocation.needsWorktree || model.preparingWorktree
+        return .init(location: WorkspaceFilesLocation(thread: thread, project: project),
+                     sideChat: .init(available: started && !thread.archived && thread.importedPiSessionID == nil,
+                                     disabledReason: worktreePending
+                                         ? String(localized: "Available once the thread's worktree is set up.") : nil),
+                     canChooseModel: model.canChooseComposerModel,
+                     openModelPicker: openComposerModelPicker,
+                     piCommands: model.piCommands(in: model.workingDirectory),
+                     canClear: model.canClearContext,
+                     armFreshSession: { [model] in model.armFreshSession() },
+                     threads: model.composerThreadCandidates(excluding: thread.id),
+                     mentionThread: { [model] in model.composerThreadMention($0) },
+                     pullRequests: model.composerPullRequestSource)
+    }
+
     private var composerModelButton: some View {
         let settings = model.effectiveModel
         let name = model.effectiveModelName
@@ -4940,8 +5041,7 @@ struct WorkspaceView: View {
         let title = level.map { "\(name) \($0.label)" } ?? name
         return Button {
             if composerModelPicker != nil { return closeComposerModelPicker() }
-            guard model.canChooseComposerModel, let scope = model.draftProjectScope else { return }
-            composerModelPicker = ComposerModelPresentation(scope: scope, providers: model.composerModelProviders())
+            openComposerModelPicker()
         } label: {
             HStack(spacing: 6) {
                 ProviderLogoMark(provider: settings.provider)

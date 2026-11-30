@@ -316,3 +316,62 @@ struct ComposerShoulderSurface: ViewModifier {
             }
     }
 }
+
+/// One of T3 Code's composer banners: an attached surface above the card with an icon, a title, an optional
+/// description and an optional dismiss button (ComposerBanner.tsx).
+struct ComposerBanner: View {
+    enum Icon {
+        case glyph(LucideGlyph)
+        case text(String)
+    }
+
+    let icon: Icon
+    let title: String
+    var description: String? = nil
+    var dismissLabel: String? = nil
+    var dismiss: (() -> Void)? = nil
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        HStack(alignment: .top, spacing: 0) {
+            Group {
+                switch icon {
+                case .glyph(let glyph): LucideIcon(glyph, size: 14)
+                case .text(let text): Text(verbatim: text).font(.system(size: 12))
+                }
+            }
+            .foregroundStyle(palette.secondaryLabel)
+            .frame(width: 28, height: 16)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: title)
+                    .foregroundStyle(palette.foreground)
+                if let description {
+                    Text(verbatim: description)
+                        .foregroundStyle(palette.secondaryLabel)
+                }
+            }
+            .font(.system(size: 12))
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 1)
+            if let dismiss, let dismissLabel {
+                Button(action: dismiss) {
+                    LucideIcon(.x, size: 14)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(T3ChipButtonStyle(height: 24, horizontalPadding: 0, foreground: palette.secondaryLabel))
+                .help(dismissLabel)
+                .accessibilityLabel(dismissLabel)
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .modifier(ComposerShoulderSurface())
+        .accessibilityElement(children: .contain)
+    }
+}

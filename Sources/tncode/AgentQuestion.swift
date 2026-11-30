@@ -22,6 +22,37 @@ struct AgentQuestionRequest: Decodable {
 
     let scope: AgentQuestionScope
     let questions: [Question]
+
+    private enum Field: String, CodingKey { case scope, questions, source }
+
+    init(scope: AgentQuestionScope, questions: [Question]) {
+        self.scope = scope
+        self.questions = questions
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Field.self)
+        scope = try fields.decode(AgentQuestionScope.self, forKey: .scope)
+        let questions = try fields.decode([Question].self, forKey: .questions)
+        // A Pi extension's dialog arrives with T3 Code's English labels for its fixed parts.
+        guard try fields.decodeIfPresent(String.self, forKey: .source) == "extension" else {
+            self.questions = questions
+            return
+        }
+        let fixed = [
+            "Question": String(localized: "Question"),
+            "Empty value": String(localized: "Empty value"),
+            "Submit empty value": String(localized: "Submit empty value"),
+            "Send an empty string to the extension.": String(localized: "Send an empty string to the extension."),
+        ]
+        let localized = { (text: String) in fixed[text] ?? text }
+        self.questions = questions.map { question in
+            Question(id: question.id, header: localized(question.header), prompt: localized(question.prompt),
+                     options: question.options.map { Question.Option(label: localized($0.label),
+                                                                     description: $0.description.map(localized)) },
+                     multiSelect: question.multiSelect)
+        }
+    }
 }
 
 struct AgentQuestionEnd: Decodable {

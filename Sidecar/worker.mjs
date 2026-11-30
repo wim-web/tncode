@@ -3,16 +3,26 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { createAgentQuestions } from "./agent-questions.mjs";
-import { editingTools, installToolApproval, readTools } from "./tool-approval.mjs";
+import { createExtensionUI } from "./extension-ui.mjs";
+import { createThreadReader, freshContextPrevious, freshContextType, threadContextNote } from "./thread-reader.mjs";
+import { createTncodeExtension, parseCompactCommand, sessionCommands } from "./tncode-extension.mjs";
+import { installToolApproval, readTools } from "./tool-approval.mjs";
 const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = process.stderr.write.bind(process.stderr);
+
+// Pi's own code and extensions (its MCP support, for one) look the Pi folder up themselves. Point them at the
+// user's, as the pi command does; models and credentials still come from the app.
+if (process.env.TNCODE_PI_HOME) process.env.PI_CODING_AGENT_DIR = process.env.TNCODE_PI_HOME;
 
 const {
   createAgentSession,
   createExtensionRuntime,
+  DefaultResourceLoader,
   formatDimensionNote,
+  hasTrustRequiringProjectResources,
   ModelRuntime,
   parseSessionEntries,
+  ProjectTrustStore,
   resizeImage,
   SessionManager,
   SettingsManager,
@@ -58,6 +68,8 @@ let connected = true;
 let active;
 let approvals;
 let questions;
+let extensionUI;
+let threadReader;
 let commitRequest;
 const steeredMessages = new WeakMap();
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
@@ -157,9 +169,26 @@ function sentTextFile(attachment) {
   return { mimeType, data };
 }
 
+// After /clear the conversation continues on a new root; the app still shows what came before it.
 function visibleBranch() {
-  const branch = manager.getBranch();
-  return inheritedCutoff ? branch.slice(branch.findIndex(({ id }) => id === inheritedCutoff) + 1) : branch;
+  const segments = [];
+  let branch = manager.getBranch();
+  for (let guard = 0; guard < 1000 && branch.length; guard += 1) {
+    segments.unshift(branch);
+    const previous = freshContextPrevious(branch[0]);
+    if (!previous || !manager.getEntry(previous)) break;
+    branch = manager.getBranch(previous);
+  }
+  const visible = segments.flat();
+  return inheritedCutoff ? visible.slice(visible.findIndex(({ id }) => id === inheritedCutoff) + 1) : visible;
+}
+
+function startFreshContext() {
+  const previousLeaf = manager.getLeafId();
+  if (!previousLeaf) return;
+  manager.resetLeaf();
+  manager.appendCustomEntry(freshContextType, { previousLeaf });
+  session.agent.state.messages = manager.buildSessionContext().messages;
 }
 
 function readSentAttachment({ type, requestID, messageID, attachmentID }) {
@@ -175,6 +204,7 @@ function readSentAttachment({ type, requestID, messageID, attachmentID }) {
 }
 
 function history() {
+  const current = new Set(manager.getBranch().map(({ id }) => id));
   return visibleBranch().flatMap((entry) => {
     if (entry.type !== "message") return [];
     const { role } = entry.message;
@@ -190,7 +220,7 @@ function history() {
         id, name, mimeType, hasImage: images.has(id),
         hasText: mimeType === "text/plain" ? Boolean(sentTextFile({ mimeType, textData })) : undefined,
       })),
-      canFork: forkStatus === "replayable",
+      canFork: forkStatus === "replayable" && current.has(entry.id),
       incompleteReply: ["interrupted", "truncated"].includes(forkStatus) ? forkStatus : undefined,
     }] : [];
   });
@@ -648,48 +678,44 @@ async function open(command) {
   if (config.provider === "local" && config.localTools === true) {
     questions = createAgentQuestions({ threadID, currentTurn, emit, redact, stopTurn: stopActive });
   }
-  const tools = config.provider === "local" && !config.localTools
-    ? []
-    : toolPermission === "supervised" || toolPermission === "shellAndEdits" ? editingTools : readTools;
+  const noTools = config.provider === "local" && !config.localTools;
+  threadReader = noTools ? undefined : createThreadReader({ pi: { parseSessionEntries, SessionManager }, redact });
+  threadReader?.remember(command.readableThreads);
+  const customTools = [questions?.tool, threadReader?.tool].filter(Boolean);
+  // Read files keeps Pi to its read-only tools. Otherwise Pi chooses its tools as it does on its own: its built-in
+  // tools, extension tools and MCP tools, with Supervised asking before any that are not read-only.
+  const tools = noTools ? [] : toolPermission === "supervised" || toolPermission === "shellAndEdits"
+    ? undefined : [...readTools, ...customTools.map(({ name }) => name)];
+  extensionUI = createExtensionUI({ threadID, currentTurn, emit, redact });
+  const { settingsManager, resourceLoader } = await piResources(cwd);
   const result = await createAgentSession({
     cwd,
-    agentDir: process.env.PI_CODING_AGENT_DIR,
+    agentDir: piHome(),
     model,
     thinkingLevel: config.thinkingLevel ?? defaultThinkingLevel,
     modelRuntime: runtime,
-    tools: questions ? [...tools, questions.tool.name] : tools,
-    customTools: questions ? [questions.tool] : undefined,
-    excludeTools: ["mcp__*"],
-    settingsManager: SettingsManager.inMemory({
-      retry: { enabled: false, provider: { maxRetries: 0 } },
-      cacheWarming: "off",
-      images: { autoResize: false },
-    }),
+    tools,
+    customTools,
+    settingsManager,
     sessionManager: manager,
-    resourceLoader: {
-      getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
-      getSkills: () => ({ skills: [], diagnostics: [] }),
-      getPrompts: () => ({ prompts: [], diagnostics: [] }),
-      getThemes: () => ({ themes: [], diagnostics: [] }),
-      getAgentsFiles: () => ({ agentsFiles: [] }),
-      getSystemPrompt: () => "You are a coding assistant. Follow the user's instructions and be concise.",
-      getSystemPromptSource: () => undefined,
-      getAppendSystemPrompt: () => [],
-      getAppendSystemPromptSources: () => [],
-      extendResources: () => {},
-      reload: async () => {},
-    },
+    resourceLoader,
   });
   if (!connected) {
     result.session.dispose();
     return;
   }
   session = result.session;
+  await session.bindExtensions({
+    uiContext: extensionUI.uiContext,
+    mode: "rpc",
+    onError: () => {},
+  });
+  if (!connected) return;
   if (toolPermission === "supervised") {
     approvals = installToolApproval(session.agent, {
       threadID,
       currentTurn,
-      questionTool: questions?.tool.name,
+      exemptTools: customTools.map(({ name }) => name),
       requestApproval: (request, args) => emit({
         type: "toolApproval",
         ...request,
@@ -713,16 +739,94 @@ async function open(command) {
     if (event.type === "message_end") setImmediate(() => emit({ type: "history", messages: history() }));
     if (event.type === "tool_execution_start") emit({ type: "activity", text: event.toolName });
   });
-  emit({ type: "ready", messages: history(), supportsImages: supportsImages() });
+  emit({ type: "ready", messages: history(), supportsImages: supportsImages(), commands: sessionCommands(session) });
 }
 
-async function prompt({ turnID, text, queuedID, skipCompaction, submissionID, attachments, sideChatContext }) {
+// The user's Pi folder, where Pi keeps its extensions, skills, prompt templates, settings and folder trust.
+// Models and credentials come from modelRuntime, as before.
+function piHome() {
+  return process.env.TNCODE_PI_HOME || undefined;
+}
+
+// Like the pi command: a folder without project resources is trusted, and one with them needs a decision saved
+// by Pi's /trust. Without a terminal to ask, an undecided folder stays untrusted, as in T3 Code.
+function projectTrusted(cwd, home) {
+  const saved = new ProjectTrustStore(home).get(cwd);
+  if (saved !== null) return saved;
+  if (!hasTrustRequiringProjectResources(cwd)) return true;
+  return SettingsManager.create(cwd, home, { projectTrusted: false }).getDefaultProjectTrust() === "always";
+}
+
+async function piResources(cwd) {
+  // The app retries failed turns itself and sends images at the size the user chose.
+  const overrides = {
+    retry: { enabled: false, provider: { maxRetries: 0 } },
+    cacheWarming: "off",
+    images: { autoResize: false },
+  };
+  const home = piHome();
+  if (!home) {
+    return {
+      settingsManager: SettingsManager.inMemory(overrides),
+      resourceLoader: {
+        getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
+        getSkills: () => ({ skills: [], diagnostics: [] }),
+        getPrompts: () => ({ prompts: [], diagnostics: [] }),
+        getThemes: () => ({ themes: [], diagnostics: [] }),
+        getAgentsFiles: () => ({ agentsFiles: [] }),
+        getSystemPrompt: () => undefined,
+        getSystemPromptSource: () => undefined,
+        getAppendSystemPrompt: () => [],
+        getAppendSystemPromptSources: () => [],
+        extendResources: () => {},
+        reload: async () => {},
+      },
+    };
+  }
+  const settingsManager = SettingsManager.create(cwd, home, { projectTrusted: projectTrusted(cwd, home) });
+  settingsManager.applyOverrides(overrides);
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir: home,
+    settingsManager,
+    packageCommandOutput: "capture",
+    extensionFactories: [createTncodeExtension({ emit, skills: () => resourceLoader.getSkills().skills })],
+  });
+  await resourceLoader.reload();
+  return { settingsManager, resourceLoader };
+}
+
+async function prompt(command) {
+  const { turnID, text, queuedID, skipCompaction, submissionID, attachments, sideChatContext } = command;
   if (!session || active || !validID(turnID) || (queuedID !== undefined && !validID(queuedID)) ||
       (submissionID !== undefined && !validID(submissionID))) return;
   const run = { id: turnID, mode: "waiting", cancelled: false, started: false };
   active = run;
   let error;
+  let handled = false;
   const restoreCompaction = skipCompaction === true && session.autoCompactionEnabled;
+  const compact = attachments?.length ? null : parseCompactCommand(text);
+  if (compact) {
+    try {
+      const authorized = await prepareCredential();
+      if (run.cancelled) return;
+      if (!authorized) {
+        error = savedLogin ? savedLoginError : "Save an API key for this provider in Settings.";
+        return;
+      }
+      setInputMode("compacting");
+      await session.compact(compact.customInstructions);
+      handled = true;
+      emit({ type: "notice", level: "info", code: "compacted" });
+    } catch (compactError) {
+      if (!run.cancelled) error = redact(compactError?.message ?? "") || "Pi could not compact the conversation.";
+    } finally {
+      active = undefined;
+      emit({ type: "finished", turnID, messages: history(), error, handled });
+      credential = undefined;
+    }
+    return;
+  }
   try {
     const authorized = await prepareCredential();
     if (run.cancelled) {
@@ -744,12 +848,26 @@ async function prompt({ turnID, text, queuedID, skipCompaction, submissionID, at
         prepared.prompt = redact(sideChatContext) + "\n\n" + prepared.prompt;
         prepared.input ??= { text: redact(text) };
       }
+      // Threads mentioned with `@` go along as T3 Code's thread context: a note the agent follows with read_thread.
+      const threads = Array.isArray(command.threadContexts) ? command.threadContexts.slice(0, 20) : [];
+      if (threadReader && threads.length) {
+        threadReader.remember(threads);
+        const notes = threads.filter(({ threadID, title }) => validID(threadID) && typeof title === "string")
+          .map(({ threadID, title }) => threadContextNote({ threadID, title: redact(title) }));
+        if (notes.length) {
+          prepared.prompt += "\n\n" + notes.join("\n");
+          prepared.input ??= { text: redact(text) };
+        }
+      }
+      if (command.freshContext === true) startFreshContext();
+      // Pi may expand the text (skills, prompt templates); the transcript shows what the user wrote.
+      prepared.input ??= { text: redact(text) };
       run.receipt = { queuedID, submissionID, input: prepared.input };
       if (restoreCompaction) session.setAutoCompactionEnabled(false);
       await session.prompt(prepared.prompt, {
         images: prepared.images,
-        expandPromptTemplates: false,
-        preflightResult: () => {
+        preflightResult: (disposition) => {
+          if (disposition === "handled") handled = true;
           if (restoreCompaction) session.setAutoCompactionEnabled(true);
         },
       });
@@ -766,7 +884,8 @@ async function prompt({ turnID, text, queuedID, skipCompaction, submissionID, at
     active = undefined;
     questions?.cancel();
     approvals?.cancel();
-    emit({ type: "finished", turnID, messages: history(), error });
+    extensionUI?.cancel();
+    emit({ type: "finished", turnID, messages: history(), error, handled });
     credential = undefined;
   }
 }
@@ -822,10 +941,12 @@ function cancelActive() {
   session?.clearQueue();
   questions?.cancel();
   approvals?.cancel();
+  extensionUI?.cancel();
 }
 
 function stopActive() {
   cancelActive();
+  if (session?.isCompacting) session.abortCompaction();
   void session?.abort().catch(() => {});
 }
 
@@ -859,9 +980,9 @@ input.on("line", (line) => {
   } else if (command.type === "steer" || command.type === "skipCompaction") {
     handleQueuedInput(command);
   } else if (command.type === "toolApprovalResult") {
-    approvals?.respond(command);
+    if (!extensionUI?.respondApproval(command)) approvals?.respond(command);
   } else if (command.type === "agentQuestionResult") {
-    questions?.respond(command);
+    if (!extensionUI?.respondQuestion(command)) questions?.respond(command);
   } else if (command.type === "cancel" && active && active.id === command.turnID) {
     stopActive();
   }

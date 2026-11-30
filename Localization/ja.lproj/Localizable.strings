@@ -2185,6 +2185,48 @@
 "No limits have been read yet." = "まだ上限を読み取っていません。";
 "Choose limits…" = "表示する上限を選ぶ…";
 "Open Usage" = "使用量を開く";
+"Switch response model for this thread" = "このスレッドの応答モデルを切り替え";
+"Ask a side question in a new side chat" = "新しいサイドチャットで別の質問をする";
+"Same as /side" = "/side と同じ";
+"Available once the thread's worktree is set up." = "スレッドのワークツリーの準備ができると利用できます。";
+"Searching workspace files..." = "ワークスペースのファイルを検索しています...";
+"No matching files or folders." = "一致するファイルやフォルダーはありません。";
+"No matching command." = "一致するコマンドはありません。";
+"Files and folders" = "ファイルとフォルダー";
+"Commands" = "コマンド";
+
+/* Pi's commands, skills, threads and pull requests in the composer menus (T3 Code's translations). */
+"Project Skill" = "プロジェクトのスキル";
+"skill.source.project" = "プロジェクト";
+"Personal Skill" = "個人のスキル";
+"Personal" = "個人";
+"Provider Skill" = "プロバイダーのスキル";
+"Run provider skill" = "プロバイダーのスキルを実行";
+"%@ skill" = "%@ のスキル";
+"Run provider command" = "プロバイダーのコマンドを実行";
+"Start a fresh session; earlier messages stay visible" = "新しいセッションを開始します。以前のメッセージは表示されたままです";
+"Summarize the conversation and reduce context usage" = "会話を要約してコンテキストの使用量を減らす";
+"thread.searchResult" = "スレッド";
+"Skills" = "スキル";
+"No skills found. Try / to browse provider commands." = "スキルが見つかりません。/ を入力してプロバイダーのコマンドを参照してください。";
+"Finding pull request..." = "プルリクエストを検索しています...";
+"Pull requests are not available for this project." = "このプロジェクトではプルリクエストを利用できません。";
+"Pull requests could not be read for this project." = "このプロジェクトのプルリクエストを読み取れませんでした。";
+"No pull requests found in this repository." = "このリポジトリにプルリクエストは見つかりませんでした。";
+"No pull request matches %@." = "%@ に一致するプルリクエストはありません。";
+
+/* /clear and Pi extensions. */
+"Your next message starts a fresh session" = "次のメッセージで新しいセッションが始まります";
+"The agent won't see earlier messages in this thread." = "エージェントはこのスレッドの以前のメッセージを参照できません。";
+"Keep the current session" = "現在のセッションを維持";
+"Context compacted" = "コンテキストを圧縮しました";
+"Question" = "質問";
+"Empty value" = "空の値";
+"Submit empty value" = "空の値を送信";
+"Send an empty string to the extension." = "拡張機能に空の文字列を送ります。";
+"Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for %@ because the folder is not trusted. To load them, run pi in that folder, trust it or its parent with /trust, then start a new thread in the same folder." = "%@ のフォルダーが信頼されていないため、Pi はプロジェクトの設定、拡張機能、スキル、プロンプト、MCP サーバー、システムプロンプトのファイルを読み込みませんでした。読み込むには、そのフォルダーで pi を実行し、/trust でフォルダーかその親フォルダーを信頼してから、同じフォルダーで新しいスレッドを始めてください。";
+"Could not load the skill at %@." = "%@ のスキルを読み込めませんでした。";
+
 "Environment identification" = "環境の識別";
 "Choose how Dev and Nightly environments are identified." = "Dev と Nightly の環境の見分け方を選択します。";
 "Show Dev or Nightly artwork in the sidebar header." = "サイドバーのヘッダーに Dev または Nightly のアートワークを表示します。";

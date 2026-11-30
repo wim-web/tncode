@@ -8,6 +8,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case arrowRight = "arrow-right"
     case arrowUp = "arrow-up"
     case arrowUpRight = "arrow-up-right"
+    case blocks = "blocks"
     case bookmark = "bookmark"
     case braces = "braces"
     case calendar = "calendar"
@@ -31,6 +32,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case earth = "earth"
     case ellipsis = "ellipsis"
     case ellipsisVertical = "ellipsis-vertical"
+    case eraser = "eraser"
     case externalLink = "external-link"
     case eye = "eye"
     case file = "file"
@@ -53,10 +55,14 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case gauge = "gauge"
     case gitBranch = "git-branch"
     case gitFork = "git-fork"
+    case gitMerge = "git-merge"
     case gitPullRequestArrow = "git-pull-request-arrow"
+    case gitPullRequestClosed = "git-pull-request-closed"
+    case gitPullRequestDraft = "git-pull-request-draft"
     case globe = "globe"
     case history = "history"
     case image = "image"
+    case info = "info"
     case laptop = "laptop"
     case layers = "layers"
     case link = "link"
@@ -71,6 +77,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case minimize2 = "minimize-2"
     case minus = "minus"
     case monitor = "monitor"
+    case package = "package"
     case panelBottom = "panel-bottom"
     case panelLeft = "panel-left"
     case panelLeftClose = "panel-left-close"
@@ -98,6 +105,8 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case terminal = "terminal"
     case textWrap = "text-wrap"
     case trash2 = "trash-2"
+    case triangleAlert = "triangle-alert"
+    case userRound = "user-round"
     case x = "x"
 
     var elements: [LucideElement] {
@@ -106,6 +115,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .arrowRight: [.path("M5 12h14"), .path("m12 5 7 7-7 7")]
         case .arrowUp: [.path("m5 12 7-7 7 7"), .path("M12 19V5")]
         case .arrowUpRight: [.path("M7 7h10v10"), .path("M7 17 17 7")]
+        case .blocks: [.path("M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2"), .rect(x: 14, y: 2, width: 8, height: 8, rx: 1, ry: 1)]
         case .bookmark: [.path("M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z")]
         case .braces: [.path("M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"), .path("M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1")]
         case .calendar: [.path("M8 2v4"), .path("M16 2v4"), .rect(x: 3, y: 4, width: 18, height: 18, rx: 2, ry: 2), .path("M3 10h18")]
@@ -129,6 +139,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .earth: [.path("M21.54 15H17a2 2 0 0 0-2 2v4.54"), .path("M7 3.34V5a3 3 0 0 0 3 3a2 2 0 0 1 2 2c0 1.1.9 2 2 2a2 2 0 0 0 2-2c0-1.1.9-2 2-2h3.17"), .path("M11 21.95V18a2 2 0 0 0-2-2a2 2 0 0 1-2-2v-1a2 2 0 0 0-2-2H2.05"), .circle(cx: 12, cy: 12, r: 10)]
         case .ellipsis: [.circle(cx: 12, cy: 12, r: 1), .circle(cx: 19, cy: 12, r: 1), .circle(cx: 5, cy: 12, r: 1)]
         case .ellipsisVertical: [.circle(cx: 12, cy: 12, r: 1), .circle(cx: 12, cy: 5, r: 1), .circle(cx: 12, cy: 19, r: 1)]
+        case .eraser: [.path("M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21"), .path("m5.082 11.09 8.828 8.828")]
         case .externalLink: [.path("M15 3h6v6"), .path("M10 14 21 3"), .path("M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6")]
         case .eye: [.path("M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"), .circle(cx: 12, cy: 12, r: 3)]
         case .file: [.path("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"), .path("M14 2v5a1 1 0 0 0 1 1h5")]
@@ -151,10 +162,14 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .gauge: [.path("m12 14 4-4"), .path("M3.34 19a10 10 0 1 1 17.32 0")]
         case .gitBranch: [.path("M15 6a9 9 0 0 0-9 9V3"), .circle(cx: 18, cy: 6, r: 3), .circle(cx: 6, cy: 18, r: 3)]
         case .gitFork: [.circle(cx: 12, cy: 18, r: 3), .circle(cx: 6, cy: 6, r: 3), .circle(cx: 18, cy: 6, r: 3), .path("M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"), .path("M12 12v3")]
+        case .gitMerge: [.circle(cx: 18, cy: 18, r: 3), .circle(cx: 6, cy: 6, r: 3), .path("M6 21V9a9 9 0 0 0 9 9")]
         case .gitPullRequestArrow: [.circle(cx: 5, cy: 6, r: 3), .path("M5 9v12"), .circle(cx: 19, cy: 18, r: 3), .path("m15 9-3-3 3-3"), .path("M12 6h5a2 2 0 0 1 2 2v7")]
+        case .gitPullRequestClosed: [.circle(cx: 6, cy: 6, r: 3), .path("M6 9v12"), .path("m21 3-6 6"), .path("m21 9-6-6"), .path("M18 11.5V15"), .circle(cx: 18, cy: 18, r: 3)]
+        case .gitPullRequestDraft: [.circle(cx: 18, cy: 18, r: 3), .circle(cx: 6, cy: 6, r: 3), .path("M18 6V5"), .path("M18 11v-1"), .line(x1: 6, y1: 9, x2: 6, y2: 21)]
         case .globe: [.circle(cx: 12, cy: 12, r: 10), .path("M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"), .path("M2 12h20")]
         case .history: [.path("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"), .path("M3 3v5h5"), .path("M12 7v5l4 2")]
         case .image: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2), .circle(cx: 9, cy: 9, r: 2), .path("m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21")]
+        case .info: [.circle(cx: 12, cy: 12, r: 10), .path("M12 16v-4"), .path("M12 8h.01")]
         case .laptop: [.path("M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"), .path("M20.054 15.987H3.946")]
         case .layers: [.path("M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"), .path("M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"), .path("M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17")]
         case .link: [.path("M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"), .path("M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71")]
@@ -169,6 +184,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .minimize2: [.path("m14 10 7-7"), .path("M20 10h-6V4"), .path("m3 21 7-7"), .path("M4 14h6v6")]
         case .minus: [.path("M5 12h14")]
         case .monitor: [.rect(x: 2, y: 3, width: 20, height: 14, rx: 2, ry: 2), .line(x1: 8, y1: 21, x2: 16, y2: 21), .line(x1: 12, y1: 17, x2: 12, y2: 21)]
+        case .package: [.path("M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"), .path("M12 22V12"), .polyline([CGPoint(x: 3.29, y: 7), CGPoint(x: 12, y: 12), CGPoint(x: 20.71, y: 7)]), .path("m7.5 4.27 9 5.15")]
         case .panelBottom: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2), .path("M3 15h18")]
         case .panelLeft: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2), .path("M9 3v18")]
         case .panelLeftClose: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2, ry: 2), .path("M9 3v18"), .path("m16 15-3-3 3-3")]
@@ -196,6 +212,8 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .terminal: [.path("M12 19h8"), .path("m4 17 6-6-6-6")]
         case .textWrap: [.path("m16 16-3 3 3 3"), .path("M3 12h14.5a1 1 0 0 1 0 7H13"), .path("M3 19h6"), .path("M3 5h18")]
         case .trash2: [.path("M10 11v6"), .path("M14 11v6"), .path("M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"), .path("M3 6h18"), .path("M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2")]
+        case .triangleAlert: [.path("m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"), .path("M12 9v4"), .path("M12 17h.01")]
+        case .userRound: [.circle(cx: 12, cy: 8, r: 5), .path("M20 21a8 8 0 0 0-16 0")]
         case .x: [.path("M18 6 6 18"), .path("m6 6 12 12")]
         }
     }

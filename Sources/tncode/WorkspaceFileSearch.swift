@@ -45,43 +45,109 @@ struct WorkspaceFileSearch: Equatable, Sendable {
             guard query.utf16.count <= Self.queryLimit,
                   !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Results() }
         }
-        let files = WorkspaceFiles(directory: location.directory)
-        let checkout = try await loadWorkspaceFiles { try files.directoryIdentity() }
-        let git = GitWorkspace(path: location.directory)
-        let listed = try await git.run(
-            ["-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."],
-            outputLimit: 2 * 1024 * 1024, acceptedStatuses: [0, 128], cancellable: true, timeout: .seconds(5)
-        )
-        let listing = Self.paths(in: listed.output)
-        let excluded: (paths: Set<String>, limited: Bool)
-        if listed.status == 0, listing.paths.contains(where: { $0 == ".ignore" || $0.hasSuffix("/.ignore") }) {
-            // `--exclude-per-directory` replaces the standard per-directory rules for this invocation.
-            let ignored = try await git.run(
-                ["-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--ignored",
-                 "--exclude-per-directory=.ignore", "-z", "--", "."],
-                outputLimit: 2 * 1024 * 1024, cancellable: true, timeout: .seconds(5)
-            )
-            excluded = Self.paths(in: ignored.output)
-        } else {
-            excluded = ([], false)
-        }
+        let listing = try await Listing.read(at: location)
         return try await loadWorkspaceFiles {
+            let (paths, limited) = try listing.paths()
+            switch mode {
+            case .files: return try searchPaths(paths, with: listing.files, checkout: listing.checkout, limited: limited)
+            case .contents: return try searchContents(paths, with: listing.files, checkout: listing.checkout, limited: limited)
+            }
+        }
+    }
+
+    /// A file or folder the composer's `@` menu offers.
+    struct Entry: Equatable, Sendable {
+        let path: String
+        let isDirectory: Bool
+    }
+
+    /// The files and folders matching an `@` mention, best first, as T3 Code's composer path search lists them:
+    /// at most `limit`, and every entry when the query is empty.
+    static func entries(at location: WorkspaceFilesLocation, matching query: String,
+                        limit: Int = 80) async throws -> [Entry] {
+        let listing = try await Listing.read(at: location)
+        return try await loadWorkspaceFiles {
+            let (paths, _) = try listing.paths()
+            let term = String(query.prefix(queryLimit)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let fuzzy = term.drop(while: { "@./".contains($0) }).filter { !$0.isWhitespace }
+            var folders = Set<String>()
+            for path in paths {
+                var parent = (path as NSString).deletingLastPathComponent
+                while !parent.isEmpty, folders.insert(parent).inserted {
+                    parent = (parent as NSString).deletingLastPathComponent
+                }
+            }
+            let candidates = (paths.map { Entry(path: $0, isDirectory: false) }
+                + folders.map { Entry(path: $0, isDirectory: true) })
+                .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+            var ranked: [(entry: Entry, rank: Int)] = []
+            for entry in candidates {
+                try Task.checkCancellation()
+                if let rank = pathRank(entry.path, for: term, fuzzy: fuzzy) { ranked.append((entry, rank)) }
+            }
+            // Equal ranks keep name order.
+            let ordered = ranked.enumerated().sorted {
+                $0.element.rank != $1.element.rank ? $0.element.rank < $1.element.rank : $0.offset < $1.offset
+            }
+            var entries: [Entry] = []
+            for (_, (entry, _)) in ordered {
+                try Task.checkCancellation()
+                guard entry.isDirectory || (try? listing.files.fileURL(entry.path, checkout: listing.checkout)) != nil
+                else { continue }
+                entries.append(entry)
+                if entries.count == limit { break }
+            }
+            return entries
+        }
+    }
+
+    /// Git's tracked and untracked files without the ignored ones, or the directory tree outside Git.
+    private struct Listing: Sendable {
+        let files: WorkspaceFiles
+        let checkout: WorkspaceFileIdentity
+        let listed: (paths: Set<String>, limited: Bool)?
+        let excluded: (paths: Set<String>, limited: Bool)
+
+        static func read(at location: WorkspaceFilesLocation) async throws -> Listing {
+            let files = WorkspaceFiles(directory: location.directory)
+            let checkout = try await loadWorkspaceFiles { try files.directoryIdentity() }
+            let git = GitWorkspace(path: location.directory)
+            let listed = try await git.run(
+                ["-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."],
+                outputLimit: 2 * 1024 * 1024, acceptedStatuses: [0, 128], cancellable: true, timeout: .seconds(5)
+            )
+            let listing = WorkspaceFileSearch.paths(in: listed.output)
+            let excluded: (paths: Set<String>, limited: Bool)
+            if listed.status == 0, listing.paths.contains(where: { $0 == ".ignore" || $0.hasSuffix("/.ignore") }) {
+                // `--exclude-per-directory` replaces the standard per-directory rules for this invocation.
+                let ignored = try await git.run(
+                    ["-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--ignored",
+                     "--exclude-per-directory=.ignore", "-z", "--", "."],
+                    outputLimit: 2 * 1024 * 1024, cancellable: true, timeout: .seconds(5)
+                )
+                excluded = WorkspaceFileSearch.paths(in: ignored.output)
+            } else {
+                excluded = ([], false)
+            }
+            return Listing(files: files, checkout: checkout, listed: listed.status == 0 ? listing : nil,
+                           excluded: excluded)
+        }
+
+        /// The file paths in name order. Throws when the folder was replaced since the listing was read.
+        func paths() throws -> (paths: [String], limited: Bool) {
             let paths: [String]
             let limited: Bool
-            if listed.status == 0 {
-                paths = listing.paths.subtracting(excluded.paths)
+            if let listed {
+                paths = listed.paths.subtracting(excluded.paths)
                     .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-                limited = listing.limited || excluded.limited
+                limited = listed.limited || excluded.limited
             } else {
                 let tree = try files.tree()
                 paths = tree.entries.filter { $0.kind == .file }.map(\.path)
                 limited = tree.truncated
             }
             guard try files.directoryIdentity() == checkout else { throw WorkspaceFileError.changed }
-            switch mode {
-            case .files: return try searchPaths(paths, with: files, checkout: checkout, limited: limited)
-            case .contents: return try searchContents(paths, with: files, checkout: checkout, limited: limited)
-            }
+            return (paths, limited)
         }
     }
 
@@ -100,7 +166,7 @@ struct WorkspaceFileSearch: Equatable, Sendable {
         var ranked: [(path: String, rank: Int)] = []
         for path in paths {
             try Task.checkCancellation()
-            if let rank = pathRank(path, for: term, fuzzy: fuzzy) { ranked.append((path, rank)) }
+            if let rank = Self.pathRank(path, for: term, fuzzy: fuzzy) { ranked.append((path, rank)) }
         }
         var result = Results(limited: limited)
         for entry in ranked.sorted(by: { $0.rank < $1.rank }) {
@@ -115,7 +181,7 @@ struct WorkspaceFileSearch: Equatable, Sendable {
         return result
     }
 
-    private func pathRank(_ path: String, for term: String, fuzzy: String) -> Int? {
+    private static func pathRank(_ path: String, for term: String, fuzzy: String) -> Int? {
         let path = path.lowercased()
         let name = path.split(separator: "/").last ?? ""
         if path == term { return 0 }
