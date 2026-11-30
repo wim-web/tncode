@@ -24,4 +24,4 @@ open dist/tncode.app
 | [Localization](Localization) | 英語・日本語の文言 |
 | [scripts](scripts) | ビルドと検証のスクリプト |
 | [reference](reference) | 手本にした T3 Code の画面仕様 |
-| [ThirdPartyNotices](ThirdPartyNotices) | T3 Code の MIT License |
+| [ThirdPartyNotices](ThirdPartyNotices) | T3 Code の MIT License と Lucide の ISC License |

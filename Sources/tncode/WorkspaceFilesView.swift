@@ -24,26 +24,56 @@ struct WorkspaceFileLineReveal: Equatable {
     }
 }
 
+/// The Files surface: the explorer alone, or an open file with the explorer on its right (FilePreviewPanel.tsx).
 struct WorkspaceFilesView: View {
     let location: WorkspaceFilesLocation
     let saves: WorkspaceFileSaves
     let pasteboard: NSPasteboard
     let activeLocation: () -> WorkspaceFilesLocation?
-    let close: () -> Void
     let canAddToComposer: Bool
     let addToComposer: (WorkspaceFileTarget) throws -> Void
     let beginMentionDrag: (WorkspaceFileTarget) -> NSItemProvider?
     @Binding var selection: String?
     var lineReveal: WorkspaceFileLineReveal? = nil
+    /// The first breadcrumb. Without it, the checkout folder's name is shown.
+    var projectName: String? = nil
 
     @State private var tree: Result<WorkspaceFileTree, Error>?
+    @State private var loadingTree = false
+    @State private var treeVersion = 0
     @State private var expanded: Set<String> = []
-    @State private var folder = ""
     @State private var query = ""
     @State private var refreshing = 0
-    @State private var showingExplorer = true
+    /// A folder reached from a breadcrumb: its path bar shows above the explorer while no file is open.
+    @State private var folderView: String?
+    /// The deepest path the breadcrumbs show; going up to one of its folders keeps the crumbs below it.
+    @State private var trail: String?
+    @State private var trailEndsWithFile = false
+    @State private var highlightedFolder: String?
+    @State private var openedFromTree: String?
+    @State private var reveal: TreeReveal?
+    @State private var chromeHeight: CGFloat = FileSurfaceChromeHeight.defaultValue
+    @State private var resizeStart: Double?
+    @State private var resizedWidth: Double?
+    @State private var showingUnsaved = false
+    @State private var searchHovering = false
+    @FocusState private var searchFocused: Bool
     @State private var recovery: WorkspaceFileSaveSession?
     @State private var mentionError: String?
+    @AppStorage("files-explorer-open") private var showingExplorer = true
+    @AppStorage("files-explorer-width") private var storedExplorerWidth = 256.0
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    private struct TreeReveal: Equatable {
+        let path: String
+        let id = UUID()
+    }
+
+    private struct RevealRequest: Equatable {
+        let reveal: TreeReveal?
+        let treeVersion: Int
+    }
 
     static func saveFocusedFile(in window: NSWindow) -> Bool {
         guard let editor = window.firstResponder as? NSTextView,
@@ -53,64 +83,73 @@ struct WorkspaceFilesView: View {
         return true
     }
 
+    private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
+
     private var target: WorkspaceFileTarget? {
         selection.map { WorkspaceFileTarget(location: location, path: $0) }
     }
 
-    private var entries: [WorkspaceFileEntry] {
-        guard case let .success(tree) = tree else { return [] }
-        return tree.entries
+    private var loadedTree: WorkspaceFileTree? {
+        guard case let .success(tree) = tree else { return nil }
+        return tree
     }
 
     private var searching: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var displayName: String {
+        projectName ?? URL(fileURLWithPath: location.directory).lastPathComponent
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Files").font(.system(size: 13, weight: .semibold))
-                Spacer()
-                fileButton("Refresh Files", "arrow.clockwise", id: "files-refresh") { refreshing += 1 }
-                fileButton("Hide Files", "xmark", id: "files-close", action: close)
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 34)
-            Divider()
             if let mentionError {
-                Text(mentionError)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(8)
-                    .accessibilityIdentifier("files-mention-error")
+                FileSurfaceNotice(message: mentionError, tone: .warning, id: "files-mention-error") { EmptyView() }
             }
             GeometryReader { geometry in
-                if let target {
-                    let twoColumns = geometry.size.width >= 416
-                    let explorerWidth = min(256, geometry.size.width - 256)
-                    let layout = twoColumns ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-                    layout {
-                        if showingExplorer {
-                            explorer
-                                .frame(width: twoColumns ? explorerWidth : nil,
-                                       height: twoColumns ? nil : min(190, geometry.size.height * 0.38))
-                            Divider()
-                        }
+                let width = explorerWidth(in: geometry.size.width)
+                let fileOpen = target != nil
+                let explorerShown = !fileOpen || showingExplorer
+                // The explorer keeps one place in the hierarchy so its scroll position survives opening files.
+                ZStack(alignment: .topTrailing) {
+                    if let target {
                         WorkspaceFilePreviewView(
                             target: target, saves: saves, pasteboard: pasteboard, refreshing: refreshing,
                             lineReveal: lineReveal?.target == target ? lineReveal : nil,
                             activeTarget: { activeLocation() == location ? self.target : nil },
-                            showingExplorer: $showingExplorer, goToFolder: goToFolder,
-                            folderEntries: { parent in entries.filter { $0.parent == parent && $0.kind != .link } },
-                            openFile: openFile,
-                            mentionActions: mentionActions(for: target, fromPreview: true),
-                            close: { selection = nil }
+                            explorerReserve: showingExplorer ? width : 0,
+                            showingExplorer: $showingExplorer,
+                            breadcrumbs: breadcrumbs(current: target.path, file: target),
+                            openFile: { openFile($0) }
                         )
                         .id(target)
+                    } else if let folderView {
+                        VStack(spacing: 0) {
+                            FileSurfaceHeader {
+                                breadcrumbs(current: folderView, file: nil)
+                            } actions: {
+                                FileOpenInButton(location: location, path: folderView, isFolder: true,
+                                                 canAct: { activeLocation() == location },
+                                                 failed: { mentionError = $0 })
+                            }
+                            Spacer(minLength: 0)
+                        }
                     }
-                } else {
                     explorer
+                        .frame(width: fileOpen ? width : geometry.size.width)
+                        .frame(maxHeight: .infinity)
+                        .background(palette.canvas)
+                        .overlay(alignment: .leading) {
+                            if fileOpen { resizeHandle(width: width, rowWidth: geometry.size.width) }
+                        }
+                        .padding(.top, fileOpen ? chromeHeight : folderView == nil ? 0 : FileSurfaceChromeHeight.defaultValue)
+                        .opacity(explorerShown ? 1 : 0)
+                        .allowsHitTesting(explorerShown)
+                        .disabled(!explorerShown)
+                        .accessibilityHidden(!explorerShown)
                 }
+                .onPreferenceChange(FileSurfaceChromeHeight.self) { chromeHeight = $0 }
             }
         }
         .accessibilityElement(children: .contain)
@@ -130,8 +169,18 @@ struct WorkspaceFilesView: View {
         } message: { session in
             Text("The unsaved edits belong to \(session.target.fullPath). Discarding them removes the draft.")
         }
+        .onChange(of: selection, initial: true) { _, path in
+            guard let path else { return }
+            folderView = nil
+            highlightedFolder = nil
+            trail = path
+            trailEndsWithFile = true
+            if openedFromTree != path { revealInTree(path, including: false) }
+            openedFromTree = nil
+        }
         .task(id: refreshing) {
             mentionError = nil
+            loadingTree = true
             saves.recoverMovedDrafts(in: location)
             let directory = location.directory
             do {
@@ -141,167 +190,337 @@ struct WorkspaceFilesView: View {
             } catch {
                 if !Task.isCancelled { tree = .failure(error) }
             }
+            if !Task.isCancelled {
+                loadingTree = false
+                treeVersion += 1
+            }
         }
     }
+
+    // MARK: Explorer
 
     private var explorer: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 7) {
-                TextField("Search files", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("files-search")
-                    .onSubmit {
-                        if let match = rows.first(where: { $0.kind == .file }) { openFile(match.path) }
-                    }
-                Menu {
-                    Button("Expand All Folders") {
-                        expanded = Set(entries.filter { $0.kind == .folder }.map(\.path))
-                    }
-                    .accessibilityIdentifier("files-expand-all")
-                    Button("Collapse All Folders") { expanded.removeAll() }
-                        .accessibilityIdentifier("files-collapse-all")
-                    let unsaved = saves.pendingFiles(for: location.threadID)
-                    if !unsaved.isEmpty {
-                        Menu("Unsaved Files") {
-                            ForEach(unsaved, id: \.target) { session in
-                                if session.target.location == location {
-                                    Button(session.target.path) { openFile(session.target.path) }
-                                        .accessibilityIdentifier("files-unsaved-row-" + session.target.path)
-                                } else {
-                                    Button(session.target.fullPath) { recovery = session }
-                                        .accessibilityIdentifier("files-unsaved-row-" + session.target.fullPath)
-                                }
-                            }
-                        }
-                        .accessibilityIdentifier("files-unsaved-files")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("Folder Actions")
-                .accessibilityIdentifier("files-folder-actions")
-            }
-            .padding(8)
-
-            if !folder.isEmpty {
-                Button {
-                    goToFolder(String(folder.split(separator: "/").dropLast().joined(separator: "/")))
-                } label: {
-                    Label(folder, systemImage: "arrow.up")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 5)
-                .accessibilityIdentifier("files-parent-folder")
-            }
-
+            treeHeader
             switch tree {
             case .none:
-                ProgressView().controlSize(.small).padding(12)
+                treeMessage("Loading files…")
+                Spacer(minLength: 0)
             case .failure(let error):
-                Text(error.localizedDescription)
-                    .padding(12)
-                    .accessibilityIdentifier("files-tree-error")
+                Button { refreshing += 1 } label: {
+                    Text(String(localized: "\(error.localizedDescription) Click to retry."))
+                        .font(.system(size: 12))
+                        .lineSpacing(3)
+                        .foregroundStyle(palette.destructive)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("files-tree-error")
+                Spacer(minLength: 0)
             case .success(let tree):
                 if tree.truncated {
-                    Text("Only part of this file tree is shown.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
+                    treeMessage("Only part of this file tree is shown.")
                         .accessibilityIdentifier("files-tree-limit")
                 }
-                let rows = rows
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        if rows.isEmpty {
-                            Text(searching ? "No matching files." : "No files in this folder.")
-                                .foregroundStyle(.secondary)
-                                .padding(8)
-                        }
-                        ForEach(rows) { entry in
-                            fileRow(entry)
-                        }
-                    }
-                    .padding(.horizontal, 5)
-                    .padding(.bottom, 5)
-                }
+                treeRows(tree)
             }
         }
-        .font(.callout)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private var rows: [WorkspaceFileEntry] {
-        guard case let .success(tree) = tree else { return [] }
-        if searching { return tree.matching(query) }
-        return tree.entries.filter { entry in
-            if !folder.isEmpty && !entry.path.hasPrefix(folder + "/") { return false }
-            var parent = entry.parent
-            while parent != folder && !parent.isEmpty {
-                guard expanded.contains(parent) else { return false }
-                parent = String(parent.split(separator: "/").dropLast().joined(separator: "/"))
+    /// Refresh, search and expand-all on one 40pt row (FileBrowserPanel.tsx).
+    private var treeHeader: some View {
+        HStack(spacing: 4) {
+            Button { refreshing += 1 } label: {
+                FileSpinningGlyph(glyph: .refreshCw, size: 14, spinning: loadingTree)
             }
-            return parent == folder
+            .buttonStyle(T3IconButtonStyle(size: 24))
+            .help(Text(localized: loadingTree ? "Refreshing…" : "Refresh files"))
+            .accessibilityLabel(Text(localized: "Refresh workspace files"))
+            .accessibilityIdentifier("files-refresh")
+            TextField("Search files", text: $query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .focused($searchFocused)
+                .padding(.horizontal, 9)
+                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
+                // Ghost input group: muted fill on hover, ring while focused.
+                .background(searchHovering && !searchFocused ? palette.muted.opacity(0.4) : .clear,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    if searchFocused {
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(palette.ring.opacity(0.24), lineWidth: 3)
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(palette.ring)
+                    }
+                }
+                .onHover { searchHovering = $0 }
+                .accessibilityLabel(Text(String(localized: "Search \(displayName) files")))
+                .accessibilityIdentifier("files-search")
+                .onSubmit {
+                    if let match = loadedTree?.matching(query).first(where: { $0.kind == .file }) {
+                        openFile(match.path, fromTree: true)
+                    }
+                }
+                .onExitCommand {
+                    if query.isEmpty { searchFocused = false } else { query = "" }
+                }
+            if let tree = loadedTree, case let folders = tree.folderPaths, !folders.isEmpty {
+                let allOpen = folders.allSatisfy(expanded.contains)
+                let label = allOpen ? "Collapse all folders" : "Expand all folders"
+                Button {
+                    if allOpen { expanded.removeAll() } else { expanded.formUnion(folders) }
+                } label: {
+                    LucideIcon(allOpen ? .chevronsDownUp : .chevronsUpDown, size: 14)
+                }
+                .buttonStyle(T3IconButtonStyle(size: 24))
+                .help(Text(localized: label))
+                .accessibilityLabel(Text(localized: label))
+                .accessibilityIdentifier(allOpen ? "files-collapse-all" : "files-expand-all")
+            }
+            unsavedFilesButton
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 40)
+        .overlay(alignment: .bottom) { palette.border.opacity(0.6).frame(height: 1) }
+    }
+
+    /// Drafts that could not be saved, here or in a checkout that moved. Shown only while there are any.
+    @ViewBuilder
+    private var unsavedFilesButton: some View {
+        let unsaved = saves.pendingFiles(for: location.threadID)
+        if !unsaved.isEmpty {
+            Button { showingUnsaved.toggle() } label: {
+                LucideIcon(.filePen, size: 14)
+            }
+            .buttonStyle(T3IconButtonStyle(size: 24, active: showingUnsaved))
+            .help(Text(localized: "Unsaved Files"))
+            .accessibilityLabel(Text(localized: "Unsaved Files"))
+            .accessibilityIdentifier("files-unsaved-files")
+            .popover(isPresented: $showingUnsaved, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(unsaved, id: \.target) { session in
+                        let here = session.target.location == location
+                        let name = here ? session.target.path : session.target.fullPath
+                        Button {
+                            showingUnsaved = false
+                            if here { openFile(session.target.path) } else { recovery = session }
+                        } label: {
+                            HStack(spacing: 8) {
+                                FileEntryIcon(path: session.target.path, kind: .file, size: 16)
+                                Text(verbatim: name).lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                        .help(name)
+                        .accessibilityIdentifier("files-unsaved-row-" + name)
+                    }
+                }
+                .buttonStyle(T3MenuRowStyle())
+                .padding(4)
+                .frame(minWidth: 200, maxWidth: 360, alignment: .leading)
+            }
         }
     }
 
-    private func fileRow(_ entry: WorkspaceFileEntry) -> some View {
-        let file = WorkspaceFileTarget(location: location, path: entry.path)
-        let isFolder = entry.kind == .folder
-        let name = searching ? entry.path : entry.name
-        let symbol = switch entry.kind {
-        case .folder: expanded.contains(entry.path) ? "chevron.down" : "chevron.right"
-        case .file: "doc"
-        case .link: "link"
+    private func treeMessage(_ message: String) -> some View {
+        Text(localized: message)
+            .font(.system(size: 12))
+            .foregroundStyle(palette.mutedForeground)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+    }
+
+    private func treeRows(_ tree: WorkspaceFileTree) -> some View {
+        let rows = tree.rows(expanded: expanded, query: query)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if rows.isEmpty {
+                        Text(searching ? "No matching files." : "No files in this folder.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.mutedForeground)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 12)
+                    }
+                    ForEach(rows) { row in
+                        fileRow(row).id(row.id)
+                    }
+                }
+                .padding(4)
+            }
+            .task(id: RevealRequest(reveal: reveal, treeVersion: treeVersion)) {
+                guard let reveal else { return }
+                await Task.yield()
+                guard rows.contains(where: { $0.id == reveal.path }) else { return }
+                proxy.scrollTo(reveal.path, anchor: .center)
+                self.reveal = nil
+            }
         }
-        let indent = searching ? 0 : min(12, entry.path.split(separator: "/").count -
-                                        folder.split(separator: "/").count - 1)
-        return Button {
-            if isFolder {
+    }
+
+    private func fileRow(_ row: WorkspaceFileTreeRow) -> some View {
+        let entry = row.entry
+        let file = WorkspaceFileTarget(location: location, path: entry.path)
+        let selected = entry.path == selection || (selection == nil && entry.path == highlightedFolder)
+        return FileTreeRowView(row: row, selected: selected,
+                               hasDraft: entry.kind == .file && saves.hasDraft(for: file)) {
+            switch entry.kind {
+            case .folder:
                 if searching {
-                    goToFolder(entry.path)
+                    query = ""
+                    revealInTree(entry.path, including: true)
                 } else if expanded.remove(entry.path) == nil {
                     expanded.insert(entry.path)
                 }
-            } else {
-                openFile(entry.path)
+            case .file:
+                openFile(entry.path, fromTree: true)
+            case .link:
+                break
             }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: symbol).frame(width: 12)
-                Text(name).lineLimit(1).truncationMode(.middle)
-                if saves.hasDraft(for: WorkspaceFileTarget(location: location, path: entry.path)) {
-                    Circle().fill(.orange).frame(width: 5, height: 5)
-                        .accessibilityLabel("Unsaved")
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.vertical, 3)
-            .padding(.leading, CGFloat(indent * 11 + 5))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .disabled(entry.kind == .link)
-        .background(selection == entry.path ? Color.accentColor.opacity(0.13) : .clear,
-                    in: RoundedRectangle(cornerRadius: 4))
         .help(entry.kind == .link ? String(localized: "Symbolic link") : entry.path)
-        .accessibilityAddTraits(selection == entry.path ? .isSelected : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("files-row-" + entry.path)
         .contextMenu {
             if entry.kind != .link {
-                mentionActions(for: file, fromPreview: false)
+                treeMenu(entry)
             }
         }
         .onDrag {
             guard entry.kind != .link, activeLocation() == file.location else { return NSItemProvider() }
             return beginMentionDrag(file) ?? NSItemProvider()
         }
+    }
+
+    /// The row menu of fileContextMenu.ts plus the tree's mention actions.
+    @ViewBuilder
+    private func treeMenu(_ entry: WorkspaceFileEntry) -> some View {
+        let file = WorkspaceFileTarget(location: location, path: entry.path)
+        Button("Open") { openExternally(entry.path, with: nil, reveal: false) }
+            .accessibilityIdentifier("files-tree-open")
+        Button("Reveal in Finder") { openExternally(entry.path, with: nil, reveal: true) }
+            .accessibilityIdentifier("files-tree-reveal")
+        if entry.kind == .file {
+            FileOpenWithMenu(url: URL(fileURLWithPath: file.fullPath)) { app in
+                openExternally(entry.path, with: app, reveal: false)
+            }
+        }
+        mentionActions(for: file, fromPreview: false)
+    }
+
+    private func explorerWidth(in rowWidth: CGFloat) -> CGFloat {
+        clampedExplorerWidth(resizedWidth ?? storedExplorerWidth, rowWidth: rowWidth)
+    }
+
+    /// FileExplorerPane.tsx: 160 to min(560, row − 256).
+    private func clampedExplorerWidth(_ width: Double, rowWidth: CGFloat) -> CGFloat {
+        let maximum = max(160, min(560, rowWidth - 256))
+        return min(max(CGFloat(width), 160), maximum)
+    }
+
+    private func resizeHandle(width: CGFloat, rowWidth: CGFloat) -> some View {
+        palette.border.opacity(0.6)
+            .frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 8)
+                    .contentShape(Rectangle())
+                    .onHover { hovering in
+                        (hovering ? NSCursor.resizeLeftRight : NSCursor.arrow).set()
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = resizeStart ?? Double(width)
+                                resizeStart = start
+                                resizedWidth = Double(clampedExplorerWidth(start - value.translation.width,
+                                                                           rowWidth: rowWidth))
+                            }
+                            .onEnded { _ in
+                                if let resizedWidth { storedExplorerWidth = resizedWidth }
+                                resizeStart = nil
+                                resizedWidth = nil
+                            }
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(localized: "Resize file explorer"))
+                    .accessibilityValue(Text(verbatim: "\(Int(width))"))
+                    .accessibilityAdjustableAction { direction in
+                        let step: Double = direction == .increment ? 16 : direction == .decrement ? -16 : 0
+                        storedExplorerWidth = Double(clampedExplorerWidth(Double(width) + step, rowWidth: rowWidth))
+                    }
+                    .accessibilityIdentifier("files-explorer-resize")
+            }
+    }
+
+    // MARK: Breadcrumbs and navigation
+
+    private func breadcrumbs(current: String, file: WorkspaceFileTarget?) -> FileBreadcrumbsView {
+        let kept = WorkspaceFileBreadcrumb.retainedTrail(trail, for: current)
+        return FileBreadcrumbsView(
+            projectName: displayName, trail: kept ?? current,
+            endsWithFile: kept == nil ? file != nil : trailEndsWithFile,
+            current: current, currentFile: file?.path, tree: tree,
+            navigate: navigateToFolder, openFile: { openFile($0) }, retry: { refreshing += 1 },
+            fileActions: file.map { file in
+                FileCrumbActions(copyPath: { copy(file.path) }, mention: mentionActions(for: file, fromPreview: true))
+            }
+        )
+    }
+
+    /// A folder crumb shows that folder in the explorer, as T3 opens a folder view. The file can be reopened
+    /// from the crumb kept after it.
+    private func navigateToFolder(_ path: String) {
+        if WorkspaceFileBreadcrumb.retainedTrail(trail, for: path) == nil {
+            trail = path
+            trailEndsWithFile = false
+        }
+        openedFromTree = nil
+        folderView = path
+        selection = nil
+        query = ""
+        highlightedFolder = path.isEmpty ? nil : path
+        if !path.isEmpty { revealInTree(path, including: true) }
+    }
+
+    private func openFile(_ path: String, fromTree: Bool = false) {
+        openedFromTree = fromTree ? path : nil
+        selection = path
+    }
+
+    /// Opens the folders above a path (and the folder itself) and scrolls the explorer to it.
+    private func revealInTree(_ path: String, including: Bool) {
+        expanded.formUnion(WorkspaceFilePath.ancestors(of: path))
+        if including { expanded.insert(path) }
+        reveal = TreeReveal(path: path)
+    }
+
+    // MARK: Actions
+
+    private func openExternally(_ path: String, with app: URL?, reveal: Bool) {
+        guard activeLocation() == location else { return }
+        do {
+            let url = try WorkspaceFiles(directory: location.directory).itemURL(path)
+            if reveal {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else if let app {
+                NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+            } else if !NSWorkspace.shared.open(url) {
+                throw WorkspaceError("The default app could not open this file.")
+            }
+            mentionError = nil
+        } catch {
+            mentionError = error.localizedDescription
+        }
+    }
+
+    private func copy(_ text: String) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
     }
 
     private func mentionActions(for file: WorkspaceFileTarget, fromPreview: Bool) -> FileMentionMenuItems {
@@ -331,15 +550,13 @@ struct WorkspaceFilesView: View {
             mentionError = error.localizedDescription
         }
     }
+}
 
-    private func goToFolder(_ path: String) {
-        folder = path
-        query = ""
-        showingExplorer = true
-    }
+private struct FileSurfaceChromeHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 40
 
-    private func openFile(_ path: String) {
-        selection = path
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }
 
@@ -350,11 +567,718 @@ private struct FileMentionMenuItems: View {
     let add: () -> Void
 
     var body: some View {
-        Button("Copy file mention", action: copy)
+        Button("Copy mention", action: copy)
             .accessibilityIdentifier(idPrefix + "-copy-mention")
-        Button("Add to composer", action: add)
+        Button("Add to chat", action: add)
             .disabled(!canAdd)
             .accessibilityIdentifier(idPrefix + "-add-to-composer")
+    }
+}
+
+/// Explorer row (pierre-tree-theme.ts): 12pt text, gray 12% selection and 7% hover, radius 6.
+private struct FileTreeRowView: View {
+    let row: WorkspaceFileTreeRow
+    let selected: Bool
+    let hasDraft: Bool
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let entry = row.entry
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Group {
+                    if entry.kind == .folder {
+                        LucideIcon(.chevronRight, size: 12)
+                            .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
+                            .foregroundStyle(palette.mutedForeground)
+                    } else {
+                        FileEntryIcon(path: entry.path, kind: entry.kind)
+                    }
+                }
+                .frame(width: 16, height: 16)
+                Text(verbatim: entry.name)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if hasDraft {
+                    Circle().fill(palette.warning).frame(width: 5, height: 5)
+                        .accessibilityLabel("Unsaved")
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(palette.foreground)
+            .padding(.leading, CGFloat(4 + min(row.depth, 24) * 12))
+            .padding(.trailing, 8)
+            .frame(height: 24)
+            .background(selected ? palette.foreground.opacity(0.12) : hovering ? palette.foreground.opacity(0.07) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// File-type glyphs in the colors of T3's tree icons (pierre-icons.ts, PierreEntryIcon.tsx).
+private struct FileEntryIcon: View {
+    let path: String
+    let kind: WorkspaceFileEntry.Kind
+    var size: CGFloat = 14
+    @Environment(\.colorScheme) private var colorScheme
+
+    private enum Tint {
+        case gray, blue, yellow, orange, green, pink, purple, magenta, cyan, red
+
+        func color(dark: Bool) -> Color {
+            switch self {
+            case .gray: Color(hex: dark ? 0xADADB1 : 0x84848A)
+            case .blue: Color(hex: dark ? 0x69B1FF : 0x1A85D4)
+            case .yellow: Color(hex: dark ? 0xFFD452 : 0xD5A910)
+            case .orange: Color(hex: dark ? 0xFFA359 : 0xD47628)
+            case .green: Color(hex: dark ? 0x5ECC71 : 0x199F43)
+            case .pink: Color(hex: dark ? 0xFF678D : 0xD32A61)
+            case .purple: Color(hex: dark ? 0x9D6AFB : 0x693ACF)
+            case .magenta: Color(hex: dark ? 0xD568EA : 0xA631BE)
+            case .cyan: Color(hex: dark ? 0x68CDF2 : 0x1CA1C7)
+            case .red: Color(hex: dark ? 0xFF6762 : 0xD52C36)
+            }
+        }
+    }
+
+    var body: some View {
+        let style = Self.style(path: path, kind: kind)
+        LucideIcon(style.glyph, size: size)
+            .foregroundStyle(style.tint.color(dark: colorScheme == .dark))
+    }
+
+    private static func style(path: String, kind: WorkspaceFileEntry.Kind) -> (glyph: LucideGlyph, tint: Tint) {
+        switch kind {
+        case .folder: return (.folder, .gray)
+        case .link: return (.link, .gray)
+        case .file: break
+        }
+        let name = (path as NSString).lastPathComponent.lowercased()
+        switch name {
+        case "dockerfile": return (.fileCode, .blue)
+        case "makefile": return (.fileTerminal, .green)
+        case "package.json": return (.braces, .red)
+        default: break
+        }
+        switch (name as NSString).pathExtension {
+        case "ts", "tsx", "mts", "cts", "py", "c", "h", "cc", "cpp", "hpp", "cs", "java", "kt", "kts", "dart":
+            return (.fileCode, .blue)
+        case "js", "jsx", "mjs", "cjs": return (.fileCode, .yellow)
+        case "swift", "rs", "m", "mm", "zig": return (.fileCode, .orange)
+        case "go": return (.fileCode, .cyan)
+        case "rb", "erb": return (.fileCode, .red)
+        case "php", "css", "less", "wasm", "tf": return (.fileCode, .purple)
+        case "scss", "sass", "graphql", "gql": return (.fileCode, .pink)
+        case "vue", "diff", "patch": return (.fileCode, .green)
+        case "html", "htm", "xml", "xsd", "xsl", "xslt", "plist": return (.codeXml, .orange)
+        case "json", "jsonc", "json5": return (.braces, .orange)
+        case "yml", "yaml": return (.fileCode, .red)
+        case "toml", "ini", "cfg", "conf", "env", "lock", "editorconfig": return (.fileCog, .gray)
+        case "md", "mdx", "markdown", "mdown", "mkd": return (.fileText, .green)
+        case "doc", "docx", "odt", "rtf": return (.fileText, .blue)
+        case "sh", "bash", "zsh", "fish", "command": return (.fileTerminal, .green)
+        case "csv", "tsv", "xls", "xlsx", "ods": return (.fileSpreadsheet, .green)
+        case "pdf": return (.fileType, .red)
+        case "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "heic", "heif", "tif", "tiff", "avif":
+            return (.image, .pink)
+        case "svg": return (.image, .orange)
+        case "mp4", "mov", "m4v", "webm", "mkv", "avi": return (.film, .magenta)
+        case "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "jar": return (.fileArchive, .orange)
+        case "sqlite", "sqlite3", "db": return (.database, .magenta)
+        case "txt", "log", "text": return (.fileText, .gray)
+        default: return (.file, .gray)
+        }
+    }
+}
+
+private struct FileOpenWithMenu: View {
+    let url: URL
+    let open: (URL) -> Void
+
+    var body: some View {
+        if let app = NSWorkspace.shared.urlForApplication(toOpen: url) {
+            Menu("Open with") {
+                Button(FileOpenInChoice.name(of: app)) { open(app) }
+            }
+            .accessibilityIdentifier("files-tree-open-with")
+        }
+    }
+}
+
+/// A refresh or loading glyph that turns while work runs.
+private struct FileSpinningGlyph: View {
+    let glyph: LucideGlyph
+    let size: CGFloat
+    let spinning: Bool
+    @State private var angle = 0.0
+
+    var body: some View {
+        LucideIcon(glyph, size: size)
+            .rotationEffect(.degrees(angle))
+            .onAppear { if spinning { spin() } }
+            .onChange(of: spinning) { _, spinning in
+                if spinning { spin() } else { withAnimation(.easeOut(duration: 0.2)) { angle = 0 } }
+            }
+    }
+
+    private func spin() {
+        angle = 0
+        withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { angle = 360 }
+    }
+}
+
+/// Header row shared by the open file and a folder: 40pt, 12pt padding, 8pt gaps, hairline at 60% (fileSurfaceChrome.tsx).
+private struct FileSurfaceHeader<Leading: View, Actions: View>: View {
+    @ViewBuilder var leading: Leading
+    @ViewBuilder var actions: Actions
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        HStack(spacing: 8) {
+            leading.frame(maxWidth: .infinity, alignment: .leading)
+            actions
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .overlay(alignment: .bottom) {
+            T3Palette(colorScheme, t3Themes).border.opacity(0.6).frame(height: 1)
+        }
+    }
+}
+
+/// An 11pt strip below the header: read-only state, save problems and action errors.
+private struct FileSurfaceNotice<Trailing: View>: View {
+    enum Tone { case muted, warning }
+
+    let message: String
+    let tone: Tone
+    let id: String
+    @ViewBuilder var trailing: Trailing
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        HStack(spacing: 8) {
+            Text(verbatim: message)
+                .font(.system(size: 11))
+                .foregroundStyle(tone == .warning ? palette.warning : palette.mutedForeground)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier(id)
+            trailing
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(tone == .warning ? palette.warning.opacity(0.08) : .clear)
+        .overlay(alignment: .bottom) {
+            (tone == .warning ? palette.warning.opacity(0.2) : palette.border).frame(height: 1)
+        }
+    }
+}
+
+/// Proposes at most `maximum` points so a one-line label truncates (`max-w-40 truncate`).
+private struct CappedWidth: Layout {
+    let maximum: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let width = min(subview.sizeThatFits(.unspecified).width, maximum, proposal.width ?? .infinity)
+        return subview.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+private struct FileCrumbActions {
+    let copyPath: () -> Void
+    let mention: FileMentionMenuItems
+}
+
+/// Path bar (FileBreadcrumbs.tsx): project name, folders and file, with a contents menu behind each chevron.
+private struct FileBreadcrumbsView: View {
+    let projectName: String
+    let trail: String
+    let endsWithFile: Bool
+    let current: String
+    let currentFile: String?
+    let tree: Result<WorkspaceFileTree, Error>?
+    let navigate: (String) -> Void
+    let openFile: (String) -> Void
+    let retry: () -> Void
+    let fileActions: FileCrumbActions?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let crumbs = WorkspaceFileBreadcrumb.trail(projectName: projectName, path: trail, endsWithFile: endsWithFile)
+        let currentIndex = crumbs.lastIndex { $0.path == current } ?? crumbs.count - 1
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(crumbs.indices, id: \.self) { index in
+                        HStack(spacing: 0) {
+                            crumb(crumbs[index], index: index, currentIndex: currentIndex, palette: palette)
+                            if index < crumbs.count - 1 {
+                                FileBreadcrumbChevron(crumb: crumbs[index], projectName: projectName,
+                                                      currentFile: currentFile, tree: tree,
+                                                      openFile: openFile, retry: retry)
+                            }
+                        }
+                        .id(index)
+                    }
+                }
+                .font(.system(size: 12))
+                .frame(maxHeight: .infinity)
+            }
+            .onAppear { scroll(proxy, last: crumbs.count - 1, current: currentIndex) }
+            .onChange(of: "\(trail)\n\(current)") {
+                scroll(proxy, last: crumbs.count - 1, current: currentIndex)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(localized: "File path"))
+    }
+
+    /// Shows the deepest crumb when it fits, but never at the cost of the current one.
+    private func scroll(_ proxy: ScrollViewProxy, last: Int, current: Int) {
+        Task { @MainActor in
+            proxy.scrollTo(last, anchor: .trailing)
+            proxy.scrollTo(current)
+        }
+    }
+
+    @ViewBuilder
+    private func crumb(_ crumb: WorkspaceFileBreadcrumb, index: Int, currentIndex: Int, palette: T3Palette) -> some View {
+        let tooltip = crumb.path.isEmpty ? projectName : crumb.path
+        let identifier = crumb.kind == .project ? "files-breadcrumb-root"
+            : crumb.kind == .file && index == currentIndex ? "files-breadcrumb-file" : "files-breadcrumb-" + crumb.path
+        if index == currentIndex {
+            CappedWidth(maximum: 160) {
+                Text(verbatim: crumb.label)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .foregroundStyle(palette.foreground)
+            .padding(.horizontal, 2)
+            .help(tooltip)
+            .accessibilityIdentifier(identifier)
+            .contextMenu {
+                if let fileActions, crumb.kind == .file {
+                    Button("Copy path", action: fileActions.copyPath)
+                        .accessibilityIdentifier("files-copy-path")
+                    fileActions.mention
+                }
+            }
+        } else {
+            Button {
+                if crumb.kind == .file { openFile(crumb.path) } else { navigate(crumb.path) }
+            } label: {
+                CappedWidth(maximum: 160) {
+                    Text(verbatim: crumb.label).lineLimit(1).truncationMode(.tail)
+                }
+            }
+            .buttonStyle(FileCrumbButtonStyle(color: index > currentIndex
+                ? palette.mutedForeground.opacity(0.7) : palette.mutedForeground))
+            .help(tooltip)
+            .accessibilityIdentifier(identifier)
+        }
+    }
+}
+
+private struct FileCrumbButtonStyle: ButtonStyle {
+    let color: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(configuration: configuration, color: color)
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        let color: Color
+        @State private var hovering = false
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.t3Themes) private var t3Themes
+
+        var body: some View {
+            let palette = T3Palette(colorScheme, t3Themes)
+            configuration.label
+                .foregroundStyle(hovering ? palette.foreground : color)
+                .padding(.horizontal, 2)
+                .background(hovering ? palette.accentFill : .clear, in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+/// The 16×20 chevron after a crumb; it lists that folder and can browse below it without leaving the menu.
+private struct FileBreadcrumbChevron: View {
+    let crumb: WorkspaceFileBreadcrumb
+    let projectName: String
+    let currentFile: String?
+    let tree: Result<WorkspaceFileTree, Error>?
+    let openFile: (String) -> Void
+    let retry: () -> Void
+    @State private var open = false
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let lit = open || hovering
+        Button { open.toggle() } label: {
+            LucideIcon(.chevronRight, size: 14)
+                .foregroundStyle(lit ? palette.foreground : palette.mutedForeground.opacity(0.6))
+                .frame(width: 16, height: 20)
+                .background(lit ? palette.accentFill : .clear, in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 2)
+        .onHover { hovering = $0 }
+        .help(Text(String(localized: "Browse \(crumb.label)")))
+        .accessibilityLabel(Text(String(localized: "Browse \(crumb.label)")))
+        .accessibilityIdentifier("files-breadcrumb-browse-" + (crumb.path.isEmpty ? "root" : crumb.path))
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            FileBreadcrumbMenu(root: crumb.path, projectName: projectName, currentFile: currentFile, tree: tree,
+                               openFile: openFile, retry: retry, dismiss: { open = false })
+        }
+    }
+}
+
+private struct FileBreadcrumbMenu: View {
+    /// The crumb's folder; the menu does not go above it.
+    let root: String
+    let projectName: String
+    let currentFile: String?
+    let tree: Result<WorkspaceFileTree, Error>?
+    let openFile: (String) -> Void
+    let retry: () -> Void
+    let dismiss: () -> Void
+    @State private var directory: String
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    init(root: String, projectName: String, currentFile: String?, tree: Result<WorkspaceFileTree, Error>?,
+         openFile: @escaping (String) -> Void, retry: @escaping () -> Void, dismiss: @escaping () -> Void) {
+        self.root = root
+        self.projectName = projectName
+        self.currentFile = currentFile
+        self.tree = tree
+        self.openFile = openFile
+        self.retry = retry
+        self.dismiss = dismiss
+        _directory = State(initialValue: root)
+    }
+
+    private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
+
+    private var parent: String? {
+        guard directory != root, let parent = WorkspaceFilePath.parent(of: directory),
+              root.isEmpty || parent == root || parent.hasPrefix(root + "/") else { return nil }
+        return parent
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let parent {
+                Button { directory = parent } label: {
+                    row(.arrowLeft, String(localized: "Back to \(parent.isEmpty ? projectName : (parent as NSString).lastPathComponent)"))
+                }
+                .accessibilityIdentifier("files-breadcrumb-back")
+                separator
+            }
+            entries
+        }
+        .buttonStyle(T3MenuRowStyle())
+        .padding(4)
+        .frame(minWidth: 200, maxWidth: 320, alignment: .leading)
+        .onKeyPress(.leftArrow) {
+            guard let parent else { return .ignored }
+            directory = parent
+            return .handled
+        }
+    }
+
+    @ViewBuilder
+    private var entries: some View {
+        switch tree {
+        case .none:
+            Button {} label: {
+                HStack(spacing: 8) {
+                    FileSpinningGlyph(glyph: .loaderCircle, size: 16, spinning: true)
+                    Text("Loading folder…")
+                }
+            }
+            .disabled(true)
+        case .failure:
+            Button(action: retry) { row(.refreshCw, String(localized: "Retry loading folder")) }
+        case .success(let tree):
+            let children = tree.children(of: directory)
+            if !tree.containsFolder(directory) {
+                note("This folder is no longer available.")
+            } else if children.isEmpty {
+                note(tree.truncated ? "No entries from this folder are available in the partial workspace index."
+                                    : "This folder is empty.")
+            } else if children.count > 12 {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) { ForEach(children) { item($0) } }
+                }
+                .frame(height: 336)
+            } else {
+                ForEach(children) { item($0) }
+            }
+            if tree.truncated {
+                separator
+                note("Some workspace entries are not shown.")
+            }
+        }
+    }
+
+    private func item(_ entry: WorkspaceFileEntry) -> some View {
+        Button {
+            if entry.kind == .folder {
+                directory = entry.path
+            } else {
+                dismiss()
+                openFile(entry.path)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                FileEntryIcon(path: entry.path, kind: entry.kind, size: 16)
+                Text(verbatim: entry.name)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if entry.kind == .folder {
+                    LucideIcon(.chevronRight, size: 16).foregroundStyle(palette.mutedForeground)
+                } else if entry.path == currentFile {
+                    LucideIcon(.check, size: 16)
+                }
+            }
+        }
+        .help(entry.path)
+        .accessibilityAddTraits(entry.path == currentFile ? .isSelected : [])
+        .accessibilityIdentifier("files-breadcrumb-entry-" + entry.path)
+    }
+
+    private func row(_ glyph: LucideGlyph, _ title: String) -> some View {
+        HStack(spacing: 8) {
+            LucideIcon(glyph, size: 16).foregroundStyle(palette.mutedForeground)
+            Text(verbatim: title).lineLimit(1).truncationMode(.tail)
+        }
+    }
+
+    private func note(_ message: String) -> some View {
+        Button {} label: { Text(localized: message) }
+            .disabled(true)
+    }
+
+    private var separator: some View {
+        palette.border.frame(height: 1).padding(.horizontal, 8).padding(.vertical, 4)
+    }
+}
+
+private enum FileOpenInChoice: String {
+    case defaultApp = "default-app"
+    case finder
+
+    static func name(of app: URL) -> String {
+        let name = FileManager.default.displayName(atPath: app.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+    }
+}
+
+/// OpenInPicker.tsx in its compact form: the preferred app's icon, and a chevron that chooses the app.
+/// tncode's choices are the file's default app and Finder.
+private struct FileOpenInButton: View {
+    let location: WorkspaceFilesLocation
+    let path: String
+    let isFolder: Bool
+    let canAct: () -> Bool
+    let failed: (String) -> Void
+    @AppStorage("files-open-in") private var preference = FileOpenInChoice.defaultApp.rawValue
+    @State private var apps: Apps?
+    @State private var choosing = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    private struct Apps {
+        let path: String
+        let defaultApp: URL?
+        let defaultIcon: NSImage?
+        let finderIcon: NSImage?
+    }
+
+    private var choices: [FileOpenInChoice] {
+        apps?.defaultApp == nil ? [.finder] : [.defaultApp, .finder]
+    }
+
+    private var preferred: FileOpenInChoice {
+        let choice = FileOpenInChoice(rawValue: preference) ?? .defaultApp
+        return choices.contains(choice) ? choice : choices[0]
+    }
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        HStack(spacing: 0) {
+            Button { open(preferred) } label: { icon(preferred, size: 14) }
+                .buttonStyle(FileSplitSegmentStyle(width: nil))
+                .help(Text(localized: "Open file in preferred editor"))
+                .accessibilityLabel(Text(localized: "Open file in preferred editor"))
+                .accessibilityIdentifier("files-open-in")
+            palette.outlineBorder.frame(width: 1)
+            Button { choosing.toggle() } label: { LucideIcon(.chevronDown, size: 16) }
+                .buttonStyle(FileSplitSegmentStyle(width: 24))
+                .help(Text(localized: "Choose editor"))
+                .accessibilityLabel(Text(localized: "Choose editor"))
+                .accessibilityIdentifier("files-choose-editor")
+                .popover(isPresented: $choosing, arrowEdge: .bottom) { menu }
+        }
+        .frame(height: 24)
+        .background(palette.outlineFill, in: RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.outlineBorder).allowsHitTesting(false) }
+        .fixedSize()
+        .onAppear(perform: loadApps)
+        .onChange(of: path) { loadApps() }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(localized: "Open in editor"))
+    }
+
+    private var menu: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(choices, id: \.self) { choice in
+                Button {
+                    preference = choice.rawValue
+                    choosing = false
+                } label: {
+                    HStack(spacing: 8) {
+                        icon(choice, size: 16)
+                        Text(verbatim: label(choice))
+                        Spacer(minLength: 0)
+                    }
+                }
+                .accessibilityAddTraits(choice == preferred ? .isSelected : [])
+                .accessibilityIdentifier(choice == .defaultApp ? "files-open-default-app" : "files-show-in-finder")
+            }
+        }
+        .buttonStyle(T3MenuRowStyle())
+        .padding(4)
+        .frame(minWidth: 180, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func icon(_ choice: FileOpenInChoice, size: CGFloat) -> some View {
+        if let image = choice == .defaultApp ? apps?.defaultIcon : apps?.finderIcon {
+            Image(nsImage: image).resizable().interpolation(.high).frame(width: size, height: size)
+        } else {
+            LucideIcon(.squareArrowOutUpRight, size: size)
+        }
+    }
+
+    private func label(_ choice: FileOpenInChoice) -> String {
+        switch choice {
+        case .defaultApp: apps?.defaultApp.map(FileOpenInChoice.name(of:)) ?? ""
+        case .finder: "Finder"
+        }
+    }
+
+    private func loadApps() {
+        guard apps?.path != path else { return }
+        let workspace = NSWorkspace.shared
+        let file = URL(fileURLWithPath: location.directory).appendingPathComponent(path)
+        let defaultApp = isFolder ? nil : workspace.urlForApplication(toOpen: file)
+        let finder = workspace.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        apps = Apps(path: path, defaultApp: defaultApp, defaultIcon: defaultApp.map { workspace.icon(forFile: $0.path) },
+                    finderIcon: finder.map { workspace.icon(forFile: $0.path) })
+    }
+
+    private func open(_ choice: FileOpenInChoice) {
+        guard canAct() else { return }
+        do {
+            let url = try WorkspaceFiles(directory: location.directory).itemURL(path)
+            if choice == .finder && !isFolder {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else if !NSWorkspace.shared.open(url) {
+                throw WorkspaceError("The default app could not open this file.")
+            }
+        } catch {
+            failed(error.localizedDescription)
+        }
+    }
+}
+
+/// One half of the outline split button (ui/group.tsx with outline xs buttons).
+private struct FileSplitSegmentStyle: ButtonStyle {
+    let width: CGFloat?
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(configuration: configuration, width: width)
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        let width: CGFloat?
+        @State private var hovering = false
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.t3Themes) private var t3Themes
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            let palette = T3Palette(colorScheme, t3Themes)
+            configuration.label
+                .foregroundStyle(hovering ? palette.foreground : palette.mutedForeground)
+                .padding(.horizontal, width == nil ? 7 : 0)
+                .frame(width: width, height: 24)
+                .background(hovering || configuration.isPressed
+                            ? (palette.isDark ? Color.white.opacity(0.07) : Color(hex: 0xF4F4F5, opacity: 0.5)) : .clear)
+                .contentShape(Rectangle())
+                .opacity(isEnabled ? 1 : 0.64)
+                .onHover { hovering = $0 && isEnabled }
+        }
+    }
+}
+
+/// Outline "Try again" under a file error (FileSurfaceFailure).
+private struct FileRetryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(configuration: configuration)
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.t3Themes) private var t3Themes
+
+        var body: some View {
+            let palette = T3Palette(colorScheme, t3Themes)
+            configuration.label
+                .font(.system(size: 12))
+                .foregroundStyle(palette.foreground)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(hovering || configuration.isPressed ? palette.accentFill : .clear,
+                            in: RoundedRectangle(cornerRadius: 6))
+                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.input) }
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+                .onHover { hovering = $0 }
+        }
     }
 }
 
@@ -365,12 +1289,11 @@ private struct WorkspaceFilePreviewView: View {
     let refreshing: Int
     let lineReveal: WorkspaceFileLineReveal?
     let activeTarget: () -> WorkspaceFileTarget?
+    /// Width left free on the right for the explorer, which the parent draws there.
+    let explorerReserve: CGFloat
     @Binding var showingExplorer: Bool
-    let goToFolder: (String) -> Void
-    let folderEntries: (String) -> [WorkspaceFileEntry]
+    let breadcrumbs: FileBreadcrumbsView
     let openFile: (String) -> Void
-    let mentionActions: FileMentionMenuItems
-    let close: () -> Void
 
     @State private var session: WorkspaceFileSaveSession?
     @State private var actionError: String?
@@ -378,9 +1301,12 @@ private struct WorkspaceFilePreviewView: View {
     @State private var wrapOverride: Bool?
     @State private var reload = 0
     @State private var dismissedReveal: UUID?
+    @State private var copied = false
     @AppStorage("files-render-markdown") private var rendersMarkdown = false
     @AppStorage("files-render-table") private var rendersTable = true
     @AppStorage(DiffPreferences.wordWrap) private var defaultWordWrap = DiffPreferences.defaultWordWrap
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
 
     private struct ReadRequest: Equatable {
         let session: ObjectIdentifier?
@@ -388,6 +1314,7 @@ private struct WorkspaceFilePreviewView: View {
         let reload: Int
     }
 
+    private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
     private var draft: WorkspaceFileDraft? { session?.draft }
     private var wraps: Bool { wrapOverride ?? defaultWordWrap }
 
@@ -417,48 +1344,23 @@ private struct WorkspaceFilePreviewView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            breadcrumbs
-            HStack(spacing: 9) {
-                fileButton(showingExplorer ? "Hide File Explorer" : "Show File Explorer",
-                           "sidebar.left", id: "files-toggle-explorer") { showingExplorer.toggle() }
-                fileButton("Close File", "xmark", id: "files-close-preview", action: close)
-                Spacer(minLength: 0)
-                if draft != nil {
-                    Text("Unsaved").foregroundStyle(.secondary)
-                        .accessibilityIdentifier("files-unsaved")
-                }
-                if let renderFormat {
-                    let rendered = isRendering(renderFormat)
-                    let previewIcon = renderFormat == .markdown ? "doc.richtext" : "tablecells"
-                    fileButton(renderFormat.toggleLabel(rendered: rendered),
-                               rendered ? "chevron.left.forwardslash.chevron.right" : previewIcon,
-                               id: "files-toggle-rendered") {
-                        dismissedReveal = lineReveal?.id
-                        renderPreference(for: renderFormat).wrappedValue = !rendered
-                    }
-                }
-                previewMenu
-                if session?.editorSource != nil {
-                    Button("Save") { session?.flush() }
-                        .disabled(draft == nil || session?.isEditable != true)
-                        .accessibilityIdentifier("files-save")
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                FileSurfaceHeader { breadcrumbs } actions: { headerActions }
+                notices
+            }
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: FileSurfaceChromeHeight.self, value: geometry.size.height)
                 }
             }
-            .font(.caption)
-            .padding(.horizontal, 8)
-            .padding(.bottom, 6)
-            Divider()
-            if session?.isReadOnly == true {
-                let message = draft == nil
-                    ? String(localized: "Read-only")
-                    : String(localized: "Read-only. Unsaved edits are kept until write access returns.")
-                status(message, id: "files-read-only")
-            } else if let message = actionError ?? session?.saveError?.localizedDescription ??
-                        (session?.changedOnDisk == true ? WorkspaceFileError.changed.localizedDescription : nil) {
-                status(message, id: "files-save-error")
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) { content }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if explorerReserve > 0 {
+                    Color.clear.frame(width: explorerReserve)
+                }
             }
-            content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
@@ -475,6 +1377,11 @@ private struct WorkspaceFilePreviewView: View {
         .task(id: ReadRequest(session: session.map(ObjectIdentifier.init), refresh: refreshing, reload: reload)) {
             await session?.refresh()
         }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
+        }
         .alert("Discard unsaved edits?", isPresented: $confirmDiscard) {
             Button("Keep Editing", role: .cancel) {}
             Button("Discard Edits", role: .destructive) {
@@ -488,79 +1395,80 @@ private struct WorkspaceFilePreviewView: View {
         }
     }
 
-    private var breadcrumbs: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                Button {
-                    goToFolder("")
-                } label: {
-                    Image(systemName: "folder")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Workspace Root")
-                .accessibilityIdentifier("files-breadcrumb-root")
-                ForEach(pathComponents.indices, id: \.self) { index in
-                    let path = pathComponents.prefix(index + 1).joined(separator: "/")
-                    let parent = pathComponents.prefix(index).joined(separator: "/")
-                    Image(systemName: "chevron.right").font(.system(size: 8)).accessibilityHidden(true)
-                    if index < pathComponents.count - 1 {
-                        Button(pathComponents[index]) { goToFolder(path) }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("files-breadcrumb-" + path)
-                    } else {
-                        Menu {
-                            ForEach(folderEntries(parent)) { entry in
-                                Button(entry.name) {
-                                    if entry.kind == .folder { goToFolder(entry.path) }
-                                    else { openFile(entry.path) }
-                                }
-                            }
-                        } label: {
-                            Text(pathComponents[index]).fontWeight(.semibold)
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .accessibilityIdentifier("files-breadcrumb-file")
-                    }
-                }
+    /// Open in, rendered/source, word wrap, copy and the explorer toggle (FilePreviewPanel.tsx).
+    @ViewBuilder
+    private var headerActions: some View {
+        FileOpenInButton(location: target.location, path: target.path, isFolder: false,
+                         canAct: { activeTarget() == target }, failed: { actionError = $0 })
+        if let renderFormat {
+            let rendered = isRendering(renderFormat)
+            let label = renderFormat.toggleLabel(rendered: rendered)
+            Button {
+                dismissedReveal = lineReveal?.id
+                renderPreference(for: renderFormat).wrappedValue = !rendered
+            } label: {
+                LucideIcon(rendered ? .codeXml : renderFormat == .markdown ? .eye : .table2, size: 14)
             }
-            .font(.caption)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(8)
+            .buttonStyle(T3IconButtonStyle(size: 28, active: rendered))
+            .help(Text(localized: label))
+            .accessibilityLabel(Text(localized: label))
+            .accessibilityIdentifier("files-toggle-rendered")
+        }
+        if canWrap {
+            let label = wraps ? "Disable word wrap" : "Enable word wrap"
+            Button { wrapOverride = !wraps } label: {
+                LucideIcon(.textWrap, size: 14)
+            }
+            .buttonStyle(T3IconButtonStyle(size: 28, active: wraps))
+            .help(Text(localized: label))
+            .accessibilityLabel(Text(localized: label))
+            .accessibilityIdentifier("files-word-wrap")
+        }
+        if let text = draft?.text ?? session?.diskText?.text {
+            let label = copied ? "Copied" : "Copy contents"
+            Button {
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
+                copied = true
+            } label: {
+                LucideIcon(copied ? .check : .copy, size: 14)
+            }
+            .buttonStyle(T3IconButtonStyle(size: 28))
+            .help(Text(localized: label))
+            .accessibilityLabel(Text(localized: label))
+            .accessibilityIdentifier("files-copy-contents")
+        }
+        let explorerLabel = showingExplorer ? "Hide file explorer" : "Show file explorer"
+        Button { showingExplorer.toggle() } label: {
+            LucideIcon(.folderTree, size: 14)
+        }
+        .buttonStyle(T3IconButtonStyle(size: 28, active: showingExplorer))
+        .help(Text(localized: explorerLabel))
+        .accessibilityLabel(Text(localized: explorerLabel))
+        .accessibilityIdentifier("files-toggle-explorer")
+    }
+
+    @ViewBuilder
+    private var notices: some View {
+        if session?.isReadOnly == true {
+            FileSurfaceNotice(message: String(localized: "Read-only connection. Unsaved edits are kept until write access returns."),
+                              tone: .muted, id: "files-read-only") { discardButton }
+        } else if let message = actionError ?? session?.saveError?.localizedDescription ??
+                    (session?.changedOnDisk == true ? WorkspaceFileError.changed.localizedDescription : nil) {
+            FileSurfaceNotice(message: message, tone: .warning, id: "files-save-error") { discardButton }
         }
     }
 
-    private var previewMenu: some View {
-        Menu {
-            Button("Copy Path") { copy(target.path) }
-                .accessibilityIdentifier("files-copy-path")
-            mentionActions
-            if let text = draft?.text ?? session?.diskText?.text {
-                Button("Copy Contents") { copy(text) }
-                    .accessibilityIdentifier("files-copy-contents")
+    /// Unsaved edits that cannot be written stay until they are saved or discarded here.
+    @ViewBuilder
+    private var discardButton: some View {
+        if draft != nil {
+            Button { confirmDiscard = true } label: {
+                Text("Discard Edits…").font(.system(size: 11, weight: .medium))
             }
-            if canWrap {
-                Button(wraps ? "Disable Word Wrap" : "Enable Word Wrap") { wrapOverride = !wraps }
-                    .accessibilityIdentifier("files-word-wrap")
-            }
-            Divider()
-            Button("Open in Default App") { openExternally(reveal: false) }
-                .accessibilityIdentifier("files-open-default-app")
-            Button("Show in Finder") { openExternally(reveal: true) }
-                .accessibilityIdentifier("files-show-in-finder")
-            if draft != nil {
-                Divider()
-                Button("Discard Edits…", role: .destructive) { confirmDiscard = true }
-                    .accessibilityIdentifier("files-discard")
-            }
-        } label: {
-            Image(systemName: "ellipsis.circle")
+            .buttonStyle(T3TextLinkStyle(color: palette.foreground, underline: true))
+            .accessibilityIdentifier("files-discard")
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("File Actions")
-        .accessibilityIdentifier("files-file-actions")
     }
 
     @ViewBuilder
@@ -579,12 +1487,25 @@ private struct WorkspaceFilePreviewView: View {
         } else {
             switch session?.preview {
             case .none:
-                ProgressView().controlSize(.small).padding(12)
+                FileSpinningGlyph(glyph: .loaderCircle, size: 20, spinning: true)
+                    .foregroundStyle(palette.mutedForeground)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(localized: "Loading file"))
             case .failure(let error):
-                status(error.localizedDescription, id: "files-preview-error")
-                Button("Retry") { reload += 1 }
-                    .padding(.horizontal, 8)
-                    .accessibilityIdentifier("files-preview-retry")
+                VStack(spacing: 12) {
+                    Text(verbatim: error.localizedDescription)
+                        .font(.system(size: 12))
+                        .lineSpacing(3)
+                        .foregroundStyle(palette.destructive)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("files-preview-error")
+                    Button { reload += 1 } label: { Text("Try again") }
+                        .buttonStyle(FileRetryButtonStyle())
+                        .accessibilityIdentifier("files-preview-retry")
+                }
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .success(.text):
                 EmptyView()
             case .success(.largeText(let file)):
@@ -646,30 +1567,12 @@ private struct WorkspaceFilePreviewView: View {
     }
 
     private func status(_ message: String, id: String) -> some View {
-        Text(message)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .padding(8)
+        Text(verbatim: message)
+            .font(.system(size: 12))
+            .foregroundStyle(palette.mutedForeground)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .accessibilityIdentifier(id)
-    }
-
-    private func openExternally(reveal: Bool) {
-        guard activeTarget() == target else { return }
-        do {
-            let url = try WorkspaceFiles(directory: target.location.directory).fileURL(target.path)
-            if reveal {
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            } else if !NSWorkspace.shared.open(url) {
-                throw WorkspaceError("The default app could not open this file.")
-            }
-        } catch {
-            actionError = error.localizedDescription
-        }
-    }
-
-    private func copy(_ text: String) {
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
     }
 
     private func formattedSize(_ size: Int64) -> String {

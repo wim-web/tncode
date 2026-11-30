@@ -328,6 +328,23 @@ extension GitWorkspace {
         return paths
     }
 
+    /// Added and removed lines in tracked files, for the Changes row in Thread details. Binary files count as zero.
+    func changesTotals(in target: GitChangesTarget) async throws -> (insertions: Int, deletions: Int) {
+        let result = try await changesDiff(in: target, format: ["--numstat", "-z"])
+        var insertions = 0, deletions = 0
+        var fields = result.output.bytes.split(separator: 0, omittingEmptySubsequences: false).dropLast().makeIterator()
+        while let field = fields.next() {
+            let columns = field.split(separator: 9, maxSplits: 2, omittingEmptySubsequences: false)
+            guard columns.count == 3 else { throw WorkspaceError.invalidOutput(command: "diff --numstat") }
+            insertions += Int(String(decoding: columns[0], as: UTF8.self)) ?? 0
+            deletions += Int(String(decoding: columns[1], as: UTF8.self)) ?? 0
+            // A rename names its old and new paths in the next two fields.
+            if columns[2].isEmpty { _ = fields.next(); _ = fields.next() }
+        }
+        try await verifyChangesTarget(target)
+        return (insertions, deletions)
+    }
+
     func changesPatch(in target: GitChangesTarget, file: GitChangesFile?, files: [GitChangesFile],
                       ignoringWhitespace: Bool = false) async throws -> String {
         let limit = Self.patchLimit

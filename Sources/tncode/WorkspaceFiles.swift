@@ -61,6 +61,89 @@ struct WorkspaceFileTree: Sendable {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return term.isEmpty ? [] : entries.filter { $0.path.localizedStandardContains(term) }
     }
+
+    var folderPaths: [String] { entries.filter { $0.kind == .folder }.map(\.path) }
+
+    /// The rows the explorer shows. A search keeps the tree's shape: it shows the matches and the folders above them.
+    func rows(expanded: Set<String>, query: String) -> [WorkspaceFileTreeRow] {
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Entries are in depth-first order, so a closed folder's descendants follow it directly.
+            var rows: [WorkspaceFileTreeRow] = []
+            var hidden: String?
+            for entry in entries {
+                if let hidden, entry.path.hasPrefix(hidden) { continue }
+                hidden = nil
+                let open = entry.kind == .folder && expanded.contains(entry.path)
+                rows.append(WorkspaceFileTreeRow(entry: entry, isExpanded: open))
+                if entry.kind == .folder && !open { hidden = entry.path + "/" }
+            }
+            return rows
+        }
+        var visible = Set<String>()
+        var opened = Set<String>()
+        for match in matching(query) {
+            visible.insert(match.path)
+            for folder in WorkspaceFilePath.ancestors(of: match.path) {
+                visible.insert(folder)
+                opened.insert(folder)
+            }
+        }
+        return entries.filter { visible.contains($0.path) }
+            .map { WorkspaceFileTreeRow(entry: $0, isExpanded: opened.contains($0.path)) }
+    }
+
+    /// A folder's direct children, folders first; "" is the workspace folder.
+    func children(of folder: String) -> [WorkspaceFileEntry] {
+        entries.filter { $0.parent == folder && $0.kind != .link }
+    }
+
+    func containsFolder(_ path: String) -> Bool {
+        path.isEmpty || entries.contains { $0.path == path && $0.kind == .folder }
+    }
+}
+
+struct WorkspaceFileTreeRow: Identifiable, Sendable {
+    let entry: WorkspaceFileEntry
+    let isExpanded: Bool
+
+    var id: String { entry.path }
+    var depth: Int { entry.path.reduce(0) { $1 == "/" ? $0 + 1 : $0 } }
+}
+
+enum WorkspaceFilePath {
+    /// The folders that contain a path, outermost first.
+    static func ancestors(of path: String) -> [String] {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.indices.dropLast().map { parts[...$0].joined(separator: "/") }
+    }
+
+    static func parent(of path: String) -> String? {
+        guard !path.isEmpty else { return nil }
+        return path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
+    }
+}
+
+/// One crumb of the Files path bar: the project, then each folder, then the open file.
+struct WorkspaceFileBreadcrumb: Equatable, Sendable {
+    enum Kind: Sendable { case project, folder, file }
+
+    let label: String
+    let path: String
+    let kind: Kind
+
+    static func trail(projectName: String, path: String, endsWithFile: Bool) -> [Self] {
+        let parts = path.split(separator: "/").map(String.init)
+        return [Self(label: projectName, path: "", kind: .project)] + parts.indices.map { index in
+            Self(label: parts[index], path: parts[...index].joined(separator: "/"),
+                 kind: endsWithFile && index == parts.count - 1 ? .file : .folder)
+        }
+    }
+
+    /// Going up to a crumb keeps the deeper crumbs; any other path starts a new trail.
+    static func retainedTrail(_ trail: String?, for path: String) -> String? {
+        guard let trail else { return nil }
+        return path.isEmpty || trail == path || trail.hasPrefix(path + "/") ? trail : nil
+    }
 }
 
 struct WorkspaceFileText: Sendable {
@@ -428,6 +511,16 @@ struct WorkspaceFiles: Sendable {
             close(file)
             return root.appendingPathComponent(path)
         }
+    }
+
+    /// A regular file or folder inside the workspace, checked without following links. "" is the workspace folder.
+    func itemURL(_ path: String) throws -> URL {
+        guard !path.isEmpty else {
+            close(try openRoot())
+            return root
+        }
+        try validateMentionPath(path)
+        return root.appendingPathComponent(path)
     }
 
     enum SearchText {

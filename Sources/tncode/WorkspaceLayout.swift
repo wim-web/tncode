@@ -8,8 +8,14 @@ struct WorkspaceLayout {
     static let detailsWidth: CGFloat = 280
     static let detailsInset: CGFloat = 12
     static let editorInset: CGFloat = 13
-    /// Room for the window's traffic lights in the sidebar's top strip (first control at x=91 in T3 Code).
-    static let trafficLightInset: CGFloat = 84
+    /// T3 Code's macOS title bar: the sidebar toggle sits at x=91 (past the traffic lights), 28pt square, and the
+    /// brand and the collapsed sidebar's header content start at `--workspace-titlebar-content-left`, x=130.
+    static let sidebarToggleX: CGFloat = 91
+    static let titlebarControlSize: CGFloat = 28
+    static let titlebarContentLeft: CGFloat = 130
+    /// The brand row must fit beside the toggle: inset 126, brand 60, back and forward 2×28 plus 4 and 8 of padding.
+    /// T3 Code likewise uses the measured brand row as its minimum.
+    static let minimumSidebarWidth: CGFloat = 254
 
     private static let minimumSplitWidth: CGFloat = 360
     private static let chatGutter: CGFloat = 48
@@ -25,7 +31,7 @@ struct WorkspaceLayout {
     var chatWidthMode: ChatWidth = .comfortable
 
     static func sidebarWidth(in viewportWidth: CGFloat, preferred: CGFloat, drag: CGFloat = 0) -> CGFloat {
-        let limits = 177...max(defaultSidebarWidth, floor(viewportWidth) - 640)
+        let limits = minimumSidebarWidth...max(minimumSidebarWidth, floor(viewportWidth) - 640)
         let start = min(limits.upperBound, max(limits.lowerBound, preferred))
         return min(limits.upperBound, max(limits.lowerBound, start + drag))
     }

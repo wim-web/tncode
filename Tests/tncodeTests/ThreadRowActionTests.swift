@@ -198,7 +198,7 @@ final class ThreadRowActionTests: XCTestCase {
         defer { board.releaseGlobally() }
         let host = try OffscreenWorkspace(model: model, pasteboard: board)
         defer { host.close() }
-        if host.element("hide-right-panel") == nil { try await host.press("toggle-right-panel") }
+        if host.element("add-panel-surface") == nil { try await host.press("toggle-right-panel") }
         try await host.press("add-panel-surface")
         try await host.press("add-panel-files")
         try await host.press("files-row-shortcut.txt")

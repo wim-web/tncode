@@ -18,8 +18,9 @@ struct ThreadFindSession {
             case .empty: nil
             case .searching: String(localized: "Searching…")
             case .failed: String(localized: "Search failed")
+            // T3 Code's formatThreadFindCount: "1/3", or "0/0" with no match; the same in every language.
             case .matches(let matches, let index):
-                matches.isEmpty ? String(localized: "0 matches") : String(localized: "\(index + 1) of \(matches.count)")
+                matches.isEmpty ? "0/0" : "\(min(max(index, 0), matches.count - 1) + 1)/\(matches.count)"
             }
         }
     }

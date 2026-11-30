@@ -39,7 +39,7 @@ final class WorkspaceLayoutTests: XCTestCase {
     }
 
     func testDraggingStartsAtTheVisibleWidthWhenThePreferredWidthIsClamped() {
-        XCTAssertEqual(WorkspaceLayout.sidebarWidth(in: 900, preferred: 400, drag: -20), 240)
+        XCTAssertEqual(WorkspaceLayout.sidebarWidth(in: 900, preferred: 400, drag: -20), 254)
         XCTAssertEqual(WorkspaceLayout.sidebarWidth(in: 1080, preferred: 400), 400)
 
         let layout = WorkspaceLayout(

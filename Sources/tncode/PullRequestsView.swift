@@ -1,21 +1,90 @@
 import SwiftUI
 
-struct PullRequestsButton: View {
-    let workspace: WorkspaceModel
+/// T3 Code's Pull requests and Issues pages. The sidebar footer opens them in the main area, where the thread was,
+/// and its Back button returns to the thread.
+struct GitHubUtilityPage: Hashable {
+    let kind: GitHubBrowseKind
     let scope: ThreadGitHubScope
-    let pasteboard: NSPasteboard
-    @State private var presented = false
+
+    var title: String { kind == .pullRequests ? String(localized: "Pull requests") : String(localized: "Issues") }
+}
+
+struct GitHubUtilityPageView: View {
+    @ObservedObject var workspace: WorkspaceModel
+    let page: GitHubUtilityPage
+    var leadingInset: CGFloat = 20
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @State private var linking: ThreadGitHubLinkRequest?
+    @State private var issueLinkError: String?
+    @StateObject private var model: GitHubBrowserModel
+    @ObservedObject private var issueSessions: GitHubIssueSessions
+    private let reader: GitHubReader
+
+    init(workspace: WorkspaceModel, page: GitHubUtilityPage, leadingInset: CGFloat = 20) {
+        self.workspace = workspace
+        self.page = page
+        self.leadingInset = leadingInset
+        issueSessions = workspace.gitHubIssueSessions
+        let reader = workspace.gitHubReader(in: page.scope)
+        self.reader = reader
+        _model = StateObject(wrappedValue: .init(kind: page.kind, reader: reader))
+    }
 
     var body: some View {
-        Button { presented = true } label: {
-            Image(systemName: "arrow.triangle.branch")
+        let palette = T3Palette(colorScheme, t3Themes)
+        let scope = page.scope
+        let threadRevision = workspace.threadSelectionRevision
+        let repositoryRevision = workspace.repositoryRevision
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text(verbatim: page.title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foreground)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, leadingInset)
+            .padding(.trailing, 20)
+            .frame(height: WorkspaceLayout.headerHeight)
+            .background { WindowDragArea() }
+            if page.kind == .issues, let issueLinkError {
+                Text(issueLinkError)
+                    .foregroundStyle(.red)
+                    .padding(8)
+                    .accessibilityIdentifier("issue-link-action-error")
+            }
+            GitHubListView(reader: reader, repositoryRevision: repositoryRevision, model: model,
+                           issueSessions: issueSessions,
+                           issueScopeIsCurrent: {
+                               workspace.gitHubScope == scope && workspace.threadSelectionRevision == threadRevision
+                                   && workspace.repositoryRevision == repositoryRevision
+                           },
+                           issueIsLinked: { reference in
+                               workspace.gitHubScope == scope
+                                   && workspace.conversation?.issueLinks.contains(where: { $0.id == reference }) == true
+                           },
+                           changeIssueLink: changeIssueLink)
         }
-        .buttonStyle(.plain)
-        .help("Pull Requests and Issues")
-        .accessibilityLabel("Pull Requests and Issues")
-        .accessibilityIdentifier("pull-requests")
-        .sheet(isPresented: $presented) {
-            GitHubBrowserView(workspace: workspace, scope: scope, pasteboard: pasteboard)
+        .background(palette.canvas)
+        .accessibilityIdentifier(page.kind == .pullRequests ? "pull-requests-page" : "issues-page")
+        .sheet(item: $linking) { link in
+            LinkThreadGitHubItemDialog(workspace: workspace, scope: scope, link: link)
+        }
+        .onChange(of: model.selection) { _, _ in issueLinkError = nil }
+    }
+
+    private func changeIssueLink(_ reference: GitHubIssueReference, isLinked: Bool) {
+        issueLinkError = nil
+        if isLinked {
+            do {
+                try workspace.unlinkIssue(reference, in: page.scope)
+            } catch {
+                issueLinkError = error.localizedDescription
+            }
+        } else {
+            linking = .issue(reference)
         }
     }
 }

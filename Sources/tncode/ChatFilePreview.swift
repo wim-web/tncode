@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// T3 Code's text attachment dialog (ComposerAttachmentStrip's file dialog around files/AttachmentFilePreview.tsx):
+/// a 896pt glass card, min(85% of the window, 832pt) tall, with a 40pt bar holding the "Draft › name  size"
+/// breadcrumb and Copy contents / Save file / Remove from draft / Close icon buttons.
 struct ChatFilePreview: View {
     let name: String
     let origin: String
@@ -8,62 +11,138 @@ struct ChatFilePreview: View {
     let remove: (() -> Void)?
     let save: () -> Void
     let close: () -> Void
+    var pasteboard: NSPasteboard = .general
     @State private var sentText: String?
+    @State private var sentSize: Int?
     @State private var loading = true
+    @State private var copied = false
     @FocusState private var closeFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
         let text = localText ?? sentText
-        ZStack {
-            Color.black.opacity(0.42)
-                .ignoresSafeArea()
-                .onTapGesture(perform: close)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(name).font(.headline).textSelection(.enabled)
-                        Text(origin).font(.caption).foregroundStyle(.secondary)
+        let size = localText.map { $0.utf8.count } ?? sentSize
+        GeometryReader { window in
+            ZStack {
+                T3ModalBackdrop(dismiss: close)
+                VStack(spacing: 0) {
+                    header(text: text, size: size, palette: palette)
+                    Group {
+                        if let text {
+                            FileTextView(text: text, editable: false, wraps: true, identifier: "file-preview-contents")
+                        } else if loading {
+                            ProgressView("Loading attachment…")
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            Text("Attachment unavailable.")
+                                .font(.system(size: 14))
+                                .foregroundStyle(palette.mutedForeground)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .accessibilityIdentifier("file-preview-unavailable")
+                        }
                     }
-                    Spacer()
-                    Button("Save File", action: save)
-                        .disabled(text == nil)
-                        .accessibilityIdentifier("save-file-preview")
-                    if let remove {
-                        Button("Remove from Draft", action: remove)
-                            .accessibilityIdentifier("remove-file-preview")
-                    }
-                    Button("Close", action: close)
-                        .focusable()
-                        .focused($closeFocused)
-                        .accessibilityIdentifier("close-file-preview")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                if let text {
-                    FileTextView(text: text, editable: false, wraps: true, identifier: "file-preview-contents")
-                } else if loading {
-                    ProgressView("Loading attachment…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    Text("Attachment unavailable.")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityIdentifier("file-preview-unavailable")
-                }
+                .background(palette.canvas)
+                .frame(width: min(896, max(0, window.size.width - 32)),
+                       height: min(window.size.height * 0.85, 832))
+                .modifier(T3DialogSurface())
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("File preview")
+                .accessibilityIdentifier("attachment-file-preview")
             }
-            .padding()
-            .frame(maxWidth: 760, maxHeight: 560)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .padding(20)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("File preview")
-            .accessibilityIdentifier("attachment-file-preview")
+            .frame(width: window.size.width, height: window.size.height)
         }
+        .ignoresSafeArea()
         .task {
             closeFocused = true
             let payload = await load?()
             guard !Task.isCancelled else { return }
             sentText = payload?.text
+            sentSize = payload?.data.count
             loading = false
         }
+    }
+
+    /// FILE_SURFACE_SUBHEADER_CLASS: 40pt, bottom border, 12pt breadcrumb and 28pt ghost icon buttons.
+    private func header(text: String?, size: Int?, palette: T3Palette) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 0) {
+                Text(verbatim: origin)
+                    .foregroundStyle(palette.mutedForeground)
+                    .padding(.horizontal, 2)
+                    .fixedSize()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.mutedForeground.opacity(0.6))
+                    .frame(width: 14, height: 14)
+                    .padding(.horizontal, 4)
+                    .accessibilityHidden(true)
+                Text(verbatim: name)
+                    .fontWeight(.medium)
+                    .foregroundStyle(palette.foreground)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 2)
+                    .textSelection(.enabled)
+                if let size, size > 0 {
+                    Text(verbatim: Self.sizeLabel(size))
+                        .foregroundStyle(palette.mutedForeground)
+                        .padding(.leading, 8)
+                        .fixedSize()
+                }
+            }
+            .font(.system(size: 12))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if text != nil {
+                action(copied ? "Copied" : "Copy contents", symbol: copied ? "checkmark" : "doc.on.doc",
+                       id: "copy-file-preview", palette: palette) {
+                    guard let text else { return }
+                    pasteboard.clearContents()
+                    pasteboard.setString(text, forType: .string)
+                    copied = true
+                }
+                .task(id: copied) {
+                    guard copied else { return }
+                    try? await Task.sleep(for: .seconds(1.2))
+                    copied = false
+                }
+            }
+            action("Save file", symbol: "arrow.down.to.line", id: "save-file-preview", palette: palette, perform: save)
+                .disabled(text == nil)
+            if let remove {
+                action("Remove from draft", symbol: "trash", id: "remove-file-preview", palette: palette, perform: remove)
+            }
+            action("Close", symbol: "xmark", id: "close-file-preview", palette: palette, perform: close)
+                .focusable()
+                .focused($closeFocused)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(palette.canvas)
+        .overlay(alignment: .bottom) { Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1) }
+    }
+
+    private func action(_ label: String, symbol: String, id: String, palette: T3Palette,
+                        perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+        }
+        .buttonStyle(T3IconButtonStyle(size: 28, foreground: palette.mutedForeground))
+        .help(Text(localized: label))
+        .accessibilityLabel(Text(localized: label))
+        .accessibilityIdentifier(id)
+    }
+
+    /// formatAttachmentSize: whole kilobytes rounded up (at least 1), or megabytes with one decimal.
+    static func sizeLabel(_ bytes: Int) -> String {
+        let kilobytes = max(1, Int((Double(bytes) / 1024).rounded(.up)))
+        if kilobytes >= 1024 {
+            return String(localized: "\(String(format: "%.1f", Double(bytes) / (1024 * 1024))) MB")
+        }
+        return String(localized: "\(kilobytes) KB")
     }
 }
 

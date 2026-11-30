@@ -73,7 +73,7 @@ final class WorkspaceFileSaves {
             if let error = session.flush(), firstFailure == nil {
                 let target = session.target
                 firstFailure = String(localized: "Couldn’t save \(target.path) in \(target.location.directory). \(error.localizedDescription) ") +
-                    String(localized: "To recover the edits, open Files in that thread and choose Folder Actions > Unsaved Files.")
+                    String(localized: "To recover the edits, open Files in that thread and choose Unsaved Files above the file list.")
             }
         }
         return firstFailure

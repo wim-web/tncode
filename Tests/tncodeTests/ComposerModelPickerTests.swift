@@ -103,7 +103,8 @@ final class ComposerModelPickerTests: XCTestCase {
         XCTAssertEqual(wireModel(0, root: root), alpha.model)
         XCTAssertNil(wireModel(1, root: root))
         model.draft = "Queued next turn"
-        try await ui.press("queue-message")
+        // Steer is the usual follow-up when the turn accepts it; the button queues otherwise.
+        try await ui.press(model.canSteer ? "steer-message" : "queue-message")
         let queued = try XCTUnwrap(model.queuedMessages.first)
         try Data().write(to: root.appendingPathComponent("release-first"))
         try await ui.until("queue completed on beta") {

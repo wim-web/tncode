@@ -1,6 +1,7 @@
 import Carbon.HIToolbox
 import SwiftUI
 
+/// The context strip's branch trigger (ComposerControl size xs): 24pt, 7pt padding, 12pt, accent fill on hover.
 struct ThreadBranchButton: View {
     let branch: String?
     var label: String?
@@ -8,15 +9,26 @@ struct ThreadBranchButton: View {
     var identifier = "git-branch"
     let open: () -> Void
     let copy: (String) -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let title = label ?? branch ?? fallback
         Button(action: open) {
-            Label(label ?? branch ?? fallback, systemImage: "arrow.triangle.branch")
-                .lineLimit(1)
-                .truncationMode(.middle)
+            HStack(spacing: 6) {
+                LucideIcon(.gitBranch, size: 12)
+                Text(verbatim: title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 240, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .font(.system(size: 12))
         }
-        .buttonStyle(.plain)
-        .help("Choose branch")
+        .buttonStyle(T3ChipButtonStyle(height: 24, horizontalPadding: 7,
+                                       foreground: palette.isDark ? palette.mutedForeground : palette.foreground.opacity(0.7)))
+        .accessibilityLabel(Text("Branch: \(title)"))
         .accessibilityIdentifier(identifier)
         .contextMenu {
             if let branch {
@@ -27,6 +39,9 @@ struct ThreadBranchButton: View {
     }
 }
 
+/// T3 Code's BranchPicker as popover content: a search field, up to 224pt of 28pt ref rows with one badge each,
+/// a `Create new ref "…"` row for a typed name that is not listed, and the Start from remote switch when the
+/// picker chooses a new worktree's base.
 struct BranchPickerView: View {
     let scope: WorkspaceModel.BranchPickerScope
     @ObservedObject var model: WorkspaceModel
@@ -35,16 +50,26 @@ struct BranchPickerView: View {
 
     @State private var choices: GitBranchChoices?
     @State private var query = ""
-    @State private var highlightedRef: String?
-    @State private var creating = false
-    @State private var name = ""
-    @State private var base = "HEAD"
+    @State private var highlighted: Item?
     @State private var applying = false
     @State private var loading = true
     @State private var failure: String?
-    @FocusState private var focused: Field?
+    @FocusState private var searchFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
 
-    private enum Field { case search, name }
+    private enum Item: Hashable {
+        case ref(String)
+        case create
+    }
+
+    private static let rowHeight: CGFloat = 28
+    private static let listMaxHeight: CGFloat = 224
+    private static let listVerticalPadding: CGFloat = 12
+    /// Git rejects these; T3 Code's sanitizeNewRefName turns each run into a dash (no-break spaces stay).
+    private static let refWhitespace = CharacterSet(charactersIn: " \t\n\r\u{0B}\u{0C}")
+
+    private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     private var pendingBase: String? {
         if case let .newWorktree(_, base) = scope.location { return base }
@@ -55,13 +80,32 @@ struct BranchPickerView: View {
         pendingBase.map(GitBranchRef.displayName) ?? choices?.current
     }
 
-    private var results: [GitBranchRef] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (choices?.refs ?? []).filter { term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var newRefName: String {
+        trimmedQuery.components(separatedBy: Self.refWhitespace).filter { !$0.isEmpty }.joined(separator: "-")
     }
 
-    private var selectedRef: GitBranchRef? {
-        results.first { $0.id == highlightedRef } ?? results.first
+    private var refs: [GitBranchRef] {
+        let term = trimmedQuery
+        let sanitized = newRefName
+        return (choices?.refs ?? []).filter {
+            term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) || $0.name.localizedCaseInsensitiveContains(sanitized)
+        }
+    }
+
+    /// A worktree's base must already exist, so only a checkout offers to create a ref.
+    private var offersCreate: Bool {
+        pendingBase == nil && !newRefName.isEmpty && choices?.refs.contains { $0.name == newRefName } == false
+    }
+
+    private var items: [Item] {
+        refs.map { .ref($0.id) } + (offersCreate ? [.create] : [])
+    }
+
+    private var selectedItem: Item? {
+        let items = items
+        return highlighted.flatMap { items.contains($0) ? $0 : nil } ?? items.first
     }
 
     private var canChange: Bool {
@@ -69,167 +113,195 @@ struct BranchPickerView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(creating ? "Create branch" : pendingBase == nil ? "Choose branch" : "Choose base branch")
-                .font(.headline)
-            if creating {
-                newBranchForm
-            } else {
-                TextField("Search refs…", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($focused, equals: .search)
-                    .onAppear { focused = .search }
-                    .accessibilityIdentifier("git-branch-search")
-                    .onChange(of: query) { highlightedRef = nil }
-                refList
-                if pendingBase != nil {
-                    Divider()
-                    Toggle("Start from remote", isOn: Binding(
-                        get: { model.conversation?.worktreeStartsFromRemote == true },
-                        set: updateStartFromRemote
-                    ))
-                    .toggleStyle(.switch)
-                    .help("Fetches the tracked remote branch or the same branch on origin when the worktree is created.")
-                    .disabled(!canChange)
-                    .accessibilityLabel("Start worktree from remote")
-                    .accessibilityIdentifier("git-start-from-remote")
-                }
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            searchField
+            list
+            if pendingBase != nil { startFromRemote }
             if let reason = model.branchChangeBlocked, !applying {
-                Text(reason).font(.callout).foregroundStyle(.secondary)
+                status(reason, color: palette.mutedForeground)
                     .accessibilityIdentifier("git-branch-blocked")
             }
             if let failure {
-                Text(failure).font(.callout).foregroundStyle(.red)
+                status(failure, color: palette.destructiveForeground)
                     .accessibilityIdentifier("git-branch-error")
             }
-            controls
         }
-        .padding(18)
-        .frame(width: 470)
+        .frame(width: 320)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Branch picker")
         .accessibilityIdentifier("git-branch-picker")
         .interactiveDismissDisabled(applying)
-        .defaultFocus($focused, creating ? .name : .search)
+        .defaultFocus($searchFocused, true)
         .task { await loadBranches() }
         .background {
-            WindowKeyMonitor { event, window in handleKey(event, in: window) }
+            WindowKeyMonitor(includesPopoverFieldEditor: true) { event, window in handleKey(event, in: window) }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 4) {
+            LucideIcon(.search, size: 16)
+                .foregroundStyle(palette.mutedForeground.opacity(0.55))
+            TextField("Search refs...", text: $query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .focused($searchFocused)
+                .onAppear { searchFocused = true }
+                .onChange(of: query) { highlighted = nil }
+                .accessibilityIdentifier("git-branch-search")
+            if applying { ProgressView().controlSize(.mini) }
+        }
+        .frame(height: 26)
+        .padding(.bottom, 6)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(searchFocused ? palette.ring : palette.border.opacity(0.7)).frame(height: 1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        let items = items
+        if loading {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 64)
+        } else if items.isEmpty {
+            Text("No refs found.")
+                .font(.system(size: 14))
+                .foregroundStyle(palette.mutedForeground)
+                .frame(maxWidth: .infinity)
+                .padding(8)
+                .accessibilityIdentifier("git-branch-empty")
+        } else {
+            let contentHeight = CGFloat(items.count) * Self.rowHeight + Self.listVerticalPadding * 2
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items, id: \.self) { item in
+                            row(item).id(item)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, Self.listVerticalPadding)
+                }
+                .scrollIndicators(contentHeight > Self.listMaxHeight ? .automatic : .never)
+                .frame(height: min(Self.listMaxHeight, contentHeight))
+                .onChange(of: selectedItem) { _, item in
+                    if contentHeight > Self.listMaxHeight, let item { reader.scrollTo(item) }
+                }
+            }
         }
     }
 
     @ViewBuilder
-    private var refList: some View {
-        if loading {
-            ProgressView().controlSize(.small).frame(height: 64)
-        } else if results.isEmpty {
-            Text("No matching branches")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 64)
-                .accessibilityIdentifier("git-branch-empty")
-        } else {
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(spacing: 3) {
-                        ForEach(results) { ref in
-                            refRow(ref).id(ref.id)
+    private func row(_ item: Item) -> some View {
+        switch item {
+        case .create:
+            rowButton(item, isCurrent: false) {
+                Text("Create new ref \"\(newRefName)\"")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityIdentifier("git-branch-create")
+        case .ref(let id):
+            if let ref = choices?.refs.first(where: { $0.id == id }) {
+                let badge = badge(for: ref)
+                rowButton(item, isCurrent: isCurrent(ref)) {
+                    HStack(spacing: 8) {
+                        Text(verbatim: ref.name)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let badge {
+                            Text(badge)
+                                .font(.system(size: 10))
+                                .foregroundStyle(palette.mutedForeground.opacity(0.45))
                         }
                     }
                 }
-                .frame(height: min(260, CGFloat(results.count * 32)))
-                .onChange(of: selectedRef?.id) { _, id in
-                    if results.count * 32 > 260, let id { reader.scrollTo(id) }
+                .accessibilityLabel(Text(verbatim: ([ref.name] + (badge.map { [$0] } ?? [])).joined(separator: ", ")))
+                .accessibilityIdentifier("git-branch-ref-\(ref.id)")
+                .contextMenu {
+                    Button("Copy branch name") { copy(ref.name) }
+                        .accessibilityIdentifier("git-copy-ref-\(ref.id)")
                 }
             }
         }
     }
 
-    private func refRow(_ ref: GitBranchRef) -> some View {
-        let badges = badges(for: ref)
+    private func rowButton<Label: View>(_ item: Item, isCurrent: Bool, @ViewBuilder label: () -> Label) -> some View {
+        let highlighted = item == selectedItem
         return Button {
-            apply(.existing(ref.id))
+            select(item)
         } label: {
-            HStack(spacing: 7) {
-                Text(ref.name).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                ForEach(badges, id: \.self) { badge in
-                    Text(badge).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 29)
-            .contentShape(Rectangle())
-            .background(ref.id == selectedRef?.id ? Color.accentColor.opacity(0.16) : .clear,
-                        in: RoundedRectangle(cornerRadius: 5))
+            label()
+                .font(.system(size: 14))
+                .foregroundStyle(palette.foreground)
+                .padding(.horizontal, 8)
+                .frame(minHeight: Self.rowHeight)
+                .background(highlighted ? palette.itemHighlight : isCurrent ? palette.itemSelected : .clear,
+                            in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(RoundedRectangle(cornerRadius: 4))
         }
         .buttonStyle(.plain)
         .disabled(!canChange)
-        .accessibilityLabel(([ref.name] + badges).joined(separator: ", "))
-        .accessibilityAddTraits(ref.id == selectedRef?.id ? .isSelected : [])
-        .accessibilityIdentifier("git-branch-ref-\(ref.id)")
-        .contextMenu {
-            Button("Copy branch name") { copy(ref.name) }
-                .accessibilityIdentifier("git-copy-ref-\(ref.id)")
-        }
+        .opacity(canChange ? 1 : 0.64)
+        .onHover { if $0 && canChange { self.highlighted = item } }
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
     }
 
-    private func badges(for ref: GitBranchRef) -> [String] {
-        var badges: [String] = []
-        if let pendingBase {
-            if ref.id == pendingBase || ref.name == pendingBase { badges.append(String(localized: "Base")) }
-        } else if !ref.isRemote && ref.name == choices?.current {
-            badges.append(String(localized: "Current"))
-        }
-        if !ref.isRemote && choices?.linkedBranches.contains(ref.name) == true { badges.append(String(localized: "Worktree")) }
-        if ref.isRemote { badges.append(String(localized: "Remote")) }
-        if ref.isDefault { badges.append(String(localized: "Default")) }
-        return badges
+    /// The ref the thread is on: the pending base for a new worktree, otherwise the checked-out branch.
+    private func isCurrent(_ ref: GitBranchRef) -> Bool {
+        if let pendingBase { return ref.id == pendingBase || ref.name == pendingBase }
+        return !ref.isRemote && ref.name == choices?.current
     }
 
-    private var newBranchForm: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            TextField("New branch name", text: $name)
-                .textFieldStyle(.roundedBorder)
-                .focused($focused, equals: .name)
-                .onAppear { focused = .name }
-                .accessibilityIdentifier("git-new-branch-name")
-            Picker("Base branch", selection: $base) {
-                Text("Current HEAD").tag("HEAD")
-                ForEach(choices?.refs ?? []) { ref in Text(ref.name).tag(ref.id) }
-            }
-            .accessibilityIdentifier("git-new-branch-base")
-        }
-        .disabled(applying)
+    /// At most one lowercase badge, in T3 Code's order: current, worktree, remote, default.
+    private func badge(for ref: GitBranchRef) -> String? {
+        if !ref.isRemote && ref.name == choices?.current { return String(localized: "current") }
+        if !ref.isRemote && choices?.linkedBranches.contains(ref.name) == true { return String(localized: "worktree") }
+        if ref.isRemote { return String(localized: "remote") }
+        if ref.isDefault { return String(localized: "default") }
+        return nil
     }
 
-    private var controls: some View {
-        HStack {
-            if creating {
-                Button("Back", action: back)
-                    .disabled(applying)
-                    .accessibilityIdentifier("git-new-branch-back")
-            } else if let shownBranch {
-                Button("Copy branch name") { copy(shownBranch) }
-                    .help("Copy branch name (⇧⌘C)")
-                    .disabled(applying)
-                    .accessibilityIdentifier("git-copy-branch-in-picker")
+    private var startFromRemote: some View {
+        let isOn = Binding(
+            get: { model.conversation?.worktreeStartsFromRemote == true },
+            set: updateStartFromRemote
+        )
+        return HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                LucideIcon(.refreshCw, size: 12)
+                Text("Start from remote").lineLimit(1)
             }
-            Spacer()
-            if applying { ProgressView().controlSize(.small) }
-            Button("Cancel", action: finish)
-                .disabled(applying)
-                .accessibilityIdentifier("git-branch-cancel")
-            if creating {
-                Button("Create and Switch") { create() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!canChange || trimmedName.isEmpty)
-                    .accessibilityIdentifier("git-create-and-switch")
-            } else if pendingBase == nil {
-                Button("New Branch", action: startCreating)
-                    .disabled(!canChange)
-                    .accessibilityIdentifier("git-new-branch")
-            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(palette.mutedForeground)
+            Spacer(minLength: 0)
+            Toggle("", isOn: isOn)
+                .toggleStyle(T3SwitchStyle(small: true))
+                .labelsHidden()
+                .accessibilityLabel("Start worktree from remote")
+                .accessibilityIdentifier("git-start-from-remote")
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .onTapGesture { if canChange { isOn.wrappedValue.toggle() } }
+        .overlay(alignment: .top) { Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1) }
+        .help("Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.")
+        .disabled(!canChange)
+    }
+
+    private func status(_ text: String, color: Color) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
     }
 
     static func copyBranch(_ branch: String, to pasteboard: NSPasteboard) -> Bool {
@@ -241,26 +313,11 @@ struct BranchPickerView: View {
         if !Self.copyBranch(branch, to: pasteboard) { failure = String(localized: "Could not copy the branch name.") }
     }
 
-    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    private func startCreating() {
-        guard canChange, pendingBase == nil else { return }
-        name = query
-        base = choices?.current.flatMap { current in
-            choices?.refs.first { !$0.isRemote && $0.name == current }?.id
-        } ?? "HEAD"
-        failure = nil
-        creating = true
-    }
-
-    private func back() {
-        creating = false
-        failure = nil
-    }
-
-    private func create() {
-        guard !trimmedName.isEmpty else { return }
-        apply(.create(name: trimmedName, base: base))
+    private func select(_ item: Item) {
+        switch item {
+        case .ref(let id): apply(.existing(id))
+        case .create: apply(.create(name: newRefName, base: "HEAD"))
+        }
     }
 
     private func apply(_ choice: WorkspaceModel.BranchChoice) {
@@ -309,7 +366,7 @@ struct BranchPickerView: View {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let editor = window.firstResponder as? NSTextView
         if modifiers == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "c",
-           !creating, !applying, let shownBranch, editor?.hasMarkedText() != true {
+           !applying, let shownBranch, editor?.hasMarkedText() != true {
             if !event.isARepeat { copy(shownBranch) }
             return true
         }
@@ -318,24 +375,18 @@ struct BranchPickerView: View {
         switch code {
         case kVK_Escape:
             guard !applying, !event.isARepeat else { return true }
-            if creating { back() } else { finish() }
+            finish()
         case kVK_UpArrow, kVK_DownArrow:
-            guard editor?.isFieldEditor == true, !creating else { return false }
-            let refs = results
-            if let index = refs.firstIndex(where: { $0.id == selectedRef?.id }) {
+            guard editor?.isFieldEditor == true else { return false }
+            let items = items
+            if let selectedItem, let index = items.firstIndex(of: selectedItem) {
                 let delta = code == kVK_DownArrow ? 1 : -1
-                highlightedRef = refs[(index + delta + refs.count) % refs.count].id
+                highlighted = items[(index + delta + items.count) % items.count]
             }
         case kVK_Return, kVK_ANSI_KeypadEnter:
             guard editor?.isFieldEditor == true else { return false }
             guard !event.isARepeat else { return true }
-            if creating {
-                create()
-            } else if let selectedRef {
-                apply(.existing(selectedRef.id))
-            } else if !query.isEmpty {
-                startCreating()
-            }
+            if let selectedItem { select(selectedItem) }
         default:
             return false
         }

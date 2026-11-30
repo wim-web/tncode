@@ -45,6 +45,15 @@ struct ProjectOverviewSettingsView: View {
             SettingsSection("New threads") {
                 DefaultModelRow(model: model, project: project)
             }
+            // T3 Code's Checkouts section lists where the project lives; tncode keeps one folder per project.
+            SettingsSection("Checkouts") {
+                SettingsRow(Host.current().localizedName ?? String(localized: "This Mac"), description: project.path) {
+                    Button("Relink folder…") { model.openFolder(relinking: project.id) }
+                        .buttonStyle(T3SmallButtonStyle(kind: .outline))
+                        .disabled(model.phase.isRunning)
+                        .accessibilityIdentifier("project-settings-relink")
+                }
+            }
             SettingsSection("Danger") {
                 SettingsRow("Remove project", description: "Removes the project from the sidebar. The folder and its threads stay on disk.") {
                     Button {

@@ -201,6 +201,90 @@ final class WorkspaceFilesTests: XCTestCase {
         }
     }
 
+    func testExplorerRowsKeepTheTreeShapeWhileSearching() throws {
+        try withFixture { root in
+            let checkout = try folder("checkout", in: root)
+            let sources = try folder("Sources", in: checkout)
+            let app = try folder("App", in: sources)
+            try write("app", "Main.swift", in: app)
+            try write("view", "View.swift", in: sources)
+            try write("readme", "README.md", in: checkout)
+            try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("Link"),
+                                                       withDestinationURL: root)
+            let tree = try WorkspaceFiles(directory: checkout.path).tree()
+            func paths(_ rows: [WorkspaceFileTreeRow]) -> [String] { rows.map(\.id) }
+
+            XCTAssertEqual(tree.folderPaths, ["Sources", "Sources/App"])
+            XCTAssertEqual(paths(tree.rows(expanded: [], query: "")), ["Sources", "Link", "README.md"])
+            // A closed parent hides an open child.
+            XCTAssertEqual(paths(tree.rows(expanded: ["Sources/App"], query: "")), ["Sources", "Link", "README.md"])
+            let open = tree.rows(expanded: ["Sources", "Sources/App"], query: "")
+            XCTAssertEqual(paths(open), ["Sources", "Sources/App", "Sources/App/Main.swift", "Sources/View.swift",
+                                         "Link", "README.md"])
+            XCTAssertEqual(open.map(\.depth), [0, 1, 2, 1, 0, 0])
+            XCTAssertEqual(open.map(\.isExpanded), [true, true, false, false, false, false])
+
+            let search = tree.rows(expanded: [], query: " main ")
+            XCTAssertEqual(paths(search), ["Sources", "Sources/App", "Sources/App/Main.swift"])
+            XCTAssertEqual(search.map(\.isExpanded), [true, true, false])
+            XCTAssertTrue(tree.rows(expanded: [], query: "missing").isEmpty)
+
+            XCTAssertEqual(tree.children(of: "").map(\.path), ["Sources", "README.md"])
+            XCTAssertEqual(tree.children(of: "Sources").map(\.path), ["Sources/App", "Sources/View.swift"])
+            XCTAssertTrue(tree.containsFolder(""))
+            XCTAssertTrue(tree.containsFolder("Sources/App"))
+            XCTAssertFalse(tree.containsFolder("README.md"))
+            XCTAssertFalse(tree.containsFolder("Gone"))
+        }
+    }
+
+    func testBreadcrumbTrailKeepsDeeperCrumbsWhenGoingUp() {
+        XCTAssertEqual(WorkspaceFileBreadcrumb.trail(projectName: "tncode", path: "Sources/App/Main.swift", endsWithFile: true),
+                       [.init(label: "tncode", path: "", kind: .project),
+                        .init(label: "Sources", path: "Sources", kind: .folder),
+                        .init(label: "App", path: "Sources/App", kind: .folder),
+                        .init(label: "Main.swift", path: "Sources/App/Main.swift", kind: .file)])
+        XCTAssertEqual(WorkspaceFileBreadcrumb.trail(projectName: "tncode", path: "", endsWithFile: false).map(\.kind),
+                       [.project])
+        XCTAssertEqual(WorkspaceFileBreadcrumb.trail(projectName: "p", path: "Sources", endsWithFile: false).last?.kind,
+                       .folder)
+
+        let trail = "Sources/App/Main.swift"
+        XCTAssertEqual(WorkspaceFileBreadcrumb.retainedTrail(trail, for: "Sources/App"), trail)
+        XCTAssertEqual(WorkspaceFileBreadcrumb.retainedTrail(trail, for: ""), trail)
+        XCTAssertEqual(WorkspaceFileBreadcrumb.retainedTrail(trail, for: trail), trail)
+        XCTAssertNil(WorkspaceFileBreadcrumb.retainedTrail(trail, for: "Sources/Ap"))
+        XCTAssertNil(WorkspaceFileBreadcrumb.retainedTrail(trail, for: "Tests"))
+        XCTAssertNil(WorkspaceFileBreadcrumb.retainedTrail(nil, for: "Sources"))
+
+        XCTAssertEqual(WorkspaceFilePath.ancestors(of: "a/b/c.txt"), ["a", "a/b"])
+        XCTAssertEqual(WorkspaceFilePath.ancestors(of: "a"), [])
+        XCTAssertEqual(WorkspaceFilePath.parent(of: "a/b"), "a")
+        XCTAssertEqual(WorkspaceFilePath.parent(of: "a"), "")
+        XCTAssertNil(WorkspaceFilePath.parent(of: ""))
+    }
+
+    func testItemURLAcceptsFilesAndFoldersButNotLinks() throws {
+        try withFixture { root in
+            let checkout = try folder("checkout", in: root)
+            let sources = try folder("Sources", in: checkout)
+            try write("app", "App.swift", in: sources)
+            try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("Escape"),
+                                                       withDestinationURL: root)
+            let files = WorkspaceFiles(directory: checkout.path)
+            XCTAssertEqual(try files.itemURL("").standardizedFileURL.resolvingSymlinksInPath(),
+                           checkout.standardizedFileURL.resolvingSymlinksInPath())
+            XCTAssertEqual(try files.itemURL("Sources").lastPathComponent, "Sources")
+            XCTAssertEqual(try files.itemURL("Sources/App.swift").lastPathComponent, "App.swift")
+            XCTAssertThrowsError(try files.itemURL("Escape"))
+            XCTAssertThrowsError(try files.itemURL("Escape/checkout"))
+            XCTAssertThrowsError(try files.itemURL("../checkout"))
+            XCTAssertThrowsError(try files.itemURL("Sources/Missing.swift")) {
+                XCTAssertEqual($0 as? WorkspaceFileError, .missing)
+            }
+        }
+    }
+
     func testRegularReadOnlyLargeAndBinaryPreviews() throws {
         try withFixture { root in
             let files = WorkspaceFiles(directory: root.path)
@@ -793,7 +877,7 @@ final class WorkspaceFilesTests: XCTestCase {
         try await waitFor { element("files-sqlite-no-rows") != nil }
         try selectTable("fruit (51 rows)")
         try await waitFor { cell(1)?.stringValue == "apple" }
-        try await press("files-close-preview")
+        try await press("files-breadcrumb-root")
         try await waitFor { fixture.selection == nil && element("files-row-data.sqlite") != nil }
         try await press("files-row-empty.sqlite")
         try await waitFor { element("files-sqlite-no-tables") != nil }
@@ -804,8 +888,9 @@ final class WorkspaceFilesTests: XCTestCase {
         let editor = try XCTUnwrap(element("files-editor") as? NSTextView)
         XCTAssertTrue(editor.isEditable)
         editor.insertText("edited note", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-        try await press("files-save")
-        XCTAssertEqual(try String(contentsOf: alpha.appendingPathComponent("note.txt"), encoding: .utf8), "edited note")
+        try await waitFor {
+            (try? String(contentsOf: alpha.appendingPathComponent("note.txt"), encoding: .utf8)) == "edited note"
+        }
 
         fixture.selection = nil
         fixture.location = betaLocation
@@ -813,7 +898,7 @@ final class WorkspaceFilesTests: XCTestCase {
         try await waitFor { element("files-sqlite-no-rows") != nil }
         try selectTable("fruit (1 row)")
         try await waitFor { cell(1)?.stringValue == "pear" }
-        try await press("files-close-preview")
+        try await press("files-breadcrumb-root")
         XCTAssertEqual(try Data(contentsOf: alphaFile), alphaBytes)
         XCTAssertEqual(try Data(contentsOf: betaFile), betaBytes)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: alpha.path).sorted(), alphaNames)
@@ -1519,7 +1604,7 @@ private struct FilesPanelFixtureView: View {
 
     var body: some View {
         WorkspaceFilesView(location: fixture.location, saves: fixture.saves, pasteboard: .general,
-                           activeLocation: { fixture.location }, close: {},
+                           activeLocation: { fixture.location },
                            canAddToComposer: false, addToComposer: { _ in }, beginMentionDrag: { _ in nil },
                            selection: $fixture.selection)
             .id(fixture.location)

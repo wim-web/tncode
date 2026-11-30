@@ -36,18 +36,16 @@ final class DraftProjectPickerTests: XCTestCase {
         XCTAssertEqual(selections, [.project(fixture.beta.id)])
 
         try window.setQuery("")
-        try await window.waitFor("No project and Add project") {
-            window.element("draft-no-project") != nil && window.element("draft-add-project") != nil
-        }
-        for row in ["draft-add-project", "draft-no-project"] {
-            // Up wraps from the first project to Add project, then to No project.
-            try window.key(kVK_UpArrow, "\u{f700}")
-            try window.pinKey()
-            XCTAssertEqual(try fixture.saved(), before)
-            XCTAssertTrue(window.element(row)?.accessibilityPerformPress?() == true)
-        }
+        try await window.waitFor("Add project") { window.element("draft-add-project") != nil }
+        // The hero's "or start without a project" link replaces a No project row, as in T3 Code.
+        XCTAssertNil(window.element("draft-no-project"))
+        // Up wraps from the first project to Add project.
+        try window.key(kVK_UpArrow, "\u{f700}")
+        try window.pinKey()
+        XCTAssertEqual(try fixture.saved(), before)
+        XCTAssertTrue(window.element("draft-add-project")?.accessibilityPerformPress?() == true)
         try window.key(kVK_Escape, "\u{1b}")
-        XCTAssertEqual(selections, [.project(fixture.beta.id), .addProject, .noProject, nil])
+        XCTAssertEqual(selections, [.project(fixture.beta.id), .addProject, nil])
     }
 
     func testPinActionsKeepQueryOrderHighlightAndSavedDraft() async throws {
@@ -257,7 +255,7 @@ private final class DraftPickerOffscreenPanel: NSPanel {
 
     var searchEditor: NSTextView? {
         func searchField(in view: NSView) -> NSTextField? {
-            if let field = view as? NSTextField, field.placeholderString == "Search projects" { return field }
+            if let field = view as? NSTextField, field.placeholderString == "Search projects..." { return field }
             return view.subviews.lazy.compactMap { searchField(in: $0) }.first
         }
         guard let contentView, let editor = searchField(in: contentView)?.currentEditor() as? NSTextView,

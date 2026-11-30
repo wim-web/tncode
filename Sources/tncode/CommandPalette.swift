@@ -50,6 +50,16 @@ struct CommandPaletteRow: Identifiable {
     var searchTerms: String = ""
     var project: Project?
     var projectShortcut: CommandPaletteSession.Key?
+    /// The app's own key for this command, shown at the row's trailing edge (T3 Code's CommandShortcut).
+    var shortcut: String? = nil
+    /// Part of the title drawn semibold, such as the project in "New thread in …".
+    var titleEmphasis: String? = nil
+    /// Second line shown under the title in place of `detail`; display only, not searched.
+    var subtitle: String? = nil
+    /// Project a thread or message row belongs to, shown with its icon.
+    var contextProject: Project? = nil
+    /// When the thread was last used, shown as relative time at the trailing edge.
+    var date: Date? = nil
     var id: CommandPaletteAction { action }
 
     private func rank(for words: [String], exact: Bool) -> Int? {
@@ -92,6 +102,8 @@ struct CommandPaletteGroup: Identifiable {
 
     let id: Kind
     var rows: [CommandPaletteRow]
+    /// Heading shown instead of the kind's label, such as the project name over file results.
+    var title: String? = nil
 }
 
 struct CommandPaletteContents {
@@ -135,7 +147,8 @@ struct CommandPaletteContents {
         var rows: [CommandPaletteRow] = []
         if let project = localThreadProject {
             rows.append(.init(action: .newThread(project.id), title: String(localized: "New thread in \(project.displayTitle)"),
-                              icon: "square.and.pencil", searchTerms: "chat create draft"))
+                              icon: "square.and.pencil", searchTerms: "chat create draft", shortcut: "⇧⌘N",
+                              titleEmphasis: project.displayTitle))
         }
         if !(sidebarProjectGroups ?? availableProjects).isEmpty {
             rows.append(.init(action: .chooseProject, title: "New thread in...", icon: "square.and.pencil",
@@ -143,26 +156,28 @@ struct CommandPaletteContents {
         }
         if canStartScratchThread {
             rows.append(.init(action: .newScratchThread, title: "New thread without a project",
-                              icon: "bubble.left", searchTerms: "no project scratch chat"))
+                              icon: "bubble.left", searchTerms: "no project scratch chat", shortcut: "⌥⌘N"))
         }
-        rows.append(.init(action: .addProject, title: "Add project", icon: "folder.badge.plus",
-                          searchTerms: "open local folder directory repository new project"))
         if let findThread {
             rows.append(.init(action: .findInCurrentThread(findThread), title: "Find in current thread",
-                              icon: "text.magnifyingglass", searchTerms: "search messages"))
+                              icon: "text.magnifyingglass", searchTerms: "search messages", shortcut: "⌘F"))
         }
         if let findBrowserTab {
             rows.append(.init(action: .findInBrowser(findBrowserTab), title: "Find on page in browser",
-                              icon: "text.magnifyingglass", searchTerms: "find search browser preview page"))
+                              icon: "text.magnifyingglass", searchTerms: "find search browser preview page", shortcut: "⌘F"))
         }
         rows.append(.init(action: .searchWorkspace(.files), title: "Go to file", icon: "doc.text.magnifyingglass",
-                          searchTerms: "open file file picker find file quick open"))
+                          searchTerms: "open file file picker find file quick open", shortcut: "⌘P"))
         rows.append(.init(action: .searchWorkspace(.contents), title: "Search project contents",
-                          icon: "text.magnifyingglass", searchTerms: "find in files grep content search text search"))
+                          icon: "text.magnifyingglass", searchTerms: "find in files grep content search text search",
+                          shortcut: "⇧⌘F"))
+        rows.append(.init(action: .addProject, title: "Add project", icon: "folder.badge.plus",
+                          searchTerms: "open local folder directory repository new project"))
         if preferredProject != nil {
             rows.append(.init(action: .home, title: "Go to home", icon: "house"))
         }
-        rows.append(.init(action: .settings, title: "Settings", icon: "gearshape", searchTerms: "preferences"))
+        rows.append(.init(action: .settings, title: "Open settings", icon: "gearshape",
+                          searchTerms: "settings preferences configuration"))
         if let settingsProject {
             rows.append(.init(action: .projectSettings(settingsProject.id), title: "Project settings",
                               icon: "folder", detail: settingsProject.title,
@@ -209,7 +224,8 @@ struct CommandPaletteContents {
 
     private func threadRow(_ thread: SidebarThread) -> CommandPaletteRow {
         CommandPaletteRow(action: .openThread(thread.id, project: thread.project.id),
-                          title: thread.thread.title, icon: "bubble.left", detail: thread.project.displayTitle)
+                          title: thread.thread.title, icon: "bubble.left", detail: thread.project.displayTitle,
+                          contextProject: thread.project, date: thread.thread.lastActiveAt)
     }
 
     func messageSearch(for query: String, choosingProject: Bool) -> SidebarMessageSearch? {
@@ -246,7 +262,8 @@ struct CommandPaletteContents {
             CommandPaletteRow(action: .openSetting(result.page, anchor: result.anchor,
                                                    projectID: result.page == .project ? settingsProject?.id : nil),
                               title: result.title, icon: result.page.icon,
-                              detail: result.anchor == nil ? nil : result.page.title, searchTerms: result.keywords)
+                              detail: result.anchor == nil ? nil : result.page.title, searchTerms: result.keywords,
+                              subtitle: String(localized: "Settings · \(result.page.title)"))
         } : []
         let rows = CommandPaletteRow.matching(query, in: commands + visibleThreads.map(threadRow) + projectRows + settingsRows)
         var groups = rows.reduce(into: [CommandPaletteGroup]()) { groups, row in
@@ -270,7 +287,7 @@ struct CommandPaletteContents {
                       let match = matches[target.threadID] else { return nil }
                 return CommandPaletteRow(
                     action: .openMessage(thread.id, project: thread.project.id, occurrence: match.occurrence, term: search.term),
-                    title: thread.thread.title, icon: "text.bubble", detail: match.excerpt
+                    title: thread.thread.title, icon: "text.bubble", detail: match.excerpt, contextProject: thread.project
                 )
             }
             let limitedRows = Array(messageRows.prefix(10))
@@ -348,6 +365,7 @@ struct CommandPaletteSession {
     private var highlight: CommandPaletteAction?
     private var queryRevision = UUID()
     private var searchResult: (search: Search, matches: [UUID: SidebarMessageSearch.Match])?
+    private var failedSearch: Search?
     private var workspaceSearch: WorkspaceSearchContext?
     private var fileResult: (search: FileSearch, result: Result<WorkspaceFileSearch.Results, Error>)?
 
@@ -367,6 +385,7 @@ struct CommandPaletteSession {
         highlight = nil
         queryRevision = UUID()
         searchResult = nil
+        failedSearch = nil
         fileResult = nil
     }
 
@@ -384,6 +403,18 @@ struct CommandPaletteSession {
     mutating func receive(_ matches: [UUID: SidebarMessageSearch.Match], for search: Search) {
         guard search.queryRevision == queryRevision else { return }
         searchResult = (search, matches)
+        failedSearch = nil
+    }
+
+    /// The message search could not read the threads; it settles with no results and says so.
+    mutating func fail(_ search: Search) {
+        guard search.queryRevision == queryRevision else { return }
+        searchResult = (search, [:])
+        failedSearch = search
+    }
+
+    func messageSearchFailed(for search: Search?) -> Bool {
+        search != nil && failedSearch == search
     }
 
     func fileSearch(at location: WorkspaceFilesLocation?) -> FileSearch? {

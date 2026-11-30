@@ -333,7 +333,8 @@ final class NewThreadShortcutTests: XCTestCase {
         defer { fixture.close() }
         let original = try XCTUnwrap(fixture.model.project)
         let projectIDs = fixture.model.projects.map(\.id)
-        try await fixture.press("open-project")
+        try await fixture.press("thread-filters")
+        try await fixture.press("project-filter-add")
         try await fixture.press("project-source-new")
         _ = try await fixture.find("project-name")
         try fixture.enterProjectName("Name already typed")

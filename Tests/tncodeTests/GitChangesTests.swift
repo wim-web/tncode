@@ -658,7 +658,7 @@ private final class ChangesReplay {
 
     /// Like T3 Code, the header has no Changes button: Changes opens from the right panel's add menu.
     func openChanges() async throws {
-        if element("hide-right-panel") == nil { try await press("toggle-right-panel") }
+        if element("add-panel-surface") == nil { try await press("toggle-right-panel") }
         try await press("add-panel-surface")
         try await press("add-panel-changes")
     }

@@ -22,10 +22,10 @@ Open `tncode://settings/open-source-licenses` to go directly to the notices. `tn
 ## Start a conversation
 
 1. A new workspace starts on ChatGPT. If Pi on this Mac is already signed in to ChatGPT, select **Start** in Welcome. Otherwise, select **Sign in…** and sign in with your ChatGPT account under **Settings → Providers → ChatGPT → Setup**. To use Claude, GitHub Copilot, an API key, or a local model instead, set it up under **Settings → Providers** and choose its model under **Settings → Threads → New threads → Model**.
-2. Select **Add Project → Local folder**. Enter a path or select **Browse**, then select **Add Project**. In the path field, use the arrow keys to highlight a folder and Tab to enter it. With several matches, Tab completes their shared prefix. The draft opens with its message field focused. **New project** creates a Git repository in the parent folder you choose.
+2. Select **Add project** at the top of the sidebar's project button list, then **Local folder**. Enter a path or select **Browse**, then select **Add Project**. In the path field, use the arrow keys to highlight a folder and Tab to enter it. With several matches, Tab completes their shared prefix. The draft opens with its message field focused. **New project** creates a Git repository in the parent folder you choose.
 3. Enter a message and select **Send**. Select **Stop** to cancel an active turn. On relaunch, the app reopens the selected conversation if it has unfinished text. Select a conversation in the sidebar to continue it.
 4. Use the sidebar folder button to filter threads by project. Shift-click a project or highlight it and press Shift-Return to add or remove it from the filter. Choose **All projects** to clear the filter.
-5. Use the thread context menu to rename, pin, settle, or archive a thread. Right-click the sidebar folder button and choose **Show Archive** to reopen or restore an archived thread. Use the project menu above the thread to manage its folder.
+5. Use the thread context menu, or the thread title above the conversation, to pin, settle, snooze, rename, or archive a thread. Renaming edits the title in place: press Return to save or Escape to cancel. Double-click a sidebar row to rename it directly. **Settings → Archive** reopens or restores an archived thread. Right-click a project folder for **New thread**, **Copy path**, **Pin project** and **Project settings**.
 
 The **New Thread** button at the top of the sidebar opens the project picker when there are several project groups. Existing conversations without a project count as one **No project** group. With one group, or with the ungrouped sidebar filtered to one group, the button opens a draft in that group. If that draft is already open, the button opens the project picker. Shift-click the button to use the current conversation’s project directly.
 
@@ -37,13 +37,13 @@ In **Project Overview**, choose a symbol, emoji, monogram, or image for the side
 
 **Welcome → Find Pi Projects** lists projects with local Pi history. Select a session to import its saved messages as a read-only conversation. Pi records its provider and model, but an external session does not identify the account that originally received those messages.
 
-To start from an existing Git repository, choose **Add Project → Git URL** and enter its URL. Choose an empty folder or a new path. **Clone** creates any missing parent folders and opens the checkout. Cloning into an empty folder already registered as a project keeps its conversations.
+To start from an existing Git repository, choose **Add project → Git URL** and enter its URL. Choose an empty folder or a new path. **Clone** creates any missing parent folders and opens the checkout. Cloning into an empty folder already registered as a project keeps its conversations.
 
 Choose **Add project** from a draft's project picker to register another folder. Cancel returns to the draft. A new folder opens its own empty draft. A previously registered folder opens its latest unarchived conversation, or an empty draft if that conversation is settled or there is no saved conversation. Your earlier draft and attachments stay in the sidebar.
 
 By default, Return sends a message. When Pi accepts steering during a turn, Return steers Pi and ⌘Return queues a follow-up. **Settings → Chat** lets you change the send shortcut and choose **Queue** or **Steer** as the usual follow-up action. Shift-Return inserts a new line.
 
-Use a queued row's menu to edit, reorder, or remove it. You can update a paused queue before signing in to the provider. **Stop** and relaunch leave outstanding messages paused until you start a row or select **Resume Queue**.
+Queued messages wait at the end of the conversation. Use a queued message's **Send now**, edit or remove buttons. While a turn runs, the round send button steers or queues the typed message; hold ⌘ to take the other action. You can update a paused queue before signing in to the provider. **Stop** and relaunch leave outstanding messages paused until you send one or select **Resume thread**.
 
 **Attach Files** accepts UTF-8 text files and PNG and JPEG images. You can paste an image or drop files onto the composer or a thread in the sidebar. Select an image thumbnail to preview it. For a local Pi model that accepts images, turn on **Image input** under **Settings → Providers → Local OpenAI-compatible → Runtime**.
 
@@ -51,7 +51,7 @@ Select a text attachment to read its contents. **Remove from Draft** removes the
 
 Pasting at least 32 KiB of UTF-8 text creates a text attachment when it fits. Press ⌘⇧V or choose **Edit → Paste and Match Style** to paste text inline. If a normal paste exceeds the 64 KiB text attachment limit, it stays inline when the resulting draft fits within 120,000 UTF-16 units.
 
-With the composer focused, press ⌘S to stash its text and attachments. Select the stash count to restore an entry into the current draft or delete it. If the composer is empty and the stash has one entry, ⌘S restores it.
+With the composer focused, press ⌘S to stash its text and attachments. Select **Stash** on the composer's top edge to restore an entry into the current draft or delete it. If the composer is empty and the stash has one entry, ⌘S restores it.
 
 For a submitted conversation, right-click its sidebar row and choose **Copy → Thread**. **Edit → Open Thread Link from Clipboard** and macOS can open this link in the same local workspace. If you move the workspace itself, copy a new link.
 
@@ -59,7 +59,7 @@ A shared prompt link such as `tncode://new/v1?prompt=Review+the+tests&repo=owner
 
 For a PR link such as `tncode://new/v1?pr=owner%2Frepo%2F42&prompt=Review+this+change`, review the folder and commit before selecting **Check out**. If you clone the repository first, open the link again. When a linked conversation already exists, **Open Thread** keeps its draft. **Replace Draft and Open** applies the linked prompt to it.
 
-In a Pi conversation, choose **Fork from this response** on a completed reply to start a separate conversation with the messages through that reply. **Open source conversation** and **Open fork** take you between the two histories.
+In a Pi conversation, choose **Fork from this response** on a completed reply to start a separate conversation with the messages through that reply. **Forked from conversation** and **Conversation fork** take you between the two histories.
 
 In a Pi conversation, use **Add Panel Surface → Side chat**, or send `/btw` followed by a question, to ask beside the current thread. The side chat has its own Pi history. **Add to chat** attaches a copy of its messages to the parent’s draft.
 
@@ -71,7 +71,7 @@ Choose a hit under **In messages** to open the conversation at that message. Pre
 
 Press ⌘P to find a file by name, or ⌘⇧F to search text in the current checkout. Choosing a text match opens Files at the matching line. Both searches are also available in the command palette.
 
-If a project folder moves, use **Relink Folder** in its context menu to point the project at the new path and retain its conversations.
+If a project folder moves, use **Relink folder…** under **Project settings → Checkouts** to point the project at the new path and retain its conversations.
 
 Choose **Start without a project** on the empty home screen to work in a private folder. The thread menu's **Turn into project** action registers that folder and keeps the conversation history.
 
@@ -107,17 +107,17 @@ If the app cannot read its workspace index, the startup screen shows the affecte
 2. Send the first message to create a new worktree. If preparation fails, correct the problem and select **Retry** in that thread. The app keeps the prompt and failed stage across relaunch. Before Pi starts the turn, **Cancel** returns the text to the draft. **Work locally** sends it from the project folder.
 3. Open **Changes** in the thread header. Select a file to read its unstaged or staged patch. Use the file's stage or unstage button to change the index.
 4. Check the files to include and select **Commit**. Enter a subject to commit directly. Leave it empty to generate a subject and optional body with Pi. In **Settings → Source Control**, choose repository conventions, Conventional Commits, or custom instructions and an optional writer model. A generated commit preserves excluded staging. With a typed subject, excluded files keep their working copies and their staged changes become unstaged when the commit succeeds.
-5. Open **Terminal** in the header to start an interactive shell in the thread's directory. Use **New Terminal** for another tab or split a tab horizontally or vertically. Press ⌘⇧[ or ⌘⇧] to move between panes. Drag the top edge to adjust the drawer height for that thread. Hiding the drawer keeps its height and shells. Confirm **Close Terminal** to end the selected shell.
+5. Use **Toggle terminal drawer** in the header (⌘J) to start an interactive shell in the thread's directory. The buttons at the terminal's top right open a new terminal, split it horizontally or vertically, or close it; with several terminals they sit above the terminal list. Press ⌘⇧[ or ⌘⇧] to move between panes. Drag the top edge to adjust the drawer height for that thread. Hiding the drawer keeps its height and shells. Confirm **Close Terminal** to end the selected shell.
 
-Use the branch button or ⌘⇧G to search local and cached remote refs. **New Branch** creates a branch at the base you choose. Selecting a branch that already has a linked checkout moves the thread to that checkout.
+Use the branch button or ⌘⇧G to search local and cached remote refs. Type a name that isn't listed and choose **Create new ref** to create a branch. Selecting a branch that already has a linked checkout moves the thread to that checkout.
 
 For a new worktree, **Start from remote** defaults to on. On the first send, tncode fetches the selected branch's upstream, or the same branch on `origin`. If the remote has no such branch, the app uses the local ref. Turn the option off to start at the selected local or cached ref. **Settings → Worktrees** changes the default for future drafts.
 
-Open **Files** to search or browse the selected checkout. Small text files save after a short pause in typing. **Save** writes immediately. A read-only file keeps pending edits until write access returns. If another program replaces or edits the file, copy your pending text or choose **Discard Edits** to reload the disk version.
+Open **Files** to search or browse the selected checkout. Small text files save after a short pause in typing. A read-only file keeps pending edits until write access returns. If another program replaces or edits the file, copy your pending text or choose **Discard Edits** to reload the disk version.
 
 In Markdown files, select **Show rendered markdown** to read headings and links, then **Show markdown source** to edit. CSV and TSV files open as tables. **Show source** opens the original text, including quoting and line breaks.
 
-If a worktree moves while an edit is pending, select its new path in the draft's workspace menu. The editor reconnects the draft to the same checkout. **Folder Actions → Unsaved Files** also lets you copy or discard pending text from an old location.
+If a worktree moves while an edit is pending, select its new path in the draft's workspace menu. The editor reconnects the draft to the same checkout. **Unsaved Files** above the file list also lets you copy or discard pending text from an old location.
 
 Select an image to see its dimensions, change its zoom, or open the expanded preview. Select a PDF to page through it, fit its width, or search its text. **Retry** reloads a file after you replace a damaged copy.
 
@@ -135,11 +135,11 @@ With the page focused, press ⌘F or choose **Find on page**. Return and ⇧Retu
 
 An unfinished custom search URL stays editable after you save it. Until the URL contains a usable `%s` placeholder, address-bar searches use DuckDuckGo. **Reset** beside **Search engine** restores DuckDuckGo and clears the custom URL.
 
-Open **Pull Requests** in the header and choose **Pull Requests** or **Issues** for the selected checkout. Search by text or a filter such as `label:bug`, choose a state, and use **Load more** for the next page. Choose a PR to read its description, branches, and checks, or an Issue to read its author, labels, and body.
+Select **Pull requests** or **Issues** at the bottom of the sidebar to list them for the selected thread's checkout; **Back** returns to the thread. Search by text or a filter such as `label:bug`, choose a state, and use **Load more** for the next page. Choose a PR to read its description, branches, and checks, or an Issue to read its author, labels, and body.
 
 In the PR list, **Author** and **Labels** let you search the repository's available choices. Choose **Anyone** or **Clear labels** to remove that filter while keeping the others.
 
-In **Linked items**, choose **Link pull request** or **Link issue**, then enter the number or URL for the checkout's GitHub repository. **Link to thread** in Issue details fills in the issue URL. The links stay with the selected thread across relaunch. Select a linked issue to read it, copy its URL or unlink it.
+Open **Linked items** from the right panel's + menu (L), choose **Link pull request** or **Link issue**, then enter the number or URL for the checkout's GitHub repository. **Link to thread** in Issue details fills in the issue URL. The links stay with the selected thread across relaunch. Select a linked issue to read it, copy its URL or unlink it.
 
 From either Issue detail view, edit the title or description and select **Save**, or enter a comment and select **Comment**. If GitHub’s acknowledgement is lost, **Check result** reads the issue for the submitted text. The app keeps the pending comment through relaunch and enables submission again when it can confirm the new comment.
 

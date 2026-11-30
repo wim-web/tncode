@@ -101,6 +101,8 @@ struct SentImageThumbnail: View {
     }
 }
 
+/// T3 Code's ExpandedImageDialog: the image over black 75% with no card, a close button at the top right,
+/// previous/next on the edges and the name under the image.
 struct ChatImagePreviewDialog: View {
     let items: [ChatImagePreview.ImageItem]
     let index: Int
@@ -111,60 +113,133 @@ struct ChatImagePreviewDialog: View {
     @FocusState private var closeFocused: Bool
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.42)
-                .ignoresSafeArea()
-                .onTapGesture(perform: close)
-                .accessibilityHidden(true)
-            VStack(spacing: 12) {
-                HStack {
-                    if items.count > 1 {
-                        Button { navigate(-1) } label: { Image(systemName: "chevron.left") }
-                            .help("Previous media")
-                            .accessibilityLabel("Previous media")
-                            .accessibilityIdentifier("previous-image-preview")
-                        Button { navigate(1) } label: { Image(systemName: "chevron.right") }
-                            .help("Next media")
-                            .accessibilityLabel("Next media")
-                            .accessibilityIdentifier("next-image-preview")
+        GeometryReader { window in
+            let size = window.size
+            // The popup takes 92% of the window; the image fits 96pt narrower and under 86% (or 160pt less) high.
+            let popup = CGSize(width: size.width * 0.92, height: size.height * 0.92)
+            let bounds = CGSize(width: max(1, popup.width - (size.width >= 640 ? 96 : 0)),
+                                height: max(1, min(size.height * 0.86, size.height - 160)))
+            let item = items[index]
+            ZStack {
+                Color.black.opacity(0.75)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: close)
+                    .accessibilityHidden(true)
+                ZStack {
+                    ChatImagePreviewContent(item: item, bounds: bounds, pasteboard: pasteboard, load: load, close: close,
+                                            navigate: items.count > 1 ? navigate : nil) {
+                        Text(verbatim: items.count == 1 ? item.name : "\(item.name) (\(index + 1)/\(items.count))")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: bounds.width)
+                            .accessibilityIdentifier("image-preview-caption")
                     }
-                    Spacer()
-                    Button("Close Image Preview", action: close)
-                        .focusable()
-                        .focused($closeFocused)
-                        .accessibilityIdentifier("close-image-preview")
+                    .id(item.id)
+                    if items.count > 1 {
+                        HStack {
+                            navigationButton(-1, symbol: "chevron.left", label: "Previous media", id: "previous-image-preview")
+                            Spacer(minLength: 0)
+                            navigationButton(1, symbol: "chevron.right", label: "Next media", id: "next-image-preview")
+                        }
+                    }
+                    Button(action: close) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(MediaCloseStyle())
+                    .focusable()
+                    .focused($closeFocused)
+                    .accessibilityLabel("Close image preview")
+                    .accessibilityIdentifier("close-image-preview")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 }
-                ChatImagePreviewContent(item: items[index], pasteboard: pasteboard, load: load,
-                                        close: close, navigate: items.count > 1 ? navigate : nil)
-                    .id(items[index].id)
-                Text(items.count == 1 ? items[index].name : "\(items[index].name) (\(index + 1)/\(items.count))")
-                    .font(.callout)
-                    .accessibilityIdentifier("image-preview-caption")
+                .frame(width: popup.width, height: popup.height)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Expanded image preview")
+                .accessibilityIdentifier("attachment-image-preview")
             }
-            .padding()
-            .frame(maxWidth: 760, maxHeight: 560)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .padding(20)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Expanded image preview")
-            .accessibilityIdentifier("attachment-image-preview")
+            .frame(width: size.width, height: size.height)
         }
+        .ignoresSafeArea()
         .task { closeFocused = true }
+    }
+
+    private func navigationButton(_ step: Int, symbol: String, label: LocalizedStringKey, id: String) -> some View {
+        Button { navigate(step) } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .medium))
+                .frame(width: 20, height: 20)
+        }
+        .buttonStyle(MediaNavigationStyle())
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
     }
 }
 
-private struct ChatImagePreviewContent: View {
+/// ui/button.tsx `variant="media-close"`: 32pt, black 65% (80% on hover), white 20% ring, radius 8.
+private struct MediaCloseStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Chrome(configuration: configuration) }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(Color.black.opacity(hovering || configuration.isPressed ? 0.8 : 0.65),
+                            in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.2)) }
+                .shadow(color: .black.opacity(0.1), radius: 1, y: 1)
+                .contentShape(RoundedRectangle(cornerRadius: 8))
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+/// `variant="media-navigation"`: a transparent 32pt button, white 90% glyph, white 10% fill on hover.
+private struct MediaNavigationStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Chrome(configuration: configuration) }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(.white.opacity(hovering ? 1 : 0.9))
+                .frame(width: 32, height: 32)
+                .background(hovering || configuration.isPressed ? Color.white.opacity(0.1) : .clear,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(RoundedRectangle(cornerRadius: 8))
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+private struct ChatImagePreviewContent<Caption: View>: View {
     let item: ChatImagePreview.ImageItem
+    /// Largest box the image may take; it fits inside without enlarging and grows with zoom up to this.
+    let bounds: CGSize
     let pasteboard: NSPasteboard
     let load: (ChatImagePreview.ImageItem) async -> ComposerAttachment.Payload?
     let close: () -> Void
     let navigate: ((Int) -> Void)?
+    @ViewBuilder let caption: () -> Caption
     @State private var image: ImageState = .loading
     @State private var actionError: String?
     @State private var zoom: CGFloat = 1
     @State private var pan: CGSize = .zero
     @GestureState private var drag: CGSize = .zero
     @GestureState private var magnification: CGFloat = 1
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
 
     private enum ImageState {
         case loading
@@ -178,47 +253,56 @@ private struct ChatImagePreviewContent: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let viewport = geometry.size
+        let palette = T3Palette(colorScheme, t3Themes)
+        VStack(spacing: 8) {
             Group {
                 if case .loaded(let payload, let raster?) = image {
-                    let fit = fitted(raster.size, in: viewport)
                     let scale = clampedZoom(zoom * magnification)
+                    let layout = layout(raster.size, scale: scale)
                     Image(nsImage: raster)
                         .resizable()
-                        .frame(width: fit.width, height: fit.height)
+                        .frame(width: layout.base.width, height: layout.base.height)
                         .scaleEffect(scale)
-                        .offset(boundedPan(pan + drag, fit: fit, viewport: viewport, scale: scale))
-                        .frame(width: viewport.width, height: viewport.height)
+                        .offset(boundedPan(pan + drag, layout: layout, scale: scale))
+                        .frame(width: layout.box.width, height: layout.box.height)
+                        .background(palette.canvas)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border.opacity(0.7)) }
+                        .shadow(color: .black.opacity(0.25), radius: 25, y: 25)
                         .contentShape(Rectangle())
-                        .clipped()
-                        .onTapGesture { updateZoom(zoom > 1 ? 1 : 2, fit: fit, viewport: viewport) }
+                        .onTapGesture { updateZoom(zoom > 1 ? 1 : 2, raster: raster) }
                         .gesture(DragGesture().updating($drag) { gesture, state, _ in state = gesture.translation }
-                            .onEnded { pan = boundedPan(pan + $0.translation, fit: fit, viewport: viewport, scale: zoom) })
+                            .onEnded { pan = boundedPan(pan + $0.translation, layout: layout, scale: zoom) })
                         .gesture(MagnifyGesture().updating($magnification) { gesture, state, _ in
                             state = gesture.magnification
-                        }.onEnded { updateZoom(zoom * $0.magnification, fit: fit, viewport: viewport) })
+                        }.onEnded { updateZoom(zoom * $0.magnification, raster: raster) })
                         .focusable()
                         .onKeyPress(keys: [.return, .space]) { _ in
-                            updateZoom(zoom > 1 ? 1 : 2, fit: fit, viewport: viewport)
+                            updateZoom(zoom > 1 ? 1 : 2, raster: raster)
                             return .handled
                         }
                         .accessibilityLabel(item.name)
                         .accessibilityIdentifier("expanded-attachment-\(item.id)")
-                        .accessibilityAction(named: "Toggle Zoom") {
-                            updateZoom(zoom > 1 ? 1 : 2, fit: fit, viewport: viewport)
-                        }
+                        .accessibilityAction(named: "Toggle Zoom") { updateZoom(zoom > 1 ? 1 : 2, raster: raster) }
                         .accessibilityAction(named: "Copy Image") { copy(payload) }
                 } else if case .loading = image {
                     ProgressView("Loading image…")
+                        .foregroundStyle(.white.opacity(0.8))
+                        .environment(\.colorScheme, .dark)
                         .accessibilityIdentifier("image-preview-loading")
                 } else {
+                    // EXPANDED_MEDIA_STATE_CLASS_NAME: a black 192pt box with the reason in white.
                     Text("Image unavailable. The file may have been moved or deleted.")
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(24)
+                        .frame(width: min(bounds.width, 512), height: 192)
+                        .background(.black, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border.opacity(0.7)) }
                         .accessibilityIdentifier("image-preview-unavailable")
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contextMenu {
                 if case .loaded(let payload, let raster) = image {
                     Button("Save Image…") { save(payload) }
@@ -228,11 +312,18 @@ private struct ChatImagePreviewContent: View {
                         .accessibilityIdentifier("copy-preview-image")
                 }
             }
-            .background {
-                WindowKeyMonitor { event, _ in handleKey(event, viewport: viewport) }
-                    .frame(width: 0, height: 0)
-                    .accessibilityHidden(true)
+            caption()
+            if let actionError {
+                Text(actionError)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.destructiveForeground)
+                    .accessibilityIdentifier("image-preview-action-error")
             }
+        }
+        .background {
+            WindowKeyMonitor { event, _ in handleKey(event) }
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
         }
         .task(id: item.payload) {
             let payload = await load(item)
@@ -243,61 +334,62 @@ private struct ChatImagePreviewContent: View {
                 image = .unavailable
             }
         }
-        if let actionError {
-            Text(actionError)
-                .font(.callout)
-                .foregroundStyle(.red)
-                .accessibilityIdentifier("image-preview-action-error")
-        }
     }
 
-    private func handleKey(_ event: NSEvent, viewport: CGSize) -> Bool {
+    private struct Layout {
+        /// The image at fit, before zoom.
+        let base: CGSize
+        /// The visible box: the zoomed image, capped by the bounds.
+        let box: CGSize
+    }
+
+    private func layout(_ image: CGSize, scale: CGFloat) -> Layout {
+        let fit = min(1, bounds.width / max(image.width, 1), bounds.height / max(image.height, 1))
+        let base = CGSize(width: image.width * fit, height: image.height * fit)
+        return Layout(base: base, box: CGSize(width: min(base.width * scale, bounds.width),
+                                              height: min(base.height * scale, bounds.height)))
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control])
         guard modifiers.isEmpty else { return false }
-        let fit = image.raster.map { fitted($0.size, in: viewport) } ?? .zero
+        let current = image.raster.map { layout($0.size, scale: zoom) }
         switch Int(event.keyCode) {
         case kVK_Escape: close()
         case kVK_LeftArrow, kVK_RightArrow:
             let direction = event.keyCode == kVK_LeftArrow ? -1 : 1
-            if fit.width * zoom > viewport.width {
-                pan = boundedPan(pan + CGSize(width: CGFloat(-direction) * 48, height: 0),
-                                 fit: fit, viewport: viewport, scale: zoom)
+            if let current, current.base.width * zoom > current.box.width {
+                pan = boundedPan(pan + CGSize(width: CGFloat(-direction) * 48, height: 0), layout: current, scale: zoom)
             } else {
                 guard let navigate else { return false }
                 navigate(direction)
             }
         case kVK_UpArrow, kVK_DownArrow:
-            guard zoom > 1 else { return false }
+            guard zoom > 1, let current else { return false }
             let direction: CGFloat = event.keyCode == kVK_UpArrow ? 1 : -1
-            pan = boundedPan(pan + CGSize(width: 0, height: direction * 48),
-                             fit: fit, viewport: viewport, scale: zoom)
+            pan = boundedPan(pan + CGSize(width: 0, height: direction * 48), layout: current, scale: zoom)
         default:
-            guard image.raster != nil else { return false }
+            guard let raster = image.raster else { return false }
             switch event.charactersIgnoringModifiers {
-            case "+", "=": updateZoom(zoom * 1.5, fit: fit, viewport: viewport)
-            case "-": updateZoom(zoom / 1.5, fit: fit, viewport: viewport)
-            case "0": updateZoom(1, fit: fit, viewport: viewport)
+            case "+", "=": updateZoom(zoom * 1.5, raster: raster)
+            case "-": updateZoom(zoom / 1.5, raster: raster)
+            case "0": updateZoom(1, raster: raster)
             default: return false
             }
         }
         return true
     }
 
-    private func fitted(_ image: CGSize, in viewport: CGSize) -> CGSize {
-        let scale = min(viewport.width / image.width, viewport.height / image.height)
-        return CGSize(width: image.width * scale, height: image.height * scale)
-    }
-
-    private func updateZoom(_ value: CGFloat, fit: CGSize, viewport: CGSize) {
+    private func updateZoom(_ value: CGFloat, raster: NSImage) {
         zoom = clampedZoom(value)
-        pan = boundedPan(pan, fit: fit, viewport: viewport, scale: zoom)
+        pan = boundedPan(pan, layout: layout(raster.size, scale: zoom), scale: zoom)
     }
 
     private func clampedZoom(_ scale: CGFloat) -> CGFloat { min(max(scale, 1), 8) }
 
-    private func boundedPan(_ offset: CGSize, fit: CGSize, viewport: CGSize, scale: CGFloat) -> CGSize {
-        let x = max(0, (fit.width * scale - viewport.width) / 2)
-        let y = max(0, (fit.height * scale - viewport.height) / 2)
+    private func boundedPan(_ offset: CGSize, layout: Layout, scale: CGFloat) -> CGSize {
+        let x = max(0, (layout.base.width * scale - layout.box.width) / 2)
+        let y = max(0, (layout.base.height * scale - layout.box.height) / 2)
         return CGSize(width: min(max(offset.width, -x), x), height: min(max(offset.height, -y), y))
     }
 

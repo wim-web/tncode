@@ -17,6 +17,13 @@ final class ComposerAttachmentTests: XCTestCase {
         XCTAssertEqual(raster.pixelsHigh, 2_100)
     }
 
+    func testFilePreviewSizeReadsLikeT3() {
+        XCTAssertEqual(ChatFilePreview.sizeLabel(1), String(localized: "\(1) KB"))
+        XCTAssertEqual(ChatFilePreview.sizeLabel(1_025), String(localized: "\(2) KB"))
+        XCTAssertEqual(ChatFilePreview.sizeLabel(64 * 1024), String(localized: "\(64) KB"))
+        XCTAssertEqual(ChatFilePreview.sizeLabel(1024 * 1024 - 1), String(localized: "\("1.0") MB"))
+    }
+
     func testOffscreenPreviewKeepsDraftAndQueuedCollectionsSeparate() async throws {
         try requireTestDesktop()
         let fixture = try Fixture()
