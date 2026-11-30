@@ -1,11 +1,10 @@
 import Carbon
 import SwiftUI
 
-struct SidebarProjectScopePicker<ProjectMenu: View>: View {
+struct SidebarProjectScopePicker: View {
     @ObservedObject var model: WorkspaceModel
     var availableHeight: CGFloat = 368
     let dismiss: () -> Void
-    @ViewBuilder let projectMenu: (Project) -> ProjectMenu
 
     @State private var order: [UUID] = []
     @State private var query = ""
@@ -92,7 +91,6 @@ struct SidebarProjectScopePicker<ProjectMenu: View>: View {
                                             model.openSettings(.project, projectID: project.id)
                                         }
                                     )
-                                    .contextMenu { projectMenu(project) }
                                 }
                             }
                         }

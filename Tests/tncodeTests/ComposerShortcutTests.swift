@@ -172,8 +172,9 @@ final class ComposerShortcutTests: XCTestCase {
             XCTAssertEqual(model.queuedMessages[1].attachments?.first?.id, editedAttachment.id)
             try await ui.press("queue-send-now-\(selected.id)")
             XCTAssertEqual(model.queuedMessages.map(\.id), waiting.filter { $0.id != selected.id }.map(\.id))
+            // The composer shows one button; with Queue as the usual action, ⌘ turns it into Steer.
             try await ui.setComposer("Explicit Steer")
-            try await ui.press("steer-message")
+            model.queueDraft(steering: true)
             let explicitSteer = try XCTUnwrap(model.conversation?.queuedMessages?.first { $0.text == "Explicit Steer" })
             try await ui.setComposer("Explicit Queue")
             try await ui.press("queue-message")

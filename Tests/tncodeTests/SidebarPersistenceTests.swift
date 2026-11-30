@@ -25,8 +25,9 @@ final class SidebarPersistenceTests: XCTestCase {
         let window = try SidebarOffscreenPanel(WorkspaceView(model: model, chatWidthMode: .comfortable))
         defer { window.close() }
         for _ in 0..<50 where window.element("sidebar-home") == nil { try await Task.sleep(for: .milliseconds(20)) }
+        // Like T3 Code's home route, the brand opens a new draft in the most recent project.
         XCTAssertTrue(window.element("sidebar-home")?.accessibilityPerformPress?() == true)
-        XCTAssertNil(model.workspace.selectedProject)
+        XCTAssertNotEqual(model.conversation?.id, draft.id)
         XCTAssertTrue(window.element("thread-row-\(draft.id)")?.accessibilityPerformPress?() == true)
         XCTAssertEqual(model.conversation?.id, draft.id)
         XCTAssertEqual(model.draft, "Keep this text.")
@@ -619,9 +620,7 @@ private struct SidebarPickerFixture: View {
 
     var body: some View {
         if showing {
-            SidebarProjectScopePicker(model: model, dismiss: { showing = false }) { _ in
-                EmptyView()
-            }
+            SidebarProjectScopePicker(model: model, dismiss: { showing = false })
         }
     }
 }

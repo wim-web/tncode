@@ -57,6 +57,17 @@ final class BrowserPreviewTests: XCTestCase {
                        "https://duckduckgo.com/?q=fixture%20terms")
     }
 
+    func testUnreachablePageNamesCommonFailuresInT3Wording() {
+        XCTAssertEqual(browserFriendlyError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost,
+                                            message: "Could not connect to the server."), "Connection refused")
+        XCTAssertEqual(browserFriendlyError(domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost,
+                                            message: "A server with the specified hostname could not be found."),
+                       "DNS address could not be found")
+        XCTAssertEqual(browserFriendlyError(domain: "WebKitErrorDomain", code: 102, message: "Frame load interrupted."),
+                       "Frame load interrupted")
+        XCTAssertEqual(browserFriendlyError(domain: NSURLErrorDomain, code: NSURLErrorUnknown, message: " "), "Network error")
+    }
+
     func testUnfinishedCustomTemplateSurvivesReopenAndUsesDuckDuckGo() throws {
         let suite = "BrowserSearchSettingsTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -141,8 +152,12 @@ final class BrowserPreviewTests: XCTestCase {
             "javascript:alert('fixture text')", "http://user:password@127.0.0.1:\(port)/fixture", " "
         ] {
             tab.address = address
+            let notices = tab.noticeCount
             tab.openAddress()
             XCTAssertTrue(tab.message?.hasPrefix("Could not open this address") == true, address)
+            XCTAssertEqual(tab.problem, .notice("Could not open this address", detail: "Enter an http or https URL."))
+            // The same notice again still shows its toast again.
+            XCTAssertEqual(tab.noticeCount, notices + 1, address)
             XCTAssertEqual(tab.pageURL, search, address)
             XCTAssertFalse(tab.isLoading, address)
         }
@@ -266,13 +281,19 @@ final class BrowserPreviewTests: XCTestCase {
             XCTAssertEqual(selected, id)
         }
 
-        try await waitFor("the Browser toolbar") { element("browser-find") != nil }
-        try press("browser-find")
+        func openFindFromMenu() async throws {
+            try press("browser-more")
+            try await waitFor("Find on page in the More menu") { element("browser-find") != nil }
+            try press("browser-find")
+            try await waitFor("the More menu to close") { element("browser-menu") == nil }
+        }
+
+        try await waitFor("the Browser toolbar") { element("browser-more") != nil }
+        try await openFindFromMenu()
         try await waitFor("unavailable-page feedback") { first.find?.status == .unavailable && element("browser-find-status") != nil }
         try press("browser-find-close")
         first.address = origin.appending(path: "first").absoluteString
-        try await waitFor("the Go button to enable") { element("browser-go")?.isAccessibilityEnabled?() == true }
-        try press("browser-go")
+        first.openAddress()
         try await waitFor("the first page") { first.webView.title == "First" && !first.isLoading && first.webView.window === window }
         XCTAssertTrue(window.makeFirstResponder(first.webView))
         try key(kVK_ANSI_F, "f", .command)
@@ -303,7 +324,7 @@ final class BrowserPreviewTests: XCTestCase {
         let cleared = try await selectedElement(in: first)
         XCTAssertEqual(cleared, "")
 
-        try press("browser-find")
+        try await openFindFromMenu()
         try await type("lantern", in: first)
         XCTAssertEqual(first.find?.status, .searching)
         first.address = origin.appending(path: "replacement").absoluteString
@@ -322,7 +343,7 @@ final class BrowserPreviewTests: XCTestCase {
         second.address = origin.appending(path: "other").absoluteString
         second.openAddress()
         try await waitFor("the second tab’s different document") { second.webView.title == "Other tab" && !second.isLoading }
-        try press("browser-find")
+        try await openFindFromMenu()
         let secondEditor = try await findEditor(in: second)
         XCTAssertEqual(secondEditor.string, "")
         try await type("daisy", in: second)

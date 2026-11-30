@@ -13,6 +13,65 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertEqual(CommandPaletteRow.matching("\"review build\"", in: rows).map(\.action), [.settings])
     }
 
+    func testActionsFollowT3OrderWordingAndShortcuts() {
+        let project = Project(id: UUID(), path: "/work/Alpha", title: "Alpha")
+        let thread = SidebarMessageSearch.Thread(projectID: project.id, threadID: UUID())
+        let browser = UUID()
+        let contents = CommandPaletteContents(projects: [project], availableProjects: [project], preferredProject: project.id,
+                                              threads: [], activeThread: nil, canStartScratchThread: true,
+                                              findThread: thread, findBrowserTab: browser, settingsProject: project)
+        let rows = contents.commands
+        XCTAssertEqual(rows.map(\.action), [
+            .newThread(project.id), .chooseProject, .newScratchThread, .findInCurrentThread(thread), .findInBrowser(browser),
+            .searchWorkspace(.files), .searchWorkspace(.contents), .addProject, .home, .settings, .projectSettings(project.id)
+        ])
+        XCTAssertEqual(rows.map(\.shortcut), ["⇧⌘N", nil, "⌥⌘N", "⌘F", "⌘F", "⌘P", "⇧⌘F", nil, nil, nil, nil])
+        XCTAssertEqual(rows.first?.titleEmphasis, "Alpha")
+        XCTAssertEqual(rows.first { $0.action == .settings }?.title, "Open settings")
+        XCTAssertEqual(contents.results(for: ">settings", choosingProject: false).first?.action, .settings)
+    }
+
+    func testThreadAndSettingRowsCarryTheirSecondLine() {
+        let active = Date(timeIntervalSince1970: 1_700_000_000)
+        let conversation = Conversation(id: UUID(), title: "Investigate cache", lastActiveAt: active)
+        let project = Project(id: UUID(), path: "/work/Alpha", title: "Alpha", conversations: [conversation])
+        var contents = CommandPaletteContents(projects: [project], availableProjects: [project], preferredProject: nil,
+                                              threads: SidebarThread.matching(in: [project], archived: false),
+                                              activeThread: nil, canStartScratchThread: false)
+        contents.settings = [SettingsSearchResult(page: .appearance, anchor: .colorScheme, title: "Color scheme",
+                                                  keywords: "theme dark light")]
+        let thread = contents.results(for: "cache", choosingProject: false).first
+        XCTAssertEqual(thread?.action, .openThread(conversation.id, project: project.id))
+        XCTAssertEqual(thread?.contextProject?.id, project.id)
+        XCTAssertEqual(thread?.date, active)
+        let setting = contents.results(for: "color scheme", choosingProject: false).first
+        XCTAssertEqual(setting?.subtitle, String(localized: "Settings · \(SettingsPage.appearance.title)"))
+        XCTAssertTrue(contents.results(for: "Settings", choosingProject: false).allSatisfy { $0.action != setting?.action },
+                      "The subtitle is for display; it does not make every setting match \"Settings\".")
+    }
+
+    func testFailedMessageSearchSettlesUntilTheQueryChanges() {
+        let conversation = Conversation(id: UUID(), title: "Unrelated")
+        let project = Project(id: UUID(), path: "/work/Alpha", title: "Alpha", conversations: [conversation])
+        let contents = CommandPaletteContents(projects: [project], availableProjects: [project], preferredProject: project.id,
+                                              threads: SidebarThread.matching(in: [project], archived: false),
+                                              activeThread: nil, canStartScratchThread: false)
+        var session = CommandPaletteSession()
+        session.query = "orbital lantern"
+        let search = session.messageSearch(in: contents, latestMessageID: nil)
+        XCTAssertNotNil(search)
+        XCTAssertFalse(session.messageSearchFailed(for: search))
+        session.fail(search!)
+        XCTAssertTrue(session.messageSearchFailed(for: search))
+        XCTAssertEqual(session.messageMatches(for: search)?.isEmpty, true)
+        session.query = "orbital lanterns"
+        let next = session.messageSearch(in: contents, latestMessageID: nil)
+        XCTAssertFalse(session.messageSearchFailed(for: next))
+        XCTAssertNil(session.messageMatches(for: next))
+        session.fail(search!)
+        XCTAssertFalse(session.messageSearchFailed(for: next), "A failure for an earlier query is ignored.")
+    }
+
     func testProjectSettingsUsesTheActiveFolderEvenWhenTheSidebarFiltersItOut() {
         let other = Project(id: UUID(), path: "/first/Project", title: "Project")
         let active = Project(id: UUID(), path: "/second/Project", title: "Project")

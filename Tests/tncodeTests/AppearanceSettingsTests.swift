@@ -130,7 +130,7 @@ final class AppearanceSettingsTests: XCTestCase {
         window.contentView = host
 
         let composer = { self.findSubview(in: host) { (field: NSTextField) in
-            field.placeholderString == "Ask Pi anything"
+            field.placeholderString == "Ask anything..."
         } }
         let transcript = { self.findSubview(in: host) { (view: NSScrollView) in
             view.bounds.width > 256

@@ -20,6 +20,13 @@ struct WindowChrome: NSViewRepresentable {
     final class Probe: NSView {
         private var observers: [NSObjectProtocol] = []
         private var chromeObservations: [NSKeyValueObservation] = []
+        /// AppKit lays the title bar out again on some window updates (switching threads, for one) and puts the
+        /// traffic lights back at their standard spot. Watching their frames lets the probe move them back in the
+        /// same pass, before the window draws, instead of on SwiftUI's next update a frame later.
+        private var frameObservers: [NSObjectProtocol] = []
+        private weak var watchedContainer: NSView?
+        /// Moving a button posts its own frame change; this keeps that from starting another layout.
+        private var layingOutTrafficLights = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -35,9 +42,11 @@ struct WindowChrome: NSViewRepresentable {
                     MainActor.assumeIsolated { self?.apply() }
                 })
             }
+            // Hide the title again before the window draws: restoring on the next run loop pass let the window
+            // title and the standard traffic lights flash over the sidebar header for a frame or two.
             chromeObservations = [
-                window.observe(\.titlebarAppearsTransparent) { [weak self] _, _ in self?.scheduleReapply() },
-                window.observe(\.titleVisibility) { [weak self] _, _ in self?.scheduleReapply() },
+                window.observe(\.titlebarAppearsTransparent) { [weak self] _, _ in self?.reapplyNow() },
+                window.observe(\.titleVisibility) { [weak self] _, _ in self?.reapplyNow() },
                 window.observe(\.styleMask) { [weak self] _, _ in self?.scheduleReapply() },
             ]
             apply()
@@ -45,6 +54,38 @@ struct WindowChrome: NSViewRepresentable {
 
         deinit {
             observers.forEach(NotificationCenter.default.removeObserver)
+            frameObservers.forEach(NotificationCenter.default.removeObserver)
+        }
+
+        private func watchTitlebarFrames() {
+            guard let window, let close = window.standardWindowButton(.closeButton),
+                  let container = close.superview?.superview, container !== watchedContainer else { return }
+            frameObservers.forEach(NotificationCenter.default.removeObserver)
+            frameObservers = []
+            watchedContainer = container
+            let views = [container, close.superview, close, window.standardWindowButton(.miniaturizeButton),
+                         window.standardWindowButton(.zoomButton)].compactMap { $0 }
+            for view in views {
+                view.postsFrameChangedNotifications = true
+                // No queue: the notification arrives while AppKit is still laying the title bar out.
+                frameObservers.append(NotificationCenter.default.addObserver(
+                    forName: NSView.frameDidChangeNotification, object: view, queue: nil) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.layoutTrafficLights() }
+                })
+            }
+        }
+
+        private var reapplying = false
+
+        /// Title visibility and transparency are restored at once; apply() writes only values that differ, so the
+        /// observers it wakes find nothing left to change.
+        private nonisolated func reapplyNow() {
+            MainActor.assumeIsolated {
+                guard !reapplying else { return }
+                reapplying = true
+                defer { reapplying = false }
+                apply()
+            }
         }
 
         /// Runs after the change that triggered it, so the window is not edited while it is still notifying.
@@ -63,6 +104,7 @@ struct WindowChrome: NSViewRepresentable {
                 window.styleMask.insert(.fullSizeContentView)
             }
             if window.isMovableByWindowBackground { window.isMovableByWindowBackground = false }
+            watchTitlebarFrames()
             layoutTrafficLights()
         }
 
@@ -71,7 +113,25 @@ struct WindowChrome: NSViewRepresentable {
             layoutTrafficLights()
         }
 
+        /// The standard distance between traffic lights on this macOS (23pt on macOS 26), read once from a window
+        /// that is never shown. Reading it from the live buttons picked up AppKit's half-finished layout and squeezed
+        /// them together.
+        private static let nativeButtonSpacing: CGFloat = {
+            let reference = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                                     styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                                     backing: .buffered, defer: false)
+            reference.isReleasedWhenClosed = false
+            reference.contentView?.superview?.layoutSubtreeIfNeeded()
+            guard let close = reference.standardWindowButton(.closeButton),
+                  let miniaturize = reference.standardWindowButton(.miniaturizeButton) else { return 20 }
+            let spacing = miniaturize.frame.minX - close.frame.minX
+            return spacing > close.frame.width ? spacing : close.frame.width + 6
+        }()
+
         func layoutTrafficLights() {
+            guard !layingOutTrafficLights else { return }
+            layingOutTrafficLights = true
+            defer { layingOutTrafficLights = false }
             guard let window, !window.styleMask.contains(.fullScreen),
                   let close = window.standardWindowButton(.closeButton),
                   let miniaturize = window.standardWindowButton(.miniaturizeButton),
@@ -85,7 +145,7 @@ struct WindowChrome: NSViewRepresentable {
                 frame.origin.y = window.frame.height - height
                 container.frame = frame
             }
-            let spacing = miniaturize.frame.minX - close.frame.minX
+            let spacing = Self.nativeButtonSpacing
             let y = height - WindowChrome.trafficLightOrigin.y - buttonHeight
             for (index, button) in [close, miniaturize, zoom].enumerated() {
                 let origin = CGPoint(x: WindowChrome.trafficLightOrigin.x + CGFloat(index) * spacing, y: y)

@@ -1,8 +1,11 @@
 import SwiftUI
 
+/// The draft hero's project combobox (T3 Code's DraftHeroHeadline picker): 288pt wide, a search field,
+/// 28pt project rows and Add project. Starting without a project is the hero's own link, not a row here.
 struct DraftProjectPicker: View {
     enum Destination: Hashable {
         case project(UUID)
+        /// No longer offered by the picker: the hero's "or start without a project" link does this.
         case noProject
         case addProject
     }
@@ -14,6 +17,8 @@ struct DraftProjectPicker: View {
     @State private var highlight: Destination?
     @State private var projectOrder: [UUID] = []
     @FocusState private var searchFocused: Bool
+
+    private static let rowHeight: CGFloat = 28
 
     private var projects: [Project] {
         var sorted = SidebarProjectFilter.orderedProjects(model.projects.sorted { $0.lastActivity > $1.lastActivity })
@@ -30,8 +35,7 @@ struct DraftProjectPicker: View {
         let matches = projects.filter { term.isEmpty || $0.title.localizedStandardContains(term) }.sorted {
             rank[$0.id, default: projectOrder.count] < rank[$1.id, default: projectOrder.count]
         }
-        let browseActions: [Destination] = model.project?.isScratch == true ? [.addProject] : [.noProject, .addProject]
-        let actions = term.isEmpty ? browseActions : []
+        let actions: [Destination] = term.isEmpty ? [.addProject] : []
         let destinations = matches.map { Destination.project($0.id) } + actions
         return (matches, actions, destinations)
     }
@@ -46,18 +50,18 @@ struct DraftProjectPicker: View {
     var body: some View {
         let (matches, actions, destinations) = results
         let selected = highlightedDestination(in: destinations)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                LucideIcon(.search, size: 16)
                     .foregroundStyle(palette.mutedForeground.opacity(0.55))
-                TextField("Search projects", text: Binding(get: { query }, set: { value in
+                TextField("Search projects...", text: Binding(get: { query }, set: { value in
                     if query != value { highlight = nil }
                     query = value
                 }))
                     .textFieldStyle(.plain)
                     .font(.system(size: 14))
                     .focused($searchFocused)
+                    .accessibilityLabel("Search projects")
                     .accessibilityIdentifier("draft-project-search")
                     .onSubmit { if let currentDestination { finish(currentDestination) } }
                     .submitScope()
@@ -67,13 +71,14 @@ struct DraftProjectPicker: View {
             .overlay(alignment: .bottom) {
                 Rectangle().fill(searchFocused ? palette.ring : palette.border.opacity(0.7)).frame(height: 1)
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 6)
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
             if destinations.isEmpty {
                 Text("No matching projects.")
                     .font(.system(size: 14))
                     .foregroundStyle(palette.mutedForeground)
-                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .frame(maxWidth: .infinity)
+                    .padding(8)
                     .accessibilityIdentifier("draft-project-no-results")
             } else {
                 ScrollViewReader { reader in
@@ -81,35 +86,27 @@ struct DraftProjectPicker: View {
                         VStack(spacing: 0) {
                             ForEach(matches) { project in
                                 let destination = Destination.project(project.id)
-                                row(project.title, icon: "folder", destination: destination, selected: selected,
+                                row(project.title, destination: destination, selected: selected,
                                     identifier: "draft-project-\(project.id)", project: project)
                                     .id(destination)
                             }
-                            if !matches.isEmpty && !actions.isEmpty {
-                                Rectangle().fill(palette.border).frame(height: 1).padding(.horizontal, 8).padding(.vertical, 4)
-                            }
-                            if actions.contains(.noProject) {
-                                row(String(localized: "No project"), icon: "doc", destination: .noProject, selected: selected,
-                                    identifier: "draft-no-project")
-                                    .id(Destination.noProject)
-                            }
                             if actions.contains(.addProject) {
-                                row(String(localized: "Add project"), icon: "folder.badge.plus", destination: .addProject, selected: selected,
+                                row(String(localized: "Add project"), destination: .addProject, selected: selected,
                                     identifier: "draft-add-project")
                                     .id(Destination.addProject)
                             }
                         }
+                        .padding(4)
                     }
                     .scrollIndicators(.never)
-                    .frame(height: min(296, CGFloat(destinations.count * 32 + 9)))
+                    .frame(height: min(296, CGFloat(destinations.count) * Self.rowHeight + 8))
                     .onChange(of: selected) { _, value in
                         if let value { reader.scrollTo(value) }
                     }
                 }
             }
         }
-        .padding(4)
-        .frame(width: 320)
+        .frame(width: 288)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Draft project chooser")
         .accessibilityIdentifier("draft-project-chooser")
@@ -163,9 +160,11 @@ struct DraftProjectPicker: View {
         model.setProjectPinned(id, pinned: project.pinned != true)
     }
 
-    private func row(_ title: String, icon: String, destination: Destination,
-                     selected: Destination?, identifier: String, project: Project? = nil) -> some View {
-        let current = model.project.map { $0.id == project?.id } ?? false
+    private func row(_ title: String, destination: Destination, selected: Destination?, identifier: String,
+                     project: Project? = nil) -> some View {
+        let current = project != nil && model.project?.id == project?.id
+        // Highlight (keyboard or pointer) wins over the current project's quieter selected fill.
+        let fill: Color = destination == selected ? palette.itemHighlight : current ? palette.itemSelected : .clear
         return HStack(spacing: 0) {
             Button { finish(destination) } label: {
                 HStack(spacing: 8) {
@@ -173,21 +172,22 @@ struct DraftProjectPicker: View {
                         if let project {
                             ProjectIconView(icon: project.icon, projectName: project.title)
                         } else {
-                            Image(systemName: icon).font(.system(size: 13)).foregroundStyle(palette.mutedForeground)
+                            LucideIcon(.folderPlus, size: 16).foregroundStyle(palette.mutedForeground)
                         }
                     }
                     .frame(width: 16)
                     .accessibilityHidden(true)
-                    Text(title).lineLimit(1).font(.system(size: 14))
-                    Spacer()
-                    if current { Image(systemName: "checkmark").font(.system(size: 12)).accessibilityHidden(true) }
+                    Text(verbatim: title)
+                        .lineLimit(1)
+                        .font(.system(size: 14))
+                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 8)
-                .frame(height: 32)
+                .frame(height: Self.rowHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(project?.path ?? "")
+            .help(Text(verbatim: title))
             .accessibilityAddTraits(current ? .isSelected : [])
             .accessibilityIdentifier(identifier)
             if let project {
@@ -198,7 +198,7 @@ struct DraftProjectPicker: View {
                         .font(.system(size: 11))
                         .foregroundStyle(palette.mutedForeground)
                         .opacity(pinned || destination == selected ? 1 : 0)
-                        .frame(width: 24, height: 32)
+                        .frame(width: 24, height: Self.rowHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -210,7 +210,6 @@ struct DraftProjectPicker: View {
         .onHover { hovering in
             if hovering { highlight = destination }
         }
-        .background(destination == selected ? palette.itemHighlight : .clear,
-                    in: RoundedRectangle(cornerRadius: 4))
+        .background(fill, in: RoundedRectangle(cornerRadius: 4))
     }
 }

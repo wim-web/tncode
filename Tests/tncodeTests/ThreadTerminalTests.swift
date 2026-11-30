@@ -33,6 +33,18 @@ final class ThreadTerminalTests: XCTestCase {
         XCTAssertTrue(drawer.groups.isEmpty)
     }
 
+    func testTerminalAndPanelTabChromeFollowT3() {
+        // No toolbar row: the drawer is its top border and the terminals.
+        XCTAssertEqual(TerminalDrawerHeight.defaultContent, TerminalDrawerHeight.defaultHeight - 1)
+        XCTAssertEqual(TerminalGroupChrome<EmptyView>.listWidth, 144)
+        XCTAssertEqual([ThreadTerminal.Command.split, .splitVertical, .new, .close].map(\.shortcut),
+                       ["⌘D", "⇧⌘D", "⌘N", "⌘W"])
+        XCTAssertEqual(WorkspacePanelTab.changes.title, "Diff")
+        XCTAssertEqual([WorkspacePanelTab.browser, .files, .changes, .terminal(1), .sideChat(UUID())].map(\.glyph),
+                       [.earth, .files, .fileDiff, .squareTerminal, .messagesSquare])
+        XCTAssertEqual(WorkspacePanelTabMetrics.barHeight, 52)
+    }
+
     @MainActor
     func testRightPanelTerminalControlsKeepIndependentPTYs() async throws {
         try requireTestDesktop()
@@ -140,7 +152,7 @@ final class ThreadTerminalTests: XCTestCase {
             return try XCTUnwrap(window.firstResponder as? TerminalSessionView)
         }
         func openAddPanelMenu() async throws {
-            if element("hide-right-panel") == nil { try await press("toggle-right-panel") }
+            if element("add-panel-surface") == nil { try await press("toggle-right-panel") }
             try await press("add-panel-surface")
         }
         func openPanelSurface(_ id: String) async throws {
@@ -186,7 +198,7 @@ final class ThreadTerminalTests: XCTestCase {
         let drawerPID = try await readyPID(of: drawer)
         let drawerTTY = try await verifyDirectoryAndTTY(in: local, terminal: drawer, name: "drawer")
         XCTAssertNil(defaults.object(forKey: TerminalPreference.confirmClose))
-        try await press("hide-terminal")
+        try await press("toggle-terminal")
         try await waitFor("drawer hide preserves the shell and does not prompt") {
             drawer.isHidden && kill(drawerPID, 0) == 0 && window.attachedSheet == nil
         }
@@ -269,7 +281,7 @@ final class ThreadTerminalTests: XCTestCase {
         }
         XCTAssertFalse(right.isHidden)
 
-        try await press("hide-right-panel")
+        try await press("toggle-right-panel")
         try await waitFor("hidden right panel keeps the drawer") {
             right.isHidden && !drawer.isHidden && element("right-panel-tab-terminal-2") == nil
         }
@@ -379,7 +391,7 @@ final class ThreadTerminalTests: XCTestCase {
         try key(kVK_ANSI_W, "w", modifiers: .command)
         try await press("confirm-close-right-terminal")
         try await waitFor("last right panel terminal closes the panel") {
-            kill(linkedPID, 0) == -1 && element("hide-right-panel") == nil
+            kill(linkedPID, 0) == -1 && element("add-panel-surface") == nil
         }
         try await select(pending)
         try await openAddPanelMenu()
@@ -584,7 +596,7 @@ final class ThreadTerminalTests: XCTestCase {
                                     thread: ThreadTerminalLocation, cwd: URL) async throws {
         let host = try XCTUnwrap(window.contentView)
         let key = "terminal-drawer-height.\(thread.thread.uuidString)"
-        try await waitFor("default 280-point drawer") { self.drawerHeight(in: host) == 280 && terminal.bounds.height == 249 }
+        try await waitFor("default 280-point drawer") { self.drawerHeight(in: host) == 280 && terminal.bounds.height == 279 }
         let divider = try XCTUnwrap(resizeDivider(in: host))
         XCTAssertEqual(divider.accessibilityIdentifier(), "terminal-drawer-resize-handle")
         XCTAssertEqual(divider.accessibilityLabel(), "Resize Terminal Drawer")
@@ -597,11 +609,11 @@ final class ThreadTerminalTests: XCTestCase {
         XCTAssertTrue(host.hitTest(start) === divider)
         divider.mouseDown(with: try mouse(.leftMouseDown, in: window, at: start))
         divider.mouseDragged(with: try mouse(.leftMouseDragged, in: window, at: start.offsetBy(dy: -300)))
-        try await waitFor("180-point minimum") { self.drawerHeight(in: host) == 180 && terminal.bounds.height == 149 }
+        try await waitFor("180-point minimum") { self.drawerHeight(in: host) == 180 && terminal.bounds.height == 179 }
         divider.mouseDragged(with: try mouse(.leftMouseDragged, in: window, at: start.offsetBy(dy: 1_000)))
-        try await waitFor("75-percent viewport cap") { self.drawerHeight(in: host) == 540 && terminal.bounds.height == 509 }
+        try await waitFor("75-percent viewport cap") { self.drawerHeight(in: host) == 540 && terminal.bounds.height == 539 }
         divider.mouseDragged(with: try mouse(.leftMouseDragged, in: window, at: start.offsetBy(dy: 80)))
-        try await waitFor("live 360-point drawer") { self.drawerHeight(in: host) == 360 && terminal.bounds.height == 329 }
+        try await waitFor("live 360-point drawer") { self.drawerHeight(in: host) == 360 && terminal.bounds.height == 359 }
         XCTAssertNil(defaults.object(forKey: key))
         divider.mouseUp(with: try mouse(.leftMouseUp, in: window, at: start.offsetBy(dy: 120)))
         try await waitFor("drawer height saved on release") { defaults.double(forKey: key) == 400 }
@@ -617,17 +629,17 @@ final class ThreadTerminalTests: XCTestCase {
         try await waitFor("accessibility value set") { self.drawerHeight(in: host) == 400 }
 
         window.setContentSize(NSSize(width: 800, height: 420))
-        try await waitFor("composer budget cap") { self.drawerHeight(in: host) == 260 && terminal.bounds.height == 229 }
+        try await waitFor("composer budget cap") { self.drawerHeight(in: host) == 260 && terminal.bounds.height == 259 }
         let capped = divider.convert(CGPoint(x: divider.bounds.midX, y: divider.bounds.midY), to: nil)
         divider.mouseDown(with: try mouse(.leftMouseDown, in: window, at: capped))
         divider.mouseDragged(with: try mouse(.leftMouseDragged, in: window, at: capped.offsetBy(dy: 150)))
         divider.mouseUp(with: try mouse(.leftMouseUp, in: window, at: capped.offsetBy(dy: 150)))
         XCTAssertEqual(defaults.double(forKey: key), 400)
         window.setContentSize(NSSize(width: 800, height: 300))
-        try await waitFor("available height below minimum") { self.drawerHeight(in: host) == 140 && terminal.bounds.height == 109 }
+        try await waitFor("available height below minimum") { self.drawerHeight(in: host) == 140 && terminal.bounds.height == 139 }
         window.setContentSize(NSSize(width: 800, height: 720))
         try await waitFor("restored preference after enlarging the host") {
-            self.drawerHeight(in: host) == 400 && terminal.bounds.height == 369
+            self.drawerHeight(in: host) == 400 && terminal.bounds.height == 399
         }
         XCTAssertTrue(window.firstResponder === terminal)
         print("Drawer fixture applied 280, 180, 540, 400, 416, 260 and 140 points. PTY grid \(originalGrid) → \(resizedGrid).")

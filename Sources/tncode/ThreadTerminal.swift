@@ -11,7 +11,19 @@ enum TerminalPreference {
 struct ThreadTerminal: View {
     static let maxPanesPerGroup = 4
 
-    enum Command { case new, split, splitVertical, close }
+    enum Command {
+        case new, split, splitVertical, close
+
+        /// The key `TerminalSessionView.handleShortcut` binds to the command while a terminal has focus.
+        var shortcut: String {
+            switch self {
+            case .new: "⌘N"
+            case .split: "⌘D"
+            case .splitVertical: "⇧⌘D"
+            case .close: "⌘W"
+            }
+        }
+    }
 
     let directory: String
     let number: Int

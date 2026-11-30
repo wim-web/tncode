@@ -62,6 +62,12 @@ entries.push({
   texts: textFile("ThirdPartyNotices/T3-Code.txt", "LICENSE"),
 });
 
+// Lucide's icons are drawn from the outlines in Sources/tncode/LucideIcons.generated.swift.
+entries.push({
+  id: "lucide", name: "Lucide", version: "0.564.0", license: "ISC",
+  texts: textFile("ThirdPartyNotices/Lucide.txt", "LICENSE"),
+});
+
 const nodeLicense = join(dirname(realpathSync(nodeBinary)), "..", "LICENSE");
 entries.push({
   id: "node", name: "Node.js", version: process.versions.node,

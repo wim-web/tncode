@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// A side chat in the right panel (T3 Code's SideThreadPane): a 36pt header, the conversation under a
+/// "Context from" divider naming the parent thread, and a composer.
 struct SideChatPane: View {
     @ObservedObject var model: WorkspaceModel
     @ObservedObject var session: SideChatSession
@@ -7,10 +9,12 @@ struct SideChatPane: View {
     let parentTitle: String
     let pasteboard: NSPasteboard
     let focus: FocusState<UUID?>.Binding
-    let openParent: () -> Void
     let delete: () -> Void
     let close: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
 
+    private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
     private var scope: SideChatScope { session.scope }
     private var canSend: Bool {
         session.phase == .ready && child.submissionID == nil &&
@@ -19,33 +23,11 @@ struct SideChatPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Text(child.displayTitle).font(.callout.weight(.medium)).lineLimit(1)
-                Spacer()
-                Button("Add to chat") { model.addSideChatToParent(scope) }
-                    .buttonStyle(.borderless)
-                    .help("Attach this side chat to the parent’s next message.")
-                    .accessibilityIdentifier("add-side-chat-to-chat")
-                    .disabled(!model.canAddSideChatToParent(scope))
-                panelIcon("Delete side chat", icon: "trash", id: "delete-side-chat", action: delete)
-                    .disabled(session.phase == .connecting || session.phase.isRunning)
-                panelIcon("Close side chat", icon: "xmark", id: "close-side-chat", action: close)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            Divider()
-            Button(action: openParent) {
-                Label(parentTitle, systemImage: "arrow.turn.up.left")
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .help("Open parent thread")
-            .accessibilityLabel("Open parent thread: \(parentTitle)")
-            .accessibilityIdentifier("open-side-chat-parent")
-            .padding(10)
+            // The model refuses to delete a side chat while it connects or answers, so the button waits too.
+            SideChatHeader(title: child.displayTitle, canAddToChat: model.canAddSideChatToParent(scope),
+                           addToChat: { model.addSideChatToParent(scope) },
+                           canDelete: session.phase != .connecting && !session.phase.isRunning,
+                           delete: delete, close: close)
             transcript
             composer
         }
@@ -60,23 +42,24 @@ struct SideChatPane: View {
     private var transcript: some View {
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    SideChatContextDivider(parentTitle: parentTitle)
+                        .padding(.top, 4)
+                        .padding(.bottom, 12)
                     ForEach(session.messages) { message in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(message.role == .user ? "You" : "Pi")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            transcriptText(message.text)
-                            ForEach(message.attachments ?? []) { attachment in
-                                Label(attachment.name, systemImage: "paperclip").font(.caption)
-                            }
-                        }
-                        .accessibilityIdentifier("side-chat-message-\(message.id)")
+                        messageRow(message.text, role: message.role, attachments: message.attachments ?? [])
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("side-chat-message-\(message.id)")
+                            .padding(.bottom, 16)
                     }
-                    if !session.partial.isEmpty { transcriptText(session.partial) }
+                    if !session.partial.isEmpty {
+                        messageRow(session.partial, role: .assistant)
+                            .accessibilityIdentifier("side-chat-streaming-reply")
+                            .padding(.bottom, 8)
+                    }
                     Color.clear.frame(height: 1).id("side-chat-bottom")
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 16)
             }
             .onChange(of: session.messages.last?.id, initial: true) { _, _ in reader.scrollTo("side-chat-bottom") }
             .onChange(of: session.partial) { _, _ in reader.scrollTo("side-chat-bottom") }
@@ -85,21 +68,57 @@ struct SideChatPane: View {
         .accessibilityIdentifier("side-chat-transcript")
     }
 
-    private func transcriptText(_ text: String) -> some View {
-        Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-             ?? AttributedString(text))
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    /// The main transcript's look: the user's words in a right-aligned bubble, replies as plain Markdown.
+    @ViewBuilder
+    private func messageRow(_ text: String, role: ChatMessage.Role, attachments: [SentAttachment] = []) -> some View {
+        let body = VStack(alignment: .leading, spacing: 6) {
+            if !text.isEmpty {
+                if role == .assistant {
+                    ChatMarkdownView(text: text)
+                } else {
+                    Text(verbatim: text)
+                        .font(.system(size: T3Type.body))
+                        .lineSpacing(T3Type.bodyLineSpacing)
+                        .padding(.vertical, T3Type.bodyLineSpacing / 2)
+                        .foregroundStyle(palette.foreground)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            ForEach(attachments) { attachment in
+                Label(attachment.name, systemImage: attachment.mimeType.hasPrefix("image/") ? "photo" : "doc.text")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.mutedForeground)
+                    .lineLimit(1)
+            }
+        }
+        if role == .user {
+            HStack(spacing: 0) {
+                Spacer(minLength: 48)
+                body
+                    .padding(12)
+                    .background(palette.userBubble, in: RoundedRectangle(cornerRadius: 16))
+            }
+        } else {
+            body
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             if let error = session.error {
-                Text(error).font(.callout).foregroundStyle(.red)
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("side-chat-error")
             }
             if session.phase == .closed {
                 Button("Reconnect") { model.retrySideChat(scope) }
+                    .buttonStyle(T3SmallButtonStyle(kind: .outline))
                     .accessibilityIdentifier("reconnect-side-chat")
             }
             if let approval = session.approval, let directory = model.workingDirectory {
@@ -113,19 +132,36 @@ struct SideChatPane: View {
                                   stop: { model.stopSideChat(scope) })
                     .id(question.request.scope.requestID)
             } else {
+                composerCard
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
+    }
+
+    /// The main composer's card and its round 32pt Send / Stop button.
+    private var composerCard: some View {
+        let shape = RoundedRectangle(cornerRadius: 16)
+        return VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(child.attachments ?? []) { attachment in
-                    HStack {
+                    HStack(spacing: 6) {
                         Label(attachment.name, systemImage: "paperclip").lineLimit(1)
-                        Spacer()
-                        panelIcon(String(localized: "Remove \(attachment.name)"), icon: "xmark",
-                                  id: "remove-side-file-\(attachment.id)") {
-                            model.removeSideChatFile(attachment.id, in: scope)
+                        Spacer(minLength: 0)
+                        Button { model.removeSideChatFile(attachment.id, in: scope) } label: {
+                            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
                         }
+                        .buttonStyle(T3IconButtonStyle(size: 20))
+                        .help(String(localized: "Remove \(attachment.name)"))
+                        .accessibilityLabel(String(localized: "Remove \(attachment.name)"))
+                        .accessibilityIdentifier("remove-side-file-\(attachment.id)")
                         .disabled(child.submissionID != nil)
                     }
-                    .font(.caption)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.mutedForeground)
                 }
-                ComposerTextField(target: .init(threadID: child.id), placeholder: String(localized: "Ask a side question"),
+                ComposerTextField(target: .init(threadID: child.id), placeholder: String(localized: "Ask anything..."),
                                   text: Binding(get: { model.sideChat(scope)?.draft ?? "" },
                                                 set: { model.editSideChat($0, in: scope) }),
                                   pasteboard: pasteboard,
@@ -136,25 +172,148 @@ struct SideChatPane: View {
                     .focusedValue(\.editingComposer, true)
                     .accessibilityIdentifier("side-chat-composer")
                     .disabled(child.submissionID != nil)
-                HStack {
-                    Text(child.model.model).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer()
-                    if session.phase.isRunning {
-                        Button("Stop") { model.stopSideChat(scope) }
-                            .accessibilityIdentifier("stop-side-chat")
-                            .disabled(!session.phase.canStop)
-                    } else {
-                        Button("Send") { model.sendSideChat(scope) }
-                            .buttonStyle(.borderedProminent)
-                            .accessibilityIdentifier("send-side-chat")
-                            .disabled(!canSend)
+            }
+            .padding(.horizontal, WorkspaceLayout.editorInset)
+            .padding(.top, WorkspaceLayout.editorInset)
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                if session.phase.isRunning {
+                    Button { model.stopSideChat(scope) } label: {
+                        RoundedRectangle(cornerRadius: 1.5).frame(width: 8, height: 8)
                     }
+                    .buttonStyle(T3StopButtonStyle())
+                    .help("Stop")
+                    .accessibilityLabel("Stop")
+                    .accessibilityIdentifier("stop-side-chat")
+                    .disabled(!session.phase.canStop)
+                } else {
+                    Button { model.sendSideChat(scope) } label: {
+                        T3SendGlyph()
+                    }
+                    .buttonStyle(T3SendButtonStyle())
+                    .accessibilityLabel("Send")
+                    .accessibilityIdentifier("send-side-chat")
+                    .disabled(!canSend)
                 }
             }
+            .frame(minHeight: 32)
+            .padding(.horizontal, 9)
+            .padding(.bottom, 9)
         }
-        .padding(10)
-        .background(.quaternary.opacity(0.36), in: RoundedRectangle(cornerRadius: 10))
-        .padding(10)
+        .background {
+            shape
+                .fill(palette.composerFill)
+                .background(.ultraThinMaterial, in: shape)
+                .shadow(color: .black.opacity(palette.isDark ? 0 : 0.05), radius: 1, y: 1)
+        }
+        .overlay { shape.strokeBorder(palette.composerBorder).allowsHitTesting(false) }
+    }
+}
+
+/// The side chat header: title, "Add to chat", delete and close (T3 Code's SideThreadPane header).
+private struct SideChatHeader: View {
+    let title: String
+    let canAddToChat: Bool
+    let addToChat: () -> Void
+    let canDelete: Bool
+    let delete: () -> Void
+    let close: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        HStack(spacing: 4) {
+            Text(verbatim: title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.foreground)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Add to chat", action: addToChat)
+                .buttonStyle(T3SmallButtonStyle(kind: .ghost, height: 24))
+                .help(Text(localized: canAddToChat ? "Adds this side chat to the main thread's next message."
+                                                   : "Available after the first message."))
+                .accessibilityIdentifier("add-side-chat-to-chat")
+                .disabled(!canAddToChat)
+            iconButton(.trash2, "Delete side chat", id: "delete-side-chat", action: delete)
+                .disabled(!canDelete)
+            iconButton(.x, "Close side chat", id: "close-side-chat", action: close)
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .frame(height: 36)
+        .overlay(alignment: .bottom) { palette.border.frame(height: 1) }
+    }
+
+    private func iconButton(_ glyph: LucideGlyph, _ title: String, id: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            LucideIcon(glyph, size: 14)
+        }
+        .buttonStyle(T3IconButtonStyle(size: 24))
+        .accessibilityLabel(Text(localized: title))
+        .accessibilityIdentifier(id)
+    }
+}
+
+/// T3 Code's TimelineSystemDivider for a side chat: lines on both sides of "Context from · {parent}".
+private struct SideChatContextDivider: View {
+    let parentTitle: String
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        HStack(spacing: 8) {
+            palette.border.opacity(0.7).frame(height: 1)
+            HStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    LucideIcon(.messagesSquare, size: 12)
+                    Text("Context from")
+                        .fontWeight(.medium)
+                }
+                .fixedSize()
+                Text(verbatim: "·\u{00a0}\(parentTitle)")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .opacity(0.7)
+                    .frame(maxWidth: 320)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .layoutPriority(1)
+            palette.border.opacity(0.7).frame(height: 1)
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(palette.mutedForeground)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("side-chat-parent")
+    }
+}
+
+/// What the right panel shows for a side chat that no longer exists.
+struct SideChatMissingPane: View {
+    let close: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        VStack(alignment: .leading, spacing: 0) {
+            SideChatHeader(title: String(localized: "Side chat"), canAddToChat: false, addToChat: {},
+                           canDelete: false, delete: {}, close: close)
+            Text("This side chat was deleted.")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.mutedForeground)
+                .padding(12)
+                .accessibilityIdentifier("side-chat-deleted")
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("side-chat-pane")
     }
 }
 
@@ -163,39 +322,91 @@ struct SideChatDeletion {
     let title: String
 }
 
+/// In-app confirmation in the T3 dialog style: glass card, 24pt header, footer band with Cancel and Confirm.
 struct SideChatDeleteConfirmation: View {
     let request: SideChatDeletion
     let finish: (Bool) -> Void
     private enum Choice { case cancel, confirm }
     @FocusState private var choice: Choice?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Delete side chat \"\(request.title)\"?").font(.headline)
-                .accessibilityIdentifier("side-chat-delete-title")
-            Text("This permanently clears its conversation history.")
-                .accessibilityIdentifier("side-chat-delete-message")
-            HStack {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let shape = RoundedRectangle(cornerRadius: 16)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Delete side chat \"\(request.title)\"?")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(palette.foreground)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("side-chat-delete-title")
+                Text("This permanently clears its conversation history.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.mutedForeground)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("side-chat-delete-message")
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
                 Spacer()
                 Button("Cancel") { finish(false) }
+                    .buttonStyle(T3ButtonStyle(kind: .outline))
                     .focused($choice, equals: .cancel)
                     .accessibilityIdentifier("cancel-side-chat-delete")
                 Button("Confirm", role: .destructive) { finish(true) }
+                    .buttonStyle(SideChatDestructiveButtonStyle())
                     .focused($choice, equals: .confirm)
                     .accessibilityIdentifier("confirm-side-chat-delete")
             }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            .background(palette.dialogFooterFill)
+            .overlay(alignment: .top) { palette.dialogBorder.frame(height: 1) }
         }
         .onExitCommand { finish(false) }
         .onKeyPress(.return) {
             finish(choice == .confirm)
             return .handled
         }
-        .padding(20)
-        .frame(width: 400)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .shadow(radius: 18)
+        .frame(maxWidth: 512)
+        .background(.ultraThinMaterial, in: shape)
+        .background(palette.dialogGlass, in: shape)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(palette.dialogBorder).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(palette.isDark ? 0.6 : 0.2), radius: 24, y: 12)
+        .padding(24)
         .task { choice = .cancel }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("side-chat-delete-confirmation")
+    }
+}
+
+/// Filled destructive button, 28pt tall, radius 8 (ui/button.tsx `variant="destructive" size="sm"`).
+private struct SideChatDestructiveButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes))
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        let palette: T3Palette
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 28)
+                .background(palette.destructive.opacity(hovering ? 0.9 : 1), in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(RoundedRectangle(cornerRadius: 8))
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .onHover { hovering = $0 }
+        }
     }
 }

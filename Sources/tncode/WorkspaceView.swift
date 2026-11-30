@@ -40,6 +40,16 @@ struct WorkspaceView: View {
     @FocusState private var findFocused: Bool
     @State private var findSelection: ComposerTextField.FindSelection?
     @State private var showingDetails = false
+    @State private var maximizedPanels: Set<UUID> = []
+    @State private var panelAddButtonFrame: CGRect?
+    @State private var detailsChanges: DetailsChanges?
+    @State private var commandHeld = false
+    @State private var showingPermissions = false
+    @AppStorage("sidebarHidden") private var sidebarHidden = false
+    @State private var openDraftListing: OpenDraftListing?
+    @State private var linkingGitHubItem: ThreadGitHubLinkRequest?
+    private static let detailSpace = "workspace-detail"
+    @State private var utilityPage: GitHubUtilityPage?
     @State private var browserPanels: [UUID: ThreadBrowserPreview] = [:]
     @State private var rightPanels: [UUID: WorkspaceRightPanelState] = [:]
     @State private var addingPanelSurface: UUID?
@@ -59,12 +69,12 @@ struct WorkspaceView: View {
     @State private var paletteReturnFocus: PaletteReturnFocus?
     @State private var openTerminals: [ThreadTerminalDrawerState] = []
     @State private var terminalDrawerReservedHeight: CGFloat = 0
-    @State private var settledExpanded = false
+    @AppStorage("sidebarSettledShelfExpanded") private var settledExpanded = false
     @State private var customSnooze: SnoozeRequest?
     @State private var openOptionsAfterSnooze = false
-    @State private var rename: RenameTarget?
+    @State private var inlineRename: InlineRename?
+    @FocusState private var inlineRenameFocused: Bool
     @State private var title = ""
-    @State private var removingProject: Project?
     @State private var archiveConfirmation: ArchiveRequest?
     @State private var archiveFailure: ArchiveFailure?
     @State private var notice: Notice?
@@ -183,16 +193,27 @@ struct WorkspaceView: View {
         let message: String
     }
 
-    private enum RenameTarget {
-        case project(UUID)
-        case conversation(UUID, project: UUID)
+    /// SidebarDraftBlock freezes the open draft: it is listed, and titled, as it was when it opened, so typing
+    /// in it doesn't move the sidebar.
+    private struct OpenDraftListing: Equatable {
+        let threadID: UUID
+        let listed: Bool
+        let title: String
+    }
 
-        var fieldLabel: String {
-            switch self {
-            case .project: String(localized: "Project name")
-            case .conversation: String(localized: "Thread title")
-            }
-        }
+    private struct DetailsChanges: Equatable {
+        let location: WorkspaceFilesLocation
+        let base: String?
+        let insertions: Int
+        let deletions: Int
+    }
+
+    /// T3 Code renames a thread in place: the header title or the sidebar row turns into a field.
+    private struct InlineRename: Equatable {
+        let threadID: UUID
+        let projectID: UUID
+        let inHeader: Bool
+        let original: String
     }
 
     private enum PaletteReturnFocus {
@@ -228,6 +249,8 @@ struct WorkspaceView: View {
 
     private struct SidebarShelves {
         let hasThreads: Bool
+        /// SidebarDraftBlock: unsent new threads, newest first, above everything else.
+        var drafts: [SidebarThread] = []
         let pinned: [SidebarThread]
         let active: [SidebarThread]
         let groups: [SidebarProjectGroup]
@@ -238,6 +261,8 @@ struct WorkspaceView: View {
     private struct SidebarProjectGroup: Identifiable {
         let project: Project
         let rows: [SidebarThread]
+        /// The threads a closed folder hides; its header counts them and shows their most urgent state.
+        var hidden: [SidebarThread] = []
         var id: UUID { project.id }
     }
 
@@ -286,6 +311,17 @@ struct WorkspaceView: View {
                     composerModelPicker = nil
                     showingSidebarFilters = false
                 }
+            }
+            // Leaving the thread a utility page opened over returns to the main app, as T3 Code's routes do.
+            .onChange(of: model.threadSelectionRevision) { _, _ in utilityPage = nil }
+            .onChange(of: model.conversation?.id) { _, _ in utilityPage = nil }
+            .onChange(of: model.conversation?.id, initial: true) { _, _ in
+                guard let thread = model.conversation, thread.isDraft == true else {
+                    openDraftListing = nil
+                    return
+                }
+                openDraftListing = OpenDraftListing(threadID: thread.id, listed: model.showsInSidebar(thread),
+                                                    title: draftPreviewTitle(thread, frozen: false))
             }
     }
 
@@ -338,14 +374,20 @@ struct WorkspaceView: View {
                 let viewportWidth = window.size.width
                 let width = WorkspaceLayout.sidebarWidth(in: viewportWidth, preferred: sidebarWidth, drag: sidebarDrag)
                 HStack(spacing: 0) {
+                    // A hidden sidebar stays mounted at zero width so its scroll position and state survive.
                     sidebar(shelves: shelves)
-                        .frame(width: width)
-                    WorkspaceDivider(label: "Resize sidebar", width: width, drag: $sidebarDrag,
-                                     color: workspaceEdge) { translation in
-                        sidebarWidth = WorkspaceLayout.sidebarWidth(
-                            in: viewportWidth, preferred: sidebarWidth, drag: translation)
+                        .frame(width: sidebarHidden ? 0 : width)
+                        .clipped()
+                        .allowsHitTesting(!sidebarHidden)
+                        .accessibilityHidden(sidebarHidden)
+                    if !sidebarHidden {
+                        WorkspaceDivider(label: "Resize sidebar", width: width, drag: $sidebarDrag,
+                                         color: workspaceEdge) { translation in
+                            sidebarWidth = WorkspaceLayout.sidebarWidth(
+                                in: viewportWidth, preferred: sidebarWidth, drag: translation)
+                        }
+                        .zIndex(1)
                     }
-                    .zIndex(1)
                     detail(viewport: window.size)
                 }
                 .accessibilityHidden(showingSidebarFilters)
@@ -358,6 +400,9 @@ struct WorkspaceView: View {
             .opacity(model.showingWelcome ? 0 : 1)
             .accessibilityHidden(blocked)
             .disabled(blocked)
+            .overlay(alignment: .topLeading) {
+                if !model.showingWelcome { sidebarToggle }
+            }
             if model.showingWelcome { welcome }
             if let imagePreview, let imageIndex {
                 ChatImagePreviewDialog(items: images, index: imageIndex, close: closeImagePreview,
@@ -426,6 +471,10 @@ struct WorkspaceView: View {
                     return true
                 }
                 guard !event.isARepeat else { return false }
+                if modifiers == .command, event.keyCode == kVK_ANSI_B, acceptsWorkspaceKeys(in: window) {
+                    toggleSidebar()
+                    return true
+                }
                 if case .toggle(let mode)? = CommandPaletteSession.Key(event) {
                     return openCommandPalette(in: window, startingAt: .init(fileSearchMode: mode))
                 }
@@ -583,7 +632,7 @@ struct WorkspaceView: View {
         .sheet(isPresented: $choosingWorkspace) {
             if let project = model.project { ThreadLocationView(project: project, model: model) }
         }
-        .sheet(item: $customSnooze, onDismiss: {
+        .t3Dialog(item: $customSnooze, width: CustomSnoozeView.width, onDismiss: {
             guard openOptionsAfterSnooze else { return }
             openOptionsAfterSnooze = false
             model.openSettings(.threads, anchor: .snoozeOptions)
@@ -596,11 +645,14 @@ struct WorkspaceView: View {
                 if confirmed { finishSnooze(request) }
             }
         }
-        .sheet(item: $choosingBranch, onDismiss: {
+        .sheet(item: Binding(get: { branchPickerInStrip ? nil : choosingBranch },
+                             set: { if $0 == nil { choosingBranch = nil } })) { scope in
+            BranchPickerView(scope: scope, model: model, pasteboard: workspacePasteboard) { choosingBranch = nil }
+        }
+        .onChange(of: choosingBranch == nil) { _, closed in
+            guard closed else { return }
             if restoreBranchComposerFocus { focusCurrentComposer() }
             restoreBranchComposerFocus = false
-        }) { scope in
-            BranchPickerView(scope: scope, model: model, pasteboard: workspacePasteboard) { choosingBranch = nil }
         }
         .task(id: BranchReadRequest(scope: model.branchPickerScope, revision: model.repositoryRevision)) {
             guard let scope = model.branchPickerScope else { return }
@@ -611,37 +663,18 @@ struct WorkspaceView: View {
                 if !Task.isCancelled { loadedBranch = nil }
             }
         }
-        .confirmationDialog("Close this thread’s terminals?", isPresented: Binding(
-            get: { terminalWorkspaceChange != nil },
-            set: { if !$0 { terminalWorkspaceChange = nil } }
-        ), presenting: terminalWorkspaceChange) { thread in
-            Button("Close Terminal and Choose Workspace", role: .destructive) {
-                guard model.conversation?.id == thread else { return }
-                openTerminals.removeAll { $0.id.thread == thread }
-                closePanelTerminals(in: thread)
-                choosingWorkspace = true
-            }
-        } message: { _ in
-            Text("Workspace changes require a new terminal in the selected folder.")
+        .t3ConfirmDialog(item: $terminalWorkspaceChange,
+                         title: { _ in String(localized: "Close this thread’s terminals?") },
+                         message: { _ in String(localized: "Workspace changes require a new terminal in the selected folder.") },
+                         destructive: true, identifier: { _ in "terminal-workspace-change" }) { thread in
+            guard model.conversation?.id == thread else { return }
+            openTerminals.removeAll { $0.id.thread == thread }
+            closePanelTerminals(in: thread)
+            choosingWorkspace = true
         }
-        .sheet(item: $closingTerminals) { request in
-            VStack(alignment: .leading, spacing: 14) {
-                Text(request.title).font(.headline)
-                Text(request.message)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { closingTerminals = nil }
-                        .keyboardShortcut(.cancelAction)
-                        .accessibilityIdentifier("cancel-close-\(request.accessibilitySuffix)")
-                    Button("Close", role: .destructive) {
-                        closingTerminals = nil
-                        closeTerminals(request.target)
-                    }
-                    .accessibilityIdentifier("confirm-close-\(request.accessibilitySuffix)")
-                }
-            }
-            .padding(20)
-            .frame(width: 360)
+        .t3ConfirmDialog(item: $closingTerminals, title: { $0.title }, message: { $0.message }, destructive: true,
+                         identifier: { "close-\($0.accessibilitySuffix)" }) { request in
+            closeTerminals(request.target)
         }
         .sheet(item: $model.promptLinkReview, onDismiss: {
             if let scope = focusAfterPromptLink, scope == model.draftProjectScope {
@@ -671,33 +704,10 @@ struct WorkspaceView: View {
                 revealOpenedProject()
             }
         }
-        .alert("Rename", isPresented: Binding(get: { rename != nil }, set: { if !$0 { rename = nil } })) {
-            TextField(rename?.fieldLabel ?? String(localized: "Name"), text: $title)
-                .accessibilityIdentifier("rename-title")
-            Button("Cancel", role: .cancel) { rename = nil }
-                .accessibilityIdentifier("cancel-rename")
-            Button("Save") { saveTitle() }
-                .accessibilityIdentifier("save-rename")
-                .keyboardShortcut(.defaultAction)
-        }
-        .alert("Archive thread \"\(archiveConfirmation?.title ?? "")\"?",
-               isPresented: Binding(get: { archiveConfirmation != nil },
-                                    set: { if !$0 { archiveConfirmation = nil } }),
-               presenting: archiveConfirmation) { request in
-            Button("Cancel", role: .cancel) { archiveConfirmation = nil }
-                .accessibilityIdentifier("cancel-archive-thread")
-            Button("Confirm") { archive(request) }
-                .accessibilityIdentifier("confirm-archive-thread")
-        }
-        .confirmationDialog("Remove project from the sidebar?",
-                            isPresented: Binding(get: { removingProject != nil },
-                                                 set: { if !$0 { removingProject = nil } }),
-                            presenting: removingProject) { project in
-            Button("Remove Project", role: .destructive) {
-                model.removeProject(project.id)
-            }
-        } message: { _ in
-            Text("The folder and its threads stay on disk.")
+        .t3ConfirmDialog(item: $archiveConfirmation,
+                         title: { String(localized: "Archive thread \"\($0.title)\"?") },
+                         identifier: { _ in "archive-thread" }) { request in
+            archive(request)
         }
     }
 
@@ -764,7 +774,7 @@ struct WorkspaceView: View {
     private func sidebar(shelves: SidebarShelves) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                Button(action: model.showHome) {
+                Button(action: openHomeDraft) {
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
                         // "tncode" set like T3 Code's wordmark: a bold mark followed by a muted word.
                         Text(verbatim: "tn").font(.system(size: 15, weight: .bold)).foregroundStyle(palette.sidebarForeground)
@@ -784,7 +794,8 @@ struct WorkspaceView: View {
                 navigationButton(.forward)
                 Spacer(minLength: 0)
             }
-            .padding(.leading, WorkspaceLayout.trafficLightInset)
+            // The brand starts at T3 Code's title bar content inset, past the sidebar toggle.
+            .padding(.leading, WorkspaceLayout.titlebarContentLeft - 4)
             .padding(.trailing, 8)
             .frame(height: WorkspaceLayout.headerHeight)
             .background(WindowDragArea())
@@ -819,22 +830,11 @@ struct WorkspaceView: View {
                     } else {
                         LazyVStack(alignment: .leading, spacing: 1) {
                             threadShelves(shelves)
+                            sidebarNoThreads(shelves)
                         }
                         .padding(.horizontal, 8)
                         VStack(alignment: .leading, spacing: 1) {
                             bottomShelves(shelves)
-                            if !shelves.hasThreads && !projectFilter.selection.isEmpty {
-                                VStack(spacing: 8) {
-                                    Text("No threads in the selected projects")
-                                        .foregroundStyle(palette.mutedForeground.opacity(0.6))
-                                    Button("Show all projects") { model.updateSidebarScope { $0.clear() } }
-                                        .buttonStyle(T3SidebarOutlineButtonStyle())
-                                        .accessibilityIdentifier("sidebar-clear-project-scope")
-                                }
-                                .font(.system(size: 12))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 24)
-                            }
                         }
                         .padding(.horizontal, 8)
                         .padding(.bottom, 8)
@@ -850,49 +850,7 @@ struct WorkspaceView: View {
                 }
             }
 
-            if model.snoozeUndoCount > 0 {
-                HStack {
-                    let count = model.snoozeUndoCount
-                    Text(count == 1 ? "Snoozed 1 thread" : "Snoozed \(count) threads")
-                        .accessibilityIdentifier("snooze-undo-notice")
-                    Spacer()
-                    Button("Undo", action: model.undoSnooze)
-                        .accessibilityIdentifier("undo-snooze")
-                }
-                .font(.system(size: 12))
-                .foregroundStyle(palette.sidebarMuted)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 7)
-            }
-            HStack(spacing: 4) {
-                Button { model.openSettings() } label: {
-                    Image(systemName: "gearshape")
-                }
-                .buttonStyle(T3SidebarIconButtonStyle(size: 32))
-                .help("Settings")
-                .accessibilityLabel("Settings")
-                .accessibilityIdentifier("model-settings")
-                Button { model.openSettings(.usage) } label: {
-                    Image(systemName: "chart.bar")
-                }
-                .buttonStyle(T3SidebarIconButtonStyle(size: 32))
-                .help("Usage (⌘U)")
-                .accessibilityLabel("Usage")
-                .accessibilityIdentifier("sidebar-usage")
-                .disabled(model.startupFailure != nil)
-                Spacer(minLength: 0)
-                Button { model.openFolder() } label: {
-                    Image(systemName: "folder.badge.plus")
-                }
-                .buttonStyle(T3SidebarIconButtonStyle(size: 32))
-                .help("Add Project")
-                .accessibilityLabel("Add Project")
-                .accessibilityIdentifier("open-project")
-                .disabled(model.blocksLeavingThread)
-            }
-            .padding(.horizontal, 8)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
+            sidebarFooter
         }
         .background(rail)
         .onChange(of: canReorderThreads) { _, allowed in
@@ -903,16 +861,20 @@ struct WorkspaceView: View {
         .contentShape(Rectangle())
         .overlay {
             if targetingProjectDrop && targetingAttachmentRow == nil && !model.blocksLeavingThread {
-                Label("Drop folders to add projects", systemImage: "folder.badge.plus")
-                    .font(.callout.weight(.medium))
-                    .multilineTextAlignment(.center)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8).strokeBorder(accent, lineWidth: 2)
-                    }
-                    .padding(5)
+                VStack(spacing: 8) {
+                    LucideIcon(.folderPlus, size: 20).foregroundStyle(palette.mutedForeground)
+                    Text("Drop folders to add projects")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.sidebarForeground)
+                }
+                .multilineTextAlignment(.center)
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(rail.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(palette.primary.opacity(0.7), lineWidth: 1)
+                }
+                .padding(6)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -924,17 +886,138 @@ struct WorkspaceView: View {
         }
     }
 
+    /// T3 Code's SidebarChromeFooter: Settings, Pull requests, Issues and Usage, or Back while a utility page is open.
+    private var sidebarFooter: some View {
+        HStack(spacing: 4) {
+            if utilityPage != nil {
+                Button { utilityPage = nil } label: {
+                    HStack(spacing: 8) {
+                        LucideIcon(.arrowLeft).foregroundStyle(palette.sidebarIcon)
+                        Text("Back").font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(palette.sidebarMuted.opacity(0.8))
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(T3SidebarRowButtonStyle())
+                .accessibilityIdentifier("sidebar-back")
+            } else {
+                sidebarUtilityButton("Settings", icon: .settings, id: "model-settings") { model.openSettings() }
+                if let scope = model.gitHubScope, scope.canReadRepository {
+                    sidebarUtilityButton("Pull requests", icon: .gitPullRequestArrow, id: "pull-requests") {
+                        utilityPage = .init(kind: .pullRequests, scope: scope)
+                    }
+                    .disabled(model.blocksLeavingThread)
+                    sidebarUtilityButton("Issues", icon: .circleDot, id: "issues") {
+                        utilityPage = .init(kind: .issues, scope: scope)
+                    }
+                    .disabled(model.blocksLeavingThread)
+                }
+                sidebarUtilityButton("Usage", icon: .chartNoAxesColumn, id: "sidebar-usage") { model.openSettings(.usage) }
+                    .disabled(model.startupFailure != nil)
+                Spacer(minLength: 0)
+            }
+            if model.snoozeUndoCount > 0 { snoozeUndoNotice }
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+    }
+
+    /// SidebarThreadUndoNotice: "Snoozed," with an Undo link, at the end of the footer row.
+    private var snoozeUndoNotice: some View {
+        let count = model.snoozeUndoCount
+        return HStack(spacing: 4) {
+            Text(count == 1 ? "Snoozed," : "Snoozed \(count),")
+                .foregroundStyle(palette.sidebarMuted)
+            Button("Undo", action: model.undoSnooze)
+                .buttonStyle(T3TextLinkStyle(color: palette.sidebarForeground, underline: true))
+                .accessibilityIdentifier("undo-snooze")
+        }
+        .font(.system(size: 11))
+        .lineLimit(1)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(count == 1 ? "Snoozed 1 thread" : "Snoozed \(count) threads")
+        .accessibilityIdentifier("snooze-undo-notice")
+    }
+
+    private func sidebarUtilityButton(_ label: String, icon: LucideGlyph, id: String,
+                                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            LucideIcon(icon)
+        }
+        .buttonStyle(T3SidebarIconButtonStyle(size: 32))
+        .help(Text(localized: label))
+        .accessibilityLabel(Text(localized: label))
+        .accessibilityIdentifier(id)
+    }
+
+    /// AppSidebarLayout's SidebarTrigger: fixed past the traffic lights whether or not the sidebar shows.
+    private var sidebarToggle: some View {
+        Button(action: toggleSidebar) {
+            LucideIcon(sidebarHidden ? .panelLeft : .panelLeftClose)
+        }
+        .buttonStyle(T3IconButtonStyle(size: WorkspaceLayout.titlebarControlSize, hoverFill: palette.sidebarAccent))
+        .help("Toggle main sidebar (⌘B)")
+        .accessibilityLabel("Toggle main sidebar")
+        .accessibilityAddTraits(sidebarHidden ? [] : .isSelected)
+        .accessibilityIdentifier("toggle-sidebar")
+        .padding(.leading, WorkspaceLayout.sidebarToggleX)
+        .frame(height: WorkspaceLayout.headerHeight)
+    }
+
+    private func toggleSidebar() {
+        if !sidebarHidden { showingSidebarFilters = false }
+        withAnimation(.easeOut(duration: 0.2)) { sidebarHidden.toggle() }
+    }
+
     private func navigationButton(_ direction: WorkspaceModel.NavigationDirection) -> some View {
         let back = direction == .back
         let label = back ? "Go back" : "Go forward"
         return Button { model.navigate(direction) } label: {
-            Image(systemName: back ? "arrow.left" : "arrow.right").font(.system(size: 13))
+            LucideIcon(back ? .arrowLeft : .arrowRight, size: 14)
         }
         .buttonStyle(T3IconButtonStyle(hoverFill: palette.sidebarAccent))
         .help(back ? "Go back (⌘[)" : "Go forward (⌘])")
         .accessibilityLabel(Text(localized: label))
         .accessibilityIdentifier(back ? "workspace-history-back" : "workspace-history-forward")
         .disabled(!model.canNavigate(direction))
+    }
+
+    /// T3 Code's message when the scope leaves no pinned, active or snoozed rows to show.
+    @ViewBuilder
+    private func sidebarNoThreads(_ shelves: SidebarShelves) -> some View {
+        let shown = shelves.pinned.count + shelves.active.count + shelves.snoozed.count
+        let scoped = orderedProjects.filter { projectFilter.selection.contains($0.id) }
+        if !model.showArchive, !grouped, shown == 0, shelves.settled.isEmpty || !scoped.isEmpty {
+            VStack(spacing: 8) {
+                if scoped.isEmpty {
+                    Text("No threads yet")
+                } else {
+                    Group {
+                        if !shelves.settled.isEmpty {
+                            scoped.count > 1 ? Text("No active threads in these projects")
+                                : Text("No active threads in \(scoped[0].displayTitle)")
+                        } else {
+                            scoped.count > 1 ? Text("No threads in these projects yet")
+                                : Text("No threads in \(scoped[0].displayTitle) yet")
+                        }
+                    }
+                    Button("Show all projects") { model.updateSidebarScope { $0.clear() } }
+                        .buttonStyle(T3SidebarOutlineButtonStyle())
+                        .accessibilityIdentifier("sidebar-clear-project-scope")
+                }
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(palette.mutedForeground.opacity(0.6))
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 24)
+            .accessibilityIdentifier("sidebar-no-threads")
+        }
     }
 
     private var sidebarEmptyState: some View {
@@ -980,8 +1063,9 @@ struct WorkspaceView: View {
         model.setSidebarFolderCollapsed(false, for: id)
     }
 
+    /// SidebarThreadHeader: the project scope button and New thread, side by side with no gap.
     private var sidebarControls: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             Spacer(minLength: 0)
             if !orderedProjects.isEmpty { sidebarOptions }
             Button {
@@ -989,20 +1073,26 @@ struct WorkspaceView: View {
                 let mouseClick = event?.type == .leftMouseUp || event?.type == .leftMouseDown
                 newThread(inCurrentProject: mouseClick && event?.modifierFlags.contains(.shift) == true)
             } label: {
-                Image(systemName: "square.and.pencil")
+                LucideIcon(.squarePen)
             }
             .buttonStyle(T3SidebarIconButtonStyle())
             .help(orderedProjects.count > 1
-                  ? Text("New Thread (⌘N)\nShift-click for a new thread in the current project (⇧⌘N)")
-                  : Text("New Thread (⌘N)"))
-            .accessibilityLabel("New Thread")
+                  ? Text("New thread (⌘N)\nNew thread in current project: Shift+click (⇧⌘N)")
+                  : Text("New thread (⌘N)"))
+            .accessibilityLabel("New thread")
             .accessibilityIdentifier("new-conversation")
             .disabled(orderedProjects.isEmpty || model.blocksLeavingThread)
         }
         .padding(8)
     }
 
-    private func sidebarShelves(_ threads: [SidebarThread]) -> SidebarShelves {
+    private func sidebarShelves(_ allThreads: [SidebarThread]) -> SidebarShelves {
+        let frozen = openDraftListing
+        let allThreads = allThreads.filter { !(frozen?.threadID == $0.id && frozen?.listed == false) }
+        let drafts = model.showArchive ? [] : allThreads.filter { $0.thread.isDraft == true && !$0.thread.archived }
+            .sorted { ($0.thread.lastActiveAt ?? .distantPast) > ($1.thread.lastActiveAt ?? .distantPast) }
+        let draftIDs = Set(drafts.map(\.id))
+        let threads = allThreads.filter { !draftIDs.contains($0.id) }
         let awake = threads.filter { $0.thread.snoozeStatus(at: model.snoozeClock)?.isSnoozed != true }
         let activeRows = awake.filter { $0.thread.threadShelf == .active }
         let active = model.showArchive ? threads : grouped ? activeRows : SidebarThreadOrder.arrange(activeRows, on: .active)
@@ -1021,9 +1111,10 @@ struct WorkspaceView: View {
             let items = threadsByProject[project.id, default: []]
             guard !items.isEmpty || (!model.showArchive && (project.pinned == true || project.inSidebarScope == true))
             else { return nil }
-            return SidebarProjectGroup(project: project, rows: project.sidebarFolderCollapsed == true ? [] : items)
+            let collapsed = project.sidebarFolderCollapsed == true
+            return SidebarProjectGroup(project: project, rows: collapsed ? [] : items, hidden: collapsed ? items : [])
         } : []
-        return SidebarShelves(hasThreads: !threads.isEmpty,
+        return SidebarShelves(hasThreads: !allThreads.isEmpty, drafts: drafts,
                               pinned: pinned, active: grouped ? [] : active,
                               groups: groups, snoozed: snoozed, settled: settled)
     }
@@ -1036,14 +1127,24 @@ struct WorkspaceView: View {
     @ViewBuilder
     private func threadShelves(_ shelves: SidebarShelves) -> some View {
         let dragging = canReorderThreads && sidebarThreadDrag.isDragging
-        if !shelves.pinned.isEmpty || dragging {
-            shelfDropTarget(.init(shelf: .pinned, slot: .first), label: "Pinned", id: "sidebar-pinned-drop")
-            ForEach(shelves.pinned) { link in threadRow(link, variant: .card, reorder: canReorderThreads) }
+        if !shelves.drafts.isEmpty {
+            ForEach(shelves.drafts) { link in threadRow(link, variant: .card) }
+            if !shelves.pinned.isEmpty || !shelves.active.isEmpty || !shelves.groups.isEmpty {
+                Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .accessibilityHidden(true)
+            }
         }
+        // T3 Code names the Pinned shelf only while a drag can drop into it.
+        if dragging {
+            shelfDropTarget(.init(shelf: .pinned, slot: .first), label: "Pinned", id: "sidebar-pinned-drop")
+        }
+        ForEach(shelves.pinned) { link in threadRow(link, variant: .card, reorder: canReorderThreads) }
         if grouped {
             ForEach(shelves.active) { link in threadRow(link, variant: .card) }
             ForEach(shelves.groups) { group in
-                projectGroup(group.project, items: group.rows)
+                projectGroup(group.project, items: group.rows, hidden: group.hidden,
+                             first: group.id == shelves.groups.first?.id && shelves.pinned.isEmpty && shelves.active.isEmpty)
             }
         } else {
             if dragging {
@@ -1107,7 +1208,6 @@ struct WorkspaceView: View {
         .foregroundStyle(palette.sidebarMuted)
         .padding(.horizontal, 8)
         .frame(height: 32)
-        .modifier(T3SidebarRowBackground(selected: false, targeted: false, draft: false))
         .padding(.horizontal, 2)
         .contentShape(Rectangle())
     }
@@ -1153,7 +1253,7 @@ struct WorkspaceView: View {
             String(localized: "Projects: \(selected.map(\.displayTitle).joined(separator: ", "))")
         return Button { showingSidebarFilters.toggle() } label: {
             if selected.isEmpty {
-                Image(systemName: "folder")
+                LucideIcon(.folder)
             } else {
                 HStack(spacing: -4) {
                     ForEach(selected.prefix(2)) { project in
@@ -1164,17 +1264,11 @@ struct WorkspaceView: View {
                 }
             }
         }
-        .buttonStyle(T3SidebarIconButtonStyle(active: showingSidebarFilters))
+        .buttonStyle(T3SidebarIconButtonStyle())
         .focused($sidebarProjectsFocused)
         .help(label)
         .accessibilityLabel(label)
         .accessibilityIdentifier("thread-filters")
-        .contextMenu {
-            Toggle("Group by Project", isOn: $grouped)
-                .accessibilityIdentifier("group-threads-by-project")
-            Toggle("Show Archive", isOn: $model.showArchive)
-                .accessibilityIdentifier("show-thread-archive")
-        }
         .anchorPreference(key: SidebarProjectsAnchor.self, value: .bounds) { $0 }
         .onDisappear { showingSidebarFilters = false }
     }
@@ -1192,15 +1286,28 @@ struct WorkspaceView: View {
                 dismiss: {
                     showingSidebarFilters = false
                     if NSApp.currentEvent?.type == .keyDown { sidebarProjectsFocused = true }
-                },
-                projectMenu: projectFolderActions
+                }
             )
             .frame(width: width)
             .offset(x: x, y: y)
         }
     }
 
-    private func projectGroup(_ project: Project, items: [SidebarThread]) -> some View {
+    /// resolveSidebarFolderDot: the most urgent state among a closed folder's threads.
+    private func folderDot(_ hidden: [SidebarThread]) -> Color? {
+        let states = hidden.map {
+            SidebarRowState(turn: model.turnStatus(of: $0.id), result: model.backgroundTurnResults[$0.id],
+                            worktreeLaunch: $0.thread.worktreeLaunch, woke: false)
+        }
+        if states.contains(where: { $0.status == .input || $0.status == .approval }) { return palette.warning }
+        if states.contains(where: { $0.status == .failed }) { return palette.destructiveForeground }
+        if states.contains(where: { $0.status == .ready && $0.isUnread }) { return palette.success }
+        if states.contains(where: \.isWorking) { return palette.info }
+        return nil
+    }
+
+    private func projectGroup(_ project: Project, items: [SidebarThread], hidden: [SidebarThread] = [],
+                              first: Bool = false) -> some View {
         let expanded = project.sidebarFolderCollapsed != true
         return VStack(alignment: .leading, spacing: 1) {
             SidebarRowHover { hovering in
@@ -1214,15 +1321,14 @@ struct WorkspaceView: View {
                         Text(project.displayTitle).lineLimit(1)
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(palette.sidebarForeground.opacity(0.9))
-                        if project.pinned == true {
-                            Image(systemName: "pin").font(.system(size: 10))
-                                .foregroundStyle(palette.mutedForeground.opacity(0.65))
+                        if !expanded, let dot = folderDot(hidden) {
+                            Circle().fill(dot).frame(width: 6, height: 6).accessibilityHidden(true)
                         }
                         Spacer(minLength: 0)
                         if hovering {
-                            Color.clear.frame(width: 48, height: 1).accessibilityHidden(true)
-                        } else if !expanded && !items.isEmpty {
-                            Text(items.count.formatted()).font(.system(size: 12))
+                            Color.clear.frame(width: 24, height: 1).accessibilityHidden(true)
+                        } else if !expanded && !hidden.isEmpty {
+                            Text(hidden.count.formatted()).font(.system(size: 12)).monospacedDigit()
                         }
                         Image(systemName: "chevron.down")
                             .font(.system(size: 10, weight: .medium))
@@ -1237,31 +1343,20 @@ struct WorkspaceView: View {
                 .accessibilityValue(project.icon?.summary ?? String(localized: "Default project icon"))
                 .accessibilityAddTraits(expanded ? .isSelected : [])
                 .overlay(alignment: .trailing) {
-                    HStack(spacing: 0) {
-                        if !project.isScratch {
-                            Button { openProjectSettings(project.id) } label: {
-                                SidebarFolderActionGlyph(symbol: "gearshape", hovering: hovering)
-                            }
-                            .buttonStyle(T3SidebarIconButtonStyle(size: 24))
-                            .help("Project settings for \(project.title)")
-                            .accessibilityLabel("Project settings for \(project.title)")
-                            .accessibilityIdentifier("project-group-settings-\(project.id)")
-                        }
-                        Button { startThread(in: project.id) } label: {
-                            SidebarFolderActionGlyph(symbol: "square.and.pencil", hovering: hovering)
-                        }
-                        .buttonStyle(T3SidebarIconButtonStyle(size: 24))
-                        .help("New Thread in \(project.displayTitle)")
-                        .accessibilityLabel("New Thread in \(project.displayTitle)")
-                        .accessibilityIdentifier("project-new-thread-\(project.id)")
-                        .disabled(model.blocksLeavingThread)
+                    Button { startThread(in: project.id) } label: {
+                        SidebarFolderActionGlyph(hovering: hovering)
                     }
+                    .buttonStyle(T3SidebarIconButtonStyle(size: 24))
+                    .help("New thread in \(project.displayTitle)")
+                    .accessibilityLabel("New thread in \(project.displayTitle)")
+                    .accessibilityIdentifier("project-new-thread-\(project.id)")
+                    .disabled(model.blocksLeavingThread)
                     .padding(.trailing, 24)
                 }
             }
             .foregroundStyle(palette.sidebarMuted)
             .modifier(T3SidebarRowBackground(selected: false, targeted: false, draft: false))
-            .padding(.top, 8)
+            .padding(.top, first ? 0 : 8)
             .contextMenu { projectActions(project) }
 
             ForEach(items) { link in threadRow(link, variant: .folder) }
@@ -1323,7 +1418,13 @@ struct WorkspaceView: View {
             unsent: !selected && link.thread.hasUnsentMessage)
         return SidebarRowHover { hovering in
             Button {
-                openThread(link)
+                // SidebarThreadRow: a click opens the thread, and the second click of a double-click renames it.
+                if NSApp.currentEvent?.clickCount == 2, link.thread.isDraft != true, !link.thread.archived,
+                   model.conversation?.id == link.id {
+                    beginInlineRename(link.thread, in: link.project, inHeader: false)
+                } else {
+                    openThread(link)
+                }
             } label: {
                 rowLabel(row, hovering: hovering)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1390,7 +1491,7 @@ struct WorkspaceView: View {
                     if hovering { draftControls(row).hidden() }
                 }
                 .frame(height: 20)
-                Text(row.thread.displayTitle)
+                Text(draftPreviewTitle(row.thread))
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.foreground.opacity(0.9))
                     .lineLimit(1)
@@ -1405,7 +1506,7 @@ struct WorkspaceView: View {
                 HStack(spacing: 6) {
                     if row.unsent { unsentPen }
                     rowProjectIcon(row)
-                    if row.pinned { pinMark }
+                    if row.pinned { pinMark(row) }
                     Text(row.project.displayTitle).lineLimit(1)
                         .font(.system(size: 12))
                         .foregroundStyle(palette.secondaryLabel)
@@ -1443,7 +1544,7 @@ struct WorkspaceView: View {
                 if row.unsent { unsentPen }
                 rowTitle(row, hovering: hovering)
                 Spacer(minLength: 0)
-                if row.pinned { pinMark }
+                if row.pinned { pinMark(row) }
                 HStack(spacing: 4) {
                     Image(systemName: "alarm").font(.system(size: 10))
                     Text(ThreadSnoozeSchedule.deadlineLabel(deadline, after: model.snoozeClock))
@@ -1465,7 +1566,7 @@ struct WorkspaceView: View {
                 if row.unsent { unsentPen }
                 rowTitle(row, hovering: hovering)
                 Spacer(minLength: 0)
-                if row.pinned { pinMark }
+                if row.pinned { pinMark(row) }
                 rowTime(row)
                     .frame(minWidth: 32, alignment: .trailing)
                     .opacity(hovering ? 0 : 1)
@@ -1481,7 +1582,7 @@ struct WorkspaceView: View {
             if row.unsent { unsentPen }
             rowTitle(row, hovering: hovering)
             Spacer(minLength: 0)
-            if row.pinned { pinMark }
+            if row.pinned { pinMark(row) }
             Group {
                 if let wokeAt = row.wokeAt {
                     HStack(spacing: 0) {
@@ -1553,10 +1654,16 @@ struct WorkspaceView: View {
                     : palette.secondaryLabel.opacity(0.7)
             }
         }
-        return Text(row.thread.displayTitle)
-            .font(.system(size: 14, weight: recedes ? .regular : .medium))
-            .foregroundStyle(color)
-            .lineLimit(1)
+        return Group {
+            if let rename = inlineRename, !rename.inHeader, rename.threadID == row.thread.id {
+                inlineRenameField(rename)
+            } else {
+                Text(row.thread.displayTitle)
+                    .font(.system(size: 14, weight: recedes ? .regular : .medium))
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+            }
+        }
     }
 
     private func rowTime(_ row: SidebarRowContext) -> some View {
@@ -1594,6 +1701,19 @@ struct WorkspaceView: View {
 
     private var draftPen: some View { penImage.accessibilityHidden(true) }
 
+    /// SidebarDraftBlock's title: the prompt's first line, else how many files are attached. The open draft keeps
+    /// the title it had when it opened.
+    private func draftPreviewTitle(_ thread: Conversation, frozen: Bool = true) -> String {
+        if frozen, let listing = openDraftListing, listing.threadID == thread.id { return listing.title }
+        let text = thread.composerText ?? ""
+        if let line = text.split(whereSeparator: \.isNewline).lazy
+            .map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty }) {
+            return line
+        }
+        let count = thread.composerAttachments?.count ?? 0
+        return count > 0 ? String(localized: "\(count) attachments") : thread.displayTitle
+    }
+
     /// A sent thread with a message typed and left unsent.
     private var unsentPen: some View {
         penImage
@@ -1601,11 +1721,13 @@ struct WorkspaceView: View {
             .accessibilityLabel("Unsent draft")
     }
 
-    private var pinMark: some View {
-        Image(systemName: "pin")
-            .font(.system(size: 10))
-            .foregroundStyle(palette.mutedForeground.opacity(0.65))
-            .accessibilityLabel("Pinned")
+    /// SidebarThreadRow's pin: a button that turns into PinOff on hover and unpins the thread.
+    private func pinMark(_ row: SidebarRowContext) -> some View {
+        SidebarPinMark {
+            model.moveConversation(row.link.id, in: row.project.id, to: .active)
+        }
+        .disabled(model.operationsInProgress)
+        .accessibilityIdentifier("unpin-thread-\(row.link.id)")
     }
 
     // MARK: Row controls
@@ -1792,17 +1914,12 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder
+    /// T3 Code's project folder menu: New thread, Copy path, Pin project and Project settings. Renaming,
+    /// relinking and removing the project live in Project settings.
     private func projectActions(_ project: Project) -> some View {
-        Button("New Thread") { startThread(in: project.id) }
+        Button("New thread") { startThread(in: project.id) }
             .disabled(model.blocksLeavingThread)
         projectFolderActions(project)
-        if !project.isScratch {
-            Button("Rename Project…") { beginRename(.project(project.id), title: project.title) }
-            Button("Relink Folder…") { model.openFolder(relinking: project.id) }
-                .disabled(model.phase.isRunning)
-            Button("Remove Project…") { removingProject = project }
-                .disabled(model.phase.isRunning)
-        }
     }
 
     @ViewBuilder
@@ -1815,7 +1932,7 @@ struct WorkspaceView: View {
             }
             .accessibilityIdentifier("project-copy-path")
         }
-        Button(project.pinned == true ? "Unpin Project" : "Pin Project") {
+        Button(project.pinned == true ? "Unpin project" : "Pin project") {
             model.setProjectPinned(project.id, pinned: project.pinned != true)
         }
         .accessibilityIdentifier("toggle-project-pin-\(project.id)")
@@ -1830,33 +1947,36 @@ struct WorkspaceView: View {
         model.openSettings(.project, projectID: id)
     }
 
+    /// T3 Code's thread action menu (threadActionMenu.logic.ts). The header offers Find in thread and the
+    /// sidebar offers the project filter instead.
     @ViewBuilder
     private func threadActions(_ thread: Conversation, project: Project, fromSidebar: Bool = false) -> some View {
         if thread.isDraft == true && !thread.archived {
             draftActions(thread, project: project)
         } else {
-            Button("Find in thread") {
-                openThread(SidebarThread(project: project, thread: thread))
-                let scope = SidebarMessageSearch.Thread(projectID: project.id, threadID: thread.id)
-                if model.threadFindScope == scope { openFind(in: scope) }
+            if !fromSidebar {
+                Button("Find in thread") {
+                    openThread(SidebarThread(project: project, thread: thread))
+                    let scope = SidebarMessageSearch.Thread(projectID: project.id, threadID: thread.id)
+                    if model.threadFindScope == scope { openFind(in: scope) }
+                }
+                .accessibilityIdentifier("find-in-thread")
+                .disabled(model.blocksLeavingThread && model.conversation?.id != thread.id)
             }
-            .accessibilityIdentifier("find-in-thread")
-            .disabled(model.blocksLeavingThread && model.conversation?.id != thread.id)
             submittedThreadActions(thread, project: project, fromSidebar: fromSidebar)
         }
     }
 
+    /// T3 Code's draft menu: Copy ▸ Path / Branch, Project settings, then Discard draft.
     @ViewBuilder
     private func draftActions(_ thread: Conversation, project: Project) -> some View {
         threadCopyMenu(thread, project: project)
-        if project.isScratch {
-            turnIntoProject(thread, project: project)
-        } else {
+        if !project.isScratch {
             Button("Project settings") { openProjectSettings(project.id) }
                 .accessibilityIdentifier("draft-project-settings")
         }
         Divider()
-        Button("Discard draft", role: .destructive) { model.discardDraft(thread.id, in: project.id) }
+        Button("Discard draft", systemImage: "trash", role: .destructive) { model.discardDraft(thread.id, in: project.id) }
             .accessibilityIdentifier("discard-draft")
             .disabled(model.operationsInProgress || !thread.canDiscardDraft)
     }
@@ -1887,8 +2007,9 @@ struct WorkspaceView: View {
         let target = ThreadCopyTarget(project: project, thread: thread)
         let hasBranch = target.branchReadPath.map(checkoutsWithBranches.contains) ?? (target.draftBase?.isEmpty == false)
         let prefix = target.isDraft ? "draft-copy" : "thread-copy"
+        let hasPath = !target.isDraft || !target.path.isEmpty
         return Menu("Copy") {
-            if !target.isDraft || !target.path.isEmpty {
+            if hasPath {
                 Button("Path") { copy(.path, from: target) }
                     .accessibilityIdentifier(prefix + "-path")
             }
@@ -1896,14 +2017,7 @@ struct WorkspaceView: View {
                 Button("Branch") { copy(.branch, from: target) }
                     .accessibilityIdentifier(prefix + "-branch")
             }
-            if target.isDraft {
-                Button("Draft Link") {
-                    copyTask?.cancel()
-                    do { try model.copyDraftLink(thread.id, in: project.id, to: workspacePasteboard) }
-                    catch { model.error = error.localizedDescription }
-                }
-                .accessibilityIdentifier("draft-copy-link")
-            } else {
+            if !target.isDraft {
                 if thread.isDraft != true {
                     Button("Thread") {
                         copyTask?.cancel()
@@ -1917,6 +2031,7 @@ struct WorkspaceView: View {
             }
         }
         .accessibilityIdentifier(prefix)
+        .disabled(target.isDraft && !hasPath && !hasBranch)
     }
 
     private func turnIntoProject(_ thread: Conversation, project: Project) -> some View {
@@ -1931,9 +2046,25 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func submittedThreadActions(_ thread: Conversation, project: Project, fromSidebar: Bool) -> some View {
-        if !project.isScratch {
+        if !thread.archived {
+            Button(thread.threadShelf == .pinned ? "Unpin thread" : "Pin thread") {
+                model.moveConversation(thread.id, in: project.id,
+                                       to: thread.threadShelf == .pinned ? .active : .pinned)
+            }
+            .disabled(model.operationsInProgress)
+            Button(thread.threadShelf == .settled ? "Un-settle thread" : "Settle thread") {
+                model.moveConversation(thread.id, in: project.id,
+                                       to: thread.threadShelf == .settled ? .active : .settled)
+            }
+            .disabled(model.operationsInProgress)
+            threadSnoozeMenu(thread, project: project, fromSidebar: fromSidebar)
+        }
+        Divider()
+        Button("Rename thread") { beginInlineRename(thread, in: project, inHeader: !fromSidebar) }
+            .accessibilityIdentifier("rename-thread")
+        if fromSidebar && !project.isScratch {
             let included = projectFilter.selection.contains(project.id)
-            Button(included ? "Show All Projects" : "Filter by \(project.title)") {
+            Button(included ? "Show all projects" : "Filter by \(project.title)") {
                 model.updateSidebarScope {
                     if included { $0.clear() }
                     else { $0.selectOnly(project.id) }
@@ -1941,29 +2072,17 @@ struct WorkspaceView: View {
             }
             .accessibilityIdentifier("thread-project-scope")
         }
-        Button("Rename Thread…") { beginRename(.conversation(thread.id, project: project.id), title: thread.title) }
-            .accessibilityIdentifier("rename-thread")
         if project.isScratch {
             turnIntoProject(thread, project: project)
-        } else {
+        }
+        Divider()
+        threadCopyMenu(thread, project: project)
+        if !project.isScratch {
             Button("Project settings") { openProjectSettings(project.id) }
                 .accessibilityIdentifier("thread-project-settings")
         }
-        if !thread.archived {
-            Button(thread.threadShelf == .pinned ? "Unpin Thread" : "Pin Thread") {
-                model.moveConversation(thread.id, in: project.id,
-                                       to: thread.threadShelf == .pinned ? .active : .pinned)
-            }
-            .disabled(model.operationsInProgress)
-            Button(thread.threadShelf == .settled ? "Unsettle Thread" : "Settle Thread") {
-                model.moveConversation(thread.id, in: project.id,
-                                       to: thread.threadShelf == .settled ? .active : .settled)
-            }
-            .disabled(model.operationsInProgress)
-            threadSnoozeMenu(thread, project: project, fromSidebar: fromSidebar)
-        }
-        threadCopyMenu(thread, project: project)
-        Button(thread.archived ? "Restore Thread" : "Archive Thread") {
+        Divider()
+        Button(thread.archived ? "Restore Thread" : "Archive thread") {
             if thread.archived {
                 restoreThread(thread.id, in: project.id)
             } else {
@@ -2036,7 +2155,7 @@ struct WorkspaceView: View {
         let presets = model.snoozePresets
         ForEach(presets) { preset in
             let time = ThreadSnoozeSchedule.deadlineLabel(preset.shownDeadline, after: model.snoozeClock)
-            Button("\(preset.label) · \(time)") {
+            Button("\(preset.label) (\(time))") {
                 if model.snooze(request.target, preset: preset) { finishSnooze(request) }
             }
             .accessibilityIdentifier("snooze-preset-\(preset.id)")
@@ -2067,46 +2186,107 @@ struct WorkspaceView: View {
         })
     }
 
+    /// The open right panel, sized against the whole detail area like T3 Code's inline panel or sheet.
+    private struct RightPanelPlacement {
+        let project: Project
+        let thread: Conversation
+        let panel: WorkspaceRightPanelState
+        let layout: WorkspaceLayout
+        let areaWidth: CGFloat
+        let maximized: Bool
+
+        var overlays: Bool { layout.rightPanelOverlaysChat }
+        var width: CGFloat { maximized ? areaWidth : layout.rightPanelWidth }
+        /// The chat column gives up this much to a side-by-side panel.
+        var chatInset: CGFloat { overlays || maximized ? 0 : layout.rightPanelWidth }
+    }
+
+    private func rightPanelPlacement(viewportWidth: CGFloat, area: CGSize) -> RightPanelPlacement? {
+        guard utilityPage == nil, model.failedStartupDraftProject == nil, let project = model.project,
+              let thread = model.conversation, let panel = rightPanels[thread.id], panel.isOpen else { return nil }
+        let layout = WorkspaceLayout(
+            viewportWidth: viewportWidth,
+            workspaceSize: area,
+            preferredRightPanelWidth: rightPanelWidths[thread.id] ?? WorkspaceLayout.defaultRightPanelWidth,
+            rightPanelDrag: rightPanelDrag,
+            showingDetails: false
+        )
+        return RightPanelPlacement(project: project, thread: thread, panel: panel, layout: layout, areaWidth: area.width,
+                                   maximized: !layout.rightPanelOverlaysChat && maximizedPanels.contains(thread.id))
+    }
+
     private func detail(viewport: CGSize) -> some View {
         let limits = TerminalDrawerHeight(viewport: viewport.height,
                                           reserved: WorkspaceLayout.headerHeight + terminalDrawerReservedHeight)
-        return VStack(spacing: 0) {
-            GeometryReader { workspace in
-                if model.failedStartupDraftProject != nil {
-                    VStack(spacing: 12) {
-                        Text("Couldn’t start a new thread")
-                            .font(.title2.weight(.semibold))
-                            .accessibilityIdentifier("startup-draft-error")
-                        Text("The project is still available. Try opening the draft again.")
-                            .foregroundStyle(.secondary)
-                        Button("Try again", action: model.retryStartupDraft)
-                            .accessibilityIdentifier("startup-draft-retry")
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let project = model.project, let thread = model.conversation {
-                    threadWorkspace(project, thread, viewportWidth: viewport.width, size: workspace.size)
-                } else {
-                    readyScreen
-                        .background(alignment: .top) {
-                            WindowDragArea().frame(height: WorkspaceLayout.headerHeight)
+        return GeometryReader { area in
+            let placement = rightPanelPlacement(viewportWidth: viewport.width, area: area.size)
+            ZStack(alignment: .topTrailing) {
+                // The chat column: header, conversation and the terminal drawer, beside or under the panel.
+                VStack(spacing: 0) {
+                    GeometryReader { workspace in
+                        if model.failedStartupDraftProject != nil {
+                            VStack(spacing: 12) {
+                                Text("Couldn’t start a new thread")
+                                    .font(.title2.weight(.semibold))
+                                    .accessibilityIdentifier("startup-draft-error")
+                                Text("The project is still available. Try opening the draft again.")
+                                    .foregroundStyle(.secondary)
+                                Button("Try again", action: model.retryStartupDraft)
+                                    .accessibilityIdentifier("startup-draft-retry")
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if let utilityPage {
+                            GitHubUtilityPageView(workspace: model, page: utilityPage,
+                                                  leadingInset: sidebarHidden ? WorkspaceLayout.titlebarContentLeft : 20)
+                                .id(utilityPage)
+                        } else if let project = model.project, let thread = model.conversation {
+                            threadWorkspace(project, thread, viewportWidth: viewport.width, size: workspace.size,
+                                            panelOpen: placement != nil)
+                        } else {
+                            readyScreen
+                                .background(alignment: .top) {
+                                    WindowDragArea().frame(height: WorkspaceLayout.headerHeight)
+                                }
                         }
+                    }
+                    terminalDrawer(limits: limits)
+                }
+                .padding(.trailing, placement?.chatInset ?? 0)
+                .allowsHitTesting(placement?.maximized != true)
+                .accessibilityHidden(placement?.maximized == true)
+                if let placement {
+                    if placement.overlays {
+                        // RightPanelSheet: the chat dims behind a sheet that closes on an outside click.
+                        Button { rightPanels[placement.thread.id]?.isOpen = false } label: {
+                            palette.canvas.opacity(0.6).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .accessibilityLabel("Close right panel")
+                        .accessibilityIdentifier("right-panel-sheet-backdrop")
+                    }
+                    rightPanelColumn(placement)
                 }
             }
-            terminalDrawer(limits: limits)
         }
         .background(canvas)
+        .coordinateSpace(name: Self.detailSpace)
+        .onPreferenceChange(PanelAddButtonFrame.self) { panelAddButtonFrame = $0 }
         .onPreferenceChange(TerminalDrawerReservedHeight.self) { terminalDrawerReservedHeight = $0 }
         .overlayPreferenceValue(RightPanelBounds.self) { bounds in
             GeometryReader { geometry in
                 rightTerminalGroups(in: bounds.terminal.map { geometry[$0] })
                 if let panel = bounds.panel, let thread = model.conversation, addingPanelSurface == thread.id {
                     let frame = geometry[panel]
+                    let anchor = panelAddButtonFrame
                     ZStack(alignment: .topLeading) {
                         Color.clear.contentShape(Rectangle())
                             .onTapGesture { addingPanelSurface = nil }
                             .accessibilityHidden(true)
                         panelSurfaceMenu(thread)
-                            .offset(x: frame.maxX - 216, y: frame.minY + 40)
+                            .fixedSize()
+                            .offset(x: min(anchor?.minX ?? frame.minX + 8, frame.maxX - 168),
+                                    y: (anchor?.maxY ?? frame.minY + 40) + 6)
                     }
                 }
             }
@@ -2118,36 +2298,72 @@ struct WorkspaceView: View {
         }
     }
 
-    private func threadWorkspace(_ project: Project, _ thread: Conversation, viewportWidth: CGFloat, size: CGSize) -> some View {
+    /// The right panel runs the full height of the window, its tab strip level with the chat header, and carries
+    /// the window's panel controls at its top right.
+    private func rightPanelColumn(_ placement: RightPanelPlacement) -> some View {
+        let thread = placement.thread
         let browser = browserPanel(for: thread.id)
-        let panel = rightPanels[thread.id] ?? WorkspaceRightPanelState()
-        let preferredWidth = rightPanelWidths[thread.id] ?? WorkspaceLayout.defaultRightPanelWidth
+        return HStack(spacing: 0) {
+            if placement.overlays || placement.maximized {
+                Divider().frame(width: WorkspaceLayout.dividerWidth)
+            } else {
+                WorkspaceDivider(label: "Resize right panel", width: placement.layout.rightPanelWidth,
+                                 drag: $rightPanelDrag, expandsToRight: false) { translation in
+                    rightPanelWidths[thread.id] = placement.layout.resizedRightPanelWidth(drag: translation)
+                }
+                .zIndex(1)
+            }
+            rightPanel(placement.project, thread, panel: placement.panel, browser: browser)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+        }
+        .frame(width: placement.width)
+        .frame(maxHeight: .infinity)
+        .background(placement.overlays ? palette.popover : canvas)
+        .shadow(color: .black.opacity(placement.overlays ? (palette.isDark ? 0.5 : 0.15) : 0),
+                radius: placement.overlays ? 16 : 0)
+        .overlay(alignment: .topTrailing) {
+            panelWindowControls(thread, maximizable: !placement.overlays)
+        }
+    }
+
+    private func threadWorkspace(_ project: Project, _ thread: Conversation, viewportWidth: CGFloat, size: CGSize,
+                                 panelOpen: Bool) -> some View {
+        let browser = browserPanel(for: thread.id)
+        // The column already leaves room for a side-by-side panel, so the layout only places the chat in it.
         let layout = WorkspaceLayout(
             viewportWidth: viewportWidth,
             workspaceSize: size,
-            preferredRightPanelWidth: panel.isOpen ? preferredWidth : nil,
-            rightPanelDrag: rightPanelDrag,
+            preferredRightPanelWidth: nil,
+            rightPanelDrag: 0,
             showingDetails: showingDetails,
             miniPlayer: browser.wrappedValue.miniPlayer?.placement,
             chatWidthMode: chatWidthMode
         )
         return VStack(spacing: 0) {
-            header(project, thread, panel: panel, detailsFitInline: layout.detailsFitInline)
+            header(project, thread, panelOpen: panelOpen)
 
-            // Keep the conversation in the same slot as the panel opens, closes, or overlays it.
             conversation(project, thread, layout: layout)
-                .frame(width: layout.chatWidth)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .topTrailing) {
-                    if showingDetails && layout.detailsFitInline {
-                        inspector(project, thread, width: WorkspaceLayout.detailsWidth)
-                            .anchorPreference(key: BrowserMiniPlayerObstacles.self, value: .bounds) { [.details: $0] }
-                            .frame(maxHeight: layout.detailsHeight, alignment: .topLeading)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-                            .background(palette.dropdownGlass, in: RoundedRectangle(cornerRadius: 16))
-                            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.dropdownBorder).allowsHitTesting(false) }
-                            .shadow(color: .black.opacity(palette.isDark ? 0.6 : 0.2), radius: 20, y: 12)
-                            .padding(WorkspaceLayout.detailsInset)
+                    if showingDetails {
+                        ZStack(alignment: .topTrailing) {
+                            if !layout.detailsFitInline {
+                                // A narrow chat shows the card as a popover over the conversation.
+                                Color.clear.contentShape(Rectangle())
+                                    .onTapGesture { showingDetails = false }
+                                    .accessibilityHidden(true)
+                            }
+                            inspector(project, thread, width: WorkspaceLayout.detailsWidth)
+                                .anchorPreference(key: BrowserMiniPlayerObstacles.self, value: .bounds) { [.details: $0] }
+                                .frame(maxHeight: layout.detailsHeight, alignment: .topLeading)
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                                .background(palette.dropdownGlass, in: RoundedRectangle(cornerRadius: 16))
+                                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.dropdownBorder).allowsHitTesting(false) }
+                                .padding(layout.detailsFitInline ? WorkspaceLayout.detailsInset : 8)
+                                .padding(.trailing, layout.detailsFitInline ? 0 : 4)
+                        }
                     }
                 }
                 .overlayPreferenceValue(BrowserMiniPlayerObstacles.self) { anchors in
@@ -2165,27 +2381,6 @@ struct WorkspaceView: View {
                             }
                             .id(mini.tab.id)
                         }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: .trailing) {
-                    if panel.isOpen {
-                        HStack(spacing: 0) {
-                            if layout.rightPanelOverlaysChat {
-                                Divider().frame(width: WorkspaceLayout.dividerWidth)
-                            } else {
-                                WorkspaceDivider(label: "Resize right panel", width: layout.rightPanelWidth,
-                                                 drag: $rightPanelDrag, expandsToRight: false) { translation in
-                                    rightPanelWidths[thread.id] = layout.resizedRightPanelWidth(drag: translation)
-                                }
-                                .zIndex(1)
-                            }
-                            rightPanel(project, thread, panel: panel, browser: browser)
-                            .frame(width: layout.rightPanelWidth - WorkspaceLayout.dividerWidth)
-                            .frame(maxHeight: .infinity)
-                            .clipped()
-                        }
-                        .background(canvas)
                     }
                 }
         }
@@ -2210,17 +2405,16 @@ struct WorkspaceView: View {
                 rightPanels[thread.id]?.show(tab)
             }, close: { tabs in
                 requestRightPanelClose(tabs, in: thread.id)
-            }, closePane: { tab, pane in
-                requestTerminalClose(.rightPane(thread: thread.id, tab: tab, pane: pane))
             }, move: { tab, target in
                 rightPanels[thread.id]?.move(tab, to: target)
-            }, hide: {
-                rightPanels[thread.id]?.isOpen = false
             }, titleForTab: { tab in
                 guard case .sideChat(let id) = tab else { return tab.title }
                 return thread.sideChats?.first { $0.id == id }?.title ?? tab.title
             }, addButton: {
                 addPanelSurfaceButton(thread)
+            }, trailing: {
+                // The window's panel controls sit over this room (panelWindowControls).
+                Color.clear.frame(width: 112)
             })
             switch panel.selected {
             case .files:
@@ -2239,6 +2433,8 @@ struct WorkspaceView: View {
                     }
                     .id(location)
                 }
+            case .linkedItems:
+                linkedItemsPanel(thread)
             case .terminal(let number):
                 if let group = panel.terminals[.terminal(number)] {
                     rightTerminalSurface(group, tab: .terminal(number), thread: thread.id)
@@ -2253,18 +2449,40 @@ struct WorkspaceView: View {
         .transformAnchorPreference(key: RightPanelBounds.self, value: .bounds) { $0.panel = $1 }
     }
 
+    /// The Linked items surface: the thread's pull requests and issues, and linking new ones.
+    @ViewBuilder
+    private func linkedItemsPanel(_ thread: Conversation) -> some View {
+        if let scope = model.gitHubScope, scope.threadID == thread.id {
+            let revision = model.threadSelectionRevision
+            ThreadLinkedItemsView(workspace: model, scope: scope, reader: model.gitHubReader(in: scope),
+                                  pasteboard: workspacePasteboard,
+                                  issueSelectionIsCurrent: {
+                                      model.gitHubScope == scope && model.threadSelectionRevision == revision
+                                  }) { linkingGitHubItem = $0 }
+                .id(scope)
+                .sheet(item: $linkingGitHubItem) { link in
+                    LinkThreadGitHubItemDialog(workspace: model, scope: scope, link: link)
+                }
+        } else {
+            Text("This thread has no linked items.")
+                .font(.system(size: 14))
+                .foregroundStyle(palette.mutedForeground)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var linkedItemsAvailable: Bool {
+        guard let scope = model.gitHubScope else { return false }
+        return scope.canReadRepository || model.conversation?.hasGitHubLinks == true
+    }
+
     @ViewBuilder
     private func sideChatPanel(_ scope: SideChatScope, parent: Conversation) -> some View {
         if let child = model.sideChat(scope) {
             Group {
                 if let session = model.sideChatSession(scope) {
                     SideChatPane(model: model, session: session, child: child, parentTitle: parent.displayTitle,
-                                 pasteboard: workspacePasteboard, focus: $focusedComposer, openParent: {
-                        if rightPanels[scope.parentID]?.visibleTab == .sideChat(scope.id) {
-                            rightPanels[scope.parentID]?.isOpen = false
-                            focusedComposer = scope.parentID
-                        }
-                    }, delete: {
+                                 pasteboard: workspacePasteboard, focus: $focusedComposer, delete: {
                         deletingSideChat = SideChatDeletion(scope: scope, title: child.displayTitle)
                     }, close: {
                         closeRightPanelTabs([.sideChat(scope.id)], in: scope.parentID)
@@ -2275,6 +2493,8 @@ struct WorkspaceView: View {
             }
             .task(id: scope) { model.loadSideChat(scope) }
             .id(scope.id)
+        } else {
+            SideChatMissingPane(close: { closeRightPanelTabs([.sideChat(scope.id)], in: scope.parentID) })
         }
     }
 
@@ -2305,7 +2525,6 @@ struct WorkspaceView: View {
         if let location = WorkspaceFilesLocation(thread: thread, project: project) {
             WorkspaceFilesView(location: location, saves: model.fileSaves, pasteboard: workspacePasteboard,
                                activeLocation: { rightPanels[thread.id]?.visibleTab == .files ? selectedFilesLocation : nil },
-                               close: { rightPanels[thread.id]?.close([.files]) },
                                canAddToComposer: model.canAddFileMention(from: location),
                                addToComposer: { target in
                                    if try model.addFileMention(target) {
@@ -2317,7 +2536,7 @@ struct WorkspaceView: View {
                                                   set: {
                                                       fileLineReveal = nil
                                                       selectedFiles[location] = $0
-                                                  }), lineReveal: fileLineReveal)
+                                                  }), lineReveal: fileLineReveal, projectName: project.displayTitle)
                 .id(location)
         } else {
             Text("Files will be available when the worktree is ready.")
@@ -2413,104 +2632,59 @@ struct WorkspaceView: View {
         }
     }
 
-    private func header(_ project: Project, _ thread: Conversation, panel: WorkspaceRightPanelState,
-                        detailsFitInline: Bool) -> some View {
-        HStack(spacing: 12) {
-            let canSwitchProject = canChooseDraftProject(thread.id)
-            Button { startThread(in: project.id) } label: {
-                HStack(spacing: 6) {
-                    ProjectIconView(icon: project.icon, size: 14, fallback: "bubble.left",
-                                    projectName: project.isScratch ? nil : project.title)
-                        .accessibilityHidden(true)
-                    Text(project.displayTitle).lineLimit(1)
-                }
-            }
-            .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground))
-            .fixedSize(horizontal: true, vertical: false)
-            .help("New thread in \(project.displayTitle)")
-            .accessibilityLabel("New thread in \(project.displayTitle)")
-            .accessibilityIdentifier("thread-project-new-thread")
-            .disabled(model.blocksLeavingThread)
-            if canSwitchProject || !project.isScratch {
-                Menu {
-                    if canSwitchProject {
-                        Button("Draft project…") { openDraftProjectPicker(for: thread.id) }
-                            .accessibilityIdentifier("draft-project-picker")
+    /// ChatHeader: the project and thread breadcrumb, then the thread details toggle. While the right panel is
+    /// closed the terminal and right panel toggles follow it; an open panel carries them in its own top strip.
+    private func header(_ project: Project, _ thread: Conversation, panelOpen: Bool) -> some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button { startThread(in: project.id) } label: {
+                    HStack(spacing: 6) {
+                        ProjectIconView(icon: project.icon, size: 14, fallback: "bubble.left",
+                                        projectName: project.isScratch ? nil : project.title)
+                            .accessibilityHidden(true)
+                        Text(project.displayTitle).lineLimit(1)
                     }
-                    if !project.isScratch {
-                        projectActions(project)
-                    }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(palette.mutedForeground)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .tint(palette.mutedForeground)
+                .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground))
+                // The project keeps its width; a long thread title truncates instead, so redraws don't resize it.
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.leading, -8)
-                .accessibilityLabel("Project actions for \(project.displayTitle)")
-                .accessibilityIdentifier("thread-project")
+                .help("New thread in \(project.displayTitle)")
+                .accessibilityLabel("New thread in \(project.displayTitle)")
+                .accessibilityIdentifier("thread-project-new-thread")
+                .disabled(model.blocksLeavingThread)
+                Text(verbatim: "/")
+                    .fontWeight(.regular)
+                    .foregroundStyle(palette.sidebarIcon)
+                    .accessibilityHidden(true)
+                headerTitle(project, thread)
             }
-            Text("/")
-                .fontWeight(.regular)
-                .foregroundStyle(palette.mutedForeground)
-                .accessibilityHidden(true)
-            Menu {
-                threadActions(thread, project: project)
-            } label: {
-                Text(thread.displayTitle)
-                    .lineLimit(1)
-                    .foregroundStyle(palette.foreground)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .contextMenu {
+                if inlineRename == nil {
+                    if thread.isDraft == true && !thread.archived {
+                        if !project.isScratch {
+                            Button("Project settings") { openProjectSettings(project.id) }
+                                .accessibilityIdentifier("header-project-settings")
+                        }
+                    } else {
+                        threadActions(thread, project: project)
+                    }
+                }
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .tint(palette.foreground)
-            .accessibilityIdentifier("conversation-title")
-            Spacer(minLength: 96)
+            Spacer(minLength: panelOpen ? 16 : 24)
             HStack(spacing: 4) {
-                if let scope = model.gitHubScope, scope.canReadRepository || thread.hasGitHubLinks {
-                    PullRequestsButton(workspace: model, scope: scope, pasteboard: workspacePasteboard)
-                        .id(scope)
+                threadDetailsToggle
+                if !panelOpen {
+                    terminalToggle(thread)
+                    rightPanelToggle(thread, open: false)
                 }
-                Button { showingDetails.toggle() } label: {
-                    Image(systemName: "list.bullet.rectangle")
-                }
-                .buttonStyle(T3IconButtonStyle(active: showingDetails))
-                .help("Thread Details")
-                .accessibilityLabel(showingDetails ? "Hide Thread Details" : "Show Thread Details")
-                .accessibilityIdentifier("thread-details")
-                .popover(isPresented: Binding(
-                    get: { showingDetails && !detailsFitInline },
-                    set: { if !detailsFitInline { showingDetails = $0 } }
-                ), arrowEdge: .top) {
-                    inspector(project, thread, width: 296)
-                }
-
-                Button(action: toggleTerminal) {
-                    Image(systemName: "dock.rectangle")
-                }
-                .buttonStyle(T3IconButtonStyle(active: terminalIsVisible))
-                .help("Terminal (⌘J)")
-                .accessibilityLabel("Terminal")
-                .accessibilityIdentifier("toggle-terminal")
-                .disabled(thread.workingLocation.needsWorktree)
-
-                Button {
-                    rightPanels[thread.id, default: .init()].isOpen.toggle()
-                } label: {
-                    Image(systemName: "sidebar.right")
-                }
-                .buttonStyle(T3IconButtonStyle(active: panel.isOpen))
-                .help(panel.isOpen ? "Hide Right Panel" : "Show Right Panel")
-                .accessibilityLabel(panel.isOpen ? "Hide Right Panel" : "Show Right Panel")
-                .accessibilityIdentifier("toggle-right-panel")
             }
         }
         .font(.system(size: 14, weight: .medium))
-        .padding(.leading, 20)
-        .padding(.trailing, 13)
+        // A collapsed sidebar leaves the traffic lights and the sidebar toggle over the header.
+        .padding(.leading, sidebarHidden ? WorkspaceLayout.titlebarContentLeft : 20)
+        .padding(.trailing, 12)
         .frame(height: WorkspaceLayout.headerHeight)
         .background {
             ZStack {
@@ -2520,24 +2694,113 @@ struct WorkspaceView: View {
         }
     }
 
+    /// The thread title opens the thread menu, with a chevron that shows on hover; a draft's title is plain text.
+    @ViewBuilder
+    private func headerTitle(_ project: Project, _ thread: Conversation) -> some View {
+        if let rename = inlineRename, rename.inHeader, rename.threadID == thread.id {
+            inlineRenameField(rename)
+        } else if thread.isDraft == true && !thread.archived {
+            Text(thread.displayTitle)
+                .lineLimit(1)
+                .foregroundStyle(palette.foreground)
+                .help(thread.displayTitle)
+                .accessibilityIdentifier("conversation-title")
+        } else {
+            // The menu's label stays the same while the pointer moves; only the overlaid chevron reacts to hover.
+            Menu {
+                threadActions(thread, project: project)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(thread.displayTitle)
+                        .lineLimit(1)
+                        .foregroundStyle(palette.foreground)
+                    Color.clear.frame(width: 14, height: 14)
+                }
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+            .modifier(HoverChevron(color: palette.mutedForeground))
+            .help(thread.displayTitle)
+            .accessibilityLabel("Thread actions for \(thread.displayTitle)")
+            .accessibilityIdentifier("conversation-title")
+        }
+    }
+
+    private var threadDetailsToggle: some View {
+        Button { showingDetails.toggle() } label: {
+            LucideIcon(.squareMenu)
+        }
+        .buttonStyle(T3ToggleButtonStyle(pressed: showingDetails))
+        .help("Toggle thread details (⇧⌘B)")
+        .accessibilityLabel("Toggle thread details panel")
+        .accessibilityAddTraits(showingDetails ? .isSelected : [])
+        .accessibilityIdentifier("thread-details")
+    }
+
+    private func terminalToggle(_ thread: Conversation) -> some View {
+        let available = !thread.workingLocation.needsWorktree
+        return Button(action: toggleTerminal) {
+            LucideIcon(.panelBottom)
+        }
+        .buttonStyle(T3ToggleButtonStyle(pressed: terminalIsVisible))
+        .help(available ? "Toggle terminal drawer (⌘J)" : "Terminal drawer is unavailable")
+        .accessibilityLabel("Toggle terminal drawer")
+        .accessibilityAddTraits(terminalIsVisible ? .isSelected : [])
+        .accessibilityIdentifier("toggle-terminal")
+        .disabled(!available)
+    }
+
+    private func rightPanelToggle(_ thread: Conversation, open: Bool) -> some View {
+        Button {
+            rightPanels[thread.id, default: .init()].isOpen.toggle()
+        } label: {
+            LucideIcon(.panelRight)
+        }
+        .buttonStyle(T3ToggleButtonStyle(pressed: open))
+        .help("Toggle right panel (⌥⌘B)")
+        .accessibilityLabel("Toggle right panel")
+        .accessibilityAddTraits(open ? .isSelected : [])
+        .accessibilityIdentifier("toggle-right-panel")
+    }
+
+    /// WorkspaceTitlebarControls over an open right panel: maximize (beside a side-by-side panel), terminal and
+    /// right panel toggles.
+    private func panelWindowControls(_ thread: Conversation, maximizable: Bool) -> some View {
+        let maximized = maximizedPanels.contains(thread.id)
+        return HStack(spacing: 4) {
+            if maximizable {
+                Button {
+                    if maximized { maximizedPanels.remove(thread.id) } else { maximizedPanels.insert(thread.id) }
+                } label: {
+                    LucideIcon(maximized ? .minimize2 : .maximize2)
+                }
+                .buttonStyle(T3ToggleButtonStyle(pressed: maximized))
+                .help(maximized ? "Restore panel size" : "Maximize panel")
+                .accessibilityLabel(maximized ? "Restore panel size" : "Maximize panel")
+                .accessibilityIdentifier("toggle-right-panel-maximized")
+            }
+            terminalToggle(thread)
+            rightPanelToggle(thread, open: true)
+        }
+        .frame(height: WorkspaceLayout.headerHeight)
+        .padding(.trailing, 12)
+    }
+
     private func conversation(_ project: Project, _ thread: Conversation, layout: WorkspaceLayout) -> some View {
         let find = model.activeThreadFind
         let legacyDraft = (model.phase == .ready || model.isReopeningForSettings) && model.messages.isEmpty &&
             thread.worktreeLaunch == nil
         let drafting = !thread.archived && (thread.isDraft ?? legacyDraft)
         return VStack(spacing: 0) {
-            if let find {
-                transcriptFind(find)
-                    .frame(width: layout.composerWidth)
-                    .padding(.leading, layout.composerLeading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
             if drafting {
                 DraftComposerLayout {
                     draftHeadline(project, thread: thread)
                         .multilineTextAlignment(.center)
                         .reservesRoomAboveTerminal(terminalIsVisible, inset: DraftComposerLayout.bottomInset)
-                    composer(project, thread, width: layout.composerWidth)
+                    composer(project, thread, width: layout.composerWidth, drafting: true)
                         .reservesRoomAboveTerminal(terminalIsVisible)
                 }
                 .frame(width: layout.composerWidth)
@@ -2558,6 +2821,17 @@ struct WorkspaceView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .overlay(alignment: .topTrailing) {
+            // ThreadFindBar floats at the timeline's top right.
+            if let find {
+                GeometryReader { area in
+                    transcriptFind(find)
+                        .frame(width: min(280, max(0, area.size.width - 24)))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(12)
+                }
+            }
+        }
     }
 
     private func draftHeadline(_ project: Project, thread: Conversation) -> some View {
@@ -2599,7 +2873,8 @@ struct WorkspaceView: View {
                     .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground, underline: true))
                     .font(.system(size: 14, weight: .medium))
                     .frame(height: 24)
-                    .help("Start without a project (⌥⌘N)")
+                    .help(Text(verbatim: "⌥⌘N"))
+                    .accessibilityHint(Text("Start without a project (⌥⌘N)"))
                     .accessibilityIdentifier("draft-start-without-project")
                 }
             } else {
@@ -2625,7 +2900,8 @@ struct WorkspaceView: View {
             Text(project.displayTitle).lineLimit(1)
         }
         .buttonStyle(T3TextLinkStyle(color: palette.foreground, underline: true))
-        .help("Choose a project")
+        .help(Text(verbatim: project.displayTitle))
+        .accessibilityHint(Text("Choose a project"))
         .focusable()
         .focused($focusedDraftProject, equals: thread.id)
         .accessibilityIdentifier("draft-project-trigger")
@@ -2641,45 +2917,93 @@ struct WorkspaceView: View {
         }
     }
 
+    /// ThreadDetailsPanel: the workspace rows, the version control rows, then side chats.
     private func inspector(_ project: Project, _ thread: Conversation, width: CGFloat) -> some View {
         let path = thread.workingLocation.directory(in: project)
+        let locationTitle: String = switch thread.workingLocation {
+        case .project: String(localized: "Local checkout")
+        case .newWorktree: String(localized: "New worktree")
+        case let .worktree(worktree, _): URL(fileURLWithPath: worktree).lastPathComponent
+        }
+        let branch = branchDisplay?.branch
+        let changes = detailsChanges?.location == WorkspaceFilesLocation(thread: thread, project: project)
+            ? detailsChanges : nil
         return VStack(alignment: .leading, spacing: 0) {
             detailsSection(separated: false) {
-                DetailsRow(icon: "laptopcomputer", title: thread.workingLocation.label)
-                Text(path)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(palette.mutedForeground)
-                    .textSelection(.enabled)
-                    .lineLimit(3)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 4)
+                DetailsRow(lucide: thread.workingLocation == .project ? .folder : .folderGit, title: locationTitle)
+                    .help(path)
+                    .contextMenu {
+                        Button("Copy full path") {
+                            workspacePasteboard.clearContents()
+                            workspacePasteboard.setString(path, forType: .string)
+                        }
+                        .accessibilityIdentifier("details-copy-full-path")
+                    }
+                    .accessibilityIdentifier("details-location")
                 Button {
                     NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
                 } label: {
-                    DetailsRow(icon: "arrow.up.right.square", title: "Show in Finder", interactive: true)
+                    DetailsRow(appIcon: "/System/Library/CoreServices/Finder.app", title: "Open in Finder", interactive: true)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("details-open-in-finder")
             }
-            detailsSection {
-                DetailsRow(icon: "cpu", title: model.effectiveModel.displayModel, interactive: false)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(model.effectiveModel.model)
-                    .accessibilityIdentifier("thread-model")
+            if branch != nil || !thread.pullRequestLinks.isEmpty || !thread.issueLinks.isEmpty || changes != nil {
+                detailsSection {
+                    if let branch {
+                        Button { openBranchPicker() } label: {
+                            DetailsRow(lucide: .gitBranch, title: branch, verbatim: true, interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Branch: \(branch)")
+                        .accessibilityIdentifier("details-branch")
+                    }
+                    ForEach(thread.pullRequestLinks) { link in
+                        Button { NSWorkspace.shared.open(link.reference.url) } label: {
+                            DetailsRow(lucide: .gitPullRequestArrow, title: "#\(link.reference.number): \(link.title)",
+                                       verbatim: true, interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .help(link.title)
+                        .accessibilityIdentifier("details-pull-request-\(link.reference.number)")
+                    }
+                    ForEach(thread.issueLinks) { link in
+                        Button { NSWorkspace.shared.open(link.reference.url) } label: {
+                            DetailsRow(lucide: .circleDot, title: "#\(link.reference.number): \(link.title)",
+                                       verbatim: true, interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .help(link.title)
+                        .accessibilityIdentifier("details-issue-\(link.reference.number)")
+                    }
+                    if let changes {
+                        Button { rightPanels[thread.id, default: .init()].show(.changes) } label: {
+                            DetailsChangesRow(base: changes.base, insertions: changes.insertions, deletions: changes.deletions)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("details-changes")
+                    }
+                }
             }
             if let chats = thread.sideChats, !chats.isEmpty {
                 detailsSection(separated: true) {
-                    Text("Side chats")
+                    let running = chats.filter {
+                        model.sideChatSession(.init(projectID: project.id, parentID: thread.id, id: $0.id))?.phase.isRunning == true
+                    }.count
+                    Text(running > 0 ? "Side chats · \(running) running" : "Side chats")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.mutedForeground)
                         .padding(.horizontal, 10)
-                        .frame(minHeight: 24, alignment: .leading)
+                        .frame(minHeight: 32, alignment: .leading)
+                        .padding(.bottom, 4)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(chats) { chat in
+                                let scope = SideChatScope(projectID: project.id, parentID: thread.id, id: chat.id)
                                 Button {
-                                    model.openSideChat(.init(projectID: project.id, parentID: thread.id, id: chat.id))
+                                    model.openSideChat(scope)
                                 } label: {
-                                    DetailsRow(icon: "bubble.left.and.bubble.right", title: chat.title, interactive: true)
+                                    DetailsSideChatRow(title: chat.title, running: model.sideChatSession(scope)?.phase.isRunning == true)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Open side chat: \(chat.title)")
@@ -2688,12 +3012,40 @@ struct WorkspaceView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxHeight: 150)
+                    .frame(maxHeight: 216)
                 }
             }
         }
         .frame(width: width, alignment: .leading)
+        .task(id: DetailsChangesRequest(location: WorkspaceFilesLocation(thread: thread, project: project),
+                                        revision: model.repositoryRevision)) {
+            await loadDetailsChanges(WorkspaceFilesLocation(thread: thread, project: project))
+        }
         .accessibilityIdentifier("workspace-details")
+    }
+
+    private struct DetailsChangesRequest: Equatable {
+        let location: WorkspaceFilesLocation?
+        let revision: Int
+    }
+
+    /// GitActionsControl's Changes row: the default comparison and its added and removed lines.
+    private func loadDetailsChanges(_ location: WorkspaceFilesLocation?) async {
+        guard let location else {
+            detailsChanges = nil
+            return
+        }
+        do {
+            let git = GitWorkspace(path: location.directory)
+            let checkout = try await git.changesCheckout()
+            let target = try await git.changesTarget(.changes, checkout: checkout, selectedBase: nil)
+            let totals = try await git.changesTotals(in: target)
+            guard !Task.isCancelled else { return }
+            detailsChanges = DetailsChanges(location: location, base: target.baseRef.map(GitBranchRef.displayName),
+                                            insertions: totals.insertions, deletions: totals.deletions)
+        } catch {
+            if !Task.isCancelled { detailsChanges = nil }
+        }
     }
 
     private func detailsSection<Content: View>(separated: Bool = true, @ViewBuilder _ content: () -> Content) -> some View {
@@ -2736,7 +3088,8 @@ struct WorkspaceView: View {
             ForEach($openTerminals) { $drawer in
                 let location = drawer.id
                 let session = drawer.sessionID
-                ThreadTerminalDrawer(drawer: $drawer, selected: location == activeTerminal, limits: limits,
+                ThreadTerminalDrawer(drawer: $drawer, selected: location == activeTerminal && utilityPage == nil,
+                                     limits: limits,
                                      allocateNumber: { nextTerminalNumber(at: location) },
                                      requestClose: { requestTerminalClose(.drawer(session: session, pane: $0)) }) {
                     openTerminals.removeAll { $0.sessionID == session }
@@ -2745,24 +3098,36 @@ struct WorkspaceView: View {
         }
     }
 
+    /// RightPanelTabs' + button: 24pt ghost-muted with a 14pt icon and no tooltip.
     private func addPanelSurfaceButton(_ thread: Conversation) -> some View {
-        panelIcon("Add Panel Surface", icon: "plus", id: "add-panel-surface") {
+        Button {
             rightPanels[thread.id, default: .init()].isOpen = true
             addingPanelSurface = thread.id
+        } label: {
+            LucideIcon(.plus, size: 14)
+        }
+        .buttonStyle(T3IconButtonStyle(size: 24, active: addingPanelSurface == thread.id))
+        .accessibilityLabel("Add panel surface")
+        .accessibilityIdentifier("add-panel-surface")
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: PanelAddButtonFrame.self, value: geometry.frame(in: .named(Self.detailSpace)))
+            }
         }
     }
 
     private func panelSurfaceMenu(_ thread: Conversation) -> some View {
-        panelSurfaceActions(thread, identifierPrefix: "add-panel")
+        panelSurfaceActions(thread, identifierPrefix: "add-panel", launcher: false)
             .buttonStyle(T3MenuRowStyle())
-            .frame(width: 200)
+            .frame(minWidth: 160)
+            .fixedSize()
             .modifier(T3DropdownSurface())
     }
 
     /// Surfaces that can be added to the right panel, shared by the "+" menu and the empty-panel launcher.
-    private func panelSurfaceActions(_ thread: Conversation, identifierPrefix: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            panelSurfaceButton(.browser, shortcut: "B", prefix: identifierPrefix) {
+    private func panelSurfaceActions(_ thread: Conversation, identifierPrefix: String, launcher: Bool) -> some View {
+        VStack(alignment: .leading, spacing: launcher ? T3PanelLauncherRowStyle.spacing : 0) {
+            panelSurfaceButton(.browser, shortcut: "B", prefix: identifierPrefix, launcher: launcher) {
                 browserPanel(for: thread.id).wrappedValue.addTab(profile: .standard)
                 rightPanels[thread.id, default: .init()].show(.browser)
             }
@@ -2770,37 +3135,57 @@ struct WorkspaceView: View {
                 addingPanelSurface = nil
                 addRightTerminal(in: thread.id)
             } label: {
-                T3MenuRowLabel(title: "Terminal", icon: "terminal", shortcut: "T")
+                surfaceLabel("Terminal", glyph: .squareTerminal, shortcut: "T", launcher: launcher)
             }
             .accessibilityIdentifier("\(identifierPrefix)-terminal")
             .disabled(activeTerminal?.thread != thread.id)
-            panelSurfaceButton(.files, shortcut: "F", prefix: identifierPrefix) {
+            .help(activeTerminal?.thread != thread.id
+                  ? Text("Terminal surfaces are only available from a project thread.") : Text(verbatim: ""))
+            panelSurfaceButton(.files, shortcut: "F", prefix: identifierPrefix, launcher: launcher) {
                 rightPanels[thread.id, default: .init()].show(.files)
             }
-            panelSurfaceButton(.changes, shortcut: "D", prefix: identifierPrefix) {
+            panelSurfaceButton(.changes, shortcut: "D", prefix: identifierPrefix, launcher: launcher) {
                 rightPanels[thread.id, default: .init()].show(.changes)
             }
             .disabled(thread.workingLocation.needsWorktree)
+            .help(thread.workingLocation.needsWorktree
+                  ? Text("Diff is only available for server threads in Git repositories.") : Text(verbatim: ""))
+            panelSurfaceButton(.linkedItems, shortcut: "L", prefix: identifierPrefix, launcher: launcher) {
+                rightPanels[thread.id, default: .init()].show(.linkedItems)
+            }
+            .disabled(!linkedItemsAvailable)
+            .help(linkedItemsAvailable ? Text(verbatim: "") : Text("This thread has no linked items."))
             Button {
                 addingPanelSurface = nil
                 model.startSideChat(in: thread.id)
             } label: {
-                T3MenuRowLabel(title: "Side chat", icon: "bubble.left.and.bubble.right", shortcut: "S")
+                surfaceLabel("Side chat", glyph: .messagesSquare, shortcut: "S", launcher: launcher)
             }
             .accessibilityIdentifier("\(identifierPrefix)-side-chat")
             .disabled(!model.canStartSideChat)
+            .help(model.canStartSideChat ? Text(verbatim: "") : Text("Side chats start after the first message."))
         }
     }
 
-    private func panelSurfaceButton(_ tab: WorkspacePanelTab, shortcut: String, prefix: String,
+    private func panelSurfaceButton(_ tab: WorkspacePanelTab, shortcut: String, prefix: String, launcher: Bool,
                                     action: @escaping () -> Void) -> some View {
         Button {
             addingPanelSurface = nil
             action()
         } label: {
-            T3MenuRowLabel(title: tab.title, icon: tab.icon, shortcut: shortcut)
+            surfaceLabel(tab.title, glyph: tab.glyph, shortcut: shortcut, launcher: launcher)
         }
         .accessibilityIdentifier("\(prefix)-\(tab.id)")
+    }
+
+    /// The + menu uses menu rows with a trailing letter; the empty panel's launcher uses key caps.
+    @ViewBuilder
+    private func surfaceLabel(_ title: String, glyph: LucideGlyph, shortcut: String, launcher: Bool) -> some View {
+        if launcher {
+            T3PanelLauncherRowLabel(title: title, glyph: glyph, shortcut: shortcut)
+        } else {
+            T3MenuRowLabel(title: title, glyph: glyph, shortcut: shortcut)
+        }
     }
 
     /// Empty right panel: "Open a surface" launcher.
@@ -2809,8 +3194,8 @@ struct WorkspaceView: View {
             Text("Open a surface")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(palette.foreground)
-            panelSurfaceActions(thread, identifierPrefix: "panel-launcher")
-                .buttonStyle(T3MenuRowStyle())
+            panelSurfaceActions(thread, identifierPrefix: "panel-launcher", launcher: true)
+                .buttonStyle(T3PanelLauncherRowStyle())
         }
         .frame(maxWidth: 320)
         .padding(.vertical, 24)
@@ -2826,30 +3211,11 @@ struct WorkspaceView: View {
         rightPanels[thread, default: .init()].addTerminal(number, at: location)
     }
 
+    /// The right panel's terminal tab: WorkspaceTerminalGroupView draws the terminals and their chrome here.
     private func rightTerminalSurface(_ group: WorkspaceRightPanelState.TerminalGroup,
                                       tab: WorkspacePanelTab, thread: UUID) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Spacer()
-                panelIcon("New Terminal", icon: "plus", id: "new-right-terminal") { addRightTerminal(in: thread) }
-                panelIcon("Split Terminal Horizontally", icon: "rectangle.split.2x1", id: "split-right-terminal-horizontal") {
-                    handleRightTerminalCommand(.split, pane: group.selectedPane, tab: tab, thread: thread)
-                }
-                .disabled(!group.canSplit)
-                panelIcon("Split Terminal Vertically", icon: "rectangle.split.1x2", id: "split-right-terminal-vertical") {
-                    handleRightTerminalCommand(.splitVertical, pane: group.selectedPane, tab: tab, thread: thread)
-                }
-                .disabled(!group.canSplit)
-                panelIcon("Close Terminal Pane", icon: "xmark", id: "close-right-terminal-pane") {
-                    handleRightTerminalCommand(.close, pane: group.selectedPane, tab: tab, thread: thread)
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: TerminalDrawerHeight.toolbar)
-            Divider()
-            Color.clear
-                .anchorPreference(key: RightPanelBounds.self, value: .bounds) { .init(terminal: $0) }
-        }
+        Color.clear
+            .anchorPreference(key: RightPanelBounds.self, value: .bounds) { .init(terminal: $0) }
     }
 
     private func rightTerminalGroups(in bounds: CGRect?) -> some View {
@@ -2979,12 +3345,33 @@ struct WorkspaceView: View {
                 addingPanelSurface = nil
                 addRightTerminal(in: thread)
                 return true
+            case UInt16(kVK_ANSI_B):
+                addingPanelSurface = nil
+                browserPanel(for: thread).wrappedValue.addTab(profile: .standard)
+                rightPanels[thread, default: .init()].show(.browser)
+                return true
+            case UInt16(kVK_ANSI_F):
+                addingPanelSurface = nil
+                rightPanels[thread, default: .init()].show(.files)
+                return true
+            case UInt16(kVK_ANSI_D) where model.conversation?.workingLocation.needsWorktree == false:
+                addingPanelSurface = nil
+                rightPanels[thread, default: .init()].show(.changes)
+                return true
+            case UInt16(kVK_ANSI_L) where linkedItemsAvailable:
+                addingPanelSurface = nil
+                rightPanels[thread, default: .init()].show(.linkedItems)
+                return true
             case UInt16(kVK_ANSI_S) where model.canStartSideChat:
                 addingPanelSurface = nil
                 model.startSideChat(in: thread)
                 return true
             default: break
             }
+        }
+        if modifiers == [.command, .shift], event.keyCode == kVK_ANSI_B, acceptsWorkspaceKeys(in: window) {
+            showingDetails.toggle()
+            return true
         }
         if modifiers == [.command, .option], event.keyCode == kVK_ANSI_B {
             addingPanelSurface = nil
@@ -3053,6 +3440,13 @@ struct WorkspaceView: View {
                     if model.phase.isRunning {
                         workingRow
                     }
+                    if !thread.archived && thread.importedPiSessionID == nil {
+                        // QueuedRunsControl: queued follow-ups wait at the end of the timeline.
+                        QueuedMessagesView(model: model, threadID: thread.id, focusComposer: { focusedComposer = thread.id },
+                                           previewFocus: $focusedAttachmentOpener, openPreview: openImagePreview,
+                                           openFilePreview: openFilePreview)
+                            .id(thread.id)
+                    }
                     Color.clear.frame(height: max(1, composerOverlayHeight + 16)).id(TranscriptAnchor.latest)
                 }
                 .frame(width: layout.composerWidth)
@@ -3079,44 +3473,46 @@ struct WorkspaceView: View {
     }
 
     private func transcriptFind(_ find: ThreadFindSession) -> some View {
-        HStack(spacing: 8) {
+        let noMatches = if case .matches(let matches, _) = find.status { matches.isEmpty } else { false }
+        return HStack(spacing: 4) {
             TextField("Find in thread", text: Binding(get: { model.activeThreadFind?.query ?? "" }, set: { text in
-                if model.activeThreadFind?.thread == find.thread { model.threadFind?.editQuery(text) }
+                if model.activeThreadFind?.thread == find.thread { model.threadFind?.editQuery(String(text.prefix(200))) }
             }))
-            .textFieldStyle(.roundedBorder)
+            .textFieldStyle(.plain)
+            .font(.system(size: 14))
             .focused($findFocused)
             .accessibilityIdentifier("thread-find-query")
             if let label = find.status.label {
                 Text(label)
+                    .font(.system(size: 12))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(noMatches ? palette.destructiveForeground : palette.mutedForeground)
+                    .frame(minWidth: 40, alignment: .trailing)
+                    .fixedSize()
                     .accessibilityIdentifier("thread-find-match-count")
             }
             if find.status == .failed {
                 Button("Retry") { model.threadFind?.refresh() }
+                    .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground))
+                    .font(.system(size: 12))
                     .accessibilityIdentifier("thread-find-retry")
             }
-            Button {
+            findBarButton("chevron.up", label: "Previous match", id: "thread-find-previous") {
                 model.threadFind?.step(backward: true)
-            } label: { Image(systemName: "chevron.up") }
-                .accessibilityLabel("Previous match")
-                .accessibilityIdentifier("thread-find-previous")
-                .disabled(!find.canStep)
-            Button {
-                model.threadFind?.step(backward: false)
-            } label: { Image(systemName: "chevron.down") }
-                .accessibilityLabel("Next match")
-                .accessibilityIdentifier("thread-find-next")
-                .disabled(!find.canStep)
-            Button(action: closeFind) {
-                Image(systemName: "xmark")
             }
-            .accessibilityLabel("Close find")
-            .accessibilityIdentifier("thread-find-close")
+            .disabled(!find.canStep)
+            findBarButton("chevron.down", label: "Next match", id: "thread-find-next") {
+                model.threadFind?.step(backward: false)
+            }
+            .disabled(!find.canStep)
+            findBarButton("xmark", label: "Close find", id: "thread-find-close", action: closeFind)
         }
-        .font(.callout)
-        .padding(.horizontal, WorkspaceLayout.editorInset)
-        .padding(.top, 8)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: 36)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .background(palette.dropdownGlass, in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.dropdownBorder).allowsHitTesting(false) }
         .task(id: find.focusRequest) {
             await Task.yield()
             guard !Task.isCancelled, model.activeThreadFind?.focusRequest == find.focusRequest,
@@ -3125,14 +3521,39 @@ struct WorkspaceView: View {
         }
     }
 
-    private func forkHistoryLink(_ title: LocalizedStringKey, threadID: UUID, source: Bool) -> some View {
-        Button { model.openForkLink(threadID) } label: {
-            Label(title, systemImage: "arrow.triangle.branch")
-                .font(.callout)
+    private func findBarButton(_ symbol: String, label: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 12, weight: .medium))
         }
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier(source ? "open-source-conversation" : "open-fork-\(threadID)")
-        .disabled(!model.canOpenForkLink(threadID))
+        .buttonStyle(T3RoundGhostButtonStyle())
+        .accessibilityLabel(Text(localized: label))
+        .accessibilityIdentifier(id)
+    }
+
+    /// TimelineSystemDivider: a centered pill on a hairline that opens the fork or its source.
+    private func forkHistoryLink(_ help: LocalizedStringKey, threadID: UUID, source: Bool) -> some View {
+        HStack(spacing: 8) {
+            Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1)
+            Button { model.openForkLink(threadID) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.branch").font(.system(size: 11))
+                    Text(source ? "Forked from conversation" : "Conversation fork")
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.mutedForeground)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .overlay { Capsule().strokeBorder(palette.border.opacity(0.7)) }
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(help)
+            .accessibilityIdentifier(source ? "open-source-conversation" : "open-fork-\(threadID)")
+            .disabled(!model.canOpenForkLink(threadID))
+            .fixedSize()
+            Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1)
+        }
+        .padding(.vertical, 8)
     }
 
     private func previewImages(for owner: ChatAttachment.Owner) -> [ChatImagePreview.ImageItem] {
@@ -3238,7 +3659,8 @@ struct WorkspaceView: View {
             load = { await model.readSentFile(threadID: threadID, messageID: messageID, attachmentID: opener.attachmentID) }
         }
         return ChatFilePreview(name: content.name, origin: origin, localText: content.payload?.text, load: load,
-                               remove: remove, save: { saveFile(opener, fromPreview: true) }, close: closeFilePreview)
+                               remove: remove, save: { saveFile(opener, fromPreview: true) }, close: closeFilePreview,
+                               pasteboard: workspacePasteboard)
     }
 
     private func sentFileCard(_ file: SentAttachment, owner: ChatAttachment.Owner) -> some View {
@@ -3309,20 +3731,47 @@ struct WorkspaceView: View {
         return String(localized: "Pi is responding…")
     }
 
-    /// "Working…" row closing a running turn (MessagesTimeline working row).
+    /// WorkingTimelineRow: "Working for 12s" (or "Compacting for …") over a hairline, without a spinner.
     private var workingRow: some View {
-        HStack(spacing: 6) {
-            ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 16, height: 16)
-            Text(workingLabel)
-                .font(.system(size: 14))
-                .foregroundStyle(palette.mutedForeground)
-                .lineLimit(1)
+        let since = model.conversation.flatMap { model.workingSince($0.id) }
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Group {
+                    if model.pendingToolApproval != nil || model.pendingAgentQuestion != nil {
+                        Text(workingLabel)
+                    } else if let since {
+                        let elapsed = Self.elapsedLabel(context.date.timeIntervalSince(since))
+                        model.canSkipCompaction ? Text("Compacting for \(elapsed)") : Text("Working for \(elapsed)")
+                    } else {
+                        model.canSkipCompaction ? Text("Compacting conversation…") : Text("Working...")
+                    }
+                }
+                .fixedSize()
+                if !model.activity.isEmpty && model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
+                    Text(verbatim: model.activity).foregroundStyle(palette.mutedForeground.opacity(0.7)).lineLimit(1)
+                }
+            }
+            .font(.system(size: 14))
+            .monospacedDigit()
+            .foregroundStyle(palette.mutedForeground)
+            .padding(.horizontal, 4)
+            .frame(height: 24, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+            .overlay(alignment: .bottom) { Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1) }
         }
-        .padding(.horizontal, 4)
-        .frame(height: 24)
-        .padding(.top, 4)
-        .padding(.bottom, 6)
         .accessibilityIdentifier("transcript-working")
+    }
+
+    /// formatWorkingTimerNow: 12s, 3m 05s, 1h 02m.
+    static func elapsedLabel(_ interval: TimeInterval) -> String {
+        let seconds = max(0, Int(interval))
+        let minutes = seconds / 60
+        if minutes == 0 { return String(localized: "\(seconds)s") }
+        let hours = minutes / 60
+        if hours == 0 { return String(localized: "\(minutes)m \(String(format: "%02d", seconds % 60))s") }
+        return String(localized: "\(hours)h \(String(format: "%02d", minutes % 60))m")
     }
 
     private func messageRow(_ text: String, role: ChatMessage.Role, attachments: [SentAttachment] = [],
@@ -3330,55 +3779,71 @@ struct WorkspaceView: View {
                             selection: ThreadFindSession.Selection? = nil, laneWidth: CGFloat = 736,
                             meta: MessageMeta? = nil) -> some View {
         let rendered = TranscriptText.rendered(text, role: role)
-        let body = VStack(alignment: .leading, spacing: 6) {
-            if !text.isEmpty {
-                if let selection {
-                    FoundTranscriptText(rendered: rendered, selection: selection)
-                } else if role == .assistant {
-                    ChatMarkdownView(text: text)
-                } else {
-                    Text(verbatim: text)
-                        .font(.system(size: T3Type.body))
-                        .lineSpacing(T3Type.bodyLineSpacing)
-                        .padding(.vertical, T3Type.bodyLineSpacing / 2)
-                        .foregroundStyle(palette.foreground)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        let images = role == .user ? attachments.filter { $0.hasImage == true } : []
+        let files = attachments.filter { role != .user || $0.hasImage != true }
+        let textView = Group {
+            if let selection {
+                FoundTranscriptText(rendered: rendered, selection: selection)
+            } else if role == .assistant {
+                ChatMarkdownView(text: text)
+            } else {
+                Text(verbatim: text)
+                    .font(.system(size: T3Type.body))
+                    .lineSpacing(T3Type.bodyLineSpacing)
+                    .padding(.vertical, T3Type.bodyLineSpacing / 2)
+                    .foregroundStyle(palette.foreground)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(attachments) { attachment in
-                let label = Label(attachment.name, systemImage: attachment.mimeType.hasPrefix("image/") ? "photo" : "doc.text")
-                if let attachmentOwner, case .sent(let threadID, let messageID) = attachmentOwner, attachment.hasImage == true {
-                    ChatAttachmentPreviewButton(opener: .init(owner: attachmentOwner, attachmentID: attachment.id),
-                                           name: attachment.name, identifier: "sent-attachment-\(attachment.id)",
-                                           focus: $focusedAttachmentOpener, open: openImagePreview) {
-                        SentImageThumbnail(name: attachment.name) {
-                            await model.readSentImage(threadID: threadID, messageID: messageID, attachmentID: attachment.id)
-                        }
-                    }
-                        .buttonStyle(.borderless)
-                        .font(.callout)
-                } else if let attachmentOwner, attachment.mimeType == "text/plain" {
+        }
+        // TimelineUserMessageRow puts sent files above the text, and images outside the bubble.
+        let body = VStack(alignment: .leading, spacing: 8) {
+            ForEach(files) { attachment in
+                if let attachmentOwner, attachment.mimeType == "text/plain" {
                     sentFileCard(attachment, owner: attachmentOwner)
                 } else {
-                    label
+                    Label(attachment.name, systemImage: attachment.hasImage == true ? "photo" : "doc.text")
                         .font(.callout)
                         .accessibilityIdentifier("sent-attachment-\(attachment.id)")
+                }
+            }
+            if !text.isEmpty {
+                if role == .user && selection == nil {
+                    CollapsibleUserText { textView }
+                } else {
+                    textView
                 }
             }
         }
         return Group {
             if role == .user {
                 TranscriptHoverRow(alignment: .trailing, spacing: 4) {
-                    HStack(spacing: 0) {
-                        Spacer(minLength: laneWidth * 0.2)
-                        body
-                            .padding(12)
-                            .background(palette.userBubble, in: RoundedRectangle(cornerRadius: 16))
+                    VStack(alignment: .trailing, spacing: 4) {
+                        if !images.isEmpty, let attachmentOwner, case .sent(let threadID, let messageID) = attachmentOwner {
+                            SentImageCollage(images: images, maxWidth: laneWidth * 0.8) { attachment in
+                                ChatAttachmentPreviewButton(opener: .init(owner: attachmentOwner, attachmentID: attachment.id),
+                                                            name: attachment.name, identifier: "sent-attachment-\(attachment.id)",
+                                                            focus: $focusedAttachmentOpener, open: openImagePreview) {
+                                    SentImageTile {
+                                        await model.readSentImage(threadID: threadID, messageID: messageID,
+                                                                  attachmentID: attachment.id)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        if !text.isEmpty || !files.isEmpty {
+                            HStack(spacing: 0) {
+                                Spacer(minLength: laneWidth * 0.2)
+                                body
+                                    .padding(12)
+                                    .background(palette.userBubble, in: RoundedRectangle(cornerRadius: 16))
+                            }
+                        }
                     }
                 } actions: {
                     HStack(spacing: 2) {
-                        copyMessageButton(text)
+                        CopyMessageButton(text: text, pasteboard: workspacePasteboard)
                     }
                     .padding(.trailing, 4)
                     .frame(height: 24)
@@ -3401,10 +3866,22 @@ struct WorkspaceView: View {
         }
     }
 
+    /// TimelineAssistantRows' footer: the reply's state, then copy and fork.
     private func assistantMeta(_ meta: MessageMeta, text: String) -> some View {
         let message = meta.message
         return HStack(spacing: 8) {
-            copyMessageButton(text)
+            if let incomplete = message.incompleteReply {
+                Text(verbatim: incomplete == .interrupted ? "interrupted" : "truncated")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(palette.mutedForeground)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .overlay { Capsule().strokeBorder(palette.border.opacity(0.7)) }
+                    .help(incomplete == .interrupted
+                          ? Text("Pi skips this interrupted reply in future model requests.")
+                          : Text("This reply reached a token limit. Pi may skip it when continuing."))
+            }
+            CopyMessageButton(text: text, pasteboard: workspacePasteboard)
             if message.canFork == true && !meta.thread.archived {
                 Button { model.forkResponse(message.id) } label: {
                     Image(systemName: "arrow.triangle.branch").font(.system(size: 11))
@@ -3415,36 +3892,9 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("fork-from-response-\(message.id)")
                 .disabled(!model.canForkResponse(message))
             }
-            if let incomplete = message.incompleteReply {
-                Text(incomplete == .interrupted ? "interrupted" : "truncated")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(palette.mutedForeground)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .overlay { Capsule().strokeBorder(palette.border.opacity(0.7)) }
-                    .accessibilityHidden(true)
-                Text(incomplete == .interrupted
-                     ? "Pi skips this interrupted reply in future model requests."
-                     : "This reply reached a token limit. Pi may skip it when continuing.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.mutedForeground)
-                    .lineLimit(1)
-            }
         }
         .padding(.horizontal, 4)
         .frame(height: 24)
-    }
-
-    private func copyMessageButton(_ text: String) -> some View {
-        Button {
-            workspacePasteboard.clearContents()
-            workspacePasteboard.setString(text, forType: .string)
-        } label: {
-            Image(systemName: "doc.on.doc").font(.system(size: 11))
-        }
-        .buttonStyle(T3IconButtonStyle(size: 24))
-        .help("Copy message")
-        .accessibilityLabel("Copy message")
     }
 
     @ViewBuilder
@@ -3476,7 +3926,9 @@ struct WorkspaceView: View {
         }
     }
 
-    private func composer(_ project: Project, _ thread: Conversation, width: CGFloat) -> some View {
+    /// The context strip under the composer belongs to a new thread, as in T3 Code; a started thread keeps only
+    /// the composer.
+    private func composer(_ project: Project, _ thread: Conversation, width: CGFloat, drafting: Bool = false) -> some View {
         let canCompose = !thread.archived && thread.importedPiSessionID == nil &&
             (thread.worktreeLaunch == nil || model.phase.isRunning)
         let question = model.pendingAgentQuestion
@@ -3515,23 +3967,43 @@ struct WorkspaceView: View {
                             model.respond(to: approval.requestID, with: $0)
                         }
                     }
-                    QueuedMessagesView(model: model, threadID: thread.id, focusComposer: { focusedComposer = thread.id },
-                                       previewFocus: $focusedAttachmentOpener, openPreview: openImagePreview,
-                                       openFilePreview: openFilePreview)
-                        .id(thread.id)
-                    if let scope = model.draftProjectScope {
-                        composerStash(in: scope)
-                    }
                     if let question {
                         AgentQuestionCard(request: question.request, submitting: question.submitting, error: question.error,
                                           respond: { model.respond(to: question.request.scope, with: $0) }, stop: model.cancel)
                             .id(question.request.scope.requestID)
                     } else {
-                        inputCard(threadID: thread.id)
+                        // ComposerStashBadge rides on the card's top edge; the stash menu opens above it.
+                        VStack(spacing: -ComposerShoulder.overlap) {
+                            if model.draftProjectScope != nil, !model.stashedPrompts.isEmpty {
+                                ComposerStashBadge(count: model.stashedPrompts.count, menuOpen: showingComposerStash) {
+                                    showingComposerStash.toggle()
+                                }
+                                .padding(.trailing, ComposerShoulder.inset)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                            inputCard(threadID: thread.id)
+                                .overlay(alignment: .top) {
+                                    if showingComposerStash, let scope = model.draftProjectScope {
+                                        ComposerStashView(entries: model.stashedPrompts, canRestore: model.canMoveStashedPrompt,
+                                                          restore: { restoreStashedPrompt($0, to: scope) },
+                                                          delete: { id in
+                                                              if model.deleteStashedPrompt(id), model.stashedPrompts.isEmpty {
+                                                                  showingComposerStash = false
+                                                              }
+                                                          },
+                                                          close: { showingComposerStash = false })
+                                            .padding(.horizontal, ComposerShoulder.inset)
+                                            .alignmentGuide(.top) { $0[.bottom] - ComposerShoulder.overlap }
+                                    }
+                                }
+                                .zIndex(1)
+                        }
                     }
                 }
             }
-            composerContextStrip(project, thread, width: width, showsPermissions: canCompose && question == nil)
+            if drafting {
+                composerContextStrip(project, thread, width: width, showsPermissions: canCompose && question == nil)
+            }
         }
         .frame(maxWidth: .infinity)
         .anchorPreference(key: BrowserMiniPlayerObstacles.self, value: .bounds) { [.composer: $0] }
@@ -3546,7 +4018,11 @@ struct WorkspaceView: View {
         let branchButton = branch.map {
             ThreadBranchButton(branch: $0.branch, label: $0.label,
                                identifier: "composer-branch", open: { openBranchPicker() }, copy: copyBranch)
-                .padding(.horizontal, 7)
+                .popover(item: Binding(get: { branchPickerInStrip ? choosingBranch : nil },
+                                       set: { if $0 == nil { choosingBranch = nil } }),
+                         attachmentAnchor: .rect(.bounds), arrowEdge: .top) { scope in
+                    BranchPickerView(scope: scope, model: model, pasteboard: workspacePasteboard) { choosingBranch = nil }
+                }
         }
         return HStack(spacing: 4) {
             Group {
@@ -3574,23 +4050,25 @@ struct WorkspaceView: View {
             }
             if !compact { branchButton }
             if showsPermissions && model.effectiveModel.supportsTools {
-                Menu {
-                    ForEach(ToolPermission.allCases, id: \.self) { permission in
-                        Button(permission.title) { model.setToolPermission(permission) }
-                            .accessibilityIdentifier("tool-mode-\(permission.rawValue)")
+                Button { showingPermissions.toggle() } label: {
+                    HStack(spacing: 6) {
+                        LucideIcon(project.toolPermission.t3Glyph, size: 12)
+                        Text(verbatim: project.toolPermission.title).lineLimit(1)
                     }
-                } label: {
-                    stripLabel(project.toolPermission.title, icon: project.toolPermission.icon)
+                    .font(.system(size: 12))
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .tint(stripForeground)
-                .foregroundStyle(stripForeground)
-                .padding(.horizontal, 8)
-                .frame(height: 24)
-                .fixedSize()
+                .buttonStyle(T3ChipButtonStyle(height: 24, horizontalPadding: 7, foreground: stripForeground,
+                                               active: showingPermissions))
+                .help(Text("Permissions: \(project.toolPermission.title). \(project.toolPermission.summary)"))
+                .accessibilityLabel(Text("Permissions: \(project.toolPermission.title)"))
                 .disabled(model.operationsInProgress)
                 .accessibilityIdentifier("tool-permissions")
+                .popover(isPresented: $showingPermissions, arrowEdge: .top) {
+                    ComposerPermissionsPopover(selection: project.toolPermission) {
+                        model.setToolPermission($0)
+                        showingPermissions = false
+                    }
+                }
             }
         }
         .font(.system(size: 12))
@@ -3640,28 +4118,6 @@ struct WorkspaceView: View {
         }
     }
 
-    @ViewBuilder
-    private func composerStash(in scope: DraftProjectScope) -> some View {
-        let entries = model.stashedPrompts
-        if !entries.isEmpty {
-            Button { showingComposerStash = true } label: {
-                Label("Stash \(entries.count)", systemImage: "bookmark")
-            }
-            .buttonStyle(.borderless)
-            .font(.callout)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .accessibilityLabel("Stashed prompts: \(entries.count). Open stash.")
-            .accessibilityIdentifier("open-composer-stash")
-        }
-        if showingComposerStash {
-            ComposerStashView(entries: entries, canRestore: model.canMoveStashedPrompt, restore: { id in
-                restoreStashedPrompt(id, to: scope)
-            }, delete: { id in
-                if model.deleteStashedPrompt(id), model.stashedPrompts.isEmpty { showingComposerStash = false }
-            }, close: { showingComposerStash = false })
-        }
-    }
-
     private func handleComposerStashShortcut() -> Bool {
         guard let scope = model.draftProjectScope, model.conversation?.worktreeLaunch == nil else { return false }
         if model.canMoveStashedPrompt {
@@ -3707,9 +4163,7 @@ struct WorkspaceView: View {
             }))
         return ComposerAttachmentsView(model: model, threadID: threadID, previewFocus: $focusedAttachmentOpener,
                                        openPreview: openImagePreview, openFilePreview: openFilePreview) {
-            ComposerTextField(target: target, placeholder: model.editingQueuedMessageID == nil
-                              ? String(localized: "Ask Pi anything")
-                              : String(localized: "Edit queued message"), text: Binding(
+            ComposerTextField(target: target, placeholder: String(localized: "Ask anything..."), text: Binding(
                 get: { ownsComposer() ? model.draft : "" },
                 set: {
                     guard ownsComposer() else { return }
@@ -3754,15 +4208,10 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("composer")
                 .disabled(model.conversation?.worktreeLaunch != nil || model.conversation?.composerSubmission != nil)
         } controls: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    composerModelButton
-                    composerActions.fixedSize()
-                }
-                VStack(alignment: .trailing, spacing: 4) {
-                    composerModelButton
-                    composerActions.fixedSize()
-                }
+            // T3 keeps the model name on one line and truncates it rather than stacking the controls.
+            HStack(spacing: 8) {
+                composerModelButton
+                composerActions.fixedSize()
             }
         }
         .id(target)
@@ -3819,6 +4268,7 @@ struct WorkspaceView: View {
                     }
                 }
                 .lineLimit(1)
+                .truncationMode(.tail)
                 .frame(maxWidth: 224, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -3826,7 +4276,7 @@ struct WorkspaceView: View {
         }
         .accessibilityLabel("Choose model, \(title)")
         .accessibilityIdentifier("active-model")
-        .buttonStyle(T3ChipButtonStyle())
+        .buttonStyle(T3ChipButtonStyle(active: composerModelPicker != nil))
         .disabled(!model.canChooseComposerModel)
         .anchorPreference(key: ComposerModelAnchor.self, value: .bounds) { $0 }
     }
@@ -3878,79 +4328,84 @@ struct WorkspaceView: View {
         model.phase == .running && model.sideChatCommand == nil && model.editingQueuedMessageID == nil
     }
 
-    private func followUpButton(_ action: ComposerFollowUp, primary: Bool = false) -> some View {
-        Button { model.queueDraft(steering: action == .steer) } label: {
-            Image(systemName: action == .steer ? "arrow.turn.up.right" : "text.badge.plus")
-                .font(.system(size: 13, weight: .semibold))
-        }
-        .buttonStyle(primary ? AnyButtonStyle(T3SendButtonStyle()) : AnyButtonStyle(T3IconButtonStyle()))
-        .help(action == .steer ? "Send into the current turn" : "Send after the current turn")
-        .accessibilityLabel(action.title)
-        .accessibilityIdentifier(action == .steer ? "steer-message" : "queue-message")
-        .disabled(!model.canQueueDraft)
+    /// Under a new thread the branch picker opens from the composer strip's branch chip; elsewhere it is a sheet.
+    private var branchPickerInStrip: Bool {
+        guard let thread = model.conversation, !thread.archived else { return false }
+        let legacyDraft = (model.phase == .ready || model.isReopeningForSettings) && model.messages.isEmpty &&
+            thread.worktreeLaunch == nil
+        return (thread.isDraft ?? legacyDraft) && branchDisplay != nil
     }
 
     private var composerHasDraft: Bool {
         !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.composerAttachments.isEmpty
     }
 
+    /// ComposerPrimaryActions: one 32pt round button. While a turn runs it steers or queues the typed message
+    /// (⌘ swaps the two), and Stop replaces it when nothing is typed. A paused queue offers Resume thread.
     private var composerActions: some View {
         HStack(spacing: 6) {
             if model.editingQueuedMessageID != nil {
-                Button("Cancel", action: model.cancelQueuedMessageEdit)
-                    .buttonStyle(T3ButtonStyle(kind: .ghost))
-                    .accessibilityLabel("Cancel editing queued message")
-                    .accessibilityIdentifier("queue-cancel-edit")
                 Button(action: model.updateQueuedMessage) {
                     Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold))
                 }
-                    .buttonStyle(T3SendButtonStyle())
-                    .help("Update queued message")
-                    .accessibilityLabel("Update queued message")
-                    .accessibilityIdentifier("queue-update")
-                    .disabled(!model.canUpdateQueuedMessage)
-            } else {
-                if isFollowingUp {
+                .buttonStyle(T3SendButtonStyle())
+                .help("Update queued message")
+                .accessibilityLabel("Update queued message")
+                .accessibilityIdentifier("queue-update")
+                .disabled(!model.canUpdateQueuedMessage)
+            } else if isFollowingUp {
+                if composerHasDraft {
                     let primary = model.canSteer ? followUpBehavior : .queue
-                    if model.canSteer { followUpButton(primary.alternate) }
-                    if composerHasDraft || !model.phase.canStop {
-                        followUpButton(primary, primary: true)
+                    let action = commandHeld && model.canSteer ? primary.alternate : primary
+                    Button {
+                        let flags = NSApp.currentEvent?.modifierFlags ?? []
+                        let chosen = flags.contains(.command) && model.canSteer ? primary.alternate : primary
+                        model.queueDraft(steering: chosen == .steer && model.canSteer)
+                    } label: {
+                        LucideIcon(action == .steer ? .cornerUpRight : .listPlus)
                     }
-                } else if !model.phase.isRunning || model.sideChatCommand != nil {
-                    if model.canSteer { followUpButton(.steer) }
-                    if model.canStartQueuedMessage && !model.queuedMessages.isEmpty {
-                        Button { model.queueDraft() } label: {
-                            Image(systemName: "text.badge.plus").font(.system(size: 13))
-                        }
-                            .buttonStyle(T3IconButtonStyle())
-                            .help("Queue")
-                            .accessibilityLabel("Queue")
-                            .accessibilityIdentifier("queue-message")
-                            .disabled(!model.canQueueDraft)
+                    .buttonStyle(T3SendButtonStyle())
+                    .help(model.canSteer
+                          ? (primary == .steer ? Text("Click to steer, ⌘-click to queue")
+                             : Text("Click to queue, ⌘-click to steer"))
+                          : Text("Queue message"))
+                    .accessibilityLabel(action == .steer ? "Steer message" : "Queue message")
+                    .accessibilityIdentifier(action == .steer ? "steer-message" : "queue-message")
+                    .disabled(!model.canQueueDraft)
+                }
+            } else if !model.phase.isRunning || model.sideChatCommand != nil {
+                if model.queuePaused && model.canStartQueuedMessage && !model.queuedMessages.isEmpty && !composerHasDraft {
+                    Button(action: model.resumeQueuedMessages) {
+                        Image(systemName: "play.fill").font(.system(size: 12))
                     }
+                    .buttonStyle(T3SendButtonStyle())
+                    .help("Resume thread")
+                    .accessibilityLabel("Resume thread")
+                    .accessibilityIdentifier("resume-queue")
+                } else {
                     Button(action: model.send) {
                         T3SendGlyph()
                     }
                     .buttonStyle(T3SendButtonStyle())
-                    .accessibilityLabel("Send")
+                    .help("Submit message")
+                    .accessibilityLabel("Submit message")
                     .accessibilityIdentifier("send-message")
                     .disabled(!model.canSend)
                 }
             }
-            if model.phase.isRunning {
-                // The red Stop circle takes the Send slot; with a follow-up typed it stays available beside it.
-                let replacesSend = !(isFollowingUp && composerHasDraft)
+            if model.phase.isRunning && (!isFollowingUp || !composerHasDraft || !model.phase.canStop) {
                 Button(action: model.cancel) {
                     RoundedRectangle(cornerRadius: 1.5).frame(width: 8, height: 8)
                 }
-                .buttonStyle(T3StopButtonStyle(size: replacesSend ? 32 : 28))
-                .help("Stop")
-                .accessibilityLabel("Stop")
+                .buttonStyle(T3StopButtonStyle(size: 32))
+                .help(model.phase == .stopping ? Text("Stopping…") : Text("Interrupt"))
+                .accessibilityLabel("Stop generation")
                 .accessibilityIdentifier("stop-message")
                 .disabled(!model.phase.canStop)
             }
         }
         .font(.system(size: 12))
+        .background { CommandKeyMonitor(held: $commandHeld).frame(width: 0, height: 0).accessibilityHidden(true) }
     }
 
     private func newThread(inCurrentProject: Bool) {
@@ -4030,7 +4485,7 @@ struct WorkspaceView: View {
             window.attachedSheet == nil && NSApp.modalWindow == nil &&
             (allowsTerminalFocus || !ThreadTerminal.hasFocus(in: window)) &&
             !choosingWorkspace && choosingBranch == nil && terminalWorkspaceChange == nil &&
-            rename == nil && removingProject == nil && archiveConfirmation == nil && closingTerminals == nil
+            inlineRename == nil && archiveConfirmation == nil && closingTerminals == nil && customSnooze == nil
     }
 
     private func navigateSidebar(_ shortcut: SidebarThreadShortcut, shelves: SidebarShelves, in window: NSWindow) -> Bool {
@@ -4041,7 +4496,7 @@ struct WorkspaceView: View {
               customSnooze == nil, model.promptLinkReview == nil,
               !model.blocksLeavingThread, model.editingQueuedMessageID == nil,
               (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
-        let rows = shelves.pinned + shelves.active + shelves.groups.flatMap(\.rows)
+        let rows = shelves.drafts + shelves.pinned + shelves.active + shelves.groups.flatMap(\.rows)
             + visibleSnoozedRows(shelves.snoozed).map(\.link) + (settledExpanded ? shelves.settled : [])
         let selected = model.conversation.flatMap { thread in
             model.project?.isScratch == true || model.showsInSidebar(thread) ? thread.id : nil
@@ -4254,7 +4709,7 @@ struct WorkspaceView: View {
         guard let scope = model.branchPickerScope, !model.showingWelcome, !model.showingSettings,
               !model.showingCommandPalette, model.projectPicker == nil, choosingBranch == nil,
               !choosingWorkspace, terminalWorkspaceChange == nil,
-              rename == nil, removingProject == nil, !model.showingQuitSaveFailure else { return false }
+              inlineRename == nil, !model.showingQuitSaveFailure else { return false }
         restoreBranchComposerFocus = focusedComposer == scope.threadID
         choosingBranch = scope
         return true
@@ -4285,9 +4740,22 @@ struct WorkspaceView: View {
                             term: TranscriptSearchTerm? = nil) {
         model.selectConversation(item.id, in: item.project.id)
         guard model.project?.id == item.project.id, model.conversation?.id == item.id else { return }
+        utilityPage = nil
         if let term { openFind(in: .init(projectID: item.project.id, threadID: item.id), term: term, occurrence: occurrence) }
         model.setSidebarFolderCollapsed(false, for: item.project.id)
         if !item.thread.archived, item.thread.threadShelf == .settled { settledExpanded = true }
+    }
+
+    /// T3 Code's home route starts a draft in the most recently updated project; only a workspace without
+    /// projects shows the empty home.
+    private func openHomeDraft() {
+        let recent = model.threadProjects.filter { !$0.isScratch && $0.folderIsAvailable }
+            .max { ($0.lastActivity) < ($1.lastActivity) }
+        if let recent {
+            startThread(in: recent.id)
+        } else {
+            model.showHome()
+        }
     }
 
     private func startScratchThread() {
@@ -4329,21 +4797,49 @@ struct WorkspaceView: View {
         if session.restoreComposerFocus { focusedComposer = model.conversation?.id }
     }
 
-    private func beginRename(_ target: RenameTarget, title: String) {
-        self.title = title
-        rename = target
+    private func beginInlineRename(_ thread: Conversation, in project: Project, inHeader: Bool) {
+        title = thread.title
+        inlineRename = InlineRename(threadID: thread.id, projectID: project.id, inHeader: inHeader, original: thread.title)
     }
 
-    private func saveTitle() {
-        defer { rename = nil }
+    /// Return and losing focus commit; an empty title is rejected with T3 Code's warning and the old title stays.
+    private func commitInlineRename() {
+        guard let rename = inlineRename else { return }
+        inlineRename = nil
         let updated = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !updated.isEmpty else { return }
-        switch rename {
-        case let .project(id): model.renameProject(id, title: updated)
-        case let .conversation(id, project): model.renameConversation(id, in: project, title: updated)
-        case nil: break
+        guard !updated.isEmpty else {
+            notice = Notice(id: UUID(), message: String(localized: "Thread title cannot be empty"),
+                            accessibilityID: "thread-title-empty")
+            return
         }
+        guard updated != rename.original else { return }
+        model.renameConversation(rename.threadID, in: rename.projectID, title: updated)
     }
+
+    /// ChatHeader's rename input: 14pt medium, radius 4, an inset ring at half strength until focused.
+    private func inlineRenameField(_ rename: InlineRename) -> some View {
+        TextField("Thread title", text: $title)
+            .textFieldStyle(.plain)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(palette.foreground)
+            .padding(.horizontal, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay {
+                RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(palette.ring.opacity(inlineRenameFocused ? 1 : 0.5))
+                    .allowsHitTesting(false)
+            }
+            .focused($inlineRenameFocused)
+            .onSubmit(commitInlineRename)
+            .onExitCommand { inlineRename = nil }
+            .onAppear { inlineRenameFocused = true }
+            .onChange(of: inlineRenameFocused) { _, focused in
+                if !focused, inlineRename == rename { commitInlineRename() }
+            }
+            .accessibilityLabel("Thread title")
+            .accessibilityIdentifier("rename-title")
+    }
+
 }
 
 private struct DraftComposerLayout: Layout {
@@ -4366,6 +4862,39 @@ private struct DraftComposerLayout: Layout {
                        proposal: ProposedViewSize(headlineSize))
         composer.place(at: CGPoint(x: bounds.midX, y: composerTop), anchor: .top, proposal: lane)
     }
+}
+
+/// Follows the ⌘ key so the composer's steer/queue button can show the action a ⌘-click would take.
+private struct CommandKeyMonitor: NSViewRepresentable {
+    @Binding var held: Bool
+
+    final class Coordinator {
+        var monitor: Any?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let binding = $held
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+            let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+            if binding.wrappedValue != held { binding.wrappedValue = held }
+            return event
+        }
+        return NSView()
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+    }
+}
+
+/// The right panel's + button in the detail area, so its menu can open under it like T3 Code's.
+private struct PanelAddButtonFrame: PreferenceKey {
+    static let defaultValue: CGRect? = nil
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) { value = nextValue() ?? value }
 }
 
 private struct TerminalDrawerReservedHeight: PreferenceKey {
@@ -4431,14 +4960,32 @@ private struct WorkspaceDivider: View {
     }
 }
 
+private struct SidebarPinMark: View {
+    let unpin: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @State private var hovering = false
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        Button(action: unpin) {
+            LucideIcon(hovering ? .pinOff : .pin, size: 12)
+                .foregroundStyle(hovering ? palette.foreground : palette.mutedForeground.opacity(0.65))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Unpin thread")
+        .accessibilityLabel("Unpin thread")
+    }
+}
+
 private struct SidebarFolderActionGlyph: View {
-    let symbol: String
     let hovering: Bool
     @Environment(\.isFocused) private var focused
 
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 12))
+        LucideIcon(.squarePen, size: 14)
             .opacity(hovering || focused ? 1 : 0)
     }
 }
@@ -4466,24 +5013,52 @@ private struct TranscriptHoverRow<Content: View, Actions: View>: View {
 
 /// Thread details row: h32, radius 8, 16pt muted icon, 13/500 text at 80%.
 private struct DetailsRow: View {
-    let icon: String
+    enum Icon {
+        case lucide(LucideGlyph)
+        case app(String)
+    }
+
+    let icon: Icon
     let title: String
+    var verbatim = false
     var interactive = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @State private var hovering = false
 
+    init(lucide: LucideGlyph, title: String, verbatim: Bool = false, interactive: Bool = false) {
+        icon = .lucide(lucide)
+        self.title = title
+        self.verbatim = verbatim
+        self.interactive = interactive
+    }
+
+    init(appIcon path: String, title: String, interactive: Bool = false) {
+        icon = .app(path)
+        self.title = title
+        self.interactive = interactive
+    }
+
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 13))
-                .foregroundStyle(palette.mutedForeground)
-                .frame(width: 16)
-            Text(localized: title)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(palette.foreground.opacity(0.8))
-                .lineLimit(1)
+            Group {
+                switch icon {
+                case .lucide(let glyph):
+                    LucideIcon(glyph).foregroundStyle(palette.mutedForeground)
+                case .app(let path):
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: 16, height: 16)
+                }
+            }
+            .frame(width: 16)
+            .accessibilityHidden(true)
+            Group {
+                if verbatim { Text(verbatim: title) } else { Text(localized: title) }
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(palette.foreground.opacity(0.8))
+            .lineLimit(1)
+            .truncationMode(.middle)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
@@ -4493,5 +5068,232 @@ private struct DetailsRow: View {
                     in: RoundedRectangle(cornerRadius: 8))
         .contentShape(RoundedRectangle(cornerRadius: 8))
         .onHover { hovering = $0 }
+    }
+}
+
+/// The Changes row: FileDiff, "Changes", the comparison base, then +added −removed in monospaced digits.
+private struct DetailsChangesRow: View {
+    let base: String?
+    let insertions: Int
+    let deletions: Int
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @State private var hovering = false
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        HStack(spacing: 10) {
+            LucideIcon(.fileDiff).foregroundStyle(palette.mutedForeground).frame(width: 16).accessibilityHidden(true)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Changes").foregroundStyle(palette.foreground.opacity(0.8)).fixedSize()
+                if let base {
+                    Text(verbatim: base).fontWeight(.regular).foregroundStyle(palette.mutedForeground)
+                        .lineLimit(1).truncationMode(.middle).help(base)
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 8) {
+                    Text(verbatim: "+\(insertions)")
+                        .foregroundStyle(insertions > 0 ? palette.success : palette.mutedForeground)
+                    Text(verbatim: "-\(deletions)")
+                        .foregroundStyle(deletions > 0 ? palette.destructiveForeground : palette.mutedForeground)
+                }
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .fixedSize()
+            }
+            .font(.system(size: 13, weight: .medium))
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .background(hovering ? (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.035)) : .clear,
+                    in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onHover { hovering = $0 }
+    }
+}
+
+/// ThreadRelationshipsControl's side chat row: an arrow on hover and the chat's state on the right.
+private struct DetailsSideChatRow: View {
+    let title: String
+    let running: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @State private var hovering = false
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        HStack(spacing: 10) {
+            LucideIcon(.messagesSquare).foregroundStyle(palette.mutedForeground).frame(width: 16).accessibilityHidden(true)
+            Text(verbatim: title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.foreground.opacity(0.85))
+                .lineLimit(1)
+            if hovering {
+                Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(palette.mutedForeground)
+                    .accessibilityHidden(true)
+            }
+            Spacer(minLength: 0)
+            Text(running ? "Running" : "Done")
+                .font(.system(size: 11))
+                .foregroundStyle(palette.mutedForeground)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .background(hovering ? (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.035)) : .clear,
+                    in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onHover { hovering = $0 }
+    }
+}
+
+/// ChatHeader's title chevron: hidden until the pointer is over the title. It keeps its own hover state so
+/// hovering never redraws the title menu or the rest of the workspace.
+private struct HoverChevron: ViewModifier {
+    let color: Color
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .trailing) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 14, height: 14)
+                    .opacity(hovering ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .onContinuousHover { phase in
+                if case .active = phase { if !hovering { hovering = true } } else if hovering { hovering = false }
+            }
+    }
+}
+
+/// MessageCopyButton: copies, then shows a primary check for a second.
+private struct CopyMessageButton: View {
+    let text: String
+    let pasteboard: NSPasteboard
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @State private var copied = false
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        Button {
+            guard !copied else { return }
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+            copied = true
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                copied = false
+            }
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 11, weight: copied ? .semibold : .regular))
+        }
+        .buttonStyle(T3IconButtonStyle(size: 24, foreground: copied ? palette.primary : nil))
+        .help(copied ? Text("Copied") : Text("Copy message"))
+        .accessibilityLabel("Copy message")
+    }
+}
+
+/// TimelineUserMessageRow folds a message taller than 352pt to 176pt with a fade and a Show full message toggle.
+private struct CollapsibleUserText<Content: View>: View {
+    @ViewBuilder let content: Content
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @State private var height: CGFloat = 0
+    @State private var expanded = false
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let collapsible = height >= 352
+        let folded = collapsible && !expanded
+        VStack(alignment: .trailing, spacing: 6) {
+            content
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                .frame(maxHeight: folded ? 176 : nil, alignment: .top)
+                .clipped()
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        if folded {
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 28)
+                        }
+                    }
+                }
+            if collapsible {
+                Button(expanded ? "Show less" : "Show full message") { expanded.toggle() }
+                    .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground))
+                    .font(.system(size: 12, weight: .medium))
+                    .accessibilityIdentifier("toggle-full-message")
+            }
+        }
+    }
+}
+
+/// The images of a sent message, outside its bubble: one image 192pt tall, two side by side in 320pt,
+/// three as a large image beside two, four or more in two columns, 1pt apart.
+private struct SentImageCollage<Tile: View>: View {
+    let images: [SentAttachment]
+    let maxWidth: CGFloat
+    @ViewBuilder let tile: (SentAttachment) -> Tile
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Group {
+            switch images.count {
+            case 1:
+                tile(images[0])
+                    .frame(height: 192)
+                    .frame(minWidth: 96, maxWidth: maxWidth)
+            case 2:
+                HStack(spacing: 1) {
+                    ForEach(images) { tile($0).frame(width: 159.5, height: 192).clipped() }
+                }
+            case 3:
+                HStack(spacing: 1) {
+                    tile(images[0]).frame(width: 191.5, height: 193).clipped()
+                    VStack(spacing: 1) {
+                        ForEach(images.dropFirst()) { tile($0).frame(width: 127.5, height: 96).clipped() }
+                    }
+                }
+            default:
+                LazyVGrid(columns: [GridItem(.fixed(159.5), spacing: 1), GridItem(.fixed(159.5), spacing: 1)], spacing: 1) {
+                    ForEach(images) { tile($0).frame(width: 159.5, height: 96).clipped() }
+                }
+                .frame(width: 320)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.09))
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct SentImageTile: View {
+    let load: () async -> ComposerAttachment.Payload?
+    @State private var raster: NSImage?
+
+    var body: some View {
+        Group {
+            if let raster {
+                Image(nsImage: raster).resizable().scaledToFill()
+            } else {
+                ZStack {
+                    Rectangle().fill(.quaternary)
+                    Image(systemName: "photo").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .task {
+            guard let payload = await load(), !Task.isCancelled else { return }
+            raster = ComposerAttachment.preview(payload, maximumSize: 640)
+        }
     }
 }

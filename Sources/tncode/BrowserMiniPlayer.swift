@@ -113,54 +113,80 @@ struct BrowserMiniPlayer: View {
     let dock: () -> Void
     let popOut: () -> Void
     let close: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
     @State private var gestureStart: CGRect?
+    @State private var showingControls = false
 
     var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
         let rect = placement.frame(in: canvas, avoiding: obstacles)
-        ZStack(alignment: .topLeading) {
-            BrowserPageContent(session: tab, surface: .miniPlayer, emptyHint: "Open a URL in the Browser panel.")
-            if case .notice(let message) = tab.problem {
-                Text(localized: message).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.regularMaterial)
+        BrowserPageContent(session: tab, surface: .miniPlayer)
+            .frame(width: rect.width, height: rect.height)
+            .background(palette.muted)
+            .background(palette.canvas)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                ForEach(BrowserResizeHandle.allCases, id: \.self) { edge in
+                    Color.clear
+                        .frame(width: edge.horizontal == 0 ? max(0, rect.width - 26) : 12,
+                               height: edge.vertical == 0 ? max(0, rect.height - 26) : 12)
+                        .contentShape(Rectangle())
+                        .gesture(gesture(from: rect, edge: edge))
+                        .position(x: rect.width / 2 + edge.horizontal * (rect.width / 2 - 6),
+                                  y: rect.height / 2 + edge.vertical * (rect.height / 2 - 6))
+                        .accessibilityHidden(true)
+                }
             }
-        }
-        .frame(width: rect.width, height: rect.height)
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(alignment: .topTrailing) {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
-                    .frame(width: 24, height: 23).contentShape(Rectangle())
-                    .gesture(gesture(from: rect, edge: nil))
-                    .help("Move Mini Player")
-                    .accessibilityLabel("Move Mini Player")
-                    .accessibilityIdentifier("browser-mini-move")
-                control("Open in Browser Panel", "sidebar.right", "browser-mini-dock", dock)
-                control("Open in Floating Window", "macwindow", "browser-mini-undock", popOut)
-                control("Close Mini Player", "xmark", "browser-mini-close", close)
+            .overlay {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(palette.border.opacity(0.8)).allowsHitTesting(false)
             }
-            .padding(.horizontal, 5)
-            .background(.regularMaterial, in: Capsule())
-            .padding(8)
-        }
-        .overlay {
-            ForEach(BrowserResizeHandle.allCases, id: \.self) { edge in
-                Color.clear
-                    .frame(width: edge.horizontal == 0 ? max(0, rect.width - 26) : 12,
-                           height: edge.vertical == 0 ? max(0, rect.height - 26) : 12)
-                    .contentShape(Rectangle())
-                    .gesture(gesture(from: rect, edge: edge))
-                    .position(x: rect.width / 2 + edge.horizontal * (rect.width / 2 - 6),
-                              y: rect.height / 2 + edge.vertical * (rect.height / 2 - 6))
-                    .accessibilityHidden(true)
+            .overlay(alignment: .topTrailing) { controls(palette, rect: rect).padding(8) }
+            .shadow(color: .black.opacity(0.35), radius: 25, y: 20)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Floating browser preview")
+            .accessibilityIdentifier("browser-mini-player")
+            .position(x: rect.midX, y: rect.midY)
+    }
+
+    /// T3 Code's mini-player handle: a small dot in the corner that opens into a 32pt pill of controls while the
+    /// pointer is over it. Dragging the pill moves the player.
+    private func controls(_ palette: T3Palette, rect: CGRect) -> some View {
+        ZStack(alignment: .topTrailing) {
+            HStack(spacing: 2) {
+                control("Open in right panel", label: "Open preview in right panel", .panelRight, "browser-mini-dock", dock)
+                control("Pop into separate window", label: "Pop preview into separate window", .pictureInPicture2,
+                        "browser-mini-undock", popOut)
+                control("Close floating preview", label: "Close floating preview", .x, "browser-mini-close", close)
             }
+            .padding(2)
+            .frame(height: 32)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .background(palette.popover.opacity(0.92), in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border.opacity(0.8)).allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+            .opacity(showingControls ? 1 : 0)
+            .allowsHitTesting(showingControls)
+            Circle()
+                .fill(palette.foreground.opacity(0.25))
+                .overlay { Circle().strokeBorder(palette.canvas.opacity(0.7)) }
+                .frame(width: 8, height: 8)
+                .shadow(color: .black.opacity(0.1), radius: 1)
+                .opacity(showingControls ? 0 : 1)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.5)).allowsHitTesting(false) }
-        .shadow(radius: 5, y: 2)
+        // Collapsed, only the dot's 12pt corner opens the pill; open, the whole pill keeps it open.
+        .frame(width: showingControls ? nil : 12, height: showingControls ? nil : 12, alignment: .topTrailing)
+        .contentShape(Rectangle())
+        .onHover { showingControls = $0 }
+        .animation(.easeOut(duration: 0.15), value: showingControls)
+        .gesture(gesture(from: rect, edge: nil))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Floating browser preview")
-        .accessibilityIdentifier("browser-mini-player")
-        .position(x: rect.midX, y: rect.midY)
+        .accessibilityLabel("Move Mini Player")
+        .accessibilityIdentifier("browser-mini-move")
     }
 
     private func gesture(from rect: CGRect, edge: BrowserResizeHandle?) -> some Gesture {
@@ -177,10 +203,14 @@ struct BrowserMiniPlayer: View {
             .onEnded { _ in gestureStart = nil }
     }
 
-    private func control(_ title: String, _ symbol: String, _ id: String, _ action: @escaping () -> Void) -> some View {
+    private func control(_ tooltip: String, label: String, _ glyph: LucideGlyph, _ id: String,
+                         _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).frame(width: 19, height: 23).contentShape(Rectangle())
+            LucideIcon(glyph, size: 14)
         }
-        .buttonStyle(.plain).help(Text(localized: title)).accessibilityLabel(Text(localized: title)).accessibilityIdentifier(id)
+        .buttonStyle(T3IconButtonStyle(size: 24))
+        .help(Text(localized: tooltip))
+        .accessibilityLabel(Text(localized: label))
+        .accessibilityIdentifier(id)
     }
 }

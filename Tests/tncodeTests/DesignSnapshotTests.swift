@@ -5,7 +5,7 @@ import XCTest
 
 /// Renders the workspace offscreen for design comparison with T3 Code (1080×720, as in reference/screens captures).
 /// Set TNCODE_DESIGN_SNAPSHOTS to an output directory to write PNGs, and optionally
-/// TNCODE_DESIGN_STATES to a comma-separated list of empty, draft, thread, sidebar, sidebar-folders,
+/// TNCODE_DESIGN_STATES to a comma-separated list of empty, draft, thread, collapsed, sidebar, sidebar-folders,
 /// sidebar-folders-multiline or settings-<page> (for example settings-general). The sidebar states show every row
 /// status: working, approval, done, failed, woke, unsent, pinned and snoozed, as cards or inside project folders
 /// on one or two lines. The window is never shown.
@@ -51,7 +51,9 @@ final class DesignSnapshotTests: XCTestCase {
         let settingsPage = baseName.hasPrefix("settings-") ? SettingsPage(rawValue: String(baseName.dropFirst("settings-".count))) : nil
         if baseName.hasPrefix("settings-"), settingsPage == nil { throw XCTSkip("Unknown settings page in \(name).") }
         let sidebarStates = baseName.hasPrefix("sidebar")
-        let state = settingsPage == nil && !sidebarStates ? baseName : "thread"
+        // "collapsed" is the thread state with the main sidebar hidden by its toggle (⌘B).
+        let collapsed = baseName == "collapsed"
+        let state = settingsPage == nil && !sidebarStates && !collapsed ? baseName : "thread"
         let root = FileManager.default.temporaryDirectory.appending(path: "design-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let folders = ["tncode", "t3code", "dotfiles"].map { name in
@@ -151,6 +153,7 @@ final class DesignSnapshotTests: XCTestCase {
             defaults.set(true, forKey: SidebarPreference.groupByProject)
         }
         if baseName == "sidebar-folders-multiline" { defaults.set(true, forKey: SidebarPreference.folderRowsMultiline) }
+        if collapsed { defaults.set(true, forKey: "sidebarHidden") }
         let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)!
         let pasteboard = NSPasteboard(name: .init("dev.tncode.design.\(UUID().uuidString)"))
         let appearanceSettings = AppearanceSettings(defaults: defaults)

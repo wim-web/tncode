@@ -104,11 +104,7 @@ final class BranchPickerTests: XCTestCase {
         defer { picker.close() }
         try await picker.readyToCopy("remote/topic")
         try await picker.query("bad..branch")
-        try await picker.key(kVK_Return, "\r")
-        try await picker.waitFor("Return opens the new branch form") { picker.field("New branch name") != nil }
-        let name = try XCTUnwrap(picker.field("New branch name"))
-        XCTAssertEqual(name.stringValue, "bad..branch")
-        XCTAssertTrue(picker.window.makeFirstResponder(name))
+        // No ref matches, so the only row is `Create new ref "bad..branch"` and Return creates it.
         let originalRevision = model.repositoryRevision
         try await picker.key(kVK_Return, "\r")
         try await picker.waitFor("Git rejected the invalid name") { model.repositoryRevision > originalRevision }
@@ -318,8 +314,8 @@ final class BranchPickerTests: XCTestCase {
 
         func query(_ text: String) async throws {
             try await waitFor("search field is focused") {
-                field("Search refs…")?.currentEditor() != nil &&
-                field("Search refs…")?.currentEditor() === window.firstResponder
+                field("Search refs...")?.currentEditor() != nil &&
+                field("Search refs...")?.currentEditor() === window.firstResponder
             }
             let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
             editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))

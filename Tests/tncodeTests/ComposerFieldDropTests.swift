@@ -343,8 +343,8 @@ final class ComposerFieldDropTests: XCTestCase {
 
         var droppedBytes: [String: Data] = [:]
         let draftText = try XCTUnwrap(draft.composerText)
-        for (placeholder, file, original) in [("Ask Pi anything", "red.png", draftText),
-                                              ("Edit queued message", "queue.png", queued.text)] {
+        for (placeholder, file, original) in [("Ask anything...", "red.png", draftText),
+                                              ("Ask anything...", "queue.png", queued.text)] {
             let editingQueue = file == "queue.png"
             if editingQueue { model.editQueuedMessage(queued.id) }
             func field() -> NSTextField? {

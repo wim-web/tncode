@@ -86,7 +86,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         XCTAssertNotEqual(dirty, Repository.alphaText)
         let alphaFile = fixture.alphaCheckout.appending(path: "src/log.txt")
         try (Repository.alphaText + "External change\n").write(to: alphaFile, atomically: true, encoding: .utf8)
-        try await app.waitFor("unsaved Alpha editor") { app.element("files-unsaved") != nil }
+        try await app.waitFor("unsaved Alpha editor") { app.element("files-save-error") != nil }
 
         try await app.openPalette(">search project contents")
         try await app.enterMode("project-content-search", command: "search-project-contents")
@@ -109,7 +109,7 @@ final class WorkspaceFilePaletteTests: XCTestCase {
         XCTAssertTrue(app.editor === editor)
         XCTAssertEqual(app.editor?.string, dirty)
         XCTAssertEqual(app.model.draft, "Keep Alpha composer")
-        XCTAssertNotNil(app.element("files-unsaved"))
+        XCTAssertNotNil(app.element("files-save-error"))
 
         try await app.openPalette(">search project contents")
         try await app.enterMode("project-content-search", command: "search-project-contents")

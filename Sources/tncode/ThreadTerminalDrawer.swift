@@ -86,9 +86,9 @@ struct ThreadTerminalDrawerState: Identifiable {
 
 struct TerminalDrawerHeight {
     static let defaultHeight: CGFloat = 280
-    static let toolbar: CGFloat = 30
+    /// The drawer's top border (`border-t border-border/80`).
     static let divider: CGFloat = 1
-    static let defaultContent = defaultHeight - toolbar - divider
+    static let defaultContent = defaultHeight - divider
     private static let minimumHeight: CGFloat = 180
 
     let maximum: CGFloat
@@ -114,6 +114,8 @@ struct ThreadTerminalDrawer: View {
     let removeDrawer: () -> Void
     @AppStorage private var preferredHeight: Double?
     @State private var dragHeight: CGFloat?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
 
     init(drawer: Binding<ThreadTerminalDrawerState>, selected: Bool, limits: TerminalDrawerHeight,
          allocateNumber: (() -> Int)? = nil, requestClose: @escaping (Int) -> Void,
@@ -131,26 +133,38 @@ struct ThreadTerminalDrawer: View {
 
     var body: some View {
         let height = limits.clamp(dragHeight ?? preferredHeight.map { CGFloat($0) } ?? TerminalDrawerHeight.defaultHeight)
+        let palette = T3Palette(colorScheme, t3Themes)
+        // T3 has no toolbar row: the controls float over the terminal or head the terminal list.
         VStack(spacing: 0) {
-            if visible { toolbar }
-            ZStack {
-                ForEach(drawer.groups) { group in
-                    let presented = visible && drawer.activeGroup?.id == group.id
-                    let layout = group.direction == .horizontal
-                        ? AnyLayout(HStackLayout(spacing: 1))
-                        : AnyLayout(VStackLayout(spacing: 1))
-                    layout {
-                        ForEach(group.panes, id: \.self) { pane in
-                            paneView(pane, presented: presented)
+            Rectangle()
+                .fill(palette.border.opacity(0.8))
+                .frame(height: TerminalDrawerHeight.divider)
+                .accessibilityHidden(true)
+            TerminalGroupChrome(groups: drawer.groups.map {
+                                    .init(id: $0.id, number: $0.number, panes: $0.panes, direction: $0.direction)
+                                },
+                                activePane: drawer.activePane, canSplit: drawer.canSplit, controlsShown: visible,
+                                identifiers: .drawer, perform: handle, select: { drawer.select($0) }) {
+                ZStack {
+                    ForEach(drawer.groups) { group in
+                        let presented = visible && drawer.activeGroup?.id == group.id
+                        let layout = group.direction == .horizontal
+                            ? AnyLayout(HStackLayout(spacing: 0))
+                            : AnyLayout(VStackLayout(spacing: 0))
+                        layout {
+                            ForEach(Array(group.panes.enumerated()), id: \.element) { index, pane in
+                                paneView(pane, presented: presented)
+                                    .modifier(TerminalPaneSeparator(index: index, direction: group.direction,
+                                                                    active: drawer.activePane == pane))
+                            }
                         }
+                        .opacity(presented ? 1 : 0)
+                        .accessibilityHidden(!presented)
+                        .allowsHitTesting(presented)
                     }
-                    .background(.quaternary)
-                    .opacity(presented ? 1 : 0)
-                    .accessibilityHidden(!presented)
-                    .allowsHitTesting(presented)
                 }
             }
-            .frame(height: max(0, height - TerminalDrawerHeight.toolbar - TerminalDrawerHeight.divider))
+            .frame(height: max(0, height - TerminalDrawerHeight.divider))
         }
         .frame(height: visible ? height : 0, alignment: .top)
         .clipped()
@@ -178,70 +192,6 @@ struct ThreadTerminalDrawer: View {
         }
     }
 
-    private var toolbar: some View {
-        VStack(spacing: 0) {
-            Divider().frame(height: TerminalDrawerHeight.divider)
-            HStack(spacing: 8) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 4) {
-                        ForEach(drawer.groups) { group in
-                            tab(group)
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
-                toolbarButton("New Terminal", icon: "plus", id: "new-terminal") {
-                    handle(.new, in: drawer.activePane)
-                }
-                toolbarButton("Split Terminal Horizontally", icon: "rectangle.split.2x1", id: "split-terminal-horizontal") {
-                    handle(.split, in: drawer.activePane)
-                }
-                .disabled(!drawer.canSplit)
-                toolbarButton("Split Terminal Vertically", icon: "rectangle.split.1x2", id: "split-terminal-vertical") {
-                    handle(.splitVertical, in: drawer.activePane)
-                }
-                .disabled(!drawer.canSplit)
-                toolbarButton("Hide Terminal", icon: "chevron.down", id: "hide-terminal") { drawer.isOpen = false }
-                toolbarButton("Close Terminal", icon: "xmark", id: "close-terminal") {
-                    requestClose(drawer.activePane)
-                }
-            }
-            .font(.caption)
-            .buttonStyle(.plain)
-            .frame(height: TerminalDrawerHeight.toolbar)
-            .padding(.horizontal, 12)
-        }
-    }
-
-    private func tab(_ group: ThreadTerminalDrawerState.Group) -> some View {
-        let active = drawer.activeGroup?.id == group.id
-        return HStack(spacing: 0) {
-            Button {
-                if let pane = active ? drawer.activePane : group.panes.first { drawer.select(pane) }
-            } label: {
-                Text("Terminal \(group.number)")
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityAddTraits(active ? .isSelected : [])
-            .accessibilityIdentifier("terminal-tab-\(group.number)")
-            if group.panes.count == 1, let pane = group.panes.first {
-                toolbarButton(String(localized: "Close Terminal \(pane)"), icon: "xmark", id: "close-terminal-pane-\(pane)") {
-                    requestClose(pane)
-                }
-                .font(.system(size: 9, weight: .medium))
-            }
-        }
-        .background(active ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 4))
-        .contextMenu {
-            ForEach(group.panes, id: \.self) { pane in
-                Button("Close Terminal \(pane)") { requestClose(pane) }
-                    .accessibilityIdentifier("close-drawer-pane-\(pane)")
-            }
-        }
-    }
-
     private func handle(_ command: ThreadTerminal.Command, in pane: Int) {
         switch command {
         case .new: drawer.newTab(allocating: allocateNumber?())
@@ -253,27 +203,365 @@ struct ThreadTerminalDrawer: View {
 
     private func paneView(_ pane: Int, presented: Bool) -> some View {
         let active = drawer.activePane == pane
-        let outlined = active && (drawer.activeGroup?.panes.count ?? 0) > 1
         return ThreadTerminal(directory: drawer.id.path, number: pane, visible: presented,
                               focusRequest: presented && active ? drawer.focusRequest : nil,
                               onFocus: { if drawer.activePane != pane { drawer.select(pane) } },
                               onCycle: { drawer.cycle(by: $0) },
                               onCommand: { handle($0, in: pane) })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay {
-                Rectangle().strokeBorder(Color.accentColor.opacity(outlined ? 0.65 : 0))
-                    .allowsHitTesting(false)
+    }
+}
+
+/// Split panes sit edge to edge; each pane after the first draws a 1pt line on its leading (side by side) or top
+/// (stacked) edge, in the border color for the selected pane and at 70% for the others (TerminalSplitPanes).
+/// The modifier keeps the same structure for every pane so closing a sibling never rebuilds a terminal view.
+struct TerminalPaneSeparator: ViewModifier {
+    let index: Int
+    let direction: ThreadTerminalDrawerState.SplitDirection
+    let active: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    func body(content: Content) -> some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let line: CGFloat = index > 0 ? 1 : 0
+        let sideBySide = direction == .horizontal
+        content
+            .padding(.leading, sideBySide ? line : 0)
+            .padding(.top, sideBySide ? 0 : line)
+            .background(alignment: sideBySide ? .leading : .top) {
+                Rectangle()
+                    .fill(active ? palette.border : palette.border.opacity(0.7))
+                    .frame(width: sideBySide ? line : nil, height: sideBySide ? nil : line)
                     .accessibilityHidden(true)
             }
     }
+}
 
-    private func toolbarButton(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).frame(width: 22, height: 22)
+/// A terminal group as `TerminalGroupChrome` lists it.
+struct TerminalChromeGroup: Identifiable {
+    let id: AnyHashable
+    /// The group's number, used in its header's identifier.
+    let number: Int
+    let panes: [Int]
+    let direction: ThreadTerminalDrawerState.SplitDirection
+}
+
+/// Accessibility identifiers for `TerminalGroupChrome`, kept apart for the drawer and the right panel since both can
+/// be on screen.
+struct TerminalChromeIdentifiers {
+    let split: String
+    let splitVertical: String
+    let new: String
+    let close: String
+    let group: (Int) -> String
+    let row: (Int) -> String
+    let closeRow: (Int) -> String
+
+    static let drawer = TerminalChromeIdentifiers(
+        split: "split-terminal-horizontal", splitVertical: "split-terminal-vertical",
+        new: "new-terminal", close: "close-terminal",
+        group: { "terminal-tab-\($0)" }, row: { "terminal-row-\($0)" }, closeRow: { "close-terminal-pane-\($0)" })
+    static let rightPanel = TerminalChromeIdentifiers(
+        split: "split-right-terminal-horizontal", splitVertical: "split-right-terminal-vertical",
+        new: "new-right-terminal", close: "close-right-terminal-pane",
+        group: { "right-terminal-group-\($0)" }, row: { "right-terminal-row-\($0)" },
+        closeRow: { "close-right-panel-pane-\($0)" })
+}
+
+/// The controls T3's ThreadTerminalDrawer draws around a terminal group, shared by the drawer and right panel
+/// terminal tabs. With one terminal, Split, Split vertically, New and Close float in a bordered group 8pt from the
+/// top right. With two or more, a 144pt list on the right holds the same buttons in a 22pt strip above the terminals,
+/// grouped as Single, Side by side or Stacked.
+struct TerminalGroupChrome<Panes: View>: View {
+    let groups: [TerminalChromeGroup]
+    let activePane: Int
+    let canSplit: Bool
+    /// False while the terminals are out of sight: the layout stays put so the terminals keep their size,
+    /// but the controls leave accessibility and hit testing.
+    let controlsShown: Bool
+    let identifiers: TerminalChromeIdentifiers
+    /// Runs a command for a pane: the buttons act on the active pane, a row's × on its own pane.
+    let perform: (ThreadTerminal.Command, Int) -> Void
+    let select: (Int) -> Void
+    @ViewBuilder let panes: () -> Panes
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    static var listWidth: CGFloat { 144 }
+
+    private var terminalCount: Int { groups.reduce(0) { $0 + $1.panes.count } }
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let showsList = terminalCount > 1
+        HStack(spacing: showsList ? 6 : 0) {
+            panes()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if showsList {
+                list(palette)
+                    .frame(width: Self.listWidth)
+                    .accessibilityHidden(!controlsShown)
+                    .allowsHitTesting(controlsShown)
+            }
         }
-        .help(Text(localized: title))
-        .accessibilityLabel(Text(localized: title))
-        .accessibilityIdentifier(id)
+        .background(palette.canvas)
+        .overlay(alignment: .topTrailing) {
+            if !showsList && controlsShown {
+                floatingActions(palette)
+                    .padding(.top, 8)
+                    .padding(.trailing, 8)
+            }
+        }
+    }
+
+    private func label(_ command: ThreadTerminal.Command) -> String {
+        let max = ThreadTerminal.maxPanesPerGroup
+        let shortcut = command.shortcut
+        switch command {
+        case .split:
+            return canSplit ? String(localized: "Split Terminal Horizontally (\(shortcut))")
+                : String(localized: "Split Terminal Horizontally (max \(max) per group)")
+        case .splitVertical:
+            return canSplit ? String(localized: "Split Terminal Vertically (\(shortcut))")
+                : String(localized: "Split Terminal Vertically (max \(max) per group)")
+        case .new:
+            return String(localized: "New Terminal (\(shortcut))")
+        case .close:
+            return String(localized: "Close Terminal (\(shortcut))")
+        }
+    }
+
+    private func identifier(_ command: ThreadTerminal.Command) -> String {
+        switch command {
+        case .split: identifiers.split
+        case .splitVertical: identifiers.splitVertical
+        case .new: identifiers.new
+        case .close: identifiers.close
+        }
+    }
+
+    private func glyph(_ command: ThreadTerminal.Command) -> LucideGlyph {
+        switch command {
+        case .split: .squareSplitHorizontal
+        case .splitVertical: .squareSplitVertical
+        case .new: .plus
+        case .close: .trash2
+        }
+    }
+
+    private static var commands: [ThreadTerminal.Command] { [.split, .splitVertical, .new, .close] }
+
+    private func actionButton(_ command: ThreadTerminal.Command, strip: Bool) -> some View {
+        let label = label(command)
+        return Button { perform(command, activePane) } label: {
+            LucideIcon(glyph(command), size: 13)
+        }
+        .buttonStyle(TerminalActionButtonStyle(strip: strip))
+        .disabled((command == .split || command == .splitVertical) && !canSplit)
+        .help(Text(verbatim: label))
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityIdentifier(identifier(command))
+    }
+
+    /// One terminal: a bordered group 8pt from the top right, with 1×16 separators.
+    private func floatingActions(_ palette: T3Palette) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(Self.commands.enumerated()), id: \.offset) { index, command in
+                if index > 0 {
+                    Rectangle()
+                        .fill(palette.border.opacity(0.8))
+                        .frame(width: 1, height: 16)
+                        .accessibilityHidden(true)
+                }
+                actionButton(command, strip: false)
+            }
+        }
+        .background(palette.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6).strokeBorder(palette.border.opacity(0.8)).allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
+    }
+
+    /// Two or more terminals: the buttons in a 22pt strip, then every terminal by group.
+    private func list(_ palette: T3Palette) -> some View {
+        let border = palette.border.opacity(0.7)
+        let showsHeaders = groups.count > 1 || groups.contains { $0.panes.count > 1 }
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                ForEach(Array(Self.commands.enumerated()), id: \.offset) { index, command in
+                    if index > 0 {
+                        Rectangle().fill(border).frame(width: 1).accessibilityHidden(true)
+                    }
+                    actionButton(command, strip: true)
+                }
+            }
+            .frame(height: 21)
+            Rectangle().fill(border).frame(height: 1).accessibilityHidden(true)
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(groups) { group in
+                        VStack(alignment: .leading, spacing: 0) {
+                            if showsHeaders {
+                                TerminalGroupHeader(group: group, active: group.panes.contains(activePane),
+                                                    identifier: identifiers.group(group.number)) {
+                                    select(group.panes.contains(activePane) ? activePane : group.panes.first ?? activePane)
+                                }
+                            }
+                            VStack(spacing: 2) {
+                                ForEach(group.panes, id: \.self) { pane in
+                                    TerminalListRow(pane: pane, active: pane == activePane,
+                                                    selectIdentifier: identifiers.row(pane),
+                                                    closeIdentifier: identifiers.closeRow(pane),
+                                                    select: { select(pane) },
+                                                    close: { perform(.close, pane) })
+                                }
+                            }
+                        }
+                        .padding(.bottom, 2)
+                    }
+                }
+                .padding(4)
+            }
+        }
+        .padding(1)
+        .background(palette.muted.opacity(0.1))
+        .overlay { Rectangle().strokeBorder(border).allowsHitTesting(false) }
+    }
+
+    /// Group heading: h22, radius 4, 11pt, its layout's icon and name and a 10pt terminal count.
+    private struct TerminalGroupHeader: View {
+        let group: TerminalChromeGroup
+        let active: Bool
+        let identifier: String
+        let action: () -> Void
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.t3Themes) private var t3Themes
+        @State private var hovering = false
+
+        var body: some View {
+            let palette = T3Palette(colorScheme, t3Themes)
+            let split = group.panes.count > 1
+            let title = !split ? String(localized: "Single")
+                : group.direction == .vertical ? String(localized: "Stacked") : String(localized: "Side by side")
+            let glyph: LucideGlyph = !split ? .square
+                : group.direction == .vertical ? .squareSplitVertical : .squareSplitHorizontal
+            Button(action: action) {
+                HStack(spacing: 4) {
+                    LucideIcon(glyph, size: 12)
+                    Text(verbatim: title)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(verbatim: "\(group.panes.count)")
+                        .font(.system(size: 10))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.mutedForeground.opacity(0.7))
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(active || hovering ? palette.foreground : palette.mutedForeground)
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .background(active ? palette.accentFill.opacity(0.5) : hovering ? palette.accentFill.opacity(0.4) : .clear,
+                            in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(RoundedRectangle(cornerRadius: 4))
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .accessibilityLabel(Text(verbatim: "\(title), \(group.panes.count)"))
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityIdentifier(identifier)
+        }
+    }
+}
+
+/// Terminal list row: h24, radius 6, 12pt, 6/8 side insets, accent when selected. Its 12pt terminal icon turns into ×
+/// while the row is hovered; the close tooltip names the shortcut for the selected terminal.
+private struct TerminalListRow: View {
+    let pane: Int
+    let active: Bool
+    let selectIdentifier: String
+    let closeIdentifier: String
+    let select: () -> Void
+    let close: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @State private var hovering = false
+    @State private var hoveringClose = false
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let title = String(localized: "Terminal \(pane)")
+        let closeLabel = active ? String(localized: "Close \(title) (\(ThreadTerminal.Command.close.shortcut))")
+            : String(localized: "Close \(title)")
+        HStack(spacing: 2) {
+            Button(action: close) {
+                LucideIcon(hovering ? .x : .squareTerminal, size: 12)
+                    .frame(width: 16, height: 16)
+                    .background(hoveringClose ? palette.muted : .clear, in: RoundedRectangle(cornerRadius: 4))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveringClose = $0 }
+            .help(Text(verbatim: closeLabel))
+            .accessibilityLabel(Text(verbatim: closeLabel))
+            .accessibilityIdentifier(closeIdentifier)
+            Button(action: select) {
+                Text(verbatim: title)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityIdentifier(selectIdentifier)
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(active || hovering ? palette.foreground : palette.mutedForeground)
+        .padding(.leading, 6)
+        .padding(.trailing, 8)
+        .frame(height: 24)
+        .background(active ? palette.accentFill : hovering ? palette.accentFill.opacity(0.6) : .clear,
+                    in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(RoundedRectangle(cornerRadius: 6))
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Terminal action button: a 13pt icon at 90% foreground with 4pt padding, accent on hover (accent at 70% in the
+/// list's strip, where it fills the strip's height), 64% opacity when unavailable.
+private struct TerminalActionButtonStyle: ButtonStyle {
+    let strip: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(configuration: configuration, strip: strip, palette: T3Palette(colorScheme, t3Themes),
+               isEnabled: isEnabled)
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        let strip: Bool
+        let palette: T3Palette
+        let isEnabled: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            let fill = strip ? palette.accentFill.opacity(0.7) : palette.accentFill
+            configuration.label
+                .foregroundStyle(palette.foreground.opacity(0.9))
+                .padding(.horizontal, 4)
+                .padding(.vertical, strip ? 0 : 4)
+                .frame(maxHeight: strip ? .infinity : nil)
+                .background(isEnabled && (hovering || configuration.isPressed) ? fill : .clear)
+                .contentShape(Rectangle())
+                .opacity(isEnabled ? 1 : 0.64)
+                .onHover { hovering = $0 && isEnabled }
+        }
     }
 }
 

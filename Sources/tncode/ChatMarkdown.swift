@@ -332,12 +332,16 @@ private struct ChatCodeBlock: View {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(palette.foreground.opacity(0.72))
                 Spacer(minLength: 0)
+                // MarkdownCodeBlock.tsx: the tooltip and label name what a press does next.
+                let wrapLabel = wraps ? "Disable line wrap" : "Wrap lines"
                 Button { wraps.toggle() } label: {
                     Image(systemName: "arrow.turn.down.left").font(.system(size: 11))
                 }
                 .buttonStyle(T3IconButtonStyle(size: 24, active: wraps))
-                .help(wraps ? "Disable word wrap" : "Enable word wrap")
-                .accessibilityLabel("Toggle word wrap")
+                .help(Text(localized: wrapLabel))
+                .accessibilityLabel(Text(localized: wrapLabel))
+                .accessibilityAddTraits(wraps ? .isSelected : [])
+                let copyLabel = copied ? "Copied" : "Copy code"
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(code, forType: .string)
@@ -346,11 +350,11 @@ private struct ChatCodeBlock: View {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 11))
                 }
                 .buttonStyle(T3IconButtonStyle(size: 24, foreground: copied ? palette.primary : nil))
-                .help("Copy code")
-                .accessibilityLabel("Copy code")
+                .help(Text(localized: copyLabel))
+                .accessibilityLabel(Text(localized: copyLabel))
                 .task(id: copied) {
                     guard copied else { return }
-                    try? await Task.sleep(for: .seconds(1.5))
+                    try? await Task.sleep(for: .seconds(1.2))
                     copied = false
                 }
             }

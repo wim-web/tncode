@@ -22,12 +22,13 @@ struct BrowserPageFind {
 }
 
 enum BrowserPreviewProblem: Hashable {
-    case notice(String)
+    /// Shown as a toast over the page: a title and an optional line under it.
+    case notice(String, detail: String? = nil)
     case unreachable(url: URL, message: String, domain: String, code: Int)
 
     var message: String {
         switch self {
-        case .notice(let text), .unreachable(_, let text, _, _): text
+        case .notice(let text, _), .unreachable(_, let text, _, _): text
         }
     }
 }
@@ -168,7 +169,11 @@ final class BrowserPreviewSession: NSObject, Identifiable, ObservableObject, WKN
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var isLoading = false
-    @Published private(set) var problem: BrowserPreviewProblem?
+    @Published private(set) var problem: BrowserPreviewProblem? {
+        didSet { if case .notice = problem { noticeCount += 1 } }
+    }
+    /// Counts notices so the same notice raised again shows its toast again.
+    @Published private(set) var noticeCount = 0
     var message: String? { problem?.message }
     @Published private(set) var zoom = 100
     @Published private(set) var find: BrowserPageFind?
@@ -275,11 +280,28 @@ final class BrowserPreviewSession: NSObject, Identifiable, ObservableObject, WKN
     func openAddress() {
         let searchSettings = BrowserSearchSettings.load(from: searchDefaults)
         guard let url = BrowserAddress.resolve(address, searchSettings: searchSettings) else {
-            problem = .notice("Could not open this address. Enter a valid HTTP or HTTPS URL.")
+            problem = .notice("Could not open this address", detail: "Enter an http or https URL.")
             return
         }
         load(url)
     }
+
+    /// Reloads without the cache; a failed address loads again.
+    func hardReload() {
+        if let retryURL {
+            load(retryURL)
+        } else {
+            beginNavigation(webView.reloadFromOrigin())
+        }
+    }
+
+    /// Clears this profile's website data; every tab of the profile in this thread shares it.
+    private func clearWebsiteData(_ types: Set<String>) {
+        webView.configuration.websiteDataStore.removeData(ofTypes: types, modifiedSince: .distantPast) {}
+    }
+
+    func clearCookies() { clearWebsiteData([WKWebsiteDataTypeCookies]) }
+    func clearCache() { clearWebsiteData([WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]) }
 
     func goBack() { beginNavigation(webView.goBack()) }
     func goForward() { beginNavigation(webView.goForward()) }

@@ -281,18 +281,81 @@ struct T3IconButtonStyle: ButtonStyle {
     }
 }
 
+/// T3 Code's ghost Toggle at size sm (ui/toggle.tsx): 28×28, radius 8, the icon in foreground at 80%, accent fill on
+/// hover and while pressed on. A disabled toggle stays opaque and turns the icon muted.
+struct T3ToggleButtonStyle: ButtonStyle {
+    var pressed = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(configuration: configuration, pressed: pressed, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        let pressed: Bool
+        let palette: T3Palette
+        let isEnabled: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(isEnabled ? palette.foreground.opacity(0.8) : palette.mutedForeground)
+                .frame(width: 28, height: 28)
+                .background(pressed || (hovering && isEnabled) || configuration.isPressed ? palette.accentFill : .clear,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(RoundedRectangle(cornerRadius: 8))
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+/// A 24pt round ghost button (ThreadFindBar's previous, next and close).
+struct T3RoundGhostButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        let palette: T3Palette
+        let isEnabled: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(hovering ? palette.foreground : palette.mutedForeground)
+                .frame(width: 24, height: 24)
+                .background(hovering || configuration.isPressed ? palette.accentFill : .clear, in: Circle())
+                .contentShape(Circle())
+                .opacity(isEnabled ? 1 : 0.64)
+                .onHover { hovering = $0 && isEnabled }
+        }
+    }
+}
+
 /// Text+icon chip (model picker, context strip items): accent fill on hover, radius 8.
 struct T3ChipButtonStyle: ButtonStyle {
     var height: CGFloat = 28
     var horizontalPadding: CGFloat = 8
     var foreground: Color? = nil
+    /// Keeps the hover look while the chip's popover is open.
+    var active = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         Chrome(configuration: configuration, height: height, horizontalPadding: horizontalPadding,
-               foreground: foreground, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
+               foreground: foreground, active: active, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
 
     private struct Chrome: View {
@@ -300,16 +363,17 @@ struct T3ChipButtonStyle: ButtonStyle {
         let height: CGFloat
         let horizontalPadding: CGFloat
         let foreground: Color?
+        let active: Bool
         let palette: T3Palette
         let isEnabled: Bool
         @State private var hovering = false
 
         var body: some View {
             configuration.label
-                .foregroundStyle(hovering ? palette.foreground : (foreground ?? palette.mutedForeground))
+                .foregroundStyle(hovering || active ? palette.foreground : (foreground ?? palette.mutedForeground))
                 .padding(.horizontal, horizontalPadding)
                 .frame(height: height)
-                .background(hovering || configuration.isPressed ? palette.accentFill : .clear,
+                .background(hovering || active || configuration.isPressed ? palette.accentFill : .clear,
                             in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(RoundedRectangle(cornerRadius: 8))
                 .scaleEffect(configuration.isPressed ? 0.97 : 1)
@@ -534,17 +598,53 @@ struct T3SidebarOutlineButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        let palette = T3Palette(colorScheme, t3Themes)
-        return configuration.label
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(palette.sidebarMuted)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .frame(minHeight: 26)
-            .background(configuration.isPressed ? palette.rowHover : .clear, in: RoundedRectangle(cornerRadius: 6))
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.border) }
-            .contentShape(RoundedRectangle(cornerRadius: 6))
-            .opacity(isEnabled ? 1 : 0.64)
+        Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        let palette: T3Palette
+        let isEnabled: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(hovering ? palette.sidebarForeground : palette.sidebarMuted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .frame(minHeight: 26)
+                .background(configuration.isPressed || hovering ? palette.rowHover : .clear,
+                            in: RoundedRectangle(cornerRadius: 6))
+                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.border) }
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+                .opacity(isEnabled ? 1 : 0.64)
+                .onHover { hovering = $0 && isEnabled }
+        }
+    }
+}
+
+/// SidebarMenuButton at its default size: a full-width 32pt row, radius 8, row-hover fill and row-active while pressed.
+struct T3SidebarRowButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes))
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        let palette: T3Palette
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .background(configuration.isPressed ? palette.rowActive : hovering ? palette.rowHover : .clear,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(RoundedRectangle(cornerRadius: 8))
+                .onHover { hovering = $0 }
+        }
     }
 }
 

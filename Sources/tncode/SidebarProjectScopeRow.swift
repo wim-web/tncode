@@ -63,7 +63,10 @@ struct SidebarProjectScopeRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Filter by \(project.displayTitle). Shift-click to add or remove this project.")
+            .overlay {
+                // T3 Code opens Project settings when a project row is right-clicked.
+                if let openSettings { RightClickAction(action: openSettings) }
+            }
             .accessibilityIdentifier("project-filter-choice-\(project.id)")
             .accessibilityAddTraits(included ? .isSelected : [])
             HStack(spacing: 0) {
@@ -75,16 +78,56 @@ struct SidebarProjectScopeRow: View {
                         .accessibilityIdentifier("project-filter-settings-\(project.id)")
                 }
                 if highlighted || pinned {
-                    Button(action: togglePin) {
-                        Image(systemName: pinned ? "pin.fill" : "pin").font(.system(size: 14))
-                    }
-                    .buttonStyle(T3IconButtonStyle(size: 24))
-                    .help("\(pinLabel) (⌘⇧P)")
-                    .accessibilityLabel(pinLabel)
-                    .accessibilityIdentifier("project-filter-pin-\(project.id)")
+                    ProjectPinButton(pinned: pinned, label: pinLabel, action: togglePin)
+                        .accessibilityIdentifier("project-filter-pin-\(project.id)")
                 }
             }
             .padding(.trailing, 8)
         }
     }
+}
+
+/// ProjectPinButton: an outline pin that turns into PinOff while hovered when the project is pinned.
+private struct ProjectPinButton: View {
+    let pinned: Bool
+    let label: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            LucideIcon(pinned && hovering ? .pinOff : .pin, size: 14)
+        }
+        .buttonStyle(T3IconButtonStyle(size: 24))
+        .onHover { hovering = $0 }
+        .help("\(label) (⇧⌘P)")
+        .accessibilityLabel(label)
+    }
+}
+
+/// Runs an action on a right-click (or Control-click) without taking ordinary clicks from the view beneath.
+struct RightClickAction: NSViewRepresentable {
+    let action: () -> Void
+
+    final class Catcher: NSView {
+        var action: (() -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent else { return nil }
+            let secondary = event.type == .rightMouseDown
+                || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+            return secondary ? super.hitTest(point) : nil
+        }
+
+        override func rightMouseDown(with event: NSEvent) { action?() }
+        override func mouseDown(with event: NSEvent) { action?() }
+    }
+
+    func makeNSView(context: Context) -> Catcher {
+        let view = Catcher()
+        view.action = action
+        return view
+    }
+
+    func updateNSView(_ view: Catcher, context: Context) { view.action = action }
 }

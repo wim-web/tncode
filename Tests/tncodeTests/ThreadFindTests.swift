@@ -14,7 +14,7 @@ final class ThreadFindTests: XCTestCase {
         var find = ThreadFindSession(thread: thread, term: .words(["orbital", "lantern"]), occurrence: matches[1])
         let initial = try XCTUnwrap(find.request)
         find.receive(matches, for: initial)
-        XCTAssertEqual(find.status.label, "2 of 2")
+        XCTAssertEqual(find.status.label, "2/2")
         XCTAssertEqual(find.selection?.messageID, "later")
 
         find.editQuery("somewhere else")
@@ -30,8 +30,12 @@ final class ThreadFindTests: XCTestCase {
         find.fail(edited)
         XCTAssertEqual(find.status, .searching)
         find.receive(matches, for: retry)
-        XCTAssertEqual(find.status.label, "1 of 2")
+        XCTAssertEqual(find.status.label, "1/2")
         XCTAssertEqual(find.selection?.messageID, "older")
+
+        find.editQuery("nothing matches")
+        find.receive([], for: try XCTUnwrap(find.request))
+        XCTAssertEqual(find.status.label, "0/0")
 
         find = ThreadFindSession(thread: .init(projectID: projectID, threadID: UUID()), term: edited.term)
         find.receive(matches, for: retry)
@@ -63,9 +67,9 @@ final class ThreadFindTests: XCTestCase {
         defer { model.terminate() }
         let app = try Hosted(WorkspaceView(model: model, chatWidthMode: .comfortable))
         defer { app.close() }
-        let prompt = "Ask Pi anything"
+        let prompt = "Ask anything..."
 
-        func openFind(_ range: NSRange, in placeholder: String = "Ask Pi anything") async throws {
+        func openFind(_ range: NSRange, in placeholder: String = "Ask anything...") async throws {
             try await app.until("composer appeared") { app.field(placeholder) != nil }
             let composer = try XCTUnwrap(app.field(placeholder) as? ComposerTextField.Field)
             XCTAssertTrue(app.window.makeFirstResponder(composer))
@@ -77,7 +81,7 @@ final class ThreadFindTests: XCTestCase {
             try app.type("needle")
         }
 
-        func returnedSelection(in placeholder: String = "Ask Pi anything", line: Int = #line) async throws -> NSRange {
+        func returnedSelection(in placeholder: String = "Ask anything...", line: Int = #line) async throws -> NSRange {
             try await app.until("focus returned to \(placeholder) at line \(line)") { app.field("Find in thread") == nil && app.isEditing(placeholder) }
             return try XCTUnwrap(app.window.firstResponder as? ComposerTextField.Editor).selectedRange()
         }
@@ -128,26 +132,26 @@ final class ThreadFindTests: XCTestCase {
         XCTAssertNotEqual(changedRevision, caret)
 
         model.editQueuedMessage(queued.id)
-        try await openFind(selection, in: "Edit queued message")
+        try await openFind(selection, in: "Ask anything...")
         try await app.key(kVK_Escape, "\u{1b}")
-        let sameQueueSession = try await returnedSelection(in: "Edit queued message")
+        let sameQueueSession = try await returnedSelection(in: "Ask anything...")
         XCTAssertEqual(sameQueueSession, selection)
 
-        try await openFind(selection, in: "Edit queued message")
+        try await openFind(selection, in: "Ask anything...")
         model.cancelQueuedMessageEdit()
         model.editQueuedMessage(queued.id)
         try await app.key(kVK_Escape, "\u{1b}")
-        let differentQueueSession = try await returnedSelection(in: "Edit queued message")
+        let differentQueueSession = try await returnedSelection(in: "Ask anything...")
         XCTAssertNotEqual(differentQueueSession, selection)
         XCTAssertEqual(model.draft, unicode)
 
-        try await openFind(selection, in: "Edit queued message")
+        try await openFind(selection, in: "Ask anything...")
         model.selectConversation(other.id, in: project.id)
         XCTAssertEqual(model.conversation?.id, first.id)
         XCTAssertEqual(model.editingQueuedMessageID, queued.id)
         XCTAssertNotNil(model.activeThreadFind)
         try await app.key(kVK_Escape, "\u{1b}")
-        let guardedSelection = try await returnedSelection(in: "Edit queued message")
+        let guardedSelection = try await returnedSelection(in: "Ask anything...")
         XCTAssertEqual(guardedSelection, selection)
         model.cancelQueuedMessageEdit()
         model.draft = unicode
@@ -158,7 +162,7 @@ final class ThreadFindTests: XCTestCase {
         XCTAssertNotEqual(newThreadSelection, selection)
         XCTAssertEqual(model.draft, unicode)
 
-        if app.element("hide-right-panel") == nil { try app.press("toggle-right-panel") }
+        if app.element("add-panel-surface") == nil { try app.press("toggle-right-panel") }
         try await app.until("right panel add button") { app.element("add-panel-surface") != nil }
         try app.press("add-panel-surface")
         try await app.until("add panel menu") { app.element("add-panel-browser") != nil }
@@ -285,14 +289,14 @@ final class ThreadFindTests: XCTestCase {
         let initial = try XCTUnwrap(result[thread.id]?.occurrence)
         var find = ThreadFindSession(thread: scope, term: term, occurrence: initial)
         find.receive(matches, for: try XCTUnwrap(find.request))
-        XCTAssertEqual(find.status.label, "1 of 2")
+        XCTAssertEqual(find.status.label, "1/2")
         XCTAssertEqual(find.selection?.occurrence, initial)
         find.step(backward: false)
         let second = TranscriptOccurrence(messageID: seed.latestID, range: NSRange(location: 48, length: 10))
         XCTAssertEqual(find.selection?.occurrence, second)
         find.refresh()
         find.receive(matches, for: try XCTUnwrap(find.request))
-        XCTAssertEqual(find.status.label, "2 of 2")
+        XCTAssertEqual(find.status.label, "2/2")
         XCTAssertEqual(find.selection?.occurrence, second)
         find.step(backward: false)
         XCTAssertEqual(find.selection?.occurrence, initial)
@@ -351,10 +355,10 @@ final class ThreadFindTests: XCTestCase {
         defer { app.close() }
         model.connect()
         try await app.until("Pi history opened") { model.phase == .ready }
-        try await app.until("composer opened") { app.field("Ask Pi anything") != nil }
+        try await app.until("composer opened") { app.field("Ask anything...") != nil }
         XCTAssertEqual(model.messages.first?.id, seed.messageID)
         XCTAssertFalse(model.messages.contains { $0.id == seed.abandonedID })
-        let composer = try XCTUnwrap(app.field("Ask Pi anything"))
+        let composer = try XCTUnwrap(app.field("Ask anything..."))
         XCTAssertGreaterThan(app.window.windowNumber, 0)
         XCTAssertTrue(app.window.makeFirstResponder(composer))
 
@@ -363,21 +367,21 @@ final class ThreadFindTests: XCTestCase {
         XCTAssertEqual(app.field("Find in thread")?.stringValue, "")
         XCTAssertNil(model.activeThreadFind?.status.label)
         try app.type("  ORBITAL lantern  ")
-        try await app.until("first Pi message selected") { model.activeThreadFind?.status.label == "1 of 2" && model.activeThreadFind?.selection?.messageID == seed.messageID }
+        try await app.until("first Pi message selected") { model.activeThreadFind?.status.label == "1/2" && model.activeThreadFind?.selection?.messageID == seed.messageID }
         try await app.key(kVK_Return, "\r")
-        try await app.until("next Pi message selected") { model.activeThreadFind?.status.label == "2 of 2" && model.activeThreadFind?.selection?.messageID == seed.latestID }
+        try await app.until("next Pi message selected") { model.activeThreadFind?.status.label == "2/2" && model.activeThreadFind?.selection?.messageID == seed.latestID }
         try await app.key(kVK_Return, "\r", .shift)
-        try await app.until("previous Pi message selected") { model.activeThreadFind?.status.label == "1 of 2" && model.activeThreadFind?.selection?.messageID == seed.messageID }
+        try await app.until("previous Pi message selected") { model.activeThreadFind?.status.label == "1/2" && model.activeThreadFind?.selection?.messageID == seed.messageID }
         try await app.key(kVK_Return, "\r", .shift)
-        try await app.until("previous wraps") { model.activeThreadFind?.status.label == "2 of 2" && model.activeThreadFind?.selection?.messageID == seed.latestID }
+        try await app.until("previous wraps") { model.activeThreadFind?.status.label == "2/2" && model.activeThreadFind?.selection?.messageID == seed.latestID }
         try await app.key(kVK_Return, "\r")
-        try await app.until("next wraps") { model.activeThreadFind?.status.label == "1 of 2" }
+        try await app.until("next wraps") { model.activeThreadFind?.status.label == "1/2" }
 
         try await app.key(kVK_ANSI_F, "f", .command)
         let editor = try XCTUnwrap(app.field("Find in thread")?.currentEditor() as? NSTextView)
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: editor.string.utf16.count))
         try app.type("palette-abandoned-branch-marker")
-        try await app.until("abandoned branch excluded") { model.activeThreadFind?.status.label == "0 matches" }
+        try await app.until("abandoned branch excluded") { model.activeThreadFind?.status.label == "0/0" }
         XCTAssertNil(model.activeThreadFind?.selection)
         XCTAssertEqual(model.activeThreadFind?.canStep, false)
 
@@ -387,7 +391,7 @@ final class ThreadFindTests: XCTestCase {
         try await app.until("history read error shown") { model.activeThreadFind?.status.label == "Search failed" }
         try FileManager.default.removeItem(at: extra)
         model.threadFind?.refresh()
-        try await app.until("same query succeeds after retry") { model.activeThreadFind?.status.label == "1 of 2" && model.activeThreadFind?.selection?.messageID == seed.messageID }
+        try await app.until("same query succeeds after retry") { model.activeThreadFind?.status.label == "1/2" && model.activeThreadFind?.selection?.messageID == seed.messageID }
         XCTAssertEqual(app.field("Find in thread")?.stringValue, term)
 
         model.openSettings()
@@ -399,7 +403,7 @@ final class ThreadFindTests: XCTestCase {
         try await settings.until("Settings owned Command-F") { settings.isEditing("Search") }
         try settings.type("Model ID")
         try await settings.key(kVK_Escape, "\u{1b}")
-        XCTAssertEqual(model.activeThreadFind?.status.label, "1 of 2")
+        XCTAssertEqual(model.activeThreadFind?.status.label, "1/2")
         model.settingsRequest = nil
 
         let scope = SidebarMessageSearch.Thread(projectID: project.id, threadID: active.id)
@@ -420,7 +424,7 @@ final class ThreadFindTests: XCTestCase {
         XCTAssertTrue(palette.isEditing("Search commands, projects, threads, and messages..."))
         try await palette.key(kVK_Escape, "\u{1b}")
         XCTAssertTrue(paletteFinished)
-        XCTAssertEqual(model.activeThreadFind?.status.label, "1 of 2")
+        XCTAssertEqual(model.activeThreadFind?.status.label, "1/2")
 
         let terminal = TerminalSessionView(frame: NSRect(x: 0, y: 0, width: 70, height: 48))
         terminal.setPresentation(true, focusRequest: nil)
@@ -432,19 +436,19 @@ final class ThreadFindTests: XCTestCase {
         try await app.key(kVK_Escape, "\u{1b}")
         XCTAssertTrue(app.window.firstResponder === terminal)
         XCTAssertFalse(model.showingCommandPalette)
-        XCTAssertEqual(model.activeThreadFind?.status.label, "1 of 2")
+        XCTAssertEqual(model.activeThreadFind?.status.label, "1/2")
         terminal.removeFromSuperview()
 
         XCTAssertTrue(app.window.makeFirstResponder(composer))
         try await app.key(kVK_Escape, "\u{1b}")
-        try await app.until("Close restored existing composer") { app.field("Find in thread") == nil && app.isEditing("Ask Pi anything") }
-        XCTAssertTrue(app.field("Ask Pi anything") === composer)
+        try await app.until("Close restored existing composer") { app.field("Find in thread") == nil && app.isEditing("Ask anything...") }
+        XCTAssertTrue(app.field("Ask anything...") === composer)
         XCTAssertEqual(model.draft, "Keep this draft.")
         try await app.key(kVK_ANSI_F, "f", .command)
         try await app.until("Find opened empty again") { app.isEditing("Find in thread") }
         XCTAssertEqual(app.field("Find in thread")?.stringValue, "")
         try await app.key(kVK_Escape, "\u{1b}")
-        try await app.until("Escape restored composer") { app.field("Find in thread") == nil && app.isEditing("Ask Pi anything") }
+        try await app.until("Escape restored composer") { app.field("Find in thread") == nil && app.isEditing("Ask anything...") }
 
         try await app.key(kVK_ANSI_F, "f", .command)
         try await app.until("Find focused before switching threads") { app.isEditing("Find in thread") }
@@ -456,9 +460,9 @@ final class ThreadFindTests: XCTestCase {
         try await app.key(kVK_ANSI_F, "f", .command)
         try await app.until("Find took focus in archive") { app.isEditing("Find in thread") }
         try app.type("archived lantern")
-        try await app.until("archived message selected") { model.activeThreadFind?.status.label == "1 of 1" && model.activeThreadFind?.selection?.messageID == archivedSeed.messageID }
+        try await app.until("archived message selected") { model.activeThreadFind?.status.label == "1/1" && model.activeThreadFind?.selection?.messageID == archivedSeed.messageID }
         try await app.key(kVK_Escape, "\u{1b}")
-        try await app.until("archive remained read-only") { app.field("Find in thread") == nil && app.field("Ask Pi anything") == nil }
+        try await app.until("archive remained read-only") { app.field("Find in thread") == nil && app.field("Ask anything...") == nil }
     }
 
     private struct Seed: Decodable {
