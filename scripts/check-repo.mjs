@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 
 const usage = `Usage: node scripts/check-repo.mjs [--root PATH]
@@ -284,10 +284,32 @@ function checkDesktopScripts(root, errors) {
   }
 }
 
+function checkKeyMonitors(root, errors) {
+  const dir = join(root, "Sources/tncode");
+  if (!existsSync(dir)) return;
+  const allowed = new Set(["WindowKeyMonitor.swift", "T3Popup.swift"]);
+  const files = readdirSync(dir).filter(name => name.endsWith(".swift") && !allowed.has(name)).sort();
+  const keyDownMonitorRe = /\badd(?:Local|Global)MonitorForEvents\s*\(\s*matching\s*:\s*[^)]*\.keyDown\b/g;
+
+  for (const file of files) {
+    const fullPath = join(dir, file);
+    const relPath = relative(root, fullPath);
+    const cleaned = stripSwiftCommentsAndStrings(readFileSync(fullPath, "utf8"));
+    for (const match of cleaned.matchAll(keyDownMonitorRe)) {
+      const line = lineAt(cleaned, match.index);
+      errors.push(
+        `${relPath}:${line}: raw \`.keyDown\` event monitor bypasses \`T3PopupStack\`; ` +
+        `use \`WindowKeyMonitor\` or \`WindowKeyMonitor.observeKeys\` from Sources/tncode/WindowKeyMonitor.swift.`
+      );
+    }
+  }
+}
+
 export function checkRepo(root = resolve(import.meta.dirname, "..")) {
   const errors = [];
   checkWindowTests(root, errors);
   checkDesktopScripts(root, errors);
+  checkKeyMonitors(root, errors);
   return errors;
 }
 
