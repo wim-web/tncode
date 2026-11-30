@@ -1100,6 +1100,7 @@
 "Unsaved" = "未保存";
 "Symbolic link" = "シンボリックリンク";
 "Failed to copy file mention." = "ファイルのメンションをコピーできませんでした。";
+"Failed to copy path." = "パスをコピーできませんでした。";
 "Copy file mention" = "ファイルのメンションをコピー";
 "Add to composer" = "入力欄に追加";
 "Hide File Explorer" = "ファイルエクスプローラーを非表示";
@@ -1163,7 +1164,7 @@
 "Could not open the workspace." = "ワークスペースを開けませんでした。";
 "The chat isn’t ready to accept input right now." = "チャットは現在入力を受け付けられません。";
 "Attach unavailable files again or remove them before stashing." = "退避する前に、利用できないファイルをもう一度添付するか削除してください。";
-"The stash holds %lld prompts. The oldest prompt was removed." = "退避できるプロンプトは %lld 件までです。最も古いプロンプトが削除されました。";
+"The stash holds %lld prompts. Restore or delete one to make room; the composer was left as-is." = "退避できるプロンプトは %lld 件までです。空きを作るには、どれかを復元するか削除してください。入力欄はそのままにしてあります。";
 "This prompt is still in the stash. Remove some composer attachments and try again." = "このプロンプトはまだ退避一覧にあります。入力欄の添付ファイルをいくつか削除して、もう一度お試しください。";
 "Remove the API key before restoring this prompt." = "このプロンプトを復元する前に API キーを削除してください。";
 "Attach the unavailable files again or remove them to send." = "送信するには、利用できないファイルをもう一度添付するか削除してください。";

@@ -386,13 +386,14 @@ final class WorkspaceModel: ObservableObject {
             error = String(localized: "Attach unavailable files again or remove them before stashing.")
             return false
         }
-        let prompt = StashedPrompt(prompt: StashedPrompt.trimmed(draft), attachments: attachments)
+        // Never discard a stashed prompt to make room; the composer stays as it is.
         let limit = StashedPrompt.maxCount
-        let evictsOldest = stashedPrompts.count >= limit
-        let entries = [prompt] + stashedPrompts.prefix(limit - 1)
-        guard saveStash(entries, threadID: thread.id, text: "", attachments: []) else { return false }
-        if evictsOldest { error = String(localized: "The stash holds \(limit) prompts. The oldest prompt was removed.") }
-        return true
+        guard stashedPrompts.count < limit else {
+            error = String(localized: "The stash holds \(limit) prompts. Restore or delete one to make room; the composer was left as-is.")
+            return false
+        }
+        let prompt = StashedPrompt(prompt: StashedPrompt.trimmed(draft), attachments: attachments)
+        return saveStash([prompt] + stashedPrompts, threadID: thread.id, text: "", attachments: [])
     }
 
     @discardableResult

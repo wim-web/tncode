@@ -52,7 +52,7 @@ Select a text attachment to read its contents. **Remove from Draft** removes the
 
 Pasting at least 32 KiB of UTF-8 text creates a text attachment when it fits. Press ⌘⇧V or choose **Edit → Paste and Match Style** to paste text inline. If a normal paste exceeds the 64 KiB text attachment limit, it stays inline when the resulting draft fits within 120,000 UTF-16 units.
 
-With the composer focused, press ⌘S to stash its text and attachments. Select **Stash** on the composer's top edge to restore an entry into the current draft or delete it. If the composer is empty and the stash has one entry, ⌘S restores it.
+With the composer focused, press ⌘S to stash its text and attachments. Select **Stash** on the composer's top edge to restore an entry into the current draft or delete it. If the composer is empty and the stash has one entry, ⌘S restores it. The stash holds up to 100 prompts. When it is full, stashing leaves the composer as it is; restore or delete a stash to make room. Stashes are never discarded automatically.
 
 For a submitted conversation, right-click its sidebar row and choose **Copy → Thread**. **Edit → Open Thread Link from Clipboard** and macOS can open this link in the same local workspace. If you move the workspace itself, copy a new link.
 

@@ -411,6 +411,16 @@ struct WorkspaceFilesView: View {
                 openExternally(entry.path, with: app, reveal: false)
             }
         }
+        // T3 Code 0.1.13 FileBrowserPanel.tsx: Copy path copies the full path, before Copy mention.
+        Button("Copy path") {
+            performMentionAction(for: file, fromPreview: false) {
+                pasteboard.clearContents()
+                guard pasteboard.setString(file.fullPath, forType: .string) else {
+                    throw WorkspaceError("Failed to copy path.")
+                }
+            }
+        }
+        .accessibilityIdentifier("files-tree-copy-path")
         mentionActions(for: file, fromPreview: false)
     }
 
