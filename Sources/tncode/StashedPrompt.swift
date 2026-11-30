@@ -1,7 +1,8 @@
 import Foundation
 
 struct StashedPrompt: Codable, Identifiable {
-    static let maxCount = 20
+    // T3 Code 0.1.13 promptStashStore.ts: a full stash refuses new entries instead of discarding one.
+    static let maxCount = 100
     // Match the original composer's JavaScript trim, including BOM and excluding NEL.
     private static let whitespace = CharacterSet(charactersIn: "\t\n\u{000B}\u{000C}\r \u{00A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}")
         .union(CharacterSet(charactersIn: "\u{2000}"..."\u{200A}"))

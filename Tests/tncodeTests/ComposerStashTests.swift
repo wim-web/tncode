@@ -61,17 +61,37 @@ final class ComposerStashTests: XCTestCase {
         XCTAssertEqual(savedSource.queuedMessages?.first?.attachments, [file])
     }
 
-    func testStashEvictsOnlyTheOldestEntryAtTheLimit() async throws {
+    func testFullStashRefusesTheNewPromptAndKeepsEveryEntry() async throws {
         let fixture = Fixture()
-        let source = Conversation(id: UUID(), title: "Source")
-        try fixture.save([fixture.project(for: source)])
+        let source = Conversation(id: UUID(), title: "Source", composerText: "Overflow",
+                                  composerAttachments: [fixture.attachment])
+        XCTAssertEqual(StashedPrompt.maxCount, 100)
+        let full = (1...StashedPrompt.maxCount).reversed().map { StashedPrompt(prompt: "Prompt \($0)", attachments: []) }
+        let project = fixture.project(for: source)
+        var workspace = Workspace(projects: [project], selectedProject: project.id, welcomeCompleted: true)
+        workspace.stashedPrompts = full
+        try WorkspaceStore(root: fixture.root).save(workspace)
         let model = fixture.open()
-        for number in 0...StashedPrompt.maxCount {
-            model.draft = "Prompt \(number)"
-            XCTAssertTrue(model.stashCurrentPrompt())
-        }
+
+        XCTAssertFalse(model.stashCurrentPrompt())
+        XCTAssertEqual(model.error, "The stash holds 100 prompts. Restore or delete one to make room; the composer was left as-is.")
+        XCTAssertEqual(model.draft, "Overflow")
+        XCTAssertEqual(model.composerAttachments, [fixture.attachment])
+        XCTAssertEqual(model.stashedPrompts.map(\.id), full.map(\.id))
+        let saved = try fixture.saved()
+        XCTAssertEqual(saved.stashedPrompts?.map(\.id), full.map(\.id))
+        XCTAssertEqual(saved.activeProject?.conversations.first?.composerText, "Overflow")
+        XCTAssertEqual(saved.activeProject?.conversations.first?.composerAttachments, [fixture.attachment])
+
+        let oldest = try XCTUnwrap(full.last?.id)
+        XCTAssertTrue(model.deleteStashedPrompt(oldest))
+        XCTAssertTrue(model.stashCurrentPrompt())
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(model.stashedPrompts.first?.prompt, "Overflow")
+        XCTAssertEqual(model.stashedPrompts.first?.attachments, [fixture.attachment])
         XCTAssertEqual(try fixture.saved().stashedPrompts?.map(\.prompt),
-                       (1...StashedPrompt.maxCount).reversed().map { "Prompt \($0)" })
+                       ["Overflow"] + full.dropLast().map(\.prompt))
     }
 
     func testFailedWritesKeepBothOwnersAndCanBeRetried() async throws {
