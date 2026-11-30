@@ -431,6 +431,10 @@ struct Project: Codable, Identifiable {
     let id: UUID
     var path: String
     var title: String
+    /// Read through `toolPermission`.
+    var permission: ToolPermission?
+    /// The permissions earlier builds read, kept so they can still open the workspace: Shell and edits, Supervised,
+    /// and otherwise Read files.
     var allowEdits = false
     var supervisedTools: Bool?
     var detached: Bool?
@@ -520,13 +524,13 @@ struct Project: Codable, Identifiable {
     }
 
     var toolPermission: ToolPermission {
-        get {
-            if supervisedTools == true { return .supervised }
-            return allowEdits ? .shellAndEdits : .readFiles
-        }
+        // Earlier builds' Read files and Shell and edits are Full access.
+        get { permission ?? (supervisedTools == true ? .supervised : .fullAccess) }
         set {
-            allowEdits = newValue == .shellAndEdits
-            supervisedTools = newValue == .supervised ? true : nil
+            permission = newValue
+            // Earlier builds have no Auto-accept edits, so they ask before edits too.
+            allowEdits = newValue == .fullAccess
+            supervisedTools = newValue == .fullAccess ? nil : true
         }
     }
 }
@@ -573,7 +577,7 @@ struct Workspace: Codable {
     var favoriteModels: [FavoriteModel]?
     /// Settings → Providers, keyed by `Provider.rawValue`.
     var providers: [String: ProviderPreferences]?
-    /// Settings → Threads → Permissions for projects added from now on. Nil reads files only.
+    /// Settings → Threads → Permissions for projects added from now on. Nil is Full access.
     var defaultToolPermission: ToolPermission?
     /// Named sets of projects the sidebar's project filter switches between, in the order they were made.
     var projectGroups: [ProjectGroup]?

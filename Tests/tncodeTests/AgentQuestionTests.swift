@@ -170,7 +170,7 @@ final class AgentQuestionTests: XCTestCase {
         try await waitFor("dismissal to settle") { model.phase == .ready }
         XCTAssertEqual(model.messages.last?.text, "Questions dismissed.")
 
-        model.setToolPermission(.shellAndEdits)
+        model.setToolPermission(.fullAccess)
         try await waitFor("permission change to reconnect") { model.phase == .ready || model.error != nil }
         let stopped = try await send("Stop questions")
         try await press("stop-message")

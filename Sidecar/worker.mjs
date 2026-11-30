@@ -7,7 +7,7 @@ import { createExtensionUI } from "./extension-ui.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
 import { createThreadReader, freshContextPrevious, freshContextType, threadContextNote } from "./thread-reader.mjs";
 import { createTncodeExtension, parseCompactCommand, sessionCommands } from "./tncode-extension.mjs";
-import { installToolApproval, readTools } from "./tool-approval.mjs";
+import { fileChangeTools, installToolApproval, toolPermissions } from "./tool-approval.mjs";
 const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = process.stderr.write.bind(process.stderr);
 
@@ -585,6 +585,7 @@ async function generateCommitMessage({ config, patch, style, instructions, relat
 async function open(command) {
   const { cwd, sessionDir, threadID, config, toolPermission, forkMessageID, sideChatSource } = command;
   if (!validID(threadID)) throw new Error("This conversation has an invalid ID.");
+  if (!toolPermissions.includes(toolPermission)) throw new Error("This thread has unknown permissions.");
   const requireHistory = command.requireHistory || forkMessageID || !config;
   const missingHistory = !config ? "The imported Pi transcript is missing."
     : sideChatSource ? "The side chat history is missing."
@@ -683,14 +684,11 @@ async function open(command) {
   const noTools = config.provider === "local" && !config.localTools;
   threadReader = noTools ? undefined : createThreadReader({ pi: { parseSessionEntries, SessionManager }, redact });
   threadReader?.remember(command.readableThreads);
-  // A secret card hands the agent a file for its commands, so only threads that can run commands get it.
-  const runsCommands = !noTools && (toolPermission === "supervised" || toolPermission === "shellAndEdits");
-  secrets = runsCommands ? createSecretRequests({ threadID, currentTurn, emit, redact }) : undefined;
+  // A secret card hands the agent a file for its commands.
+  secrets = noTools ? undefined : createSecretRequests({ threadID, currentTurn, emit, redact });
   const customTools = [questions?.tool, threadReader?.tool, secrets?.tool].filter(Boolean);
-  // Read files keeps Pi to its read-only tools. Otherwise Pi chooses its tools as it does on its own: its built-in
-  // tools, extension tools and MCP tools, with Supervised asking before any that are not read-only.
-  const tools = noTools ? [] : toolPermission === "supervised" || toolPermission === "shellAndEdits"
-    ? undefined : [...readTools, ...customTools.map(({ name }) => name)];
+  // Pi chooses its tools as it does on its own: its built-in tools, extension tools and MCP tools.
+  const tools = noTools ? [] : undefined;
   extensionUI = createExtensionUI({ threadID, currentTurn, emit, redact });
   const { settingsManager, resourceLoader } = await piResources(cwd);
   const result = await createAgentSession({
@@ -716,11 +714,14 @@ async function open(command) {
     onError: () => {},
   });
   if (!connected) return;
-  if (toolPermission === "supervised") {
+  if (toolPermission !== "fullAccess") {
     approvals = installToolApproval(session.agent, {
       threadID,
       currentTurn,
-      exemptTools: customTools.map(({ name }) => name),
+      exemptTools: [
+        ...customTools.map(({ name }) => name),
+        ...(toolPermission === "autoAcceptEdits" ? fileChangeTools : []),
+      ],
       requestApproval: (request, args) => emit({
         type: "toolApproval",
         ...request,

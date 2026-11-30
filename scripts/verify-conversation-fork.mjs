@@ -82,7 +82,7 @@ function open(threadID, forkMessageID, requireHistory = false) {
   child.stderr.setEncoding("utf8").on("data", (text) => { stderr += text; });
   send({
     type: "open", cwd, sessionDir: join(sessions, threadID), threadID, forkMessageID, requireHistory,
-    toolPermission: "readFiles",
+    toolPermission: "fullAccess",
     config: {
       provider: "local", model, contextWindow: 8192, endpoint: `http://127.0.0.1:${server.address().port}/v1`,
     },

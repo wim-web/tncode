@@ -89,7 +89,7 @@ final class DesignSnapshotTests: XCTestCase {
         let snoozed = Conversation(id: UUID(), title: "Follow up on the review", lastActiveAt: now.addingTimeInterval(-86400 * 2),
                                    snoozedUntil: now.addingTimeInterval(3600 * 3))
         let turns = [working, approval, done, failed]
-        let first = Project(id: UUID(), path: folders[0].path, title: "tncode", allowEdits: true,
+        let first = Project(id: UUID(), path: folders[0].path, title: "tncode",
                             conversations: sidebarStates ? [active, pinned] + turns + [woke, unsent, snoozed, older]
                                 : state == "thread" ? [active, older, oldest] : [draft, active, older, oldest],
                             selectedConversation: selected.id, createdAt: now.addingTimeInterval(-86400 * 10))

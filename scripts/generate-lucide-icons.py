@@ -97,6 +97,7 @@ ICONS = [
     "panel-left",
     "panel-left-close",
     "panel-right",
+    "pen-line",
     "pencil",
     "picture-in-picture-2",
     "pin",

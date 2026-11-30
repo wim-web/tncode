@@ -3047,12 +3047,12 @@ final class WorkspaceModel: ObservableObject {
     /// A project added to the workspace, with the default permissions from Settings → Threads.
     private func newProject(path: String, title: String, createdAt: Date) -> Project {
         var project = Project(id: UUID(), path: path, title: title, createdAt: createdAt)
-        if let permission = workspace.defaultToolPermission { project.toolPermission = permission }
+        project.toolPermission = workspace.defaultToolPermission ?? .fullAccess
         return project
     }
 
     func updateDefaultToolPermission(_ permission: ToolPermission) throws {
-        let stored: ToolPermission? = permission == .readFiles ? nil : permission
+        let stored: ToolPermission? = permission == .fullAccess ? nil : permission
         guard workspace.defaultToolPermission != stored else { return }
         var updated = workspace
         updated.defaultToolPermission = stored

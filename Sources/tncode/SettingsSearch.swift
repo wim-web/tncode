@@ -368,7 +368,7 @@ struct SettingsSearch {
         .init(page: .threads, anchor: .defaultModel, title: "Default model",
               keywords: "new thread project provider reasoning effort"),
         .init(page: .threads, anchor: .defaultPermissions, title: "Permissions",
-              keywords: "new thread default runtime mode supervised approvals read files shell edits full access"),
+              keywords: "new thread default runtime mode supervised approvals auto accept edits full access"),
         .init(page: .threads, anchor: .newThreads, title: "New threads",
               keywords: "default workspace mode draft local worktree current checkout"),
         .init(page: .threads, anchor: .snoozeOptions, title: "Snooze options",

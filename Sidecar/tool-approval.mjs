@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
 
-export const readTools = ["read", "find", "grep", "ls"];
+// The permission modes the app sends, as Swift's ToolPermission names them.
+export const toolPermissions = ["supervised", "autoAcceptEdits", "fullAccess"];
+const readTools = ["read", "find", "grep", "ls"];
+// Pi's file changes, which Auto-accept edits runs without asking.
+export const fileChangeTools = ["edit", "write"];
 
 // Supervised asks before every tool that is not read-only: Pi's commands and edits, extension tools and MCP tools.
+// Auto-accept edits asks before the same tools except file changes.
 export function installToolApproval(agent, { threadID, currentTurn, requestApproval, exemptTools = [] }) {
   let pending;
   const previousHook = agent.beforeToolCall;

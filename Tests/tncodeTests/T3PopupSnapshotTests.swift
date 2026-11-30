@@ -65,7 +65,7 @@ private struct PopupGallery: View {
                         .item("Copy link", icon: .lucide(.copy), shortcut: "⌘C") {},
                         .checkbox("All providers", checked: true) {},
                         .checkbox("Claude", checked: false) {},
-                        .item("Read only", subtitle: "Read files without running commands or editing.",
+                        .item("Supervised", subtitle: "Ask before commands and file changes.",
                               icon: .lucide(.lock)) {},
                         .item("Unavailable", disabled: true) {},
                         .item("Delete", icon: .lucide(.trash2), destructive: true) {},
