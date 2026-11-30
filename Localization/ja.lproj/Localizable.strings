@@ -190,6 +190,8 @@
 "Attachment unavailable." = "添付ファイルを利用できません。";
 "File preview" = "ファイルのプレビュー";
 "Could not open the save dialog." = "保存ダイアログを開けませんでした。";
+"%@ MB" = "%@ MB";
+"%lld KB" = "%lld KB";
 
 /* ChatImagePreview.swift */
 "Preview %@" = "%@ をプレビュー";
@@ -1811,7 +1813,6 @@
 "Queue follow-ups while the agent runs or steer the current run. Press ⌘ + Shift + Enter to do the opposite for one message." = "エージェントの実行中にフォローアップをキューに追加するか、現在の実行を軌道修正します。1 つのメッセージだけ逆の動作にするには ⌘ + Shift + Enter を押します。";
 "Set whether the diff panel ignores whitespace-only edits by default." = "差分パネルで空白のみの変更をデフォルトで無視するかどうかを設定します。";
 "Hide whitespace changes by default" = "デフォルトで空白の変更を非表示";
-"%@ (default)" = "%@（デフォルト）";
 "Themes" = "テーマ";
 "Colors & themes" = "色とテーマ";
 "Appearance mode" = "外観モード";

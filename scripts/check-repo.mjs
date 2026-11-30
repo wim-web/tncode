@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 
@@ -305,11 +306,315 @@ function checkKeyMonitors(root, errors) {
   }
 }
 
+function parseStringsFile(source) {
+  const entries = [];
+  let i = 0;
+  const n = source.length;
+  const readQuoted = () => {
+    const start = i;
+    i += 1; // opening quote
+    let value = "";
+    while (i < n && source[i] !== '"') {
+      if (source[i] === "\\" && i + 1 < n) {
+        const next = source[i + 1];
+        if (next === "n") value += "\n";
+        else if (next === "r") value += "\r";
+        else if (next === "t") value += "\t";
+        else if (next === '"' || next === "\\") value += next;
+        else if ((next === "U" || next === "u") && /^[0-9a-fA-F]{4}/.test(source.slice(i + 2, i + 6))) {
+          value += String.fromCharCode(parseInt(source.slice(i + 2, i + 6), 16));
+          i += 4;
+        } else {
+          value += next;
+        }
+        i += 2;
+      } else {
+        value += source[i];
+        i += 1;
+      }
+    }
+    if (i < n) i += 1; // closing quote
+    return { value, start };
+  };
+
+  while (i < n) {
+    if (/\s/.test(source[i])) {
+      i += 1;
+    } else if (source[i] === "/" && source[i + 1] === "/") {
+      while (i < n && source[i] !== "\n") i += 1;
+    } else if (source[i] === "/" && source[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+      i += 2;
+    } else if (source[i] === '"') {
+      const key = readQuoted();
+      while (i < n && /\s/.test(source[i])) i += 1;
+      if (source[i] !== "=") continue;
+      i += 1;
+      while (i < n && /\s/.test(source[i])) i += 1;
+      if (source[i] !== '"') continue;
+      const val = readQuoted();
+      entries.push({ key: key.value, value: val.value, line: lineAt(source, key.start) });
+    } else {
+      i += 1;
+    }
+  }
+  return entries;
+}
+
+function formatSpecifierSlots(text) {
+  const slots = new Map();
+  let nextPos = 1;
+  const re = /%(?:%|(?:(\d+)\$)?([#+ 0-]*\d*(?:\.\d+)?(?:ll|l|hh|h|z|t|j|q)?[@dDuUxXoOfeEgGcCsSpPaAf]))/g;
+  for (const match of text.matchAll(re)) {
+    if (match[0] === "%%") continue;
+    const pos = match[1] ? Number(match[1]) : nextPos;
+    nextPos += 1;
+    slots.set(pos, match[2]);
+  }
+  return slots;
+}
+
+function extractSwiftLocalizedCalls(source) {
+  const results = [];
+  const n = source.length;
+  let i = 0;
+
+  const skipBalancedParens = () => {
+    let depth = 1;
+    i += 1;
+    while (i < n && depth > 0) {
+      if (source[i] === "/" && source[i + 1] === "/") {
+        while (i < n && source[i] !== "\n") i += 1;
+      } else if (source[i] === "/" && source[i + 1] === "*") {
+        let c = 1;
+        i += 2;
+        while (i < n && c > 0) {
+          if (source[i] === "/" && source[i + 1] === "*") { c += 1; i += 2; }
+          else if (source[i] === "*" && source[i + 1] === "/") { c -= 1; i += 2; }
+          else i += 1;
+        }
+      } else if (source[i] === '"') {
+        i += 1;
+        while (i < n && source[i] !== '"') {
+          if (source[i] === "\\" && source[i + 1] === "(") {
+            i += 1;
+            skipBalancedParens();
+          } else if (source[i] === "\\") {
+            i += 2;
+          } else {
+            i += 1;
+          }
+        }
+        if (i < n) i += 1;
+      } else if (source[i] === "(") {
+        depth += 1;
+        i += 1;
+      } else if (source[i] === ")") {
+        depth -= 1;
+        i += 1;
+      } else {
+        i += 1;
+      }
+    }
+  };
+
+  const readSwiftString = () => {
+    const multiline = source.startsWith('"""', i);
+    i += multiline ? 3 : 1;
+    if (multiline && source[i] === "\n") i += 1;
+    const parts = [];
+    let current = "";
+    while (i < n) {
+      if (multiline ? source.startsWith('"""', i) : source[i] === '"') {
+        i += multiline ? 3 : 1;
+        break;
+      }
+      if (source[i] === "\\" && source[i + 1] === "(") {
+        parts.push({ literal: current });
+        current = "";
+        i += 1; // point at '('
+        skipBalancedParens();
+        parts.push({ interpolation: true });
+      } else if (source[i] === "\\" && i + 1 < n) {
+        const next = source[i + 1];
+        if (next === "n") { current += "\n"; i += 2; }
+        else if (next === "r") { current += "\r"; i += 2; }
+        else if (next === "t") { current += "\t"; i += 2; }
+        else if (next === '"' || next === "\\" || next === "'") { current += next; i += 2; }
+        else if (next === "u" && source[i + 2] === "{") {
+          const close = source.indexOf("}", i + 3);
+          if (close !== -1) {
+            current += String.fromCodePoint(parseInt(source.slice(i + 3, close), 16));
+            i = close + 1;
+          } else {
+            i += 2;
+          }
+        } else if (multiline && next === "\n") {
+          i += 2;
+        } else {
+          current += next;
+          i += 2;
+        }
+      } else {
+        current += source[i];
+        i += 1;
+      }
+    }
+    parts.push({ literal: current });
+    if (multiline) {
+      // Strip Swift multiline string indentation based on closing delimiter indent.
+      const lastLit = parts[parts.length - 1].literal;
+      const trailingIndent = lastLit.match(/\n([ \t]*)$/)?.[1] ?? "";
+      if (trailingIndent) {
+        for (const part of parts) {
+          if (part.literal !== undefined) {
+            part.literal = part.literal.replaceAll(`\n${trailingIndent}`, "\n");
+          }
+        }
+        parts[0].literal = parts[0].literal.startsWith(trailingIndent)
+          ? parts[0].literal.slice(trailingIndent.length) : parts[0].literal;
+        parts[parts.length - 1].literal = parts[parts.length - 1].literal.replace(/\n$/, "");
+      }
+    }
+    return parts;
+  };
+
+  const callRe = /\b(?:String\s*\(\s*localized\s*:\s*|NSLocalizedString\s*\(\s*)/y;
+
+  while (i < n) {
+    if (source[i] === "/" && source[i + 1] === "/") {
+      while (i < n && source[i] !== "\n") i += 1;
+    } else if (source[i] === "/" && source[i + 1] === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (source[i] === "/" && source[i + 1] === "*") { depth += 1; i += 2; }
+        else if (source[i] === "*" && source[i + 1] === "/") { depth -= 1; i += 2; }
+        else i += 1;
+      }
+    } else if (source[i] === '"') {
+      // Skip unrelated string literals so we don't match calls inside strings.
+      readSwiftString();
+    } else {
+      callRe.lastIndex = i;
+      const match = callRe.exec(source);
+      if (match) {
+        const callLine = lineAt(source, i);
+        i = callRe.lastIndex;
+        if (source[i] === '"') {
+          const parts = readSwiftString();
+          results.push({ line: callLine, parts });
+        }
+      } else {
+        i += 1;
+      }
+    }
+  }
+  return results;
+}
+
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function checkLocalization(root, errors) {
+  const locDir = join(root, "Localization");
+  if (!existsSync(locDir)) return;
+
+  const lprojs = readdirSync(locDir, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && entry.name.endsWith(".lproj"))
+    .map(entry => entry.name)
+    .sort();
+
+  const tables = new Map();
+
+  for (const lproj of lprojs) {
+    const file = join(locDir, lproj, "Localizable.strings");
+    if (!existsSync(file)) continue;
+    const relPath = relative(root, file);
+
+    if (process.platform === "darwin" && existsSync("/usr/bin/plutil")) {
+      try {
+        execFileSync("/usr/bin/plutil", ["-lint", "-s", file], { encoding: "utf8", stdio: "pipe" });
+      } catch (error) {
+        const detail = (error.stderr || error.stdout || error.message).trim();
+        errors.push(`${relPath}: plutil -lint failed: ${detail}`);
+      }
+    }
+
+    const raw = readFileSync(file, "utf8");
+    const entries = parseStringsFile(raw);
+    const seen = new Map();
+    for (const entry of entries) {
+      if (seen.has(entry.key)) {
+        errors.push(
+          `${relPath}:${entry.line}: duplicate localization key ${JSON.stringify(entry.key)} ` +
+          `(first defined at line ${seen.get(entry.key)}). Remove the duplicate entry.`
+        );
+      } else {
+        seen.set(entry.key, entry.line);
+      }
+      const keySlots = formatSpecifierSlots(entry.key);
+      const valSlots = formatSpecifierSlots(entry.value);
+      const sameSlots = keySlots.size === valSlots.size
+        && Array.from(keySlots.entries()).every(([pos, spec]) => valSlots.get(pos) === spec);
+      if (!sameSlots) {
+        errors.push(
+          `${relPath}:${entry.line}: format specifiers for ${JSON.stringify(entry.key)} do not match its translation ` +
+          `${JSON.stringify(entry.value)}.`
+        );
+      }
+    }
+    tables.set(lproj, seen);
+  }
+
+  const jaKeys = tables.get("ja.lproj");
+  const sourcesDir = join(root, "Sources/tncode");
+  if (!jaKeys || !existsSync(sourcesDir)) return;
+  const jaKeyList = Array.from(jaKeys.keys());
+
+  const swiftFiles = readdirSync(sourcesDir).filter(name => name.endsWith(".swift")).sort();
+  for (const file of swiftFiles) {
+    const fullPath = join(sourcesDir, file);
+    const relPath = relative(root, fullPath);
+    const raw = readFileSync(fullPath, "utf8");
+    for (const call of extractSwiftLocalizedCalls(raw)) {
+      const hasInterpolation = call.parts.some(p => p.interpolation);
+      if (!hasInterpolation) {
+        const key = call.parts.map(p => p.literal ?? "").join("");
+        if (key && !jaKeys.has(key)) {
+          errors.push(
+            `${relPath}:${call.line}: missing Japanese translation for ${JSON.stringify(key)} ` +
+            `in Localization/ja.lproj/Localizable.strings.`
+          );
+        }
+      } else {
+        const pattern = new RegExp(
+          "^" + call.parts.map(p =>
+            p.interpolation
+              ? "%(?:\\d+\\$)?[#+ 0-]*\\d*(?:\\.\\d+)?(?:ll|l|hh|h|z|t|j|q)?[@dDuUxXoOfeEgGcCsSpPaAf]"
+              : escapeRegex(p.literal.replaceAll("%", "%%"))
+          ).join("") + "$"
+        );
+        if (!jaKeyList.some(k => pattern.test(k))) {
+          const display = call.parts.map(p => (p.interpolation ? "%@" : p.literal)).join("");
+          errors.push(
+            `${relPath}:${call.line}: missing Japanese translation matching ${JSON.stringify(display)} ` +
+            `in Localization/ja.lproj/Localizable.strings.`
+          );
+        }
+      }
+    }
+  }
+}
+
 export function checkRepo(root = resolve(import.meta.dirname, "..")) {
   const errors = [];
   checkWindowTests(root, errors);
   checkDesktopScripts(root, errors);
   checkKeyMonitors(root, errors);
+  checkLocalization(root, errors);
   return errors;
 }
 
