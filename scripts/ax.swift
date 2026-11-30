@@ -967,6 +967,9 @@ private func run(_ arguments: [String]) throws {
         print(usage)
         return
     }
+    guard ProcessInfo.processInfo.environment["TNCODE_TEST_DESKTOP"] == "dedicated" else {
+        throw Failure("Refusing to interact with the live desktop without TNCODE_TEST_DESKTOP=dedicated.")
+    }
     if arguments == ["trust"] {
         print("accessibility=\(AXIsProcessTrusted()) keyboard=\(CGPreflightPostEventAccess())")
         return

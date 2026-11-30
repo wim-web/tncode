@@ -91,6 +91,7 @@ async function verify() {
   ]);
 
   try {
+    await run("Repository invariant checks", process.execPath, ["scripts/check-repo.mjs"]);
     for (const fixture of ["sidecar", "queued-sidecar", "conversation-fork"]) {
       await run(`Pi ${fixture} fixture`, process.execPath, [`scripts/verify-${fixture}.mjs`]);
     }

@@ -5,10 +5,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { requireDedicatedDesktop } from "./fixtures/desktop-session.mjs";
 import { seedPaletteMessageHistory } from "./fixtures/palette-message-history.mjs";
 
 const [bundle, driver] = process.argv.slice(2).map(path => resolve(path));
 assert(bundle && driver, "Usage: node verify-welcome-projects.mjs APP AX_DRIVER");
+requireDedicatedDesktop();
 const exec = (file, args) => execFileSync(file, args, { encoding: "utf8", timeout: 10_000, stdio: "pipe" });
 assert.match(exec(driver, ["trust"]), /accessibility=true/);
 exec("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle]);

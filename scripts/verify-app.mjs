@@ -52,7 +52,7 @@ const backgroundChecks = ["--startup-draft-only", "--recovery-actions-only", "--
   "--project-icons-only", "--archived-threads-only", "--archive-files-only", "--browser-search-settings-only"];
 const backgroundScenario = process.argv.slice(3).find(flag => backgroundChecks.includes(flag));
 if (backgroundScenario) assert.equal(process.argv.length, 4, "Run a background scenario on its own.");
-if (!backgroundScenario || backgroundScenario === "--project-icons-only") requireDedicatedDesktop();
+requireDedicatedDesktop();
 assert.match(execFileSync(ax, ["trust"], { encoding: "utf8" }), backgroundScenario ? /accessibility=true/ : /accessibility=true keyboard=true/);
 const minimumIdle = Number(process.env.TNCODE_VERIFY_IDLE_SECONDS ?? 0);
 assert(Number.isFinite(minimumIdle) && minimumIdle >= 0);
