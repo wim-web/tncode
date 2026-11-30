@@ -26,6 +26,8 @@ struct WorkspaceView: View {
     var attachmentSavePicker: ChatFileSavePicker = .native
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    /// A Dev build's sidebar artwork or version pill (SidebarChromeHeader).
+    @Environment(\.environmentIdentification) private var identification
     @AppStorage(SidebarPreference.groupByProject) private var grouped = false
     @AppStorage(SidebarPreference.folderRowsMultiline) private var folderRowsMultiline = false
     @AppStorage(ComposerSendShortcut.key) private var sendShortcut = ComposerSendShortcut.initial
@@ -821,14 +823,17 @@ struct WorkspaceView: View {
     }
 
     private func sidebar(shelves: SidebarShelves) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        // On a Dev build's artwork the brand and its buttons turn white, as in T3 Code's SidebarChromeHeader.
+        let onBackdrop = identification.artwork != nil
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Button(action: openHomeDraft) {
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
                         // "tncode" set like T3 Code's wordmark: a bold mark followed by a muted word.
-                        Text(verbatim: "tn").font(.system(size: 15, weight: .bold)).foregroundStyle(palette.sidebarForeground)
+                        Text(verbatim: "tn").font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(onBackdrop ? Color.white : palette.sidebarForeground)
                         Text(verbatim: "code").font(.system(size: 14, weight: .medium)).tracking(-0.35)
-                            .foregroundStyle(palette.mutedForeground)
+                            .foregroundStyle(onBackdrop ? Color.white.opacity(0.7) : palette.mutedForeground)
                     }
                     .padding(.horizontal, 4)
                     .frame(height: 28)
@@ -839,8 +844,12 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("sidebar-home")
                 .disabled(model.blocksLeavingThread || model.editingQueuedMessageID != nil)
                 .padding(.trailing, 4)
-                navigationButton(.back)
-                navigationButton(.forward)
+                navigationButton(.back, onBackdrop: onBackdrop)
+                navigationButton(.forward, onBackdrop: onBackdrop)
+                if let pill = identification.pill {
+                    EnvironmentPill(label: pill)
+                        .padding(.leading, 12)
+                }
                 Spacer(minLength: 0)
             }
             // The brand starts at T3 Code's title bar content inset, past the sidebar toggle.
@@ -911,7 +920,12 @@ struct WorkspaceView: View {
             }
             sidebarFooter
         }
-        .background(rail)
+        .background(alignment: .top) {
+            ZStack(alignment: .top) {
+                rail
+                if let artwork = identification.artwork { SidebarStageBackdrop(artwork: artwork, fade: rail) }
+            }
+        }
         .onChange(of: canReorderThreads) { _, allowed in
             if !allowed { sidebarThreadDrag.cancel() }
         }
@@ -1018,7 +1032,8 @@ struct WorkspaceView: View {
         Button(action: toggleSidebar) {
             LucideIcon(sidebarHidden ? .panelLeft : .panelLeftClose)
         }
-        .buttonStyle(T3IconButtonStyle(size: WorkspaceLayout.titlebarControlSize, hoverFill: palette.sidebarAccent))
+        .buttonStyle(T3IconButtonStyle(size: WorkspaceLayout.titlebarControlSize, hoverFill: palette.sidebarAccent,
+                                       onBackdrop: !sidebarHidden && identification.artwork != nil))
         .help("Toggle main sidebar (⌘B)")
         .accessibilityLabel("Toggle main sidebar")
         .accessibilityAddTraits(sidebarHidden ? [] : .isSelected)
@@ -1032,13 +1047,13 @@ struct WorkspaceView: View {
         withAnimation(.easeOut(duration: 0.2)) { sidebarHidden.toggle() }
     }
 
-    private func navigationButton(_ direction: WorkspaceModel.NavigationDirection) -> some View {
+    private func navigationButton(_ direction: WorkspaceModel.NavigationDirection, onBackdrop: Bool) -> some View {
         let back = direction == .back
         let label = back ? "Go back" : "Go forward"
         return Button { model.navigate(direction) } label: {
             LucideIcon(back ? .arrowLeft : .arrowRight, size: 14)
         }
-        .buttonStyle(T3IconButtonStyle(hoverFill: palette.sidebarAccent))
+        .buttonStyle(T3IconButtonStyle(hoverFill: palette.sidebarAccent, onBackdrop: onBackdrop))
         .help(back ? "Go back (⌘[)" : "Go forward (⌘])")
         .accessibilityLabel(Text(localized: label))
         .accessibilityIdentifier(back ? "workspace-history-back" : "workspace-history-forward")

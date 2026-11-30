@@ -13,6 +13,10 @@ open "dist/tncode.app"
 
 The app bundles Node.js and Pi. The build uses the current Mac's architecture and ad-hoc signing.
 
+`./scripts/build-app.sh --install` puts the app in `~/Applications` instead of `dist`, so it stays when the checkout is removed. If the installed copy is running, the script stops without replacing it: a running app starts its thread workers from its own bundle. Quit it and run the script again.
+
+To try a change while you keep using tncode, build the Dev edition with `./scripts/build-app.sh --dev` and open `dist/tncode Dev.app`. It has its own bundle ID, data folder (`~/.tncode-dev`), and link scheme (`tncode-dev://`), so it runs beside the release app. The first launch of each Dev build copies the release app's threads and settings from `~/.tncode` and the app's preferences; the Dev build's own changes last until the next build. Worktrees aren't copied: a copied thread opens the same checkout in both editions, so files the Dev build changes there change for the release app too. New Dev worktrees go in `~/.tncode-dev/worktrees` unless **Settings → Worktrees** names another folder. Pending GitHub comments stay with the release app. Like T3 Code's Dev build, it shows blueprint artwork across the top of the sidebar and in the send button; **Settings → Appearance → Interface → Advanced → Environment identification** switches it to Nightly artwork, a version pill, or nothing. Pi sign-ins in `~/.pi/agent` and API keys in Keychain are shared.
+
 To keep a build for comparison, pass its destination directory to `./scripts/build-app.sh`. Set `TNCODE_VERIFY_APP` to the resulting `.app` path when running the UI verifier.
 
 **tncode → About tncode** shows the bundled version, build, and runtime versions. Select **Open source licenses…** to search the notices included in that build.
