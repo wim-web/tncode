@@ -1,0 +1,33 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  headless:
+    name: Headless verification
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: Sidecar/package-lock.json
+
+      - name: Install pinned Sidecar dependencies
+        run: npm --prefix Sidecar ci --ignore-scripts --no-audit --no-fund
+
+      - name: Run headless verification
+        run: node scripts/verify-headless.mjs

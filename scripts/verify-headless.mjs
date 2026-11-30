@@ -106,6 +106,8 @@ async function verify() {
       ["-module-cache-path", join(root, "module-cache"),
         "Sources/tncode/GitWorkspace.swift", "scripts/verify-selected-commit.swift", "-o", selectedCommit]);
     await run("Selected commits in disposable checkouts", selectedCommit, []);
+    await run("Typecheck the macOS AX driver", "/usr/bin/swiftc",
+      ["-module-cache-path", join(root, "module-cache"), "-typecheck", "scripts/ax.swift"]);
 
     await withModelRoutingFixture(process.execPath, join(sidecar, "worker.mjs"), async fixture => {
       const log = await run("Swift tests without AppKit windows", "/usr/bin/swift",
