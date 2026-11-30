@@ -669,6 +669,8 @@ final class WorkspaceModel: ObservableObject {
     private var store: WorkspaceStore?
     private let vault: KeyVault
     let piLogins: PiSavedLogins
+    /// Subscription limits of the signed-in Pi accounts, for Usage › Limits and the composer's limits panel.
+    let providerLimits: ProviderLimitsStore
     private let readCredential: (String) throws -> String?
     private let credentialExists: (String) throws -> Bool
     private let makeProcess: (URL, String) throws -> any PiConnection
@@ -700,6 +702,7 @@ final class WorkspaceModel: ObservableObject {
          credentialExists: ((String) throws -> Bool)? = nil,
          readCredential: ((String) throws -> String?)? = nil,
          makeProcess: ((URL, String) throws -> any PiConnection)? = nil,
+         makeLimitsHelper: (@MainActor (URL) throws -> ProviderLimitsStore.Helper)? = nil,
          makeGitHubReader: @escaping (String) -> GitHubReader = { GitHubReader(directory: $0) }) {
         self.root = root
         self.now = now
@@ -708,6 +711,8 @@ final class WorkspaceModel: ObservableObject {
         self.vault = vault
         let logins = PiSavedLogins(directory: piAgentDirectory)
         self.piLogins = logins
+        providerLimits = makeLimitsHelper.map { ProviderLimitsStore(loginDirectory: logins.directory, now: now, makeHelper: $0) }
+            ?? ProviderLimitsStore(loginDirectory: logins.directory, now: now)
         let readKey = readCredential ?? vault.read
         let keyExists = credentialExists ?? vault.exists
         self.readCredential = { account in
@@ -762,6 +767,19 @@ final class WorkspaceModel: ObservableObject {
     }
 
     var project: Project? { workspace.activeProject }
+
+    /// Pi sign-ins that report subscription limits and are turned on, in Settings › Providers order.
+    var limitsProviders: [Provider] {
+        let signedIn = Set(piLogins.profiles().map(\.provider))
+        return Provider.instanceOrder.filter {
+            $0.limitsSource != nil && signedIn.contains($0) && workspace.preferences(for: $0).isEnabled
+        }
+    }
+
+    func refreshProviderLimits(automatic: Bool) {
+        providerLimits.refresh(limitsProviders, automatic: automatic)
+    }
+
     var effectiveModel: ModelSettings { workspace.effectiveModel(selectable: selectableModel) }
 
     /// A thread's model, with a choice on a turned-off provider replaced as `selectableModel` does.
@@ -1001,6 +1019,7 @@ final class WorkspaceModel: ObservableObject {
         backgroundTurns.removeAll()
         for session in sideChatSessions.values { session.disconnect() }
         sideChatSessions.removeAll()
+        providerLimits.cancel()
         return true
     }
 

@@ -214,7 +214,7 @@ final class DesignSnapshotTests: XCTestCase {
 }
 
 /// Routes Bundle.main lookups to a chosen .lproj while rendering design snapshots.
-private final class DesignLocalizedBundle: Bundle, @unchecked Sendable {
+final class DesignLocalizedBundle: Bundle, @unchecked Sendable {
     nonisolated(unsafe) static var override: Bundle?
 
     override func localizedString(forKey key: String, value: String?, table tableName: String?) -> String {

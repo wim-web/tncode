@@ -94,6 +94,12 @@ Open **Settings** from the sidebar or press ⌘, to search the available control
 
 **Usage** (the chart button at the bottom of the sidebar) shows token counts and USD costs recorded in local Pi conversation histories. Select a period, filter by project or provider, and select a model to inspect input, output and cache tokens. **Refresh usage** includes newly recorded replies. A total marked **+ unreported** includes only messages with a recorded value.
 
+**Usage → Limits** shows how much of each subscription window is left for the Claude, ChatGPT and GitHub Copilot accounts you signed in to in **Settings → Providers**, with the time until each window resets. Turned-off providers and API keys are not listed. The line on a bar is where even spending would leave you now; a fill that ends left of it means you are spending faster than the window elapses. Opening Limits checks the accounts when the last check is more than a minute old, and **Refresh limits** checks them again. The readings come from the same unpublished endpoints the providers' own apps use, so a provider can change or stop them without notice.
+
+A row above the buttons at the bottom of the sidebar shows each signed-in account's limits as a double ring: the outer ring is the 5-hour window and the inner ring the weekly allowance, or the monthly one. A dotted ring means the account does not report that window, and a ring turns red at 10% or less. Select the row to see every window with the time until it resets. Right-click it to open **Usage** or choose accounts, or choose them in **Settings → Appearance → Usage limits in sidebar**; turning every account off hides the row. While the row shows, the limits are checked every five minutes, after a reply and when you open it.
+
+Select **Limits** on the composer's top edge to keep the current thread's provider limits open above the composer, and select it again to close them. The panel stays open across threads and launches until you close it. It checks again when it opens and after a reply, when the last check is more than a minute old; its refresh button checks right away.
+
 Press ⌘U to open Usage from the workspace. With focus on the report, C selects Cost, T selects Tokens, and L selects Limits. Press ⌘U again to close it.
 
 If the app cannot read its workspace index, the startup screen shows the affected folder and offers **Retry**. If a valid previous index exists, **Restore Previous Workspace** restores that project and thread list and keeps the damaged index and conversation files.

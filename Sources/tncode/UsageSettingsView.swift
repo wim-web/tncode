@@ -5,10 +5,15 @@ import SwiftUI
 struct UsageSettingsView: View {
     let root: URL
     let projects: [Project]
+    @ObservedObject var limits: ProviderLimitsStore
+    /// Signed-in accounts with subscription limits, in Settings › Providers order.
+    let limitsProviders: [Provider]
+    /// Reads limits again; `true` skips a check while the last one is recent.
+    let refreshLimits: (_ automatic: Bool) -> Void
     @Environment(\.closeSettings) private var dismiss
 
     @AppStorage("usagePeriod") private var period = UsagePeriod.month
-    @AppStorage("usageMetric") private var metric = UsageMetric.tokens
+    @AppStorage(Self.metricKey) private var metric = UsageMetric.tokens
     @AppStorage("usageHiddenProviders") private var savedHiddenProviders = Data()
     @State private var project: UsageProject?
     @State private var breakdown = Breakdown.model
@@ -19,6 +24,13 @@ struct UsageSettingsView: View {
     @State private var refresh = 0
 
     private enum Breakdown: Hashable { case model, time }
+
+    private static let metricKey = "usageMetric"
+
+    /// Usage opens on Limits next time, as from a sidebar limit ring.
+    static func showLimitsNext() {
+        UserDefaults.standard.set(UsageMetric.limits.rawValue, forKey: metricKey)
+    }
 
     private var hiddenProviders: Set<String?> {
         (try? JSONDecoder().decode(Set<String?>.self, from: savedHiddenProviders)) ?? []
@@ -42,9 +54,7 @@ struct UsageSettingsView: View {
             }
 
             if metric == .limits {
-                Text("Live provider limits are unavailable in this workspace.")
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("usage-limits-unavailable")
+                limitsResults
             } else {
                 filters
                 if refreshing && snapshot == nil {
@@ -65,6 +75,10 @@ struct UsageSettingsView: View {
             WindowKeyMonitor(handle: handleShortcut)
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)
+        }
+        .task(id: metric) {
+            // Opening Limits checks the accounts, as T3 Code does; a recent check is reused.
+            if metric == .limits { refreshLimits(true) }
         }
         .task(id: refresh) {
             refreshing = true
@@ -110,6 +124,38 @@ struct UsageSettingsView: View {
         default: return false
         }
         return true
+    }
+
+    private var limitsResults: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Spacer()
+                if limits.refreshing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Refreshing limits")
+                }
+                Button {
+                    refreshLimits(false)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 11))
+                        Text("Refresh limits")
+                    }
+                }
+                .buttonStyle(T3SmallButtonStyle(kind: .ghost, height: 24))
+                .disabled(limits.refreshing)
+                .accessibilityIdentifier("usage-limits-refresh")
+            }
+            ScrollView {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    ProviderLimitsSection(store: limits, providers: limitsProviders, now: context.date)
+                }
+                .padding(.bottom, 16)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("usage-limits")
     }
 
     private var filters: some View {

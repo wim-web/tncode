@@ -100,6 +100,9 @@ struct WorkspaceView: View {
     @State private var focusScratchHeadline: DraftProjectScope?
     @State private var composerFileMentionRevision: Int?
     @State private var showingComposerStash = false
+    /// The composer's limits panel stays open, across threads and launches, until its tab closes it.
+    @AppStorage("composerLimitsOpen") private var showingComposerLimits = false
+    @AppStorage(SidebarLimitsSelection.storageKey) private var sidebarLimits = ""
     @FocusState private var welcomeFocus: WelcomeFocus?
     @State private var focusAfterPicker: DraftProjectScope?
     @State private var focusAfterPromptLink: DraftProjectScope?
@@ -896,6 +899,16 @@ struct WorkspaceView: View {
                 }
             }
 
+            // The chosen accounts' limits, on their own row above the footer's buttons.
+            if utilityPage == nil, model.startupFailure == nil {
+                SidebarLimitsRow(store: model.providerLimits, stored: $sidebarLimits, running: model.phase.isRunning,
+                                 refresh: { model.refreshProviderLimits(automatic: true) },
+                                 openUsage: {
+                                     UsageSettingsView.showLimitsNext()
+                                     model.openSettings(.usage)
+                                 },
+                                 chooseLimits: { model.openSettings(.appearance, anchor: .sidebarLimits, focusDestination: true) })
+            }
             sidebarFooter
         }
         .background(rail)
@@ -4599,14 +4612,40 @@ struct WorkspaceView: View {
                                           respond: { model.respond(to: question.request.scope, with: $0) }, stop: model.cancel)
                             .id(question.request.scope.requestID)
                     } else {
-                        // ComposerStashBadge rides on the card's top edge; the stash menu opens above it.
+                        // The Limits and Stash tabs ride on the card's top edge, or on the limits panel's while it is
+                        // open. The limits panel stays in the layout above the card; the stash menu opens over it all.
+                        let showsStash = model.draftProjectScope != nil && !model.stashedPrompts.isEmpty
+                        let limitsProvider = model.modelSettings(for: thread, in: project).provider
+                        let showsLimits = limitsProvider.limitsSource != nil
+                        let limitsOpen = showsLimits && showingComposerLimits
                         VStack(spacing: -ComposerShoulder.overlap) {
-                            if model.draftProjectScope != nil, !model.stashedPrompts.isEmpty {
-                                ComposerStashBadge(count: model.stashedPrompts.count, menuOpen: showingComposerStash) {
-                                    showingComposerStash.toggle()
+                            if showsStash || showsLimits {
+                                HStack(spacing: 6) {
+                                    if showsLimits {
+                                        ComposerLimitsBadge(store: model.providerLimits, provider: limitsProvider,
+                                                            open: limitsOpen) {
+                                            showingComposerLimits.toggle()
+                                        }
+                                    }
+                                    if showsStash {
+                                        ComposerStashBadge(count: model.stashedPrompts.count, menuOpen: showingComposerStash) {
+                                            showingComposerStash.toggle()
+                                        }
+                                    }
                                 }
-                                .padding(.trailing, ComposerShoulder.inset)
+                                .padding(.trailing, ComposerShoulder.inset * (limitsOpen ? 2 : 1))
                                 .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                            if limitsOpen {
+                                ComposerLimitsPanel(store: model.providerLimits, provider: limitsProvider,
+                                                    refresh: { model.refreshProviderLimits(automatic: false) })
+                                    .padding(.horizontal, ComposerShoulder.inset)
+                                    .zIndex(0.5)
+                                    .task(id: limitsProvider) { model.refreshProviderLimits(automatic: true) }
+                                    .onChange(of: model.phase.isRunning) { _, running in
+                                        // A finished reply spent some of the allowance.
+                                        if !running { model.refreshProviderLimits(automatic: true) }
+                                    }
                             }
                             inputCard(threadID: thread.id)
                                 .overlay(alignment: .top) {

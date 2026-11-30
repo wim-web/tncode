@@ -239,7 +239,7 @@ struct ComposerStashView: View {
 }
 
 /// 12pt glyph centred in the banner's 24pt icon column, always muted.
-private struct ComposerShoulderIcon: View {
+struct ComposerShoulderIcon: View {
     let glyph: LucideGlyph
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
@@ -252,7 +252,7 @@ private struct ComposerShoulderIcon: View {
 }
 
 /// A banner row that is a button: 12pt, radius 12, muted text that brightens on hover over a 5% foreground fill.
-private struct ComposerShoulderRowStyle: ButtonStyle {
+struct ComposerShoulderRowStyle: ButtonStyle {
     let open: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
@@ -282,7 +282,7 @@ private struct ComposerShoulderRowStyle: ButtonStyle {
 
 /// The attached glass surface: rounded top corners, hairline border, and a bottom that runs
 /// `ComposerShoulder.overlap` points under the card with only its first point still painted.
-private struct ComposerShoulderSurface: ViewModifier {
+struct ComposerShoulderSurface: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
 
