@@ -1791,6 +1791,12 @@
 "Permissions for new threads in this project." = "このプロジェクトの新しいスレッドの権限です。";
 "Reset default permissions to default" = "デフォルトの権限をデフォルトにリセット";
 "Default permissions: %@" = "デフォルトの権限: %@";
+"Where new threads start. Projects can override it." = "新しいスレッドを始める場所です。プロジェクトごとに上書きできます。";
+"Where new threads in this project start." = "このプロジェクトの新しいスレッドを始める場所です。";
+"Reset default workspace to default" = "デフォルトのワークスペースをデフォルトにリセット";
+"Default workspace" = "デフォルトのワークスペース";
+"New thread mode" = "新しいスレッドのモード";
+"Choose a base branch in Thread workspace." = "「スレッドのワークスペース」でベースブランチを選んでください。";
 "Read files without running commands or editing." = "コマンドの実行や編集はせず、ファイルを読み取ります。";
 "Ask before commands and file changes." = "コマンドとファイルの変更の前に確認します。";
 "Allow commands and edits without prompts." = "確認なしでコマンドと編集を許可します。";

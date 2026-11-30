@@ -938,7 +938,8 @@ final class WorkspaceModel: ObservableObject {
         guard !operationsInProgress,
               let index = workspace.projects.firstIndex(where: { $0.id == projectID && $0.detached != true }) else { return }
         do {
-            try openProjectDraft(at: index, navigation: .replace) { $0.selectDraft() }
+            let start = workspace.newThreadWorkspace(for: workspace.projects[index])
+            try openProjectDraft(at: index, navigation: .replace) { $0.selectDraft(startingIn: start) }
         } catch {
             failedStartupDraftProject = projectID
         }
@@ -1098,11 +1099,12 @@ final class WorkspaceModel: ObservableObject {
 
     func restoreDeviceWorkspaceDefaults() throws {
         guard confirmsThreadArchive || workspace.addProjectBaseDirectory?.isEmpty == false ||
-              !workspace.startNewWorktreesFromRemote ||
+              workspace.defaultThreadEnvMode != nil || !workspace.startNewWorktreesFromRemote ||
               workspace.effectiveSnoozeOptions != ThreadSnoozeSchedule.defaultOptions else { return }
         var updated = workspace
         updated.confirmThreadArchive = nil
         updated.addProjectBaseDirectory = nil
+        updated.defaultThreadEnvMode = nil
         updated.newWorktreesStartFromRemote = nil
         updated.snoozeOptions = nil
         try persist(updated)
@@ -1227,7 +1229,7 @@ final class WorkspaceModel: ObservableObject {
         }
         let previous = project
         if !updated.projects[index].conversations.contains(where: { $0.id == updated.projects[index].selectedConversation }) {
-            updated.projects[index].openSavedDraft()
+            updated.projects[index].openSavedDraft(startingIn: updated.newThreadWorkspace(for: updated.projects[index]))
         }
         updated.selectedProject = updated.projects[index].id
         updated.welcomeCompleted = true
@@ -1357,19 +1359,24 @@ final class WorkspaceModel: ObservableObject {
                 $0.projects[index].path = folder.path
                 $0.projects[index].detached = false
                 $0.selectedProject = $0.projects[index].id
+                let start = $0.newThreadWorkspace(for: $0.projects[index])
                 if let promptLink {
-                    let draft = linkedPromptDraft(promptLink.link, in: $0.projects[index])
+                    let draft = linkedPromptDraft(promptLink.link, in: $0.projects[index], startingIn: start)
                     $0.projects[index].selectDraft(seed: draft)
                 } else if request?.draftOrigin != nil {
-                    $0.projects[index].openLatestThreadOrDraft()
+                    $0.projects[index].openLatestThreadOrDraft(startingIn: start)
                 } else if startThread || $0.projects[index].selectedConversation == nil ||
                     (relinking == nil && previous?.id != $0.selectedProject) {
-                    $0.projects[index].selectDraft()
+                    $0.projects[index].selectDraft(startingIn: start)
                 }
             } else {
                 var project = newProject(path: folder.path, title: folder.lastPathComponent, createdAt: Date())
-                let draft = promptLink.map { linkedPromptDraft($0.link, in: project) }
-                project.selectDraft(seed: draft)
+                let start = $0.newThreadWorkspace(for: project)
+                if let promptLink {
+                    project.selectDraft(seed: linkedPromptDraft(promptLink.link, in: project, startingIn: start))
+                } else {
+                    project.selectDraft(startingIn: start)
+                }
                 $0.projects.append(project)
                 $0.selectedProject = project.id
             }
@@ -1673,7 +1680,7 @@ final class WorkspaceModel: ObservableObject {
         if target.isScratch { return reusableScratchDraft == open }
         guard target.id == open.projectID else { return false }
         var preview = target
-        preview.selectNewThreadDraft(viewedThread: open.threadID)
+        preview.selectNewThreadDraft(viewedThread: open.threadID, startingIn: workspace.newThreadWorkspace(for: target))
         return preview.selectedConversation == open.threadID
     }
 
@@ -1690,7 +1697,10 @@ final class WorkspaceModel: ObservableObject {
         }
         do {
             let viewedThread = conversation?.id
-            try openProjectDraft(at: index, navigation: navigation) { $0.selectNewThreadDraft(viewedThread: viewedThread) }
+            let start = workspace.newThreadWorkspace(for: workspace.projects[index])
+            try openProjectDraft(at: index, navigation: navigation) {
+                $0.selectNewThreadDraft(viewedThread: viewedThread, startingIn: start)
+            }
         } catch { self.error = error.localizedDescription }
     }
 
@@ -1804,7 +1814,7 @@ final class WorkspaceModel: ObservableObject {
         }
         if !thread.hasDraftContent, let target {
             guard save({
-                $0.projects[target].openSavedDraft()
+                $0.projects[target].openSavedDraft(startingIn: $0.newThreadWorkspace(for: $0.projects[target]))
                 $0.selectedProject = $0.projects[target].id
             }) else { return }
             showArchive = false
@@ -1820,7 +1830,8 @@ final class WorkspaceModel: ObservableObject {
             if project.isScratch, try !FileManager.default.contentsOfDirectory(atPath: project.path).isEmpty {
                 throw WorkspaceError("Turn this thread into a project to keep its scratch files.")
             }
-            thread.location = nil
+            // A moved draft starts where new threads in its new project start.
+            (target.map { workspace.newThreadWorkspace(for: workspace.projects[$0]) } ?? .local).apply(to: &thread)
             let scratch = target == nil ? try makeScratchProject(for: thread, store: store) : nil
             guard save({
                 if let target {
@@ -1961,7 +1972,8 @@ final class WorkspaceModel: ObservableObject {
         try requirePromptLinkReview(review)
         guard let index = workspace.projects.firstIndex(where: candidate.matches) else { throw changed }
         var updated = workspace
-        let draft = linkedPromptDraft(review.link, in: updated.projects[index])
+        let draft = linkedPromptDraft(review.link, in: updated.projects[index],
+                                      startingIn: updated.newThreadWorkspace(for: updated.projects[index]))
         updated.projects[index].selectDraft(seed: draft)
         updated.selectedProject = candidate.id
         updated.welcomeCompleted = true
@@ -1975,7 +1987,7 @@ final class WorkspaceModel: ObservableObject {
 
     func openPromptLinkDraft(_ review: PromptLinkReview) throws {
         try requirePromptLinkReview(review)
-        var draft = linkedPromptDraft(review.link, in: nil)
+        var draft = linkedPromptDraft(review.link, in: nil, startingIn: .local)
         if let reference = review.link.pullRequest {
             draft.composerText = [draft.composerText, reference.url.absoluteString].compactMap { $0 }.joined(separator: "\n\n")
         }
@@ -1997,9 +2009,10 @@ final class WorkspaceModel: ObservableObject {
         try validatePromptLinkReview(review)
     }
 
-    private func linkedPromptDraft(_ link: PromptLink, in project: Project?) -> Conversation {
-        var draft = Conversation(id: UUID(), title: "New thread", isDraft: true,
-                                 composerText: link.prompt.isEmpty ? nil : link.prompt)
+    private func linkedPromptDraft(_ link: PromptLink, in project: Project?,
+                                   startingIn start: NewThreadWorkspace) -> Conversation {
+        var draft = start.newDraft()
+        draft.composerText = link.prompt.isEmpty ? nil : link.prompt
         if let hint = link.modelHint {
             let inherited = project?.modelOverride ?? workspace.model
             let profiles = [inherited, workspace.model].filter { $0.provider.rawValue == hint.provider }
@@ -2563,7 +2576,7 @@ final class WorkspaceModel: ObservableObject {
                 }
             } else if project.selectedConversation == id {
                 if isOpen {
-                    $0.projects[p].selectDraft()
+                    $0.projects[p].selectDraft(startingIn: $0.newThreadWorkspace(for: $0.projects[p]))
                 } else {
                     $0.projects[p].selectedConversation = $0.projects[p].conversations.first { !$0.archived }?.id
                 }
@@ -2606,7 +2619,7 @@ final class WorkspaceModel: ObservableObject {
         }
         var updated = workspace
         updated.projects[p].conversations[t].archived = archived
-        if archived && isOpen { updated.projects[p].selectDraft() }
+        if archived && isOpen { updated.projects[p].selectDraft(startingIn: updated.newThreadWorkspace(for: updated.projects[p])) }
         try persist(updated)
         guard isOpen else { return }
         showArchive = false
@@ -2882,6 +2895,26 @@ final class WorkspaceModel: ObservableObject {
         guard workspace.defaultToolPermission != stored else { return }
         var updated = workspace
         updated.defaultToolPermission = stored
+        try persist(updated)
+    }
+
+    /// Settings → Threads → Workspace for All projects. Drafts already open keep their workspace.
+    func updateDefaultThreadEnvMode(_ mode: ThreadEnvMode) throws {
+        let stored: ThreadEnvMode? = mode == .local ? nil : mode
+        guard workspace.defaultThreadEnvMode != stored else { return }
+        var updated = workspace
+        updated.defaultThreadEnvMode = stored
+        try persist(updated)
+    }
+
+    /// One project's Workspace setting; nil follows All projects again.
+    func updateThreadEnvMode(_ mode: ThreadEnvMode?, forProject id: UUID) throws {
+        guard let index = workspace.projects.firstIndex(where: { $0.id == id && $0.detached != true }) else {
+            throw WorkspaceError("That project is no longer open.")
+        }
+        guard workspace.projects[index].threadEnvMode != mode else { return }
+        var updated = workspace
+        updated.projects[index].threadEnvMode = mode
         try persist(updated)
     }
 
@@ -3454,6 +3487,28 @@ final class WorkspaceModel: ObservableObject {
         case create(name: String, base: String)
     }
 
+    /// Where a draft that started in a new worktree from Settings → Threads → Workspace goes once Git answers.
+    /// Outside a Git repository it works locally, as T3 Code sends such drafts (resolveSendEnvMode).
+    private func defaultWorktreeLocation(branch: String, in project: Project) async throws -> ThreadLocation {
+        let git = GitWorkspace(path: project.path)
+        guard try await git.isInsideWorkTree() else { return .project }
+        guard let base = try await git.defaultWorktreeBase() else {
+            throw WorkspaceError("Choose a base branch in Thread workspace.")
+        }
+        return .newWorktree(branch: branch, base: base.id)
+    }
+
+    /// Fills in the base of the open draft's new worktree so the composer shows where it starts.
+    func chooseDefaultWorktreeBase(in scope: BranchPickerScope) async {
+        guard case let .newWorktree(branch, "") = scope.location, let project, project.id == scope.projectID,
+              let location = try? await defaultWorktreeLocation(branch: branch, in: project),
+              branchPickerScope == scope, conversation?.worktreeLaunch == nil else { return }
+        try? saveThread(scope.threadID) { thread in
+            thread.location = location
+            if !location.needsWorktree { thread.worktreeStartsFromRemote = nil }
+        }
+    }
+
     func updateWorktreeStartsFromRemote(_ enabled: Bool, in scope: BranchPickerScope) throws {
         guard branchPickerScope == scope, scope.location.needsWorktree else {
             throw WorkspaceError("The selected thread or checkout changed. Open the branch picker again.")
@@ -3832,6 +3887,14 @@ final class WorkspaceModel: ObservableObject {
             do {
                 try Task.checkCancellation()
                 var location = thread.workingLocation
+                if case let .newWorktree(branch, "") = location {
+                    location = try await defaultWorktreeLocation(branch: branch, in: project)
+                    try Task.checkCancellation()
+                    try saveThread(thread.id) { thread in
+                        thread.location = location
+                        if !location.needsWorktree { thread.worktreeStartsFromRemote = nil }
+                    }
+                }
                 if case let .newWorktree(branch, base) = location {
                     let git = GitWorkspace(path: project.path)
                     let path = try await runGitMutation {

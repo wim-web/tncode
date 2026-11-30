@@ -935,6 +935,18 @@ struct GitWorkspace: Sendable {
         try await revParse(["--show-toplevel"], in: directory)
     }
 
+    /// Whether the folder is in a Git work tree. Git exits 128 for a folder outside any repository.
+    func isInsideWorkTree() async throws -> Bool {
+        let result = try await run(["rev-parse", "--is-inside-work-tree"], acceptedStatuses: [0, 128])
+        return result.status == 0 && result.output.bytes == Data("true\n".utf8)
+    }
+
+    /// The base a new worktree starts from when nobody picked one: the default branch, else the checked-out branch.
+    func defaultWorktreeBase() async throws -> GitBranchRef? {
+        let refs = try await branchRefs()
+        return GitBranchRef.defaultWorktreeBase(in: refs, current: try await currentBranch())
+    }
+
     private func revParse(_ arguments: [String], in directory: String?) async throws -> String {
         let result = try await run(["rev-parse"] + arguments, in: directory)
         guard result.output.bytes.last == 10 else {

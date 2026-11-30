@@ -201,6 +201,57 @@ enum ThreadLocation: Codable, Equatable {
         if case .newWorktree = self { return true }
         return false
     }
+
+    /// A new worktree whose base the app fills in: the default branch, else the checked-out branch.
+    var awaitsDefaultBase: Bool {
+        if case let .newWorktree(_, base) = self { return base.isEmpty }
+        return false
+    }
+
+    /// The branch a thread's new worktree gets unless Thread workspace names another.
+    static func defaultWorktreeBranch(for thread: UUID) -> String {
+        "thread-" + thread.uuidString.prefix(8).lowercased()
+    }
+}
+
+/// Where new threads start (T3 Code's `ThreadEnvMode`): the project folder or a new worktree.
+enum ThreadEnvMode: String, Codable, CaseIterable {
+    case local
+    case worktree
+
+    /// T3 Code's resolveEnvModeLabel.
+    var title: String {
+        switch self {
+        case .local: "Current checkout"
+        case .worktree: "New worktree"
+        }
+    }
+}
+
+/// How a new draft in one project starts: Settings → Threads → Workspace, and Start from remote for a worktree.
+struct NewThreadWorkspace: Equatable {
+    var mode: ThreadEnvMode
+    var startsFromRemote: Bool
+
+    static let local = NewThreadWorkspace(mode: .local, startsFromRemote: false)
+
+    /// A new worktree waits for its base, which the app reads from Git when the draft opens or sends.
+    func apply(to thread: inout Conversation) {
+        switch mode {
+        case .local:
+            thread.location = nil
+            thread.worktreeStartsFromRemote = nil
+        case .worktree:
+            thread.location = .newWorktree(branch: ThreadLocation.defaultWorktreeBranch(for: thread.id), base: "")
+            thread.worktreeStartsFromRemote = startsFromRemote
+        }
+    }
+
+    func newDraft() -> Conversation {
+        var thread = Conversation(id: UUID(), title: "New thread", isDraft: true)
+        apply(to: &thread)
+        return thread
+    }
 }
 
 enum ThreadLocationChoice {
@@ -440,6 +491,8 @@ struct Project: Codable, Identifiable {
     var kind: Kind?
     var pendingPullRequestCheckouts: [PendingPullRequestCheckout]?
     var icon: ProjectIcon?
+    /// Settings → Threads → Workspace for this project. Nil follows All projects.
+    var threadEnvMode: ThreadEnvMode?
 
     var isScratch: Bool { kind == .scratch }
     /// Scratch projects store the English placeholder title; show it in the interface language.
@@ -454,43 +507,43 @@ struct Project: Codable, Identifiable {
         max(createdAt ?? .distantPast, conversations.compactMap(\.lastActiveAt).max() ?? .distantPast)
     }
 
-    mutating func openLatestThreadOrDraft() {
+    mutating func openLatestThreadOrDraft(startingIn start: NewThreadWorkspace) {
         let latest = conversations.filter { !$0.archived && $0.isDraft != true }.max {
             ($0.lastActiveAt ?? .distantPast, $0.id.uuidString) < ($1.lastActiveAt ?? .distantPast, $1.id.uuidString)
         }
         if let latest, latest.threadShelf != .settled {
             selectedConversation = latest.id
         } else {
-            selectDraft()
+            selectDraft(startingIn: start)
         }
     }
 
-    mutating func selectDraft(seed: Conversation? = nil) {
-        if let seed {
-            conversations.insert(seed, at: 0)
-            selectedConversation = seed.id
-            return
-        }
+    mutating func selectDraft(seed: Conversation) {
+        conversations.insert(seed, at: 0)
+        selectedConversation = seed.id
+    }
+
+    /// Opens an empty draft as it is, or a new draft that starts in `start`.
+    mutating func selectDraft(startingIn start: NewThreadWorkspace) {
         if let empty = conversations.first(where: { $0.canDiscardDraft && !$0.hasDraftContent }) {
             selectedConversation = empty.id
             return
         }
-        let thread = Conversation(id: UUID(), title: "New thread", isDraft: true)
-        conversations.insert(thread, at: 0)
-        selectedConversation = thread.id
+        selectDraft(seed: start.newDraft())
     }
 
-    mutating func selectNewThreadDraft(viewedThread: UUID?) {
+    /// New thread: an empty stored draft starts over in `start` unless it is already open (T3 Code's
+    /// useHandleNewThread), and the open empty draft stays as it is.
+    mutating func selectNewThreadDraft(viewedThread: UUID?, startingIn start: NewThreadWorkspace) {
         if let stored = conversations.firstIndex(where: { $0.isDraft == true && !$0.archived }),
            conversations[stored].canReuseForNewThread {
             let draft = conversations[stored]
-            if draft.id == viewedThread || draft.workingLocation == .project {
+            if draft.id == viewedThread {
                 selectedConversation = draft.id
                 return
             }
-            if draft.workingLocation.needsWorktree {
-                conversations[stored].location = nil
-                conversations[stored].worktreeStartsFromRemote = nil
+            if draft.workingLocation == .project || draft.workingLocation.needsWorktree {
+                start.apply(to: &conversations[stored])
                 selectedConversation = draft.id
                 return
             }
@@ -498,18 +551,18 @@ struct Project: Codable, Identifiable {
         if let viewedThread, conversations.contains(where: { $0.id == viewedThread && $0.canReuseForNewThread }) {
             selectedConversation = viewedThread
         } else {
-            selectDraft(seed: Conversation(id: UUID(), title: "New thread", isDraft: true))
+            selectDraft(seed: start.newDraft())
         }
     }
 
-    mutating func openSavedDraft() {
+    mutating func openSavedDraft(startingIn start: NewThreadWorkspace) {
         let saved = conversations.filter {
             $0.isDraft == true && !$0.archived && ($0.hasDraftContent || $0.worktreeLaunch != nil)
         }
         if let draft = saved.first(where: { $0.id == selectedConversation }) ?? saved.first {
             selectedConversation = draft.id
         } else {
-            selectDraft()
+            selectDraft(startingIn: start)
         }
     }
 
@@ -557,6 +610,8 @@ struct Workspace: Codable {
     var confirmThreadArchive: Bool?
     var worktreesDirectory: String?
     var newWorktreesStartFromRemote: Bool?
+    /// Settings → Threads → Workspace for All projects. Nil starts new threads in the current checkout.
+    var defaultThreadEnvMode: ThreadEnvMode?
     var stashedPrompts: [StashedPrompt]?
     var threadLinkID: UUID?
     var snoozedShelfExpanded: Bool?
@@ -573,6 +628,12 @@ struct Workspace: Codable {
     var ungroupedProjectsCollapsed: Bool?
 
     var startNewWorktreesFromRemote: Bool { newWorktreesStartFromRemote ?? true }
+    /// Where new threads in `project` start: its own Workspace setting, else the one for All projects.
+    /// Threads without a project have no repository, so they always start in their folder.
+    func newThreadWorkspace(for project: Project) -> NewThreadWorkspace {
+        let mode = project.isScratch ? .local : project.threadEnvMode ?? defaultThreadEnvMode ?? .local
+        return NewThreadWorkspace(mode: mode, startsFromRemote: startNewWorktreesFromRemote)
+    }
     func preferences(for provider: Provider) -> ProviderPreferences {
         providers?[provider.rawValue] ?? ProviderPreferences()
     }

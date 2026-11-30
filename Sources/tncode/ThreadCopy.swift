@@ -20,7 +20,7 @@ struct ThreadCopyTarget {
     }
 
     var draftBase: String? {
-        guard isDraft, case let .newWorktree(_, base) = thread.workingLocation else { return nil }
+        guard isDraft, case let .newWorktree(_, base) = thread.workingLocation, !base.isEmpty else { return nil }
         return GitBranchRef.displayName(base)
     }
 
