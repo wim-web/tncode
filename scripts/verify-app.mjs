@@ -17,7 +17,6 @@ import { closeTerminalPane, verifyInteractiveShell, verifyTerminalPanes } from "
 import { verifyFork, verifyInterruptedReply } from "./verify-fork-ui.mjs";
 import { verifyAttachmentUI } from "./verify-attachment-ui.mjs";
 import { linkFixturePullRequest, verifyLinkOnlyDraftMove, verifyRestoredLink } from "./verify-linked-prs.mjs";
-import { verifyProjectClone } from "./verify-project-clone.mjs";
 import { createUsageFixture } from "./fixtures/usage.mjs";
 import { verifyUsage } from "./verify-usage-ui.mjs";
 import { createWorkspaceControlsFixture, setWorktreeLocation, verifyWorkspaceControls } from "./verify-workspace-controls.mjs";
@@ -53,7 +52,7 @@ const backgroundChecks = ["--startup-draft-only", "--recovery-actions-only", "--
   "--project-icons-only", "--archived-threads-only", "--archive-files-only", "--browser-search-settings-only"];
 const backgroundScenario = process.argv.slice(3).find(flag => backgroundChecks.includes(flag));
 if (backgroundScenario) assert.equal(process.argv.length, 4, "Run a background scenario on its own.");
-if (!backgroundScenario || backgroundScenario === "--project-icons-only") requireDedicatedDesktop();
+requireDedicatedDesktop();
 assert.match(execFileSync(ax, ["trust"], { encoding: "utf8" }), backgroundScenario ? /accessibility=true/ : /accessibility=true keyboard=true/);
 const minimumIdle = Number(process.env.TNCODE_VERIFY_IDLE_SECONDS ?? 0);
 assert(Number.isFinite(minimumIdle) && minimumIdle >= 0);
@@ -424,6 +423,8 @@ async function launch(expectedControl = "model-settings", root = workspace, shel
     "--env", "PI_GH_FIXTURE_STATE=" + forgeState, "--env", "GH_CONFIG_DIR=" + join(directory, "gh"),
     "--env", "PI_GH_FIXTURE_LOG=" + forgeLog,
     "--env", "TNCODE_TEST_PASTEBOARD=" + pasteboard,
+    // Add project lists and clones with a stand-in ghq under the fixture folder, never the user's.
+    "--env", "TNCODE_TEST_GHQ=" + resolve(import.meta.dirname, "fixtures/ghq/ghq"), "--env", "FAKE_GHQ_ROOT=" + join(directory, "ghq"),
     ...(issueEdits ? ["--env", "PI_GH_ISSUE_DIR=" + issueForge, "--env", "GH_TOKEN=", "--env", "GITHUB_TOKEN=",
       "--env", "GH_ENTERPRISE_TOKEN=", "--env", "GITHUB_ENTERPRISE_TOKEN=", "--env", "HTTPS_PROXY=http://127.0.0.1:1",
       "--env", "https_proxy=http://127.0.0.1:1", "--env", "NO_PROXY=localhost,127.0.0.1", "--env", "no_proxy=localhost,127.0.0.1"] : []),
@@ -491,37 +492,16 @@ async function typePrompt(prompt) {
   await setField("composer", prompt);
 }
 
-async function chooseLocalFolder(entry = "open-project") {
+async function openAddProject(entry = "open-project") {
   press(entry);
-  await until(() => visible("project-source-local"), "project sources");
-  press("project-source-local");
-  await until(() => visible("project-path"), "Local folder");
+  await until(() => visible("add-project-search"), "Add project");
 }
 
-async function verifyPathCompletion(projectID, threadID) {
-  const palette = join(directory, "Palette fixture");
-  for (const name of ["Palette Alpha", "Palette Alpine", "Palette Beta"]) mkdirSync(join(palette, name), { recursive: true });
-  symlinkSync(project, join(palette, "Palette Alpha", "Leaf One"));
-  const pathIs = path => drive("get", ["project-path", "--values"]).includes("value=" + JSON.stringify(path));
-  await chooseLocalFolder();
-  await setField("project-path", palette + "/pal");
-  await until(() => visible("project-path-suggestion-Palette Alpha"), "folder matches");
-  const key = code => drive("key-focused", ["project-path", String(code)]);
-  key(48);
-  await until(() => pathIs(palette + "/Palette "), "Tab completes common prefix including space");
-  key(125);
-  key(125);
-  key(48);
-  await until(() => pathIs(palette + "/Palette Alpha/") && visible("project-path-suggestion-Leaf One"), "enter the highlighted folder");
-  key(48);
-  await until(() => pathIs(palette + "/Palette Alpha/Leaf One/"), "Tab enters the only child");
-  key(36);
-  await until(() => !tree().includes('id="project-path"') && visible("composer").includes("focused=true"), "Return registers the completed folder");
-  const index = JSON.parse(readFileSync(join(workspace, "workspace.json"), "utf8"));
-  assert.equal(index.selectedProject, projectID);
-  assert.equal(index.projects.find(p => p.id === projectID).selectedConversation, threadID);
-  assert.equal(index.projects.length, 2);
-  record("Tab completed a shared folder prefix, arrows selected a directory, and Tab entered its sole child. Return on its symlink opened the existing project and draft.");
+async function addFolder(folder, description) {
+  await setField("add-project-search", folder);
+  await until(() => visible("add-project-folder"), "typed folder row");
+  press("add-project-folder");
+  await until(() => !tree().includes('id="add-project-search"'), description);
 }
 
 async function openProject() {
@@ -539,80 +519,54 @@ async function openProject() {
     await until(() => index().projects.length === 0 && visible("empty-open-project"), "discard the empty scratch draft and return Home");
     record("Start without a project on empty Home opened the scratch draft in its private directory. Discard returned to empty Home.");
   }
-  await chooseLocalFolder();
-  press("cancel-project");
-  await until(() => !tree().includes('id="project-path"'), "cancelled project picker");
+  await openAddProject();
+  press("add-project-backdrop");
+  await until(() => !tree().includes('id="add-project-search"'), "cancelled Add project");
   assert.equal(index().projects.length, 0);
-  await chooseLocalFolder("empty-open-project");
-  await setField("project-path", join(directory, "missing folder"), () => visible("confirm-project").includes("enabled=true"));
-  press("confirm-project");
-  await until(() => visible("project-path-error"), "invalid path feedback");
+  await openAddProject("empty-open-project");
+  await setField("add-project-search", join(directory, "missing folder"));
+  press("add-project-folder");
+  await until(() => visible("add-project-error"), "invalid path feedback");
   assert.equal(index().projects.length, 0);
-  await setField("project-path", project);
-  press("confirm-project");
+  await setField("add-project-search", project);
+  press("add-project-folder");
   await until(() => visible("composer").includes("focused=true"), "registered folder's focused composer");
   const saved = index();
   const added = saved.projects.find(item => item.id === saved.selectedProject);
   assert.equal(added.path, project);
   assert.ok(added.selectedConversation);
   assert(!tree().includes("thread-row-"), "Empty drafts should not appear in the thread list.");
-  await chooseLocalFolder();
-  const missingChild = join(project, "missing folder");
-  await setField("project-path", missingChild);
-  async function finishFolderPicker(button, folder) {
-    press("browse-project");
+  await openAddProject();
+  async function browse(button, folder) {
+    press("add-project-browse");
     await until(() => visible("open-panel"), "system folder picker");
     if (folder) await until(() => { drive("select-folder", [folder]); return true; }, "select the exact fixture folder in the native browser");
     await until(() => visible(button).includes("enabled=true"), "enabled native picker button");
     pressDismissal(button);
-    await until(() => !tree().includes('id="open-panel"') && visible("project-path"), "return to the project path");
+    await until(() => !tree().includes('id="open-panel"'), "closed folder picker");
   }
-  await finishFolderPicker("CancelButton");
-  assert(drive("get", ["project-path", "--values"]).includes(missingChild));
-  await setField("project-path", join(directory, "missing folder"));
-  await finishFolderPicker("OKButton", project);
-  const returnedPath = drive("get", ["project-path", "--values"]);
-  const valueStart = returnedPath.indexOf(" value=");
-  assert(valueStart >= 0, "Browse returned no folder path");
-  const selectedPath = JSON.parse(returnedPath.slice(valueStart + " value=".length));
-  assert.equal(realpathSync(selectedPath), realpathSync(project), "Browse did not return the selected folder");
-  press("confirm-project");
-  await until(() => !tree().includes('id="project-path"'), "confirmed OS folder");
+  await browse("CancelButton");
+  assert(visible("add-project-search"), "Cancelling Browse keeps Add project open");
+  await browse("OKButton", project);
+  await until(() => !tree().includes('id="add-project-search"'), "added the browsed folder");
   assert.equal(index().projects.length, 1);
   assert.equal(index().selectedProject, added.id);
   assert.equal(index().projects[0].selectedConversation, added.selectedConversation);
-  await chooseLocalFolder();
+  await openAddProject();
   const alias = join(directory, "project-alias");
   symlinkSync(project, alias);
-  await setField("project-path", alias);
-  press("confirm-project");
-  await until(() => !tree().includes('id="project-path"'), "confirmed folder alias");
+  await addFolder(alias, "confirmed folder alias");
   assert.equal(index().projects.length, 1);
   assert.equal(index().projects[0].id, added.id);
 
-  press("open-project");
-  await until(() => visible("project-source-new"), "New project source");
-  press("project-source-new");
-  await until(() => visible("project-parent-path"), "repository parent folder");
-  await setField("project-parent-path", directory);
-  await setField("project-name", "Sample Project");
-  press("confirm-project");
-  await until(() => visible("project-path-error"), "existing destination must remain intact");
-  assert.equal(index().projects.length, 1);
-  await setField("project-name", "Second Project");
-  press("confirm-project");
-  await until(() => index().projects.length === 2 && !tree().includes('id="project-name"'), "created repository and draft");
-  const other = index().projects.find(item => item.id === index().selectedProject);
-  assert.equal(other.title, "Second Project");
-  assert.equal(git(other.path, "rev-parse", "--is-inside-work-tree"), "true");
-  await chooseLocalFolder();
-  await setField("project-path", "../Sample Project");
-  press("confirm-project");
-  await until(() => index().selectedProject === added.id && visible("composer").includes("focused=true"), "relative folder reopens first project");
+  const second = join(directory, "Second Project");
+  mkdirSync(second);
+  git(second, "init", "-q");
+  await openAddProject();
+  await addFolder(second, "second project's draft");
   assert.equal(index().projects.length, 2);
   assert.equal(index().projects[0].selectedConversation, added.selectedConversation);
-  await verifyPathCompletion(added.id, added.selectedConversation);
-  record("New project rejected an occupied destination and created a fresh Git repository. A relative folder path reopened the original draft.");
+  record("Add project rejected a missing folder, added typed and browsed folders, and reopened the same project through a symlink.");
 }
 
 async function send(prompt) {
@@ -874,10 +828,9 @@ async function verifySidebar(savedID) {
   const third = join(directory, "Third Project");
   mkdirSync(third);
   for (const folder of [join(directory, "Second Project"), third]) {
-    await chooseLocalFolder();
-    await setField("project-path", folder);
-    press("confirm-project");
-    await until(() => !tree().includes('id="project-path"') && visible("composer").includes("focused=true"), "folder's draft");
+    await openAddProject();
+    await addFolder(folder, "folder's draft");
+    await until(() => visible("composer").includes("focused=true"), "folder's draft");
     await typePrompt("Draft for " + folder.split("/").at(-1));
   }
   const [first, second, last] = index().projects;
@@ -1234,8 +1187,6 @@ async function verifyConversations() {
     await verifyScratch(threadID);
     await verifySettingsSearch(panelDriver, index);
     record("Settings search on General handled no results and Escape. Return focused the project model ID and license search. SwiftTerm's packaged license was readable, and switching panes preserved the unsaved model edit without changing its stored value.");
-    await verifyProjectClone(panelDriver, { directory, git, index, quit, launch, requestCount: () => targets.length, verifyMoves: worktreeTest });
-    record("Cloning the temporary bare repository preserved an occupied destination. The new checkout matched its exact branch, HEAD, origin and bytes. Its project and draft IDs survived relaunch without a model request.");
     if (worktreeTest) record("A blocked file edit could be copied from another checkout and followed the moved worktree after write access returned. A same-byte replacement stayed protected through Quit and explicit discard.");
   }
   rejectNextRequest = true;
@@ -1395,7 +1346,7 @@ try {
     await once(server, "listening");
     await verifyPromptLinks(panelDriver, { root: join(directory, "prompt-links"), gitConfigHome: promptLinkConfig, git,
       endpoint: "http://127.0.0.1:" + server.address().port + "/v1", key: secret, credential: updateKey,
-      removeFixtureCredential, launch, quit, record });
+      removeFixtureCredential, launch, quit, record, ghqRoot: join(directory, "ghq") });
     assert.equal(requests, 0);
     record("The model endpoint received zero requests, including after opening a link with an available fixture credential.");
   }
@@ -1411,7 +1362,7 @@ try {
   }
   if (prPromptLinks) {
     await verifyPRPromptLinks(panelDriver, { root: join(directory, "pr-prompt-links"), gitConfigHome: promptLinkConfig,
-      git, headFile: prHeadFile, stateFile: forgeState, app, launch, quit, record });
+      git, headFile: prHeadFile, stateFile: forgeState, app, launch, quit, record, ghqRoot: join(directory, "ghq") });
   }
   if (backgroundScenario === "--pr-files-only") {
     makeRepository();

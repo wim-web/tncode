@@ -711,6 +711,8 @@ private struct KeybindingRecorder: View {
     let focus: (Bool) -> Void
     let key: (KeybindingEvent, _ isEscape: Bool) -> Outcome
     @State private var focused = false
+    /// Tells this field's capture view apart from another row's.
+    @State private var captureID = UUID()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
 
@@ -726,13 +728,24 @@ private struct KeybindingRecorder: View {
                 .truncationMode(.head)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityHidden(true)
-            KeyCapture(recording: recording, focusOnAppear: focusOnAppear, label: label, value: shown,
+            KeyCapture(id: captureID, recording: recording, focusOnAppear: focusOnAppear, label: label, value: shown,
                        focus: { focused = $0; focus($0) }, key: key)
         }
         .modifier(T3FieldChrome(height: 28, focused: focused))
+        .background {
+            // Before menus and the window's other keys see them: ⌘W or ⌘K become the shortcut instead of running.
+            WindowKeyMonitor { event, window in
+                guard let capture = window.firstResponder as? KeybindingCaptureView, capture.captureID == captureID
+                else { return false }
+                return capture.handle(event)
+            }
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
     }
 
     private struct KeyCapture: NSViewRepresentable {
+        let id: UUID
         let recording: Bool
         let focusOnAppear: Bool
         let label: String
@@ -750,6 +763,7 @@ private struct KeybindingRecorder: View {
         func updateNSView(_ view: KeybindingCaptureView, context: Context) { update(view) }
 
         private func update(_ view: KeybindingCaptureView) {
+            view.captureID = id
             view.recording = recording
             view.onFocus = focus
             view.onKey = key
@@ -759,14 +773,14 @@ private struct KeybindingRecorder: View {
     }
 }
 
-/// Takes the keys while it is the first responder, through a local event monitor so ⌘W or ⌘K become the shortcut
-/// instead of running their menu items. Settings' own key handling stands aside while it has focus.
+/// The key field's focus. While it is the first responder, its recorder's `WindowKeyMonitor` hands it every key
+/// press. Settings' own key handling stands aside while it has focus.
 final class KeybindingCaptureView: NSView {
+    var captureID: UUID?
     var recording = false
     var focusOnAppear = false
     var onFocus: ((Bool) -> Void)?
     var onKey: ((KeybindingEvent, Bool) -> KeybindingCaptureOutcome)?
-    private var monitor: Any?
 
     override var acceptsFirstResponder: Bool { true }
     override var focusRingType: NSFocusRingType { get { .none } set {} }
@@ -779,17 +793,9 @@ final class KeybindingCaptureView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    deinit {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-    }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil else {
-            stopCapturing()
-            return
-        }
-        guard focusOnAppear else { return }
+        guard focusOnAppear, window != nil else { return }
         focusOnAppear = false
         DispatchQueue.main.async { [weak self] in
             guard let self, let window = self.window else { return }
@@ -798,13 +804,11 @@ final class KeybindingCaptureView: NSView {
     }
 
     override func becomeFirstResponder() -> Bool {
-        startCapturing()
         onFocus?(true)
         return true
     }
 
     override func resignFirstResponder() -> Bool {
-        stopCapturing()
         onFocus?(false)
         return true
     }
@@ -813,21 +817,8 @@ final class KeybindingCaptureView: NSView {
         window?.makeFirstResponder(self)
     }
 
-    private func startCapturing() {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, let window = self.window, event.window === window, window.firstResponder === self,
-                  self.handle(event) else { return event }
-            return nil
-        }
-    }
-
-    private func stopCapturing() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-    }
-
-    private func handle(_ event: NSEvent) -> Bool {
+    /// Records `event`; false lets it through (Tab once a key is in the field).
+    func handle(_ event: NSEvent) -> Bool {
         // Tab still moves on once a key is in the field.
         if event.keyCode == kVK_Tab, !recording { return false }
         guard !event.isARepeat || recording else { return true }

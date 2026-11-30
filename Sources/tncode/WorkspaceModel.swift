@@ -172,6 +172,8 @@ final class WorkspaceModel: ObservableObject {
     let fileSaves = WorkspaceFileSaves()
     private let now: () -> Date
     private var snoozeTimer: Timer?
+    /// Removes secret card files a day after they were written, as T3 Code sweeps its own every hour.
+    private var secretSweepTimer: Timer?
     private(set) var nextSnoozeUpdate: Date?
     private var snoozeUndo: SnoozeUndo?
     private var composerDirty = false
@@ -686,6 +688,7 @@ final class WorkspaceModel: ObservableObject {
     private let credentialExists: (String) throws -> Bool
     private let makeProcess: (URL, String) throws -> any PiConnection
     private let makeGitHubReader: (String) -> GitHubReader
+    private let makeGhq: () async -> GhqClient?
     private var process: (any PiConnection)?
     private var connectedModel: ModelSettings?
     /// The thread `process` was opened for.
@@ -714,7 +717,8 @@ final class WorkspaceModel: ObservableObject {
          readCredential: ((String) throws -> String?)? = nil,
          makeProcess: ((URL, String) throws -> any PiConnection)? = nil,
          makeLimitsHelper: (@MainActor (URL) throws -> ProviderLimitsStore.Helper)? = nil,
-         makeGitHubReader: @escaping (String) -> GitHubReader = { GitHubReader(directory: $0) }) {
+         makeGitHubReader: @escaping (String) -> GitHubReader = { GitHubReader(directory: $0) },
+         makeGhq: @escaping () async -> GhqClient? = { await GhqClient.standard() }) {
         self.root = root
         self.now = now
         snoozeClock = now()
@@ -736,6 +740,7 @@ final class WorkspaceModel: ObservableObject {
         }
         self.makeProcess = makeProcess ?? { try PiProcess(config: $0, cwd: $1, loginDirectory: logins.directory) }
         self.makeGitHubReader = makeGitHubReader
+        self.makeGhq = makeGhq
         keybindings = KeybindingStore(root: root)
         openWorkspace()
         // Shortcut hints across the window follow changed keybindings.
@@ -744,6 +749,23 @@ final class WorkspaceModel: ObservableObject {
 
     deinit {
         snoozeTimer?.invalidate()
+        secretSweepTimer?.invalidate()
+    }
+
+    /// Where secret cards write their values, beside the workspace's other private data.
+    var secretFiles: SecretFiles { SecretFiles(directory: root.appendingPathComponent("secrets", isDirectory: true)) }
+
+    private func startSecretSweep() {
+        guard secretSweepTimer == nil else { return }
+        secretFiles.sweep(now: now())
+        let timer = Timer(timeInterval: 60 * 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.secretFiles.sweep(now: self.now())
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        secretSweepTimer = timer
     }
 
     func openWorkspace(restoringPrevious: Bool = false) {
@@ -755,6 +777,7 @@ final class WorkspaceModel: ObservableObject {
             try? store.recoverHistory(in: workspace)
             self.store = store
             refreshSnoozes()
+            startSecretSweep()
             showingWelcome = workspace.projects.isEmpty && workspace.welcomeCompleted != true
             startupFailure = nil
         } catch {
@@ -1256,15 +1279,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func restoreDeviceWorkspaceDefaults() throws {
-        guard confirmsThreadArchive || workspace.addProjectBaseDirectory?.isEmpty == false ||
-              workspace.defaultThreadEnvMode != nil || !workspace.startNewWorktreesFromRemote ||
-              workspace.effectiveSnoozeOptions != ThreadSnoozeSchedule.defaultOptions else { return }
         var updated = workspace
-        updated.confirmThreadArchive = nil
-        updated.addProjectBaseDirectory = nil
-        updated.defaultThreadEnvMode = nil
-        updated.newWorktreesStartFromRemote = nil
-        updated.snoozeOptions = nil
+        guard updated.resetDeviceDefaults() else { return }
         try persist(updated)
     }
 
@@ -1277,7 +1293,13 @@ final class WorkspaceModel: ObservableObject {
             ProjectFolder.addProjectInitialPath(workspace.addProjectBaseDirectory)
         }
         projectPicker = ProjectPickerRequest(relinking: id, startThread: startThread,
-                                             initialPath: initialPath, basePath: project?.path, draftOrigin: draftOrigin)
+                                             initialPath: initialPath, draftOrigin: draftOrigin)
+    }
+
+    /// ghq's repositories for Add project, or nil when ghq is not installed.
+    func ghqCatalog() async throws -> GhqCatalog? {
+        guard let ghq = await makeGhq() else { return nil }
+        return try await ghq.catalog()
     }
 
     func openProject(_ source: ProjectSource, request: ProjectPickerRequest) async throws {
@@ -1285,35 +1307,18 @@ final class WorkspaceModel: ObservableObject {
         switch source {
         case .localFolder(let url):
             try openProject(url, request: request)
-        case .newProject(let name, let parent):
-            try checkCanOpenProject()
-            let parent = try ProjectFolder.existing(at: parent)
-            let folder = try await runGitMutation {
-                try await GitWorkspace.createRepository(named: name, in: parent)
-            }
-            try registerCreatedRepository(folder, request: request)
-        case .clone(let remote, let destination):
+        case .ghq(let remote):
             try checkCanOpenProject()
             if let review = request.promptLink { try requirePromptLinkReview(review) }
             guard request.relinking == nil else {
                 throw WorkspaceError("Choose a local folder to relink this project.")
             }
-            let target = try GitWorkspace.CloneDestination(destination)
-            let ignoresCase = (try? target.folder.deletingLastPathComponent()
-                .resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == false
-            let owner = workspace.projects.first {
-                if $0.path == target.folder.path { return true }
-                guard ignoresCase, $0.path.caseInsensitiveCompare(target.folder.path) == .orderedSame else { return false }
-                return !target.alreadyExists || target.matchesDirectory(at: $0.path)
-            }
-            if owner != nil && !target.alreadyExists {
-                throw WorkspaceError("The destination already belongs to a project. Choose another destination.")
-            }
+            guard let ghq = await makeGhq() else { throw GhqClient.Failure.notInstalled }
+            try checkDraftProjectRequest(request)
             try await runGitMutation {
                 let clone = Task {
-                    let folder = try await GitWorkspace.cloneRepository(from: remote.argument, to: target)
-                    let registeredFolder = owner.map { URL(fileURLWithPath: $0.path, isDirectory: true) } ?? folder
-                    try registerCreatedRepository(registeredFolder, request: request)
+                    let folder = try await ghq.get(remote)
+                    try registerCreatedRepository(folder, request: request)
                 }
                 projectCloneTask = clone
                 defer { projectCloneTask = nil }
@@ -1328,17 +1333,13 @@ final class WorkspaceModel: ObservableObject {
 
     private func registerCreatedRepository(_ folder: URL, request: ProjectPickerRequest) throws {
         do {
-            let existing = try ProjectFolder.existing(at: folder)
-            guard existing.path == folder.path else {
-                throw WorkspaceError("The destination changed before it could be added.")
-            }
-            try registerProject(existing, request: request)
+            try registerProject(ProjectFolder.existing(at: folder), request: request)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             throw WorkspaceError(String(localized: """
                 The repository is ready at \(folder.path). \(error.localizedDescription)
-                After resolving the error, add the repository with Local folder.
+                After resolving the error, choose it again in Add project.
                 """))
         }
     }
@@ -2103,13 +2104,15 @@ final class WorkspaceModel: ObservableObject {
         return matches
     }
 
-    func promptLinkCloneRequest(for review: PromptLinkReview) throws -> (ProjectPickerRequest, ProjectCloneRemote) {
+    func promptLinkCloneRequest(for review: PromptLinkReview) throws -> (ProjectPickerRequest, GhqRemote) {
         try requirePromptLinkReview(review)
-        guard let repository = review.link.repository else { throw WorkspaceError("This link has no repository.") }
+        guard let repository = review.link.repository,
+              let remote = try GhqRemote.parse("https://github.com/\(repository.slug).git") else {
+            throw WorkspaceError("This link has no repository.")
+        }
         let request = ProjectPickerRequest(relinking: nil, startThread: review.link.pullRequest == nil,
                                            initialPath: ProjectFolder.addProjectInitialPath(workspace.addProjectBaseDirectory),
-                                           basePath: project?.path, promptLink: review)
-        let remote = try ProjectCloneRemote("https://github.com/\(repository.slug).git", relativeTo: nil)
+                                           promptLink: review)
         return (request, remote)
     }
 
@@ -4286,6 +4289,23 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    /// Saves a secret card: the values go to owner-only files and Pi gets only their paths.
+    func saveSecret(_ values: [String], for scope: AgentQuestionScope) {
+        guard phase == .running, let pending = pendingAgentQuestion, pending.request.scope == scope,
+              pending.request.secret?.inputs.count == values.count, scope.turnID == activeTurnID,
+              scope.threadID == conversation?.id, !pending.submitting else { return }
+        guard let files = writeSecretFiles(values) else {
+            pendingAgentQuestion?.error = String(localized: "Could not store the secret.")
+            return
+        }
+        respond(to: scope, with: .save(files))
+    }
+
+    private func writeSecretFiles(_ values: [String]) -> [String]? {
+        secretFiles.sweep(now: now())
+        return try? secretFiles.write(values)
+    }
+
     private var selectedProjectIndex: Int? {
         workspace.projects.firstIndex { $0.id == workspace.selectedProject }
     }
@@ -4475,7 +4495,7 @@ final class WorkspaceModel: ObservableObject {
             addNotice(notice, to: id, after: turn.messages.last?.id)
         case let .agentQuestion(request):
             guard turn.phase == .running, request.scope.turnID == turn.turnID, request.scope.threadID == id,
-                  !request.questions.isEmpty, turn.question == nil else { return }
+                  !request.questions.isEmpty || request.secret != nil, turn.question == nil else { return }
             turn.question = PendingAgentQuestion(request: request)
             backgroundTurns[id] = turn.status
             wakeThread(turn.thread)
@@ -4725,7 +4745,7 @@ final class WorkspaceModel: ObservableObject {
         case let .agentQuestion(request):
             guard phase == .running, request.scope.turnID == activeTurnID,
                   request.scope.threadID == conversation?.id,
-                  !request.questions.isEmpty, pendingAgentQuestion == nil else { return }
+                  !request.questions.isEmpty || request.secret != nil, pendingAgentQuestion == nil else { return }
             pendingAgentQuestion = PendingAgentQuestion(request: request)
             wakeForRuntimeRequest()
         case let .agentQuestionEnded(end):
@@ -5070,6 +5090,19 @@ extension WorkspaceModel {
         } catch {
             sideChatFailed(session, String(localized: "The Pi helper disconnected while sending the question response."))
         }
+    }
+
+    /// A side chat's secret card, saved as `saveSecret` saves the thread's own.
+    func saveSideChatSecret(_ values: [String], for request: AgentQuestionScope, in scope: SideChatScope) {
+        guard project?.id == scope.projectID, conversation?.id == scope.parentID, let session = sideChatSessions[scope],
+              let pending = session.question, pending.request.scope == request, !pending.submitting,
+              pending.request.secret?.inputs.count == values.count, request.turnID == session.turnID,
+              request.threadID == scope.id, session.process != nil else { return }
+        guard let files = writeSecretFiles(values) else {
+            session.question?.error = String(localized: "Could not store the secret.")
+            return
+        }
+        answerSideChatQuestion(request, in: scope, decision: .save(files))
     }
 
     func canAddSideChatToParent(_ scope: SideChatScope) -> Bool {

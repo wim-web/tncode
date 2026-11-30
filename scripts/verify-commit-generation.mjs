@@ -6,9 +6,11 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { requireDedicatedDesktop } from "./fixtures/desktop-session.mjs";
 
 const [driver, bundle] = process.argv.slice(2).map(path => resolve(path));
 assert(driver && bundle, "Pass the AX driver and a packaged tncode.app.");
+requireDedicatedDesktop();
 assert.match(execFileSync(driver, ["trust"], { encoding: "utf8" }), /accessibility=true/);
 const binary = join(bundle, "Contents/MacOS/tncode");
 const root = mkdtempSync("/private/tmp/pi-commit-generation-");

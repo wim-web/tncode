@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { sidecarRuntimeFiles } from "./fixtures/sidecar-files.mjs";
 
 // Run on macOS with an app built from this checkout. This launches the bundled Node helper.
 // Usage: node tncode/scripts/verify-default-telemetry.mjs "/path/to/tncode.app"
@@ -21,7 +22,7 @@ const observer = pathToFileURL(join(import.meta.dirname, "fixtures/observe-pi-ne
 const sdk = "node_modules/@earendil-works/pi-coding-agent";
 const readJSON = (path) => JSON.parse(readFileSync(path, "utf8"));
 
-for (const file of ["worker.mjs", "tool-approval.mjs"]) {
+for (const file of sidecarRuntimeFiles(join(workspace, "Sidecar"))) {
   assert(readFileSync(join(sidecar, file)).equals(readFileSync(join(workspace, "Sidecar", file))),
     `Bundle ${file} differs from this checkout. Rebuild the app.`);
 }

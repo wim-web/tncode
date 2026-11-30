@@ -402,24 +402,40 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings-project-unavailable")
     }
 
-    private var changedDeviceSettings: [String] {
-        let workspace = model.workspace
+    private struct LocalDeviceSetting {
+        let name: String
+        let isChanged: Bool
+        let reset: () -> Void
+    }
+
+    private var localDeviceSettings: [LocalDeviceSetting] {
+        let defaultBrowserSearch = BrowserSearchSettings()
         return [
-            ("Color scheme", appearance.colorScheme != .system),
-            ("Chat width", appearance.chatWidth != .comfortable),
-            ("Theme", appearance.themes != T3ThemeChoice()),
-            ("Word wrap", wordWrap != DiffPreferences.defaultWordWrap),
-            ("Hide whitespace changes", ignoreWhitespace != DiffPreferences.defaultIgnoreWhitespace),
-            ("Snooze options", workspace.effectiveSnoozeOptions != ThreadSnoozeSchedule.defaultOptions),
-            ("Send shortcut", sendShortcut != .initial),
-            ("Follow-up behavior", followUpBehavior != .initial),
-            ("New thread mode", workspace.defaultThreadEnvMode != nil),
-            ("Start from remote", !workspace.startNewWorktreesFromRemote),
-            ("Add project base directory", workspace.addProjectBaseDirectory?.isEmpty == false),
-            ("Archive confirmation", model.confirmsThreadArchive),
-            ("Terminal close confirmation", confirmTerminalClose != TerminalPreference.defaultConfirmClose),
-            ("Search engine", BrowserSearchSettings.load(from: browserDefaults) != BrowserSearchSettings())
-        ].compactMap { label, changed in changed ? NSLocalizedString(label, comment: "Setting name") : nil }
+            .init(name: String(localized: "Word wrap"),
+                  isChanged: wordWrap != DiffPreferences.defaultWordWrap,
+                  reset: { wordWrap = DiffPreferences.defaultWordWrap }),
+            .init(name: String(localized: "Hide whitespace changes"),
+                  isChanged: ignoreWhitespace != DiffPreferences.defaultIgnoreWhitespace,
+                  reset: { ignoreWhitespace = DiffPreferences.defaultIgnoreWhitespace }),
+            .init(name: String(localized: "Send shortcut"),
+                  isChanged: sendShortcut != .initial,
+                  reset: { sendShortcut = .initial }),
+            .init(name: String(localized: "Follow-up behavior"),
+                  isChanged: followUpBehavior != .initial,
+                  reset: { followUpBehavior = .initial }),
+            .init(name: String(localized: "Terminal close confirmation"),
+                  isChanged: confirmTerminalClose != TerminalPreference.defaultConfirmClose,
+                  reset: { confirmTerminalClose = TerminalPreference.defaultConfirmClose }),
+            .init(name: String(localized: "Search engine"),
+                  isChanged: BrowserSearchSettings.load(from: browserDefaults) != defaultBrowserSearch,
+                  reset: { defaultBrowserSearch.save(to: browserDefaults) }),
+        ]
+    }
+
+    private var changedDeviceSettings: [String] {
+        appearance.changedSettingNames
+            + model.workspace.changedDeviceSettingNames
+            + localDeviceSettings.compactMap { $0.isChanged ? $0.name : nil }
     }
 
     private func restoreDeviceDefaults() {
@@ -429,22 +445,11 @@ struct SettingsView: View {
             deviceRestoreError = error.localizedDescription
             return
         }
-        if appearance.colorScheme != .system || appearance.chatWidth != .comfortable ||
-            appearance.themes != T3ThemeChoice() {
-            appearance.restoreDefaults()
+        appearance.restoreDefaults()
+        for setting in localDeviceSettings where setting.isChanged {
+            setting.reset()
         }
-        if wordWrap != DiffPreferences.defaultWordWrap { wordWrap = DiffPreferences.defaultWordWrap }
-        if ignoreWhitespace != DiffPreferences.defaultIgnoreWhitespace { ignoreWhitespace = DiffPreferences.defaultIgnoreWhitespace }
-        if sendShortcut != .initial { sendShortcut = .initial }
-        if followUpBehavior != .initial { followUpBehavior = .initial }
-        if confirmTerminalClose != TerminalPreference.defaultConfirmClose {
-            confirmTerminalClose = TerminalPreference.defaultConfirmClose
-        }
-        let browserDefaultsValue = BrowserSearchSettings()
-        if BrowserSearchSettings.load(from: browserDefaults) != browserDefaultsValue {
-            browserDefaultsValue.save(to: browserDefaults)
-        }
-        browserDraft = browserDefaultsValue
+        browserDraft = BrowserSearchSettings()
         archiveConfirmationError = nil
         startFromRemoteError = nil
         deviceRestoreError = nil

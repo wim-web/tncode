@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { createAgentQuestions } from "./agent-questions.mjs";
 import { createExtensionUI } from "./extension-ui.mjs";
+import { createSecretRequests } from "./secret-requests.mjs";
 import { createThreadReader, freshContextPrevious, freshContextType, threadContextNote } from "./thread-reader.mjs";
 import { createTncodeExtension, parseCompactCommand, sessionCommands } from "./tncode-extension.mjs";
 import { installToolApproval, readTools } from "./tool-approval.mjs";
@@ -68,6 +69,7 @@ let connected = true;
 let active;
 let approvals;
 let questions;
+let secrets;
 let extensionUI;
 let threadReader;
 let commitRequest;
@@ -681,7 +683,10 @@ async function open(command) {
   const noTools = config.provider === "local" && !config.localTools;
   threadReader = noTools ? undefined : createThreadReader({ pi: { parseSessionEntries, SessionManager }, redact });
   threadReader?.remember(command.readableThreads);
-  const customTools = [questions?.tool, threadReader?.tool].filter(Boolean);
+  // A secret card hands the agent a file for its commands, so only threads that can run commands get it.
+  const runsCommands = !noTools && (toolPermission === "supervised" || toolPermission === "shellAndEdits");
+  secrets = runsCommands ? createSecretRequests({ threadID, currentTurn, emit, redact }) : undefined;
+  const customTools = [questions?.tool, threadReader?.tool, secrets?.tool].filter(Boolean);
   // Read files keeps Pi to its read-only tools. Otherwise Pi chooses its tools as it does on its own: its built-in
   // tools, extension tools and MCP tools, with Supervised asking before any that are not read-only.
   const tools = noTools ? [] : toolPermission === "supervised" || toolPermission === "shellAndEdits"
@@ -883,6 +888,7 @@ async function prompt(command) {
     session.clearQueue();
     active = undefined;
     questions?.cancel();
+    secrets?.cancel();
     approvals?.cancel();
     extensionUI?.cancel();
     emit({ type: "finished", turnID, messages: history(), error, handled });
@@ -940,6 +946,7 @@ function cancelActive() {
   if (active) active.cancelled = true;
   session?.clearQueue();
   questions?.cancel();
+  secrets?.cancel();
   approvals?.cancel();
   extensionUI?.cancel();
 }
@@ -982,7 +989,10 @@ input.on("line", (line) => {
   } else if (command.type === "toolApprovalResult") {
     if (!extensionUI?.respondApproval(command)) approvals?.respond(command);
   } else if (command.type === "agentQuestionResult") {
-    if (!extensionUI?.respondQuestion(command)) questions?.respond(command);
+    if (!extensionUI?.respondQuestion(command)) {
+      questions?.respond(command);
+      secrets?.respond(command);
+    }
   } else if (command.type === "cancel" && active && active.id === command.turnID) {
     stopActive();
   }

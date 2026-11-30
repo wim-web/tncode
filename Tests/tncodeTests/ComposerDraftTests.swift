@@ -236,15 +236,15 @@ final class ComposerDraftTests: XCTestCase {
         model.selectConversation(source.threadID, in: source.projectID)
         XCTAssertNotEqual(model.draftProjectScope, reopened)
         do {
-            try await model.openProject(.newProject(name: "Stale Project", parent: fixture.root), request: stale)
-            XCTFail("A chooser from a previous selection created a repository.")
+            try await model.openProject(.ghq(XCTUnwrap(GhqRemote.parse("https://github.com/fixture/stale"))), request: stale)
+            XCTFail("A chooser from a previous selection cloned a repository.")
         } catch is CancellationError {}
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("Stale Project").path))
         model.projectPicker = nil
 
+        let created = fixture.root.appendingPathComponent("Created Project", isDirectory: true)
+        try FileManager.default.createDirectory(at: created, withIntermediateDirectories: false)
         model.openFolder(draftOrigin: try XCTUnwrap(model.draftProjectScope))
-        try await model.openProject(.newProject(name: "Created Project", parent: fixture.root),
-                                    request: try XCTUnwrap(model.projectPicker))
+        try await model.openProject(.localFolder(created), request: try XCTUnwrap(model.projectPicker))
         XCTAssertEqual(model.project?.title, "Created Project")
         XCTAssertEqual(model.draft, "")
         model.projectPicker = nil

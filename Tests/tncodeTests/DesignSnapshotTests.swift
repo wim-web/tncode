@@ -6,7 +6,8 @@ import XCTest
 /// Renders the workspace offscreen for design comparison with T3 Code (1080×720, as in reference/screens captures).
 /// Set TNCODE_DESIGN_SNAPSHOTS to an output directory to write PNGs, and optionally
 /// TNCODE_DESIGN_STATES to a comma-separated list of empty, draft, thread, collapsed, sidebar, sidebar-folders,
-/// sidebar-folders-multiline or settings-<page> (for example settings-general). The sidebar states show every row
+/// sidebar-folders-multiline, settings-<page> (for example settings-general) or add-project, add-project-search and
+/// add-project-url (Add project over a draft with fixture ghq repositories). The sidebar states show every row
 /// status: working, approval, done, failed, woke, unsent, pinned and snoozed, as cards or inside project folders
 /// on one or two lines. The window is never shown.
 @MainActor
@@ -19,13 +20,7 @@ final class DesignSnapshotTests: XCTestCase {
     }
 
     func testRenderDesignSnapshots() throws {
-        guard let output = ProcessInfo.processInfo.environment["TNCODE_DESIGN_SNAPSHOTS"] else {
-            throw XCTSkip("Set TNCODE_DESIGN_SNAPSHOTS to render design snapshots.")
-        }
-        let directory = URL(fileURLWithPath: output, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
+        let snapshots = try DesignSnapshotSession.open()
         // TNCODE_DESIGN_LOCALE=ja renders with Localization/ja.lproj, as the packaged app does.
         if let locale = ProcessInfo.processInfo.environment["TNCODE_DESIGN_LOCALE"] {
             let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -38,12 +33,12 @@ final class DesignSnapshotTests: XCTestCase {
         }
         for scheme in [ColorScheme.dark, .light] {
             for state in (ProcessInfo.processInfo.environment["TNCODE_DESIGN_STATES"]?.split(separator: ",").map(String.init) ?? ["empty", "draft", "thread"]) {
-                try render(state: state, scheme: scheme, to: directory)
+                try render(state: state, scheme: scheme, in: snapshots)
             }
         }
     }
 
-    private func render(state name: String, scheme: ColorScheme, to directory: URL) throws {
+    private func render(state name: String, scheme: ColorScheme, in snapshots: DesignSnapshotSession) throws {
         // "thread@ocean" renders the state with a built-in theme in both modes.
         let parts = name.split(separator: "@").map(String.init)
         let theme = parts.count > 1 ? T3ThemeID(rawValue: parts[1]) ?? .t3Code : .t3Code
@@ -53,13 +48,28 @@ final class DesignSnapshotTests: XCTestCase {
         let sidebarStates = baseName.hasPrefix("sidebar")
         // "collapsed" is the thread state with the main sidebar hidden by its toggle (⌘B).
         let collapsed = baseName == "collapsed"
-        let state = settingsPage == nil && !sidebarStates && !collapsed ? baseName : "thread"
+        let addProjectQuery: String? = switch baseName {
+        case "add-project": ""
+        case "add-project-search": "smbk"
+        case "add-project-url": "https://github.com/wim-web/newtool"
+        default: nil
+        }
+        let state = addProjectQuery != nil ? "draft" : settingsPage == nil && !sidebarStates && !collapsed ? baseName : "thread"
         let root = FileManager.default.temporaryDirectory.appending(path: "design-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let folders = ["tncode", "t3code", "dotfiles"].map { name in
             root.appending(path: "projects/\(name)", directoryHint: .isDirectory)
         }
         for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let ghq = addProjectQuery == nil ? nil : try FakeGhq(in: root, source: nil)
+        if let ghq {
+            for path in ["github.com/wim-web/ai-sandbox", "github.com/wim-web/ai-ultra-research", "github.com/wim-web/ari",
+                         "github.com/wim-web/tncode", "bitbucket.org/linough/smart-booking",
+                         "bitbucket.org/linough/smart-booking-api", "bitbucket.org/linough/smartbukkaku"] {
+                try FileManager.default.createDirectory(at: ghq.folder(path).appending(path: ".git"),
+                                                        withIntermediateDirectories: true)
+            }
+        }
         let now = Date()
         let draft = Conversation(id: UUID(), title: "New thread", isDraft: true, composerText: "")
         let active = Conversation(id: UUID(), title: "Match the sidebar design with T3 Code", lastActiveAt: now.addingTimeInterval(-120))
@@ -95,6 +105,11 @@ final class DesignSnapshotTests: XCTestCase {
                                   model: ModelSettings(model: "claude-opus-4-5", thinkingLevel: .low),
                                   welcomeCompleted: true)
         if sidebarStates { workspace.snoozedShelfExpanded = true }
+        if let ghq {
+            // A registered ghq checkout shows as Added.
+            let added = ghq.folder("bitbucket.org/linough/smartbukkaku").resolvingSymlinksInPath()
+            workspace.projects.append(Project(id: UUID(), path: added.path, title: "smartbukkaku"))
+        }
         do {
             let store = try WorkspaceStore(root: root)
             try store.save(workspace)
@@ -123,7 +138,7 @@ final class DesignSnapshotTests: XCTestCase {
             let connection = SnapshotConnection(messages: messages)
             connections.append(connection)
             return connection
-        })
+        }, makeGhq: { ghq?.client })
         defer { model.terminate() }
         model.start()
         if state == "thread" { model.selectConversation(active.id, in: first.id) }
@@ -144,6 +159,7 @@ final class DesignSnapshotTests: XCTestCase {
             started[3].connection.onEvent?(.finished(turnID: started[3].prompt.turnID, [], error: "The request failed."))
         }
         if let settingsPage { model.openSettings(settingsPage) }
+        if addProjectQuery != nil { model.openFolder() }
         XCTAssertNil(model.startupFailure)
         let suite = "DesignSnapshot.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -172,16 +188,37 @@ final class DesignSnapshotTests: XCTestCase {
         let host = NSHostingView(rootView: product)
         host.sizingOptions = []
         host.appearance = appearance
-        let window = NSWindow(contentRect: NSRect(origin: .init(x: -10000, y: -10000), size: Self.size),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.appearance = appearance
+        let window = snapshots.makeOffscreenWindow(size: Self.size,
+                                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                                   appearance: appearance)
         window.contentView = host
         window.styleMask.insert(.fullSizeContentView)
         window.setFrame(NSRect(origin: .init(x: -10000, y: -10000), size: Self.size), display: false)
         for _ in 0..<12 {
             host.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.06))
+        }
+        if let addProjectQuery {
+            // Wait for the fixture ghq to list its repositories, then type the query.
+            for _ in 0..<30 {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+                host.layoutSubtreeIfNeeded()
+            }
+            if !addProjectQuery.isEmpty {
+                func field(in view: NSView) -> NSTextField? {
+                    if let field = view as? NSTextField, field.isEditable,
+                       field.placeholderString == String(localized: "Search repositories or paste a Git URL") { return field }
+                    return view.subviews.lazy.compactMap(field).first
+                }
+                let search = try XCTUnwrap(field(in: host), "Add project's search field")
+                XCTAssertTrue(window.makeFirstResponder(search))
+                let editor = try XCTUnwrap(search.currentEditor() as? NSTextView)
+                editor.insertText(addProjectQuery, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            }
+            for _ in 0..<12 {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+                host.layoutSubtreeIfNeeded()
+            }
         }
         host.layoutSubtreeIfNeeded()
         let scale = 2
@@ -192,7 +229,7 @@ final class DesignSnapshotTests: XCTestCase {
         let frameView = host.superview ?? host
         appearance.performAsCurrentDrawingAppearance { frameView.cacheDisplay(in: frameView.bounds, to: bitmap) }
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        try data.write(to: directory.appending(path: "\(name)-\(scheme == .dark ? "dark" : "light").png"))
+        try data.write(to: snapshots.directory.appending(path: "\(name)-\(scheme == .dark ? "dark" : "light").png"))
         window.close()
     }
 }

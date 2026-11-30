@@ -337,13 +337,19 @@ struct WorkspaceView: View {
                     composerModelOverlay(picker, anchoredAt: anchor)
                 }
             }
-            .disabled(model.showingCommandPalette)
-            .accessibilityHidden(model.showingCommandPalette)
+            .disabled(model.showingCommandPalette || model.projectPicker != nil)
+            .accessibilityHidden(model.showingCommandPalette || model.projectPicker != nil)
             .overlay {
                 if model.showingCommandPalette { commandPaletteOverlay }
             }
+            .overlay {
+                if let request = model.projectPicker { addProjectOverlay(request) }
+            }
             .onChange(of: model.showingCommandPalette) { _, open in
                 if !open { finishCommandPalette() }
+            }
+            .onChange(of: model.projectPicker?.id) { _, id in
+                if id == nil { finishProjectPicker() }
             }
             .onChange(of: model.canChooseComposerModel) { _, canChoose in
                 // A pick reconnects the thread; the picker stays open through it, as T3 Code's docked picker does.
@@ -399,6 +405,59 @@ struct WorkspaceView: View {
             }
         }
         .ignoresSafeArea(.container, edges: .top)
+    }
+
+    /// Add project in T3 Code's command dialog, at the command palette's place over the dimmed window.
+    private func addProjectOverlay(_ request: ProjectPickerRequest) -> some View {
+        GeometryReader { viewport in
+            ZStack(alignment: .top) {
+                Button {
+                    // A clone keeps the dialog until it finishes or Escape stops it.
+                    if !model.gitMutationInProgress { closeProjectPicker(request) }
+                } label: {
+                    palette.backdrop.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("add-project-backdrop")
+
+                AddProjectView(
+                    request: request, loadCatalog: model.ghqCatalog,
+                    isRegistered: { path in model.projects.contains { $0.path == path } },
+                    open: { source in
+                        try await model.openProject(source, request: request)
+                        focusAfterPicker = model.draftProjectScope
+                        revealOpenedProject()
+                    },
+                    close: { closeProjectPicker(request) }
+                )
+                .frame(width: min(576, max(0, viewport.size.width - 32)))
+                .background(palette.dialogGlass)
+                .background(.ultraThinMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.dialogBorder).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
+                .padding(.top, max(WorkspaceLayout.headerHeight + 8, viewport.size.height * 0.1))
+            }
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .id(request.id)
+    }
+
+    private func closeProjectPicker(_ request: ProjectPickerRequest) {
+        if model.projectPicker?.id == request.id { model.projectPicker = nil }
+    }
+
+    /// Where typing goes once Add project closes: the draft it opened, the draft it was started from, or Welcome.
+    private func finishProjectPicker() {
+        if let focusAfterPicker, focusAfterPicker == model.draftProjectScope {
+            focusedComposer = focusAfterPicker.threadID
+        } else if !model.showingWelcome && !model.showingSettings {
+            focusCurrentComposer()
+        }
+        if model.showingWelcome { welcomeFocus = .addProject }
+        focusAfterPicker = nil
     }
 
     private func dismissCommandPalette(_ action: CommandPaletteAction?) {
@@ -751,19 +810,6 @@ struct WorkspaceView: View {
                 } else {
                     revealOpenedProject()
                 }
-            }
-        }
-        .sheet(item: $model.projectPicker, onDismiss: {
-            if let focusAfterPicker, focusAfterPicker == model.draftProjectScope {
-                focusedComposer = focusAfterPicker.threadID
-            }
-            if model.showingWelcome { welcomeFocus = .addProject }
-            focusAfterPicker = nil
-        }) { request in
-            ProjectFolderView(request: request) { source in
-                try await model.openProject(source, request: request)
-                focusAfterPicker = model.draftProjectScope
-                revealOpenedProject()
             }
         }
         .t3ConfirmDialog(item: $archiveConfirmation,
@@ -4123,6 +4169,14 @@ struct WorkspaceView: View {
                             .accessibilityIdentifier("streaming-reply")
                             .padding(.bottom, 8)
                     }
+                    // T3 Code shows a secret card in the timeline; the composer stays below it.
+                    if let question = model.pendingAgentQuestion, let secret = question.request.secret {
+                        SecretRequestCard(request: secret, submitting: question.submitting, error: question.error,
+                                          save: { model.saveSecret($0, for: question.request.scope) },
+                                          decline: { model.respond(to: question.request.scope, with: .decline) })
+                            .id(question.request.scope.requestID)
+                            .padding(.bottom, 12)
+                    }
                     if model.phase.isRunning {
                         workingRow
                     }
@@ -4154,6 +4208,9 @@ struct WorkspaceView: View {
             }
             .onChange(of: model.partial) { _, _ in
                 if target == nil, imagePreview == nil { reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom) }
+            }
+            .onChange(of: model.pendingAgentQuestion?.request.secret != nil) { _, secret in
+                if secret, target == nil, imagePreview == nil { reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom) }
             }
         }
     }
@@ -4613,10 +4670,13 @@ struct WorkspaceView: View {
     private func noticeRow(_ notice: PiNotice) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Group {
-                switch notice.level {
-                case .info: LucideIcon(.info, size: 14).foregroundStyle(palette.mutedForeground)
-                case .warning: LucideIcon(.triangleAlert, size: 14).foregroundStyle(palette.warning)
-                case .error: LucideIcon(.circleAlert, size: 14).foregroundStyle(palette.destructive)
+                switch (notice.code, notice.level) {
+                case (.secretSaved, _): LucideIcon(.check, size: 14).foregroundStyle(palette.mutedForeground)
+                case (.secretDeclined, _), (.secretEnded, _):
+                    LucideIcon(.minus, size: 14).foregroundStyle(palette.mutedForeground)
+                case (_, .info): LucideIcon(.info, size: 14).foregroundStyle(palette.mutedForeground)
+                case (_, .warning): LucideIcon(.triangleAlert, size: 14).foregroundStyle(palette.warning)
+                case (_, .error): LucideIcon(.circleAlert, size: 14).foregroundStyle(palette.destructive)
                 }
             }
             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
@@ -4704,7 +4764,7 @@ struct WorkspaceView: View {
                             model.respond(to: approval.requestID, with: $0)
                         }
                     }
-                    if let question {
+                    if let question, question.request.secret == nil {
                         AgentQuestionCard(request: question.request, submitting: question.submitting, error: question.error,
                                           respond: { model.respond(to: question.request.scope, with: $0) }, stop: model.cancel)
                             .id(question.request.scope.requestID)
