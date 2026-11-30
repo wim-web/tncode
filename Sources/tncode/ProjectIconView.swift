@@ -124,14 +124,9 @@ struct ProjectIconPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Choose project icon").font(.headline).accessibilityAddTraits(.isHeader)
-            Picker("Icon type", selection: $mode) {
-                ForEach(Mode.allCases, id: \.self) { mode in
-                    Text(localized: mode.rawValue).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .accessibilityIdentifier("project-icon-type")
+            T3SegmentedControl("Icon type", selection: $mode,
+                               options: Mode.allCases.map { ($0, $0.rawValue, nil) }, nativeAccessibility: true)
+                .accessibilityIdentifier("project-icon-type")
             if mode != .emoji {
                 HStack {
                     Text("Color")

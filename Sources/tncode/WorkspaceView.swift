@@ -45,6 +45,7 @@ struct WorkspaceView: View {
     @State private var detailsChanges: DetailsChanges?
     @State private var commandHeld = false
     @State private var showingPermissions = false
+    @State private var branchPickerApplying = false
     @AppStorage("sidebarHidden") private var sidebarHidden = false
     @State private var openDraftListing: OpenDraftListing?
     @State private var linkingGitHubItem: ThreadGitHubLinkRequest?
@@ -729,6 +730,8 @@ struct WorkspaceView: View {
                          identifier: { _ in "archive-thread" }) { request in
             archive(request)
         }
+        // Menus, selects and popovers of the workspace and of its dialogs float over all of it.
+        .t3PopupHost()
     }
 
     private func finishSideChatDeletion(_ request: SideChatDeletion, confirmed: Bool) {
@@ -1951,18 +1954,17 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("discard-unsent-\(row.link.id)")
             }
             if model.canSnooze(row.target) {
-                Menu {
-                    snoozeMenuItems(SnoozeRequest(target: row.target, fromSidebar: true))
-                } label: {
+                // SidebarThreadRow: the presets with the time they wake at, then Custom….
+                T3MenuButton(placement: T3PopupPlacement(align: .end), items: {
+                    snoozeMenuEntries(SnoozeRequest(target: row.target, fromSidebar: true))
+                }) { _ in
                     SidebarRowControlLabel {
-                        Image(systemName: "clock").font(.system(size: 10))
+                        LucideIcon(.clock, size: 12)
                             .padding(.horizontal, 6)
                             .frame(maxHeight: .infinity)
                     }
                 }
-                .menuStyle(.button)
                 .buttonStyle(.plain)
-                .menuIndicator(.hidden)
                 .fixedSize(horizontal: true, vertical: false)
                 .help("Snooze thread")
                 .accessibilityLabel("Snooze thread")
@@ -2063,6 +2065,31 @@ struct WorkspaceView: View {
             Button("Project settings") { openProjectSettings(project.id) }
                 .accessibilityIdentifier("project-settings")
         }
+    }
+
+    /// `projectActions` as rows of a T3 menu.
+    private func projectMenuEntries(_ project: Project) -> [T3MenuItem] {
+        var items = [T3MenuItem.item("New thread", icon: .lucide(.squarePen), disabled: model.blocksLeavingThread) {
+            startThread(in: project.id)
+        }]
+        if !project.isScratch {
+            items.append(.item("Copy path", icon: .lucide(.copy), identifier: "project-copy-path") {
+                copyTask?.cancel()
+                do { try model.copyProjectPath(project.id, to: workspacePasteboard) }
+                catch { model.error = error.localizedDescription }
+            })
+        }
+        items.append(.item(project.pinned == true ? "Unpin project" : "Pin project",
+                           icon: .lucide(project.pinned == true ? .pinOff : .pin),
+                           identifier: "toggle-project-pin-\(project.id)") {
+            model.setProjectPinned(project.id, pinned: project.pinned != true)
+        })
+        if !project.isScratch {
+            items.append(.item("Project settings", icon: .lucide(.settings), identifier: "project-settings") {
+                openProjectSettings(project.id)
+            })
+        }
+        return items
     }
 
     private func openProjectSettings(_ id: UUID) {
@@ -2286,6 +2313,21 @@ struct WorkspaceView: View {
         if !presets.isEmpty { Divider() }
         Button("Custom…") { customSnooze = request }
             .accessibilityIdentifier("open-custom-snooze")
+    }
+
+    /// The snooze choices as rows of a T3 menu: each preset with its wake time as the trailing detail.
+    private func snoozeMenuEntries(_ request: SnoozeRequest) -> [T3MenuItem] {
+        let presets = model.snoozePresets
+        var items = presets.map { preset in
+            T3MenuItem.item(preset.label, verbatim: true,
+                            detail: ThreadSnoozeSchedule.deadlineLabel(preset.shownDeadline, after: model.snoozeClock),
+                            identifier: "snooze-preset-\(preset.id)") {
+                if model.snooze(request.target, preset: preset) { finishSnooze(request) }
+            }
+        }
+        if !presets.isEmpty { items.append(.separator) }
+        items.append(.item("Custom…", identifier: "open-custom-snooze") { customSnooze = request })
+        return items
     }
 
     private func finishSnooze(_ request: SnoozeRequest) {
@@ -2681,9 +2723,15 @@ struct WorkspaceView: View {
                 Button("New Thread") { startThread(in: project.id) }
                     .buttonStyle(T3ButtonStyle(kind: .primary))
                     .disabled(model.blocksLeavingThread)
-                Menu("Project Actions") { projectActions(project) }
-                    .fixedSize()
-                    .accessibilityIdentifier("project-actions")
+                T3MenuButton(items: { projectMenuEntries(project) }) { _ in
+                    HStack(spacing: 6) {
+                        Text("Project Actions")
+                        LucideIcon(.chevronDown, size: 14).opacity(0.7)
+                    }
+                }
+                .buttonStyle(T3ButtonStyle(kind: .outline))
+                .fixedSize()
+                .accessibilityIdentifier("project-actions")
             }
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -3007,13 +3055,15 @@ struct WorkspaceView: View {
             }
         }
         .foregroundStyle(palette.foreground)
-        .popover(item: Binding(
+        // DraftHeroHeadline's ComboboxPopup: centered under the headline's project name.
+        .t3Popup(item: Binding(
             get: { draftProjectPicker },
             set: { if $0 == nil, let session = draftProjectPicker { finishDraftProjectPicker(session, with: nil) } }
-        ), arrowEdge: .bottom) { session in
+        )) { session in
             DraftProjectPicker(model: model) {
                 finishDraftProjectPicker(session, with: $0)
             }
+            .t3PopupSurface()
             .id(session.id)
         }
     }
@@ -4141,10 +4191,14 @@ struct WorkspaceView: View {
         let branchButton = branch.map {
             ThreadBranchButton(branch: $0.branch, label: $0.label,
                                identifier: "composer-branch", open: { openBranchPicker() }, copy: copyBranch)
-                .popover(item: Binding(get: { branchPickerInStrip ? choosingBranch : nil },
+                // BranchToolbarBranchSelector: above the trigger, lined up with its trailing edge.
+                .t3Popup(item: Binding(get: { branchPickerInStrip ? choosingBranch : nil },
                                        set: { if $0 == nil { choosingBranch = nil } }),
-                         attachmentAnchor: .rect(.bounds), arrowEdge: .top) { scope in
-                    BranchPickerView(scope: scope, model: model, pasteboard: workspacePasteboard) { choosingBranch = nil }
+                         placement: T3PopupPlacement(side: .top, align: .end),
+                         dismissDisabled: branchPickerApplying) { scope in
+                    BranchPickerView(scope: scope, model: model, pasteboard: workspacePasteboard,
+                                     applyingChanged: { branchPickerApplying = $0 }) { choosingBranch = nil }
+                        .t3PopupSurface()
                 }
         }
         return HStack(spacing: 4) {
@@ -4186,11 +4240,14 @@ struct WorkspaceView: View {
                 .accessibilityLabel(Text("Permissions: \(project.toolPermission.title)"))
                 .disabled(model.operationsInProgress)
                 .accessibilityIdentifier("tool-permissions")
-                .popover(isPresented: $showingPermissions, arrowEdge: .top) {
+                // ComposerContextPermissions: a menu popup above the trigger, at its trailing edge.
+                .t3Popup(isPresented: $showingPermissions, placement: T3PopupPlacement(side: .top, align: .end)) {
                     ComposerPermissionsPopover(selection: project.toolPermission) {
                         model.setToolPermission($0)
                         showingPermissions = false
                     }
+                    .padding(4)
+                    .t3PopupSurface()
                 }
             }
         }

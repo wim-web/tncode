@@ -767,7 +767,6 @@
 "Leave empty to start in your home folder." = "空欄にするとホームフォルダーから開始します。";
 "Reset add project starts in to default" = "「プロジェクト追加の開始場所」をデフォルトにリセット";
 "Worktree location" = "ワークツリーの場所";
-"Folder where new worktrees are created on this Mac. Leave empty to use the workspace’s worktrees folder." = "この Mac で新しいワークツリーを作成するフォルダーです。空欄にすると、ワークスペースの worktrees フォルダーを使用します。";
 "Reset worktree location to default" = "ワークツリーの場所をデフォルトにリセット";
 "Default" = "デフォルト";
 "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing." = "ベースブランチが追跡しているリモートブランチの最新コミットを使用します (名前が異なる場合も含む)。それ以外の場合は origin 上の同名ブランチを使用します。そのリモートブランチがない場合はローカルブランチを使用します。";
@@ -1830,7 +1829,7 @@
 "Wrap long lines in code blocks, diffs, and file previews by default." = "コードブロック、差分、ファイルのプレビューで、長い行をデフォルトで折り返します。";
 "Wrap code, diffs, and file previews by default" = "コード、差分、ファイルのプレビューをデフォルトで折り返す";
 "What the address bar searches when you type something that isn't a URL." = "URL ではない文字列を入力したときにアドレスバーが使う検索エンジンです。";
-"Folder where new worktrees are created, on any drive, such as ~/worktrees. Existing worktrees stay where they are. Leave empty to use the workspace’s worktrees folder." = "新しいワークツリーを作成するフォルダーです。~/worktrees のように、どのドライブでも指定できます。既存のワークツリーはそのままの場所に残ります。空欄にすると、ワークスペースの worktrees フォルダーを使用します。";
+"Folder where new worktrees are created, on any drive, such as ~/worktrees. Existing worktrees stay where they are. Leave empty to use the tncode home folder." = "新しいワークツリーを作成するフォルダーです。~/worktrees のように、どのドライブでも指定できます。既存のワークツリーはそのままの場所に残ります。空欄にすると、tncode のホームフォルダーを使用します。";
 "Reset commit and pull request writing to default" = "コミットとプルリクエストの文章作成をデフォルトにリセット";
 "Commit messages match each project's history." = "コミットメッセージを各プロジェクトの履歴に合わせます。";
 "Conventional Commit prefixes, with short subjects and bodies." = "Conventional Commits の接頭辞を付け、件名と本文を短くまとめます。";
@@ -2095,6 +2094,12 @@
 "This thread has no linked items." = "このスレッドにリンクされた項目はありません。";
 "Toggle main sidebar (⌘B)" = "メインサイドバーの切り替え (⌘B)";
 "Toggle main sidebar" = "メインサイドバーの切り替え";
+
+/* T3 popups: searchable menus and the calendar */
+"Search environments" = "環境を検索";
+"No matches found." = "一致するものはありません。";
+"Go to the Previous Month" = "前の月へ";
+"Go to the Next Month" = "次の月へ";
 
 /* Sidebar project groups */
 "Group: %@" = "グループ: %@";

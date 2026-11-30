@@ -559,18 +559,12 @@ struct SourceControlView: View {
             }
             Spacer()
             if scope == .uncommitted {
-                Picker("Changes", selection: Binding(get: { stage }, set: {
+                T3SegmentedControl("Changes", selection: Binding(get: { stage }, set: {
                     stage = $0
                     fileRevision += 1
-                })) {
-                    Text("All").tag(Stage.all)
-                    Text("Unstaged").tag(Stage.unstaged)
-                    Text("Staged").tag(Stage.staged)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .accessibilityIdentifier("git-diff-mode")
+                }), options: [(Stage.all, "All", nil), (.unstaged, "Unstaged", nil), (.staged, "Staged", nil)],
+                                   nativeAccessibility: true)
+                    .accessibilityIdentifier("git-diff-mode")
             }
         }
         .font(.caption.weight(.medium))

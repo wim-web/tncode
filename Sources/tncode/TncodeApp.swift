@@ -23,16 +23,13 @@ struct TncodeApp: App {
         let override = args.firstIndex(of: "--workspace").flatMap { index in
             args.indices.contains(index + 1) ? args[index + 1] : nil
         }
+        // Like T3 Code's ~/.t3, the data folder sits in the home folder.
         let root = override.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
-            ?? RenameMigration.supportDirectory()
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".tncode", isDirectory: true)
         launchProject = args.firstIndex(of: "--project").flatMap { index in
             args.indices.contains(index + 1) ? URL(fileURLWithPath: args[index + 1], isDirectory: true) : nil
         }
         let service = "dev.tncode.model-key"
-        if override == nil {
-            RenameMigration.migrateDefaults()
-            RenameMigration.migrateKeychain(to: service)
-        }
         let scope = SHA256.hash(data: Data(root.path.utf8)).map { String(format: "%02x", $0) }.joined()
         let keychainService = override == nil ? service : "\(service).\(scope)"
         browserDefaults = override.flatMap { _ in UserDefaults(suiteName: "dev.tncode.browser.\(scope)") } ?? .standard

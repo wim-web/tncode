@@ -384,12 +384,9 @@ struct IssueDetailsView: View {
 
     private func descriptionEditor(_ loaded: Loaded) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Markdown editor mode", selection: $previewDescription) {
-                Text("Write").tag(false)
-                Text("Preview").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("issue-description-mode")
+            T3SegmentedControl("Markdown editor mode", selection: $previewDescription,
+                               options: [(false, "Write", nil), (true, "Preview", nil)], nativeAccessibility: true)
+                .accessibilityIdentifier("issue-description-mode")
             .disabled(session.locked)
             if previewDescription {
                 let text = editText.wrappedValue

@@ -152,23 +152,24 @@ struct ThreadLinkedItemsView: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("linked-pr-row-\(identifier)")
 
-            Menu {
-                Button("Open on GitHub") { openURL(reference.url) }
-                    .accessibilityIdentifier("linked-pr-open")
-                Button("Copy link") { copy(reference.url.absoluteString) }
-                    .accessibilityIdentifier("linked-pr-copy-link")
-                Button("Copy PR number") { copy("#\(reference.number)") }
-                    .accessibilityIdentifier("linked-pr-copy-number")
-                Divider()
-                Button("Unlink from thread") {
+            T3MenuButton(placement: T3PopupPlacement(align: .end), items: {
+                [.item("Open on GitHub", icon: .lucide(.arrowUpRight), identifier: "linked-pr-open") {
+                    openURL(reference.url)
+                 },
+                 .item("Copy link", icon: .lucide(.link), identifier: "linked-pr-copy-link") {
+                    copy(reference.url.absoluteString)
+                 },
+                 .item("Copy PR number", icon: .lucide(.copy), identifier: "linked-pr-copy-number") {
+                    copy("#\(reference.number)")
+                 },
+                 .separator,
+                 .item("Unlink from thread", identifier: "linked-pr-unlink") {
                     unlink(.pullRequest(reference)) { try workspace.unlinkPullRequest(reference, in: scope) }
-                }
-                    .accessibilityIdentifier("linked-pr-unlink")
-            } label: {
-                Image(systemName: "ellipsis")
+                 }]
+            }) { _ in
+                LucideIcon(.ellipsis, size: 16)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .buttonStyle(T3IconButtonStyle())
             .fixedSize()
             .accessibilityLabel("Actions for \(reference.repository.slug) #\(reference.number)")
             .accessibilityIdentifier("linked-pr-actions-\(identifier)")

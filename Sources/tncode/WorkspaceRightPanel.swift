@@ -670,16 +670,9 @@ struct T3MenuRowLabel: View {
 
 /// Dropdown surface: glass fill, hairline border, radius 8, padding 4.
 struct T3DropdownSurface: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
-
     func body(content: Content) -> some View {
-        let palette = T3Palette(colorScheme, t3Themes)
         content
             .padding(4)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
-            .background(palette.dropdownGlass, in: RoundedRectangle(cornerRadius: 8))
-            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.dropdownBorder).allowsHitTesting(false) }
-            .shadow(color: .black.opacity(palette.isDark ? 0.8 : 0.55), radius: 22, y: 17)
+            .t3PopupSurface()
     }
 }

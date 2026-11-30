@@ -212,6 +212,8 @@ struct SettingsMessage: View {
 struct T3FieldChrome: ViewModifier {
     var height: CGFloat = 28
     var focused = false
+    /// A select whose popup is open drops its shadow (`[data-pressed]:shadow-none`).
+    var pressed = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
 
@@ -227,7 +229,7 @@ struct T3FieldChrome: ViewModifier {
                     RoundedRectangle(cornerRadius: 8).strokeBorder(palette.ring.opacity(0.24), lineWidth: 3).padding(1)
                 }
             }
-            .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
+            .shadow(color: .black.opacity(pressed || focused ? 0 : 0.05), radius: 1, y: 1)
     }
 }
 
@@ -244,7 +246,8 @@ struct T3TextFieldStyle: TextFieldStyle {
     }
 }
 
-/// Select trigger (h28, radius 8, chevron) that opens a native menu below itself.
+/// T3 Code's Select (ui/select.tsx): a bordered trigger (radius 8, 14pt value, 14pt chevron) that opens the
+/// select popup. Size sm is 28pt tall, the default size 32pt.
 /// Accessibility exposes a standard pop-up button so the value can be read and picked.
 struct T3Select<Value: Hashable>: View {
     struct Option {
@@ -257,56 +260,150 @@ struct T3Select<Value: Hashable>: View {
     let options: [Option]
     /// Nil fits the trigger to its value, like T3 Code's `w-auto` selects.
     var width: CGFloat? = 160
-    /// The menu marks this option "(default)", as T3 Code's popups do; the trigger keeps the plain label.
+    /// The popup marks this option "(default)", as T3 Code's popups do; the trigger keeps the plain label.
     var defaultValue: Value?
+    /// Which edge of the trigger the popup lines up with; T3 Code's settings rows use the trailing edge.
+    var align = T3PopupPlacement.Align.end
+    /// 28 (size sm) or 32 (default size).
+    var height: CGFloat = 28
+    /// The trigger fills the width it is given (`w-full`) and truncates its value.
+    var expands = false
+    /// Labels are shown as given instead of being looked up as localization keys (branch and table names).
+    var verbatim = false
+    /// The popup opens over the trigger with the chosen row on it (`SelectPopup`'s default), instead of below.
+    var alignsItemWithTrigger = false
+    /// False exposes the trigger as a button named `title` with the value, and the popup's rows as buttons,
+    /// instead of a native pop-up button.
+    var nativeAccessibility = true
+    /// Accessibility identifier of each row in the popup.
+    var optionIdentifier: ((Value) -> String)?
+    @State private var open = false
     @State private var anchor = T3MenuAnchor()
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
-    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.t3PopupHosted) private var hosted
 
     init(_ title: String, selection: Binding<Value>, options: [(Value, String)], width: CGFloat? = 160,
-         defaultValue: Value? = nil) {
+         defaultValue: Value? = nil, align: T3PopupPlacement.Align = .end, height: CGFloat = 28,
+         expands: Bool = false, verbatim: Bool = false, alignsItemWithTrigger: Bool = false,
+         nativeAccessibility: Bool = true, optionIdentifier: ((Value) -> String)? = nil) {
         self.title = title
         _selection = selection
         self.options = options.map { Option(value: $0.0, label: $0.1) }
         self.width = width
         self.defaultValue = defaultValue
+        self.align = align
+        self.height = height
+        self.expands = expands
+        self.verbatim = verbatim
+        self.alignsItemWithTrigger = alignsItemWithTrigger
+        self.nativeAccessibility = nativeAccessibility
+        self.optionIdentifier = optionIdentifier
+    }
+
+    private func menuTitle(_ option: Option) -> String {
+        let label = verbatim ? option.label : NSLocalizedString(option.label, comment: "")
+        return option.value == defaultValue ? String(localized: "\(label) (default)") : label
+    }
+
+    private var placement: T3PopupPlacement {
+        var placement = T3PopupPlacement(align: alignsItemWithTrigger ? .start : align, matchesAnchorWidth: true)
+        if alignsItemWithTrigger {
+            // in-data-[side=none]:min-w-[calc(var(--anchor-width)+1.25rem)] on the rows, inside p-1.
+            placement.extraMinWidth = 20 + T3Menu.padding * 2
+            placement.alignedItem = options.firstIndex { $0.value == selection } ?? 0
+            placement.alignedTextInset = height >= 32 ? 11 : 9
+        }
+        return placement
     }
 
     var body: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
+        let current = options.first { $0.value == selection }?.label ?? ""
         Button {
-            anchor.popUp(options.map { option in
-                let label = NSLocalizedString(option.label, comment: "")
-                return option.value == defaultValue ? String(localized: "\(label) (default)") : label
-            }, selected: options.firstIndex { $0.value == selection }) { index in
+            guard !hosted else { return open.toggle() }
+            // Outside a popup host (a sheet without one) the choices open as a native menu.
+            anchor.popUp(options.map(menuTitle), selected: options.firstIndex { $0.value == selection }) { index in
                 selection = options[index].value
             }
         } label: {
-            HStack(spacing: 6) {
-                Text(localized: options.first { $0.value == selection }?.label ?? "")
-                    .font(.system(size: 14))
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
-                if width != nil { Spacer(minLength: 0) }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(palette.mutedForeground.opacity(0.7))
+            T3SelectTrigger(width: width, height: height, expands: expands, open: open) {
+                if verbatim { Text(verbatim: current) } else { Text(localized: current) }
             }
-            .frame(width: width.map { $0 - 18 })
-            .fixedSize(horizontal: width == nil, vertical: false)
-            .modifier(T3FieldChrome())
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(isEnabled ? 1 : 0.64)
         .background(T3MenuAnchorView(anchor: anchor))
-        .accessibilityRepresentation {
-            Picker(LocalizedStringKey(title), selection: $selection) {
-                ForEach(options, id: \.value) { option in Text(localized: option.label).tag(option.value) }
-            }
-            .pickerStyle(.menu)
+        .t3Popup(isPresented: $open, placement: placement) {
+            T3Menu(items: options.map { option in
+                .radio(menuTitle(option), verbatim: true, selected: option.value == selection,
+                       identifier: optionIdentifier?(option.value)) {
+                    selection = option.value
+                }
+            }, style: .select, highlighted: options.firstIndex { $0.value == selection }, dismiss: { open = false })
         }
+        .modifier(T3SelectAccessibility(native: nativeAccessibility, title: title, verbatim: verbatim,
+                                        current: current, selection: $selection, options: options))
+    }
+}
+
+private struct T3SelectAccessibility<Value: Hashable>: ViewModifier {
+    let native: Bool
+    let title: String
+    let verbatim: Bool
+    let current: String
+    @Binding var selection: Value
+    let options: [T3Select<Value>.Option]
+
+    func body(content: Content) -> some View {
+        if native {
+            content.accessibilityRepresentation {
+                Picker(LocalizedStringKey(title), selection: $selection) {
+                    ForEach(options, id: \.value) { option in
+                        (verbatim ? Text(verbatim: option.label) : Text(localized: option.label)).tag(option.value)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+        } else {
+            content
+                .accessibilityLabel(Text(localized: title))
+                .accessibilityValue(verbatim ? Text(verbatim: current) : Text(localized: current))
+        }
+    }
+}
+
+/// The select's trigger (`SelectTrigger`): the value in 14pt, then a 14pt chevron at 70%, in the bordered field
+/// chrome. `width` nil fits it to the value; `expands` fills the offered width. `open` drops the shadow while
+/// the popup shows.
+struct T3SelectTrigger<Value: View>: View {
+    var width: CGFloat? = 160
+    /// With `width` nil, the least the trigger measures (`min-w-36` is 144).
+    var minWidth: CGFloat?
+    var height: CGFloat = 28
+    var expands = false
+    var open = false
+    @ViewBuilder let value: Value
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let inset: CGFloat = height >= 32 ? 11 : 9
+        HStack(spacing: height >= 32 ? 8 : 6) {
+            value
+                .font(.system(size: 14))
+                .foregroundStyle(palette.foreground)
+                .lineLimit(1)
+            if width != nil || minWidth != nil || expands { Spacer(minLength: 0) }
+            LucideIcon(.chevronDown, size: 14)
+                .foregroundStyle(palette.mutedForeground.opacity(0.7))
+                .padding(.trailing, -4)
+        }
+        .frame(width: expands ? nil : width.map { $0 - inset * 2 })
+        .frame(minWidth: width == nil && !expands ? minWidth.map { $0 - inset * 2 } : nil)
+        .frame(maxWidth: expands ? .infinity : nil)
+        .fixedSize(horizontal: width == nil && !expands, vertical: false)
+        .modifier(T3FieldChrome(height: height, pressed: open))
+        .contentShape(Rectangle())
+        .opacity(isEnabled ? 1 : 0.64)
     }
 }
 

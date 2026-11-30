@@ -22,9 +22,12 @@ struct SettingsScopeSentence: View {
             SettingsScopeMenu(
                 label: selected?.title ?? (request.projectID == nil ? String(localized: "All projects")
                                                                    : String(localized: "Unavailable project")),
-                accessibility: "Project scope",
+                accessibility: "Project scope", search: "Search projects",
                 icon: { if let selected { ProjectIconView(icon: selected.icon, size: 14, projectName: selected.title) } },
-                options: [(nil, String(localized: "All projects"))] + projects.map { ($0.id, $0.title) },
+                options: [.init(value: nil, label: String(localized: "All projects"))] + projects.map { project in
+                    .init(value: project.id, label: project.title,
+                          icon: .view(AnyView(ProjectIconView(icon: project.icon, size: 14, projectName: project.title))))
+                },
                 selection: request.projectID,
                 separatorAfterFirst: true
             ) { request.selectProject($0) }
@@ -32,9 +35,10 @@ struct SettingsScopeSentence: View {
             if !parts.afterProject.isEmpty { Text(verbatim: parts.afterProject) }
             if !parts.beforeEnvironment.isEmpty { Text(verbatim: parts.beforeEnvironment) }
             SettingsScopeMenu(
-                label: ProviderEnvironment.label, accessibility: "Environment scope",
-                icon: { Image(systemName: "laptopcomputer").font(.system(size: 12)) },
-                options: [(Optional<UUID>.none, ProviderEnvironment.label)], selection: nil, separatorAfterFirst: false
+                label: ProviderEnvironment.label, accessibility: "Environment scope", search: "Search environments",
+                icon: { LucideIcon(.laptop, size: 14) },
+                options: [.init(value: nil, label: ProviderEnvironment.label, icon: .lucide(.laptop))],
+                selection: nil, separatorAfterFirst: false
             ) { _ in }
             .accessibilityIdentifier("settings-scope-environment")
             if !parts.afterEnvironment.isEmpty { Text(verbatim: parts.afterEnvironment) }
@@ -46,22 +50,31 @@ struct SettingsScopeSentence: View {
     }
 }
 
-/// Outline sm trigger (28pt, max 288pt) with a chevron that opens a radio menu.
+/// ScopeMenu: an outline sm trigger (28pt, max 288pt) with a chevron. It opens a 288pt radio menu whose chosen
+/// row carries a check, or, past six choices, a 320pt searchable list.
 private struct SettingsScopeMenu<Icon: View>: View {
+    struct Option {
+        let value: UUID?
+        let label: String
+        var icon: T3MenuItem.Icon?
+    }
+
     let label: String
     let accessibility: String
+    let search: String
     @ViewBuilder let icon: Icon
-    let options: [(UUID?, String)]
+    let options: [Option]
     let selection: UUID?
     let separatorAfterFirst: Bool
     let choose: (UUID?) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
 
-    init(label: String, accessibility: String, @ViewBuilder icon: () -> Icon, options: [(UUID?, String)],
+    init(label: String, accessibility: String, search: String, @ViewBuilder icon: () -> Icon, options: [Option],
          selection: UUID?, separatorAfterFirst: Bool, choose: @escaping (UUID?) -> Void) {
         self.label = label
         self.accessibility = accessibility
+        self.search = search
         self.icon = icon()
         self.options = options
         self.selection = selection
@@ -69,37 +82,39 @@ private struct SettingsScopeMenu<Icon: View>: View {
         self.choose = choose
     }
 
+    private var searchable: Bool { options.count - (separatorAfterFirst ? 1 : 0) > 6 }
+
+    private var items: [T3MenuItem] {
+        var items: [T3MenuItem] = []
+        for (index, option) in options.enumerated() {
+            items.append(.radio(option.label, verbatim: true, icon: option.icon, selected: option.value == selection,
+                                check: true) { choose(option.value) })
+            if index == 0 && separatorAfterFirst && options.count > 1 && !searchable { items.append(.separator) }
+        }
+        return items
+    }
+
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
-        Menu {
-            ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                Button {
-                    choose(option.0)
-                } label: {
-                    if option.0 == selection { Label(option.1, systemImage: "checkmark") } else { Text(verbatim: option.1) }
-                }
-                if index == 0 && separatorAfterFirst && options.count > 1 { Divider() }
-            }
-        } label: {
+        T3MenuButton(placement: T3PopupPlacement(align: .start), style: searchable ? .combobox : .menu,
+                     width: searchable ? 320 : 296, searchPrompt: searchable ? search : nil, items: { items }) { open in
             HStack(spacing: 6) {
                 icon
                 Text(verbatim: label).lineLimit(1).truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .medium))
+                LucideIcon(.chevronDown, size: 14)
                     .foregroundStyle(palette.mutedForeground.opacity(0.7))
+                    .padding(.trailing, -2)
             }
             .font(.system(size: 14, weight: .medium))
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 9)
             .frame(height: 28)
             .frame(maxWidth: 288)
-            .background(palette.outlineFill, in: RoundedRectangle(cornerRadius: 8))
+            .background(open ? palette.accentFill : palette.outlineFill, in: RoundedRectangle(cornerRadius: 8))
             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.outlineBorder) }
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel(Text("\(NSLocalizedString(accessibility, comment: "")): \(label)"))
     }
