@@ -622,6 +622,7 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshSnoozes()
         }
+        .background(WorkspaceViewingProbe { model.setWorkspaceViewed($0) })
         .overlay(alignment: .topTrailing) {
             VStack(alignment: .trailing) {
                 if let archiveFailure {
@@ -1473,7 +1474,7 @@ struct WorkspaceView: View {
     /// resolveSidebarFolderDot: the most urgent state among a closed folder's threads.
     private func folderDot(_ hidden: [SidebarThread]) -> Color? {
         let states = hidden.map {
-            SidebarRowState(turn: model.turnStatus(of: $0.id), result: model.backgroundTurnResults[$0.id],
+            SidebarRowState(turn: model.turnStatus(of: $0.id), result: $0.thread.unseenTurnEnd,
                             worktreeLaunch: $0.thread.worktreeLaunch, woke: false)
         }
         if states.contains(where: { $0.status == .input || $0.status == .approval }) { return palette.warning }
@@ -1612,7 +1613,7 @@ struct WorkspaceView: View {
         if case let .woke(at: deadline) = link.thread.snoozeStatus(at: model.snoozeClock) { wokeAt = deadline }
         let row = SidebarRowContext(
             link: link, variant: variant, selected: selected,
-            state: SidebarRowState(turn: model.turnStatus(of: link.id), result: model.backgroundTurnResults[link.id],
+            state: SidebarRowState(turn: model.turnStatus(of: link.id), result: link.thread.unseenTurnEnd,
                                    worktreeLaunch: link.thread.worktreeLaunch, woke: wokeAt != nil),
             wokeAt: wokeAt, workingSince: model.workingSince(link.id),
             unsent: !selected && link.thread.hasUnsentMessage)

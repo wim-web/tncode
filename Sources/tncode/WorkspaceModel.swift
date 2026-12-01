@@ -88,11 +88,6 @@ final class WorkspaceModel: ObservableObject {
         case working, pendingApproval, awaitingInput
     }
 
-    /// How a turn that ran in the background ended, shown in the sidebar until its thread is opened.
-    enum BackgroundTurnResult: Equatable {
-        case done, failed
-    }
-
     private struct ThreadKey: Equatable {
         let projectID: UUID
         let threadID: UUID
@@ -701,8 +696,9 @@ final class WorkspaceModel: ObservableObject {
     private var parkedErrors: [UUID: String] = [:]
     /// Threads with a turn running in the background, for the sidebar.
     @Published private(set) var backgroundTurns: [UUID: BackgroundTurnStatus] = [:]
-    /// Background turns that ended since their thread was last opened: the sidebar's Done and Failed.
-    @Published private(set) var backgroundTurnResults: [UUID: BackgroundTurnResult] = [:]
+    /// Whether the user can see the workspace window. T3 Code counts a visit to the open thread only while its window
+    /// is visible and focused, so a turn that ends while the user is in another app still shows Done.
+    private(set) var workspaceViewed = true
     /// When each thread's running turn started, for the sidebar's working time.
     private var turnStartTimes: [UUID: Date] = [:]
     private var modelCatalog: [Provider: [String: String]] = [:]
@@ -4550,7 +4546,7 @@ final class WorkspaceModel: ObservableObject {
         guard let store, let project, let conversation, let directory = workingDirectory else { return }
         if !keepingThread {
             error = parkedErrors.removeValue(forKey: conversation.id)
-            backgroundTurnResults[conversation.id] = nil
+            if workspaceViewed { markTurnEndSeen(conversation.id) }
             if let parked = parkedTurns[conversation.id],
                parked.thread == ThreadKey(projectID: project.id, threadID: conversation.id) {
                 parkedTurns[conversation.id] = nil
@@ -4770,12 +4766,46 @@ final class WorkspaceModel: ObservableObject {
         turn.worker.close()
         backgroundTurns[threadID] = nil
         turnStartTimes[threadID] = nil
-        backgroundTurnResults[threadID] = error == nil ? .done : .failed
+        recordUnseenTurnEnd(turn.thread, failed: error != nil)
         if let error {
             parkedErrors[threadID] = error
             wakeThread(turn.thread)
         }
         repositoryRevision += 1
+    }
+
+    /// How the thread's last turn ended, while the user hasn't viewed it since: the sidebar's Done or Failed.
+    func unseenTurnEnd(of threadID: UUID) -> UnseenTurnEnd? {
+        for project in workspace.projects {
+            if let thread = project.conversations.first(where: { $0.id == threadID }) { return thread.unseenTurnEnd }
+        }
+        return nil
+    }
+
+    /// The window reports whether the user can see it. Coming back to it counts as viewing the open thread, as
+    /// T3 Code's visit tracker records a visit once its document is visible and focused again.
+    func setWorkspaceViewed(_ viewed: Bool) {
+        guard viewed != workspaceViewed else { return }
+        workspaceViewed = viewed
+        if viewed, let thread = conversation?.id { markTurnEndSeen(thread) }
+    }
+
+    /// A turn ended in a thread the user isn't viewing: in the background, or in the open thread while the window
+    /// was out of sight.
+    private func recordUnseenTurnEnd(_ key: ThreadKey, failed: Bool) {
+        let end: UnseenTurnEnd = failed ? .failed : .done
+        guard let p = workspace.projects.firstIndex(where: { $0.id == key.projectID }),
+              let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == key.threadID }),
+              workspace.projects[p].conversations[t].unseenTurnEnd != end else { return }
+        _ = save(navigation: .replace) { $0.projects[p].conversations[t].unseenTurnEnd = end }
+    }
+
+    private func markTurnEndSeen(_ threadID: UUID) {
+        guard let p = workspace.projects.firstIndex(where: { project in
+                  project.conversations.contains { $0.id == threadID && $0.unseenTurnEnd != nil }
+              }),
+              let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == threadID }) else { return }
+        _ = save(navigation: .replace) { $0.projects[p].conversations[t].unseenTurnEnd = nil }
     }
 
     /// Brings a snoozed thread back when its agent needs attention.
@@ -4793,7 +4823,9 @@ final class WorkspaceModel: ObservableObject {
 
     private func connectionFailed(_ message: String) {
         if let pending = pendingThreadLink, pending.worker === process { rejectPendingThreadLink(message) }
+        let interruptedTurn = phase.isRunning ? connectedThread : nil
         shutdown()
+        if let interruptedTurn, !workspaceViewed { recordUnseenTurnEnd(interruptedTurn, failed: true) }
         if preparingWorktree {
             failWorktreeLaunch(at: .openThread, message: message)
         } else {
@@ -5042,6 +5074,7 @@ final class WorkspaceModel: ObservableObject {
             activity = ""
             repositoryRevision += 1
             phase = .ready
+            if !workspaceViewed, let thread = connectedThread { recordUnseenTurnEnd(thread, failed: error != nil) }
             if error != nil { wakeForRuntimeRequest() }
             reconcileComposerSubmission(in: history, ended: true, handled: handled && error == nil)
             reconcileQueue(history)

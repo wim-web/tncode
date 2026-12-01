@@ -4,7 +4,7 @@ import XCTest
 /// The sidebar row's status follows T3 Code's Sidebar.logic.ts and the `topStatus` of SidebarThreadRow.tsx.
 final class SidebarRowStateTests: XCTestCase {
     private func state(turn: WorkspaceModel.BackgroundTurnStatus? = nil,
-                       result: WorkspaceModel.BackgroundTurnResult? = nil,
+                       result: UnseenTurnEnd? = nil,
                        launch: WorktreeLaunch? = nil, woke: Bool = false) -> SidebarRowState {
         SidebarRowState(turn: turn, result: result, worktreeLaunch: launch, woke: woke)
     }
