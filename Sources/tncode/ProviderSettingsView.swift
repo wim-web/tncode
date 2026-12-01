@@ -357,9 +357,28 @@ private struct ProviderInstanceEditor: View {
                     ))
                     .settingsTarget(.localImages, focus: settingsFocus)
                 }
+                SettingsDivider()
+                launchArgumentsRow
             }
         default:
-            EmptyView()
+            SettingsSection("Runtime") {
+                launchArgumentsRow
+            }
+        }
+    }
+
+    /// T3 Code's Pi "Launch arguments". Arguments tncode cannot pass are not saved.
+    private var launchArgumentsRow: some View {
+        SettingsRow("Launch arguments", description: "Additional CLI arguments passed to Pi on session start.") {
+            SettingsDraftField("Launch arguments", value: preferences.launchArgs ?? "",
+                               placeholder: String(localized: "e.g. --approve")) { value in
+                if case .failure(let problem) = PiLaunchArguments.resolve(value) {
+                    error = problem.message
+                } else {
+                    update { $0.launchArgs = value }
+                }
+            }
+            .accessibilityIdentifier("provider-launch-arguments")
         }
     }
 }

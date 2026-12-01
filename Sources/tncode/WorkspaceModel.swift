@@ -4381,7 +4381,17 @@ final class WorkspaceModel: ObservableObject {
                                     config: config,
                                     toolPermission: project.toolPermission, forkMessageID: thread.forkOrigin?.messageID,
                                     requireHistory: imported,
-                                    readableThreads: imported ? nil : readableThreads(excluding: thread.id))
+                                    readableThreads: imported ? nil : readableThreads(excluding: thread.id),
+                                    launchArgs: try launchArguments(for: config))
+    }
+
+    /// The Launch arguments of the instance a session runs on.
+    private func launchArguments(for config: ModelSettings?) throws -> [String]? {
+        guard let provider = config?.provider, let text = workspace.preferences(for: provider).launchArgs else { return nil }
+        switch PiLaunchArguments.resolve(text) {
+        case .success(let arguments): return arguments.isEmpty ? nil : arguments
+        case .failure(let problem): throw WorkspaceError(problem.message)
+        }
     }
 
     private func conversationWorker(_ store: WorkspaceStore, command: OpenConversation) throws -> any PiConnection {
@@ -4952,7 +4962,8 @@ extension WorkspaceModel {
             try worker.send(OpenConversation(cwd: cwd, sessionDir: directory.path, threadID: child.id.uuidString,
                                              config: config, toolPermission: project.toolPermission,
                                              requireHistory: child.hasStarted, sideChatSource: source,
-                                             readableThreads: readableThreads(excluding: child.id)))
+                                             readableThreads: readableThreads(excluding: child.id),
+                                             launchArgs: try launchArguments(for: config)))
         } catch {
             sideChatFailed(session, error.localizedDescription)
         }

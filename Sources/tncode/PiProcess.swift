@@ -43,7 +43,7 @@ struct PiNotice: Decodable, Equatable {
     var message: String {
         switch code {
         case .projectUntrusted:
-            String(localized: "Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for \(text ?? "") because the folder is not trusted. To load them, run pi in that folder, trust it or its parent with /trust, then start a new thread in the same folder.")
+            String(localized: "Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for \(text ?? "") because the folder is not trusted. To load them, run pi in that folder, trust it or its parent with /trust, then start a new thread in the same folder. To trust every project, add --approve to the provider's Launch arguments in Settings; to keep them off without this notice, add --no-approve.")
         case .skillUnreadable: String(localized: "Could not load the skill at \(text ?? "").")
         case .compacted: String(localized: "Context compacted")
         case .secretSaved: "\(text ?? "") · " + String(localized: "Saved securely and kept private")
@@ -194,6 +194,8 @@ struct OpenConversation: Encodable, Equatable {
     var sideChatSource: SideChatSource?
     /// The threads read_thread (tncode's MCP server) may open when a message mentions them.
     var readableThreads: [PiThreadContext]?
+    /// The model's instance's Launch arguments, checked by `PiLaunchArguments`.
+    var launchArgs: [String]?
 }
 
 struct ForkConversation: Encodable {

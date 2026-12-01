@@ -58,6 +58,8 @@ struct ProviderPreferences: Codable, Equatable {
     var contextWindow: Int?
     var localTools: Bool?
     var localImages: Bool?
+    /// Pi CLI arguments for this instance's sessions (`PiLaunchArguments`), as T3 Code's Pi "Launch arguments".
+    var launchArgs: String?
 
     var isEnabled: Bool { enabled ?? true }
     var hidden: Set<String> { Set(hiddenModels ?? []) }
@@ -81,6 +83,7 @@ struct ProviderPreferences: Codable, Equatable {
         next.modelOrder = list(modelOrder)
         next.customModels = list(customModels)
         next.endpoint = text(endpoint)
+        next.launchArgs = text(launchArgs)
         return next
     }
 }
