@@ -36,10 +36,10 @@ extension Provider {
     /// The instance's logo. The local endpoint has no brand (see `ProviderLogoMark`).
     var logo: ProviderLogo? {
         switch self {
-        case .openai, .piOpenAI, .piCodex: .openAI
-        case .piAnthropic: .claude
+        case .codex, .openai, .piOpenAI, .piCodex: .openAI
+        case .claude, .piAnthropic: .claude
         case .anthropic: .anthropic
-        case .piCopilot: .gitHub
+        case .copilot, .piCopilot: .gitHub
         case .local: nil
         }
     }

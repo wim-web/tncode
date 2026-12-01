@@ -98,6 +98,9 @@ enum PiEvent: Decodable {
     case finished(turnID: UUID, [ChatMessage], error: String?, handled: Bool = false)
     case commitMessage(String)
     case fatal(String)
+    /// agent-status.mjs: one agent's program checked, then `statusDone`.
+    case agentStatus(AgentStatus)
+    case statusDone
 
     private enum Field: String, CodingKey {
         case type, requestID, operation, messages, image, file, text, error, turnID, queuedID, mode, threadID, scope, models
@@ -109,6 +112,7 @@ enum PiEvent: Decodable {
         case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage
         case inputMode, queueRejected, compactionSkipped, forked
         case toolApprovalEnded, notice, extensionStatus
+        case agentStatus, done
     }
     private enum Operation: String, Decodable { case exists, read }
 
@@ -172,6 +176,8 @@ enum PiEvent: Decodable {
                              handled: try fields.decodeIfPresent(Bool.self, forKey: .handled) ?? false)
         case .commitMessage: self = .commitMessage(try fields.decode(String.self, forKey: .text))
         case .fatal: self = .fatal(try fields.decode(String.self, forKey: .error))
+        case .agentStatus: self = .agentStatus(try AgentStatus(from: decoder))
+        case .done: self = .statusDone
         }
     }
 }
@@ -196,6 +202,8 @@ struct OpenConversation: Encodable, Equatable {
     var readableThreads: [PiThreadContext]?
     /// The model's instance's Launch arguments, checked by `PiLaunchArguments`.
     var launchArgs: [String]?
+    /// How Codex, Claude or GitHub Copilot starts; nil for Pi.
+    var runtime: AgentRuntime?
 }
 
 struct ForkConversation: Encodable {
@@ -247,6 +255,8 @@ struct GenerateCommitMessage: Encodable {
     let style: CommitWritingSettings.Style
     let instructions: String?
     let relatedSubjects: String
+    /// How Codex or Claude starts; nil for Pi.
+    var runtime: AgentRuntime? = nil
 }
 
 struct CredentialResult: Encodable {
@@ -287,22 +297,44 @@ final class PiJSONProcess<Event: Decodable> {
         )
     }
 
-    init(config: URL, cwd: String, executable: URL, arguments: [String], loginDirectory: URL? = nil) throws {
-        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
+    /// A helper for the agents that run on their own program (agent-worker.mjs, agent-status.mjs). They start with
+    /// the user's login shell environment, as the agents do in a terminal, so their commands find the user's tools.
+    convenience init(agentScript script: String, cwd: String) throws {
+        guard let resources = Bundle.main.resourceURL else { throw WorkspaceError("App resources are missing.") }
+        let sidecar = resources.appendingPathComponent("Sidecar", isDirectory: true)
+        var environment = LoginShellEnvironment.available
+        for key in ["NODE_OPTIONS", "ELECTRON_RUN_AS_NODE", "PI_CODING_AGENT_DIR", "PI_OFFLINE", "PI_TELEMETRY"] {
+            environment.removeValue(forKey: key)
+        }
+        environment = environment.filter { !$0.key.hasPrefix("TNCODE_") }
+        try self.init(
+            config: nil, cwd: cwd,
+            executable: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/node"),
+            arguments: [sidecar.appendingPathComponent(script).path], environment: environment
+        )
+    }
+
+    init(config: URL?, cwd: String, executable: URL, arguments: [String], loginDirectory: URL? = nil,
+         environment: [String: String]? = nil) throws {
         child.executableURL = executable
         child.arguments = arguments
         child.currentDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
-        child.environment = [
-            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-            "PI_CODING_AGENT_DIR": config.path,
-            // The user's own Pi folder: Pi reads its extensions, skills, prompt templates and folder trust there.
-            "TNCODE_PI_HOME": PiHistoryDiscovery.localAgentDirectory.path,
-            "PI_OFFLINE": "1",
-            "PI_TELEMETRY": "0"
-        ]
-        if let loginDirectory {
-            child.environment?["TNCODE_LOGIN_DIR"] = loginDirectory.path
+        if let environment {
+            child.environment = environment
+        } else if let config {
+            try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            child.environment = [
+                "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                "PI_CODING_AGENT_DIR": config.path,
+                // The user's own Pi folder: Pi reads its extensions, skills, prompt templates and folder trust there.
+                "TNCODE_PI_HOME": PiHistoryDiscovery.localAgentDirectory.path,
+                "PI_OFFLINE": "1",
+                "PI_TELEMETRY": "0"
+            ]
+            if let loginDirectory {
+                child.environment?["TNCODE_LOGIN_DIR"] = loginDirectory.path
+            }
         }
         child.standardInput = input
         child.standardOutput = output

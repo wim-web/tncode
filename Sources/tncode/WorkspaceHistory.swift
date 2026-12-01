@@ -20,7 +20,11 @@ enum WorkspaceHistory {
         }
     }
 
-    static func open(in rootFD: Int32, projectID: UUID, threadID: UUID) throws -> FileHandle? {
+    /// tncode's own history of a Codex, Claude or GitHub Copilot thread (agent-transcript.mjs).
+    static let agentMessagesFile = "messages.ndjson"
+
+    /// The thread's Pi session file, or with `named` that file of its history folder.
+    static func open(in rootFD: Int32, projectID: UUID, threadID: UUID, named: String? = nil) throws -> FileHandle? {
         var directoryFD = dup(rootFD)
         guard directoryFD >= 0 else { throw accessError(errno) }
         for component in WorkspaceStore.historyComponents(project: projectID, conversation: threadID) {
@@ -52,7 +56,7 @@ enum WorkspaceHistory {
                     String(validatingUTF8: $0)
                 }
             }
-            guard let name, name.hasSuffix(".jsonl") else { continue }
+            guard let name, named.map({ name == $0 }) ?? name.hasSuffix(".jsonl") else { continue }
             guard history == nil else { throw WorkspaceError("This conversation has more than one history file.") }
             history = name
         }

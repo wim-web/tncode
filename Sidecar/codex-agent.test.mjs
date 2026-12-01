@@ -1,0 +1,345 @@
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { elicitationAcceptance, open, status, turnPermissions } from "./codex-agent.mjs";
+
+const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
+
+// The fake app-server runs through a `codex` wrapper outside the repository, as findAgent requires.
+function fixture(t, env = {}) {
+  const root = mkdtempSync(join(tmpdir(), "codex-agent-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, "bin");
+  const cwd = join(root, "project");
+  const home = join(root, "home");
+  for (const folder of [bin, cwd, home]) mkdirSync(folder);
+  const binaryPath = join(bin, "codex");
+  const script = join(import.meta.dirname, "fixtures/codex-app-server.mjs");
+  writeFileSync(binaryPath, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`);
+  chmodSync(binaryPath, 0o700);
+  const logPath = join(root, "requests.log");
+  writeFileSync(logPath, "");
+  const runtime = {
+    binaryPath, launchArgs: "", env: { HOME: home, PATH: "/usr/bin:/bin", CODEX_FIXTURE_LOG: logPath, ...env },
+  };
+  const log = () => readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  return {
+    root, cwd, home, binaryPath, runtime,
+    log,
+    requests: (method) => log().filter((entry) => entry.method === method),
+    responses: () => log().filter((entry) => entry.id !== undefined && entry.method === undefined),
+  };
+}
+
+function host({ approve = () => true, ask } = {}) {
+  const calls = { sessions: [], approvals: [], questions: [] };
+  return {
+    calls,
+    saveSession: (id) => calls.sessions.push(id),
+    approve: async (request) => {
+      calls.approvals.push(request);
+      return approve(request);
+    },
+    ask: async (questions, signal) => {
+      calls.questions.push({ questions, signal });
+      return ask ? ask(questions) : { status: "declined" };
+    },
+    notice() {},
+  };
+}
+
+const mcp = {
+  name: "tncode", type: "http", url: "http://127.0.0.1:4321/mcp", headers: { Authorization: "Bearer secret" },
+};
+const mcpConfig = {
+  "mcp_servers.tncode": { url: mcp.url, http_headers: { Authorization: "Bearer secret" }, tool_timeout_sec: 3900 },
+  web_search: "live",
+};
+
+async function session(t, f, options = {}) {
+  const fake = options.host ?? host();
+  const agent = await open({
+    cwd: f.cwd, model: "gpt-test", permission: "supervised", mcp, runtime: f.runtime, host: fake, ...options,
+  });
+  t.after(() => agent.close());
+  return { agent, host: fake };
+}
+
+test("permission modes map to Codex's approval policy, reviewer and sandbox", () => {
+  assert.deepEqual(turnPermissions("supervised"),
+    { approvalPolicy: "untrusted", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly" } });
+  assert.deepEqual(turnPermissions("autoAcceptEdits"),
+    { approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: { type: "workspaceWrite" } });
+  assert.deepEqual(turnPermissions("auto"),
+    { approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandboxPolicy: { type: "workspaceWrite" } });
+  assert.deepEqual(turnPermissions("fullAccess"), {
+    approvalPolicy: { granular: {
+      mcp_elicitations: true, request_permissions: false, rules: false, sandbox_approval: false, skill_approval: false,
+    } },
+    approvalsReviewer: "user",
+    sandboxPolicy: { type: "dangerFullAccess" },
+  });
+  assert.throws(() => turnPermissions("readFiles"), /unknown permissions/);
+});
+
+test("a new thread starts on its first turn with tncode's MCP server, live search and the permissions", async (t) => {
+  const f = fixture(t);
+  const runtime = { ...f.runtime, launchArgs: "--enable 'some feature'", home: "~/codex" };
+  const { agent, host: fake } = await session(t, f, { permission: "auto", effort: "off", runtime });
+  assert.equal(agent.supportsImages, true);
+  assert.equal(f.requests("thread/start").length, 0);
+  assert.deepEqual(fake.calls.sessions, []);
+
+  const [start] = f.log();
+  assert.deepEqual(start.argv, ["app-server", "-c", "thread_unload_delay_secs=0", "--enable", "some feature"]);
+  assert.equal(start.codexHome, join(f.home, "codex"));
+  const [initialize] = f.requests("initialize");
+  assert.deepEqual(initialize.params, {
+    clientInfo: { name: "tncode", title: "tncode", version: "1.0.0" },
+    capabilities: { experimentalApi: true, optOutNotificationMethods: ["turn/diff/updated"] },
+  });
+  assert.equal(f.requests("initialized").length, 1);
+
+  const texts = [];
+  const activities = [];
+  const result = await agent.turn({
+    text: "hello there", images: [{ mimeType: "image/png", data: png }],
+    onText: (value) => texts.push(value), onActivity: (value) => activities.push(value),
+  });
+  assert.deepEqual(result, { text: "Hello\n\nWorld" });
+  assert.deepEqual(texts, ["Hel", "Hello", "Hello\n\nWorld"]);
+  // A command shows its script without Codex's shell wrapper, unless arguments follow the script.
+  assert.deepEqual(activities, ["ls -la", "web search", "web search: tncode codex", "tncode/read_thread",
+    "bash -lc 'a' b", "edit src/a.txt and 1 more"]);
+  assert.deepEqual(fake.calls.sessions, ["thread-new"]);
+
+  const [thread] = f.requests("thread/start");
+  assert.deepEqual(thread.params, { cwd: f.cwd, model: "gpt-test", config: mcpConfig });
+  const [turn] = f.requests("turn/start");
+  assert.deepEqual(turn.params, {
+    threadId: "thread-new",
+    input: [
+      { type: "text", text: "hello there", text_elements: [] },
+      { type: "image", url: `data:image/png;base64,${png}` },
+    ],
+    cwd: f.cwd, model: "gpt-test", effort: "none", summary: "auto",
+    approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandboxPolicy: { type: "workspaceWrite" },
+  });
+
+  // The thread is started once; later turns reuse it.
+  assert.deepEqual(await agent.turn({ text: "again" }), { text: "echo again" });
+  assert.equal(f.requests("thread/start").length, 1);
+  assert.deepEqual(fake.calls.sessions, ["thread-new"]);
+});
+
+test("every turn carries its permission mode, and the user's search and summary settings are kept", async (t) => {
+  const f = fixture(t, { CODEX_FIXTURE_WEB_SEARCH: "cached", CODEX_FIXTURE_SUMMARY: "detailed" });
+  for (const permission of ["supervised", "autoAcceptEdits", "fullAccess"]) {
+    const { agent } = await session(t, f, { permission, effort: "xhigh", mcp: undefined });
+    await agent.turn({ text: "ping" });
+    await agent.close();
+  }
+  for (const thread of f.requests("thread/start")) assert.deepEqual(thread.params.config, {});
+  const turns = f.requests("turn/start").map(({ params }) => params);
+  const policies = turns.map(({ approvalPolicy, approvalsReviewer, sandboxPolicy }) =>
+    ({ approvalPolicy, approvalsReviewer, sandboxPolicy }));
+  assert.deepEqual(policies, ["supervised", "autoAcceptEdits", "fullAccess"].map(turnPermissions));
+  assert.deepEqual(turns.map(({ effort, summary }) => [effort, summary]), Array(3).fill(["xhigh", "detailed"]));
+});
+
+test("a saved thread resumes without its turns, unarchiving it first when Codex archived it", async (t) => {
+  const f = fixture(t, { CODEX_FIXTURE_ARCHIVED: "1" });
+  const { agent, host: fake } = await session(t, f, { session: "thread-saved", model: "text-only" });
+  assert.equal(agent.supportsImages, false);
+  const resumes = f.requests("thread/resume").map(({ params }) => params);
+  assert.equal(resumes.length, 2);
+  assert.deepEqual(resumes[1],
+    { threadId: "thread-saved", excludeTurns: true, cwd: f.cwd, model: "text-only", config: mcpConfig });
+  assert.deepEqual(f.requests("thread/unarchive").map(({ params }) => params), [{ threadId: "thread-saved" }]);
+  assert.deepEqual(await agent.turn({ text: "next" }), { text: "echo next" });
+  assert.equal(f.requests("thread/start").length, 0);
+  assert.equal(f.requests("turn/start")[0].params.threadId, "thread-saved");
+  assert.deepEqual(fake.calls.sessions, []);
+
+  const busy = fixture(t);
+  await assert.rejects(open({ cwd: busy.cwd, model: "gpt-test", permission: "supervised", session: "thread-busy", mcp,
+    runtime: busy.runtime, host: host() }), /open in another Codex client/);
+});
+
+test("command, edit and permission requests become approval cards and answer Codex", async (t) => {
+  const f = fixture(t);
+  const decisions = [true, false, true];
+  const fake = host({ approve: () => decisions.shift() });
+  const { agent } = await session(t, f, { host: fake });
+  const result = await agent.turn({ text: "approve" });
+  assert.deepEqual(JSON.parse(result.text), {
+    command: { decision: "accept" },
+    edit: { decision: "decline" },
+    granted: { permissions: { fileSystem: { write: [`${f.cwd}/out`] }, network: { enabled: true } }, scope: "turn" },
+    legacy: { decision: { denied: { rejection: "This client does not approve legacy requests." } } },
+  });
+  assert.deepEqual(fake.calls.approvals, [
+    { tool: "bash", details: `rm -rf build\ncwd ${f.cwd}\n\nClean the build folder` },
+    { tool: "edit", details: "update a.txt\n\n@@ -1 +1 @@\n-old\n+new" },
+    { tool: "write access", details: `write ${f.cwd}/out\nnetwork\ncwd ${f.cwd}\n\nWrite the report` },
+  ]);
+
+  const declining = host({ approve: () => false });
+  const second = await session(t, fixture(t), { host: declining });
+  const declined = JSON.parse((await second.agent.turn({ text: "approve" })).text);
+  assert.deepEqual(declined.command, { decision: "decline" });
+  assert.deepEqual(declined.granted, { permissions: {}, scope: "turn" });
+});
+
+// Access for this time only: the "once" choice, and not "always allow".
+const appAccepted = { action: "accept", content: { approval: "once", always: false } };
+
+test("Full access runs commands and app access without cards but still asks about network access", async (t) => {
+  const f = fixture(t);
+  const fake = host({ approve: () => false });
+  const { agent } = await session(t, f, { host: fake, permission: "fullAccess" });
+  const approved = JSON.parse((await agent.turn({ text: "approve" })).text);
+  assert.deepEqual(approved.command, { decision: "accept" });
+  const app = JSON.parse((await agent.turn({ text: "app" })).text);
+  assert.deepEqual(app, { response: appAccepted, page: { action: "cancel" } });
+  // File changes and permission requests still come to the user; network access does too.
+  assert.deepEqual(fake.calls.approvals.map(({ tool }) => tool), ["edit", "write access"]);
+  const network = JSON.parse((await agent.turn({ text: "network" })).text);
+  assert.deepEqual(network, { decision: "decline" });
+  assert.deepEqual(fake.calls.approvals.at(-1),
+    { tool: "bash", details: `curl example.com\ncwd ${f.cwd}\nnetwork https example.com` });
+});
+
+test("app access such as Computer Use asks for the named app", async (t) => {
+  const f = fixture(t);
+  const answers = [true, false];
+  const fake = host({ approve: () => answers.shift() });
+  const { agent } = await session(t, f, { host: fake });
+  assert.deepEqual(JSON.parse((await agent.turn({ text: "app" })).text),
+    { response: appAccepted, page: { action: "cancel" } });
+  assert.deepEqual(fake.calls.approvals, [
+    { tool: "Safari", details: "Allow ChatGPT to use Safari?\n\nMCP server: computer-use" },
+  ]);
+  assert.deepEqual(JSON.parse((await agent.turn({ text: "app" })).text),
+    { response: { action: "decline" }, page: { action: "cancel" } });
+
+  assert.deepEqual(elicitationAcceptance({ mode: "form", requestedSchema: { type: "object", properties: {} } }),
+    { action: "accept", content: {} });
+  assert.deepEqual(elicitationAcceptance({ mode: "form", requestedSchema: {
+    type: "object", properties: { note: { type: "string" } }, required: ["note"],
+  } }), { action: "cancel" });
+});
+
+test("Codex's questions go to tncode's question card and come back by question id", async (t) => {
+  const f = fixture(t);
+  const fake = host({ ask: () => ({ status: "answered", answers: [
+    { questionID: "1", selected: ["Blue"] }, { questionID: "2", text: "Ada" },
+  ] }) });
+  const { agent } = await session(t, f, { host: fake });
+  const controller = new AbortController();
+  const result = await agent.turn({ text: "ask", signal: controller.signal });
+  assert.deepEqual(JSON.parse(result.text),
+    { answers: { q_color: { answers: ["Blue"] }, q_name: { answers: ["Ada"] } } });
+  assert.equal(fake.calls.questions[0].signal, controller.signal);
+  assert.deepEqual(fake.calls.questions[0].questions, [
+    { header: "Color", prompt: "Pick one", options: [
+      { label: "Red", description: "warm" }, { label: "Blue", description: "cool" },
+    ] },
+    { header: "Question", prompt: "Your name?", options: [] },
+  ]);
+
+  const dismissed = await session(t, fixture(t), { host: host() });
+  assert.deepEqual(JSON.parse((await dismissed.agent.turn({ text: "ask" })).text), { answers: {} });
+});
+
+test("stopping interrupts the Codex turn and keeps the reply so far", async (t) => {
+  const f = fixture(t);
+  const { agent } = await session(t, f);
+  const controller = new AbortController();
+  const result = agent.turn({
+    text: "wait", signal: controller.signal,
+    onText: (value) => { if (value === "partial") controller.abort(); },
+  });
+  assert.deepEqual(await result, { text: "partial" });
+  assert.deepEqual(f.requests("turn/interrupt").map(({ params }) => params),
+    [{ threadId: "thread-new", turnId: "turn-1" }]);
+  // The thread takes the next message.
+  assert.deepEqual(await agent.turn({ text: "after" }), { text: "echo after" });
+});
+
+test("steering adds input to the running turn, and is refused once the turn ends", async (t) => {
+  const f = fixture(t);
+  const { agent } = await session(t, f);
+  let steered;
+  const result = agent.turn({
+    text: "steer",
+    onText: (value) => { if (value === "working") steered = agent.steer({ text: "also this", images: [] }); },
+  });
+  assert.deepEqual(await result, { text: "working + also this" });
+  assert.equal(await steered, true);
+  assert.deepEqual(f.requests("turn/steer").map(({ params }) => params), [{
+    threadId: "thread-new", expectedTurnId: "turn-1", input: [{ type: "text", text: "also this", text_elements: [] }],
+  }]);
+  assert.equal(await agent.steer({ text: "late" }), false);
+});
+
+test("a failed turn reports Codex's error with the reply so far", async (t) => {
+  const f = fixture(t);
+  const { agent } = await session(t, f);
+  assert.deepEqual(await agent.turn({ text: "fail" }), { text: "Partly done", error: "Quota exceeded" });
+});
+
+test("status reports the version, account and models without starting a turn", async (t) => {
+  const f = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt" });
+  assert.deepEqual(await status({ runtime: f.runtime, cwd: f.cwd }), {
+    installed: true,
+    version: "9.9.9",
+    auth: "authenticated",
+    authLabel: "ChatGPT Pro 200 Subscription",
+    models: [
+      { id: "gpt-test", name: "GPT-Test-Codex", efforts: ["off", "low", "medium", "high", "xhigh", "max"],
+        defaultEffort: "medium", isDefault: true },
+      { id: "text-only", name: "Text Only" },
+    ],
+  });
+  assert.deepEqual(f.log().filter(({ method }) => method).map(({ method }) => method),
+    ["initialize", "initialized", "account/read", "model/list", "model/list"]);
+  assert.deepEqual(f.requests("account/read")[0].params, { refreshToken: false });
+  // The app-server is gone by the time status returns.
+  assert.throws(() => process.kill(f.log()[0].pid, 0), { code: "ESRCH" });
+
+  const slow = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt", CODEX_FIXTURE_MODELS: "fail" });
+  assert.deepEqual(await status({ runtime: slow.runtime, cwd: slow.cwd }), {
+    installed: true, version: "9.9.9", auth: "authenticated", authLabel: "ChatGPT Pro 200 Subscription", models: [],
+    error: "Codex did not return its model catalog in time.",
+  });
+
+  const key = fixture(t, { CODEX_FIXTURE_ACCOUNT: "apiKey" });
+  const withKey = await status({ runtime: key.runtime, cwd: key.cwd });
+  assert.equal(withKey.authLabel, "OpenAI API Key");
+  assert.equal(withKey.auth, "authenticated");
+});
+
+test("status says how to sign in when Codex needs an OpenAI login", async (t) => {
+  const f = fixture(t);
+  assert.deepEqual(await status({ runtime: f.runtime, cwd: f.cwd }), {
+    installed: true, version: "9.9.9", auth: "unauthenticated", models: [],
+    error: "Codex CLI is not authenticated. Run `codex login` and try again.",
+  });
+  const withHome = await status({ runtime: { ...f.runtime, home: "/tmp/codex work" }, cwd: f.cwd });
+  assert.equal(withHome.error,
+    'Codex CLI is not authenticated. Run `codex login` with CODEX_HOME set to "/tmp/codex work" and try again.');
+  assert.equal(f.requests("model/list").length, 0);
+});
+
+test("status reports a missing Codex CLI", async (t) => {
+  const f = fixture(t);
+  const runtime = { ...f.runtime, binaryPath: join(f.root, "missing", "codex") };
+  assert.deepEqual(await status({ runtime, cwd: f.cwd }), {
+    installed: false, auth: "unknown", models: [], error: "The configured Codex CLI executable is unavailable.",
+  });
+  await assert.rejects(open({ cwd: f.cwd, model: "gpt-test", permission: "supervised", mcp, runtime, host: host() }),
+    /executable is unavailable/);
+});

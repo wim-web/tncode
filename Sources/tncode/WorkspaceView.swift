@@ -4487,7 +4487,8 @@ struct WorkspaceView: View {
         if model.pendingAgentQuestion != nil { return String(localized: "Waiting for answers…") }
         if model.canSkipCompaction { return String(localized: "Compacting conversation…") }
         if !model.activity.isEmpty { return String(localized: "Running \(model.activity)…") }
-        return String(localized: "Pi is responding…")
+        let provider = model.effectiveModel.provider
+        return provider.isAgent ? String(localized: "\(provider.label) is responding…") : String(localized: "Pi is responding…")
     }
 
     /// WorkingTimelineRow: "Working for 12s" (or "Compacting for …") over a hairline, without a spinner.
@@ -4628,13 +4629,16 @@ struct WorkspaceView: View {
         let message = meta.message
         return HStack(spacing: 8) {
             if let incomplete = message.incompleteReply {
+                let agent = model.effectiveModel.provider.isAgent
                 Text(verbatim: incomplete == .interrupted ? "interrupted" : "truncated")
                     .t3Font(size: 10, design: .monospaced)
                     .foregroundStyle(palette.mutedForeground)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .overlay { Capsule().strokeBorder(palette.border.opacity(0.7)) }
-                    .help(incomplete == .interrupted
+                    // Codex, Claude and GitHub Copilot keep their own session; only Pi rebuilds requests from this history.
+                    .help(agent ? Text("This reply was interrupted.")
+                          : incomplete == .interrupted
                           ? Text("Pi skips this interrupted reply in future model requests.")
                           : Text("This reply reached a token limit. Pi may skip it when continuing."))
             }
@@ -4903,22 +4907,25 @@ struct WorkspaceView: View {
             }
             if !compact { branchButton }
             if showsPermissions && model.effectiveModel.supportsTools {
+                // A mode the thread's provider lacks shows, and runs, as Supervised (Pi has no Auto).
+                let provider = model.effectiveModel.provider
+                let permission = project.toolPermission.compatible(with: provider)
                 Button { showingPermissions.toggle() } label: {
                     HStack(spacing: 6) {
-                        LucideIcon(project.toolPermission.t3Glyph, size: 12)
-                        Text(verbatim: project.toolPermission.title).lineLimit(1)
+                        LucideIcon(permission.t3Glyph, size: 12)
+                        Text(verbatim: permission.title).lineLimit(1)
                     }
                     .t3Font(size: 12)
                 }
                 .buttonStyle(T3ChipButtonStyle(height: 24, horizontalPadding: 7, foreground: stripForeground,
                                                active: showingPermissions))
-                .help(Text("Permissions: \(project.toolPermission.title). \(project.toolPermission.summary)"))
-                .accessibilityLabel(Text("Permissions: \(project.toolPermission.title)"))
+                .help(Text("Permissions: \(permission.title). \(permission.summary)"))
+                .accessibilityLabel(Text("Permissions: \(permission.title)"))
                 .disabled(model.operationsInProgress)
                 .accessibilityIdentifier("tool-permissions")
                 // ComposerContextPermissions: a menu popup above the trigger, at its trailing edge.
                 .t3Popup(isPresented: $showingPermissions, placement: T3PopupPlacement(side: .top, align: .end)) {
-                    ComposerPermissionsPopover(selection: project.toolPermission) {
+                    ComposerPermissionsPopover(selection: permission, modes: ToolPermission.offered(by: provider)) {
                         model.setToolPermission($0)
                         showingPermissions = false
                     }
@@ -5177,7 +5184,8 @@ struct WorkspaceView: View {
                 providers: picker.providers, favorites: model.favoriteModels, current: current,
                 currentName: model.effectiveModelName, effort: model.effort(for: current),
                 disabled: !model.canChooseComposerModel,
-                permission: current.supportsTools ? model.project?.toolPermission : nil,
+                permission: current.supportsTools ? model.project?.toolPermission.compatible(with: current.provider) : nil,
+                permissionModes: ToolPermission.offered(by: current.provider),
                 permissionDisabled: model.operationsInProgress,
                 choose: { option in
                     if model.chooseComposerModel(option, in: picker.scope) { refreshComposerModelPicker() }

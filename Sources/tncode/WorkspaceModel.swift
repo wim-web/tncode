@@ -687,6 +687,8 @@ final class WorkspaceModel: ObservableObject {
     private let readCredential: (String) throws -> String?
     private let credentialExists: (String) throws -> Bool
     private let makeProcess: (URL, String) throws -> any PiConnection
+    /// Starts a helper for the agents that run on their own program: (script, working folder).
+    private let makeAgentProcess: (String, String) throws -> any PiConnection
     private let makeGitHubReader: (String) -> GitHubReader
     private let makeGhq: () async -> GhqClient?
     private var process: (any PiConnection)?
@@ -710,12 +712,17 @@ final class WorkspaceModel: ObservableObject {
     private var sentAttachmentRequests: [UUID: CheckedContinuation<ComposerAttachment.Payload?, Never>] = [:]
     private var activeTurnID: UUID?
     private var stopTimeout: Task<Void, Never>?
+    /// What Codex, Claude and GitHub Copilot's programs reported (agent-status.mjs), for Settings › Providers and
+    /// the model pickers, as T3 Code's provider status checks.
+    @Published private(set) var agentStatuses: [Provider: AgentStatus] = [:]
+    private var agentStatusCheck: (any PiConnection)?
 
     init(root: URL, keychainService: String, now: @escaping () -> Date = Date.init,
          piAgentDirectory: URL = PiHistoryDiscovery.localAgentDirectory,
          credentialExists: ((String) throws -> Bool)? = nil,
          readCredential: ((String) throws -> String?)? = nil,
          makeProcess: ((URL, String) throws -> any PiConnection)? = nil,
+         makeAgentProcess: ((String, String) throws -> any PiConnection)? = nil,
          makeLimitsHelper: (@MainActor (URL) throws -> ProviderLimitsStore.Helper)? = nil,
          makeGitHubReader: @escaping (String) -> GitHubReader = { GitHubReader(directory: $0) },
          makeGhq: @escaping () async -> GhqClient? = { await GhqClient.standard() }) {
@@ -731,7 +738,8 @@ final class WorkspaceModel: ObservableObject {
         let readKey = readCredential ?? vault.read
         let keyExists = credentialExists ?? vault.exists
         self.readCredential = { account in
-            if account.hasPrefix("pi:") { return nil }
+            // Pi's sign-ins live in Pi's folder; Codex, Claude and GitHub Copilot sign in with their own CLI.
+            if account.hasPrefix("pi:") || Provider(rawValue: account)?.isAgent == true { return nil }
             return try readKey(account)
         }
         self.credentialExists = { account in
@@ -739,10 +747,18 @@ final class WorkspaceModel: ObservableObject {
             return try keyExists(account)
         }
         self.makeProcess = makeProcess ?? { try PiProcess(config: $0, cwd: $1, loginDirectory: logins.directory) }
+        self.makeAgentProcess = makeAgentProcess ?? { try PiProcess(agentScript: $0, cwd: $1) }
         self.makeGitHubReader = makeGitHubReader
         self.makeGhq = makeGhq
         keybindings = KeybindingStore(root: root)
         openWorkspace()
+        // The app checks the agents' programs once it has the login shell's PATH; tests start their own helpers.
+        if makeProcess == nil && makeAgentProcess == nil {
+            Task { [weak self] in
+                await LoginShellEnvironment.load()
+                self?.checkAgents()
+            }
+        }
         // Shortcut hints across the window follow changed keybindings.
         keybindingChanges = keybindings.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
@@ -2482,8 +2498,7 @@ final class WorkspaceModel: ObservableObject {
                 guard let config = command.config else { throw WorkspaceError("The Pi transcript cannot access model credentials.") }
                 try replyToCredential(id, read: read, account: config.account, worker: worker)
             case let .modelCatalog(catalog, levels):
-                modelCatalog = catalog
-                modelThinkingLevels = levels
+                applyPiCatalog(catalog, levels)
             case .ready:
                 try select()
                 pendingThreadLink = nil
@@ -3157,7 +3172,7 @@ final class WorkspaceModel: ObservableObject {
 
     /// Models the Default model picker offers: every signed-in account, saved key and custom model.
     func defaultModelOptions(current: ModelSettings) -> [ComposerModelOption] {
-        var profiles = [current] + offeredPiLogins
+        var profiles = [current] + offeredAgents + offeredPiLogins
         for provider in [Provider.openai, .anthropic] where hasProviderKey(provider) {
             profiles.append(ModelSettings(provider: provider, model: provider.defaultModel))
         }
@@ -3216,6 +3231,61 @@ final class WorkspaceModel: ObservableObject {
     func refreshProviders() {
         providersCheckedAt = now()
         objectWillChange.send()
+        checkAgents()
+    }
+
+    /// Pi's bundled catalog replaces Pi's own instances and leaves the agents' models as their programs reported.
+    private func applyPiCatalog(_ catalog: [Provider: [String: String]],
+                                _ levels: [Provider: [String: [ModelSettings.ThinkingLevel]]]) {
+        modelCatalog = modelCatalog.filter { $0.key.isAgent }.merging(catalog.filter { !$0.key.isAgent }) { $1 }
+        modelThinkingLevels = modelThinkingLevels.filter { $0.key.isAgent }
+            .merging(levels.filter { !$0.key.isAgent }) { $1 }
+    }
+
+    /// Checks Codex, Claude and GitHub Copilot's programs: installed, version, sign-in and models.
+    func checkAgents() {
+        let providers = Provider.allCases.filter { $0.isAgent && workspace.preferences(for: $0).isEnabled }
+        guard agentStatusCheck == nil, !providers.isEmpty else { return }
+        let request = AgentStatusRequest(agents: providers.map { provider in
+            let runtime = workspace.preferences(for: provider).agentRuntime
+            return .init(provider: provider, binaryPath: runtime.binaryPath, launchArgs: runtime.launchArgs,
+                         home: runtime.home)
+        })
+        let worker: any PiConnection
+        do {
+            worker = try makeAgentProcess("agent-status.mjs", FileManager.default.homeDirectoryForCurrentUser.path)
+        } catch {
+            return
+        }
+        agentStatusCheck = worker
+        worker.onEvent = { [weak self, weak worker] event in
+            guard let self, let worker, self.agentStatusCheck === worker else { return }
+            switch event {
+            case let .agentStatus(status): self.receiveAgentStatus(status)
+            case .statusDone:
+                self.agentStatusCheck = nil
+                worker.close()
+            default: break
+            }
+        }
+        worker.onClose = { [weak self, weak worker] in
+            if let self, let worker, self.agentStatusCheck === worker { self.agentStatusCheck = nil }
+        }
+        do {
+            try worker.send(request)
+        } catch {
+            agentStatusCheck = nil
+            worker.close()
+        }
+    }
+
+    private func receiveAgentStatus(_ status: AgentStatus) {
+        agentStatuses[status.provider] = status
+        guard !status.models.isEmpty else { return }
+        modelCatalog[status.provider] = Dictionary(status.models.map { ($0.id, $0.name) }) { first, _ in first }
+        modelThinkingLevels[status.provider] = Dictionary(status.models.compactMap { model in
+            status.levels(for: model.id).map { (model.id, $0) }
+        }) { first, _ in first }
     }
 
     func providerStatus(_ provider: Provider) -> ProviderInstanceStatus {
@@ -3235,6 +3305,26 @@ final class WorkspaceModel: ObservableObject {
                 : .init(key: .warning, headline: String(localized: "Not authenticated · API key"), detail: nil)
         case .customEndpoint:
             return .init(key: .ready, headline: String(localized: "Available · Custom API endpoint"), detail: nil)
+        case .agentCLI:
+            // T3 Code's provider summary for a CLI: found or not, then its sign-in.
+            guard let status = agentStatuses[provider] else {
+                return .init(key: .neutral, headline: String(localized: "Checking provider status"), detail: nil)
+            }
+            guard status.installed else {
+                return .init(key: .error, headline: String(localized: "Not found"),
+                             detail: status.error ?? String(localized: "CLI not detected on PATH."))
+            }
+            switch status.auth {
+            case .authenticated:
+                return .init(key: .ready, headline: status.authLabel.map { String(localized: "Authenticated · \($0)") }
+                                 ?? String(localized: "Authenticated"), detail: status.error)
+            case .unauthenticated:
+                return .init(key: .warning, headline: status.authLabel.map { String(localized: "Not authenticated · \($0)") }
+                                 ?? String(localized: "Not authenticated"), detail: status.error)
+            case .unknown:
+                return .init(key: status.error == nil ? .ready : .warning, headline: String(localized: "Available"),
+                             detail: status.error)
+            }
         }
     }
 
@@ -3261,7 +3351,7 @@ final class WorkspaceModel: ObservableObject {
             guard var profile = piLogins.profiles().first(where: { $0.provider == provider }) else { return nil }
             profile.model = id
             return profile
-        case .apiKey:
+        case .apiKey, .agentCLI:
             return ModelSettings(provider: provider, model: id)
         case .customEndpoint:
             let preferences = workspace.preferences(for: .local)
@@ -3277,7 +3367,29 @@ final class WorkspaceModel: ObservableObject {
 
     func hasCredential(for settings: ModelSettings) -> Bool {
         guard let settings = try? settings.validated() else { return false }
+        if settings.provider.isAgent { return agentUnavailableReason(settings.provider) == nil }
         return (try? credentialExists(settings.account)) ?? false
+    }
+
+    /// Why an agent's program can't run a thread, from its last status check; nil while it is unchecked. The agent
+    /// signs in with its own CLI, so tncode holds no credential for it.
+    func agentUnavailableReason(_ provider: Provider) -> String? {
+        guard provider.isAgent, let status = agentStatuses[provider] else { return nil }
+        if !status.installed {
+            return status.error ?? String(localized: "\(provider.label) was not found. Install it or set its Binary path in Settings › Providers.")
+        }
+        if status.auth == .unauthenticated { return status.error ?? provider.missingCredentialMessage }
+        return nil
+    }
+
+    /// Codex, Claude and GitHub Copilot as the pickers offer them: each agent whose program was found, on the
+    /// model it reports as its default.
+    private var offeredAgents: [ModelSettings] {
+        Provider.allCases.filter(\.isAgent).compactMap { provider in
+            guard let status = agentStatuses[provider], status.installed else { return nil }
+            let model = status.models.first(where: { $0.isDefault == true })?.id ?? status.models.first?.id
+            return ModelSettings(provider: provider, model: model ?? provider.defaultModel)
+        }
     }
 
     /// A Pi sign-in choice without a working account, pointed at the account saved for its provider.
@@ -3319,8 +3431,8 @@ final class WorkspaceModel: ObservableObject {
         let custom = Provider.instanceOrder.flatMap { provider in
             (workspace.preferences(for: provider).customModels ?? []).compactMap { instanceModel(provider, id: $0) }
         }
-        return composerModelOptions(profiles: [effectiveModel, inheritedModel, workspace.model] + offeredPiLogins
-                                        + custom,
+        return composerModelOptions(profiles: [effectiveModel, inheritedModel, workspace.model] + offeredAgents
+                                        + offeredPiLogins + custom,
                                     lockedAccount: lockedModelAccount)
     }
 
@@ -3343,6 +3455,9 @@ final class WorkspaceModel: ObservableObject {
                 reason = String(localized: "Check this model’s configuration in Settings.")
             } else if let lockedAccount, settings.account != lockedAccount {
                 reason = String(localized: "Start a new thread to switch providers.")
+            } else if settings.provider.isAgent {
+                // The agent checks its own models, custom ones included.
+                reason = agentUnavailableReason(settings.provider)
             } else if settings.provider != .local, let catalog = modelCatalog[settings.provider],
                       catalog[settings.model] == nil {
                 reason = String(localized: "This model is missing from Pi’s bundled catalog.")
@@ -3394,7 +3509,9 @@ final class WorkspaceModel: ObservableObject {
         }
         for index in providers.indices where !providers[index].locked {
             guard let settings = providers[index].options.lazy.compactMap({ try? $0.settings.validated() }).first else { continue }
-            if (try? credentialExists(settings.account)) != true {
+            if settings.provider.isAgent {
+                providers[index].setupReason = agentUnavailableReason(settings.provider)
+            } else if (try? credentialExists(settings.account)) != true {
                 providers[index].setupReason = settings.provider.missingCredentialMessage
             }
         }
@@ -3758,7 +3875,12 @@ final class WorkspaceModel: ObservableObject {
         inherited.thinkingLevel = nil
         let config = try (writing.writerModel.map(selectableModel) ?? inherited).validated()
         try Task.checkCancellation()
-        let worker = try makeProcess(store.config, context.checkout.root)
+        // Codex and Claude write it with their own CLI, as T3 Code's text generators do; T3 Code has none for Copilot.
+        if config.provider == .copilot {
+            throw WorkspaceError("GitHub Copilot can’t write commit messages. Choose another model under Settings › Source control & issues.")
+        }
+        let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", context.checkout.root)
+            : try makeProcess(store.config, context.checkout.root)
         defer { worker.close() }
         let (events, input) = AsyncStream<PiEvent>.makeStream()
         defer { input.finish() }
@@ -3766,7 +3888,9 @@ final class WorkspaceModel: ObservableObject {
         worker.onClose = { input.finish() }
         try worker.send(GenerateCommitMessage(config: config, patch: context.patch, style: writing.style,
                                               instructions: writing.style == .custom ? writing.customInstructions : nil,
-                                              relatedSubjects: context.relatedSubjects))
+                                              relatedSubjects: context.relatedSubjects,
+                                              runtime: config.provider.isAgent
+                                                ? workspace.preferences(for: config.provider).agentRuntime : nil))
         for await event in events {
             try Task.checkCancellation()
             switch event {
@@ -4007,6 +4131,12 @@ final class WorkspaceModel: ObservableObject {
                               fromComposer: Bool = false, requiresKey: Bool = true) throws -> Bool {
         if let reason = attachmentSendError(for: attachments ?? []) { throw WorkspaceError(reason) }
         let settings = try effectiveModel.validated()
+        // Codex, Claude and GitHub Copilot sign in with their own CLI.
+        if settings.provider.isAgent {
+            guard let reason = agentUnavailableReason(settings.provider) else { return true }
+            error = reason
+            return false
+        }
         guard let key = try readCredential(settings.account) else {
             if !requiresKey { return true }
             if settings.provider.piProviderID != nil {
@@ -4371,9 +4501,10 @@ final class WorkspaceModel: ObservableObject {
         let imported = thread.importedPiSessionID != nil
         let config = imported ? nil : try modelSettings(for: thread, in: project).validated()
         let history = store.history(project: project.id, conversation: thread.id)
-        // Threads from the Codex app-server route, which tncode no longer runs, keep their history in Codex.
+        // Threads from tncode's earlier Codex route keep their history only in Codex, under a mapping this version
+        // does not read.
         if FileManager.default.fileExists(atPath: history.appendingPathComponent("codex-thread.json").path) {
-            throw WorkspaceError("This conversation was made with Codex, which tncode no longer runs.")
+            throw WorkspaceError("This conversation was made with tncode’s earlier Codex support and can’t be opened.")
         }
         return OpenConversation(cwd: thread.workingLocation.directory(in: project),
                                     sessionDir: history.path,
@@ -4382,7 +4513,10 @@ final class WorkspaceModel: ObservableObject {
                                     toolPermission: project.toolPermission, forkMessageID: thread.forkOrigin?.messageID,
                                     requireHistory: imported,
                                     readableThreads: imported ? nil : readableThreads(excluding: thread.id),
-                                    launchArgs: try launchArguments(for: config))
+                                    launchArgs: config?.provider.isAgent == true ? nil : try launchArguments(for: config),
+                                    runtime: config.flatMap {
+                                        $0.provider.isAgent ? workspace.preferences(for: $0.provider).agentRuntime : nil
+                                    })
     }
 
     /// The Launch arguments of the instance a session runs on.
@@ -4395,6 +4529,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func conversationWorker(_ store: WorkspaceStore, command: OpenConversation) throws -> any PiConnection {
+        // Codex, Claude and GitHub Copilot run on their own program, as T3 Code runs them.
+        if command.config?.provider.isAgent == true { return try makeAgentProcess("agent-worker.mjs", command.cwd) }
         return try makeProcess(store.config, command.config == nil ? store.root.path : command.cwd)
     }
 
@@ -4483,8 +4619,7 @@ final class WorkspaceModel: ObservableObject {
                 endParkedTurn(id, error: String(localized: "The Pi helper disconnected during Keychain access."))
             }
         case let .modelCatalog(catalog, levels):
-            modelCatalog = catalog
-            modelThinkingLevels = levels
+            applyPiCatalog(catalog, levels)
         case let .history(history):
             turn.messages = history
             turn.partial = ""
@@ -4536,7 +4671,8 @@ final class WorkspaceModel: ObservableObject {
             endParkedTurn(id, error: error)
         case let .fatal(error):
             endParkedTurn(id, error: error)
-        case .ready, .sentAttachment, .compactionSkipped, .forked, .commitMessage, .extensionStatus:
+        case .ready, .sentAttachment, .compactionSkipped, .forked, .commitMessage, .extensionStatus,
+             .agentStatus, .statusDone:
             break
         }
     }
@@ -4697,8 +4833,7 @@ final class WorkspaceModel: ObservableObject {
                 connectionFailed(String(localized: "The Pi helper disconnected during Keychain access."))
             }
         case let .modelCatalog(catalog, levels):
-            modelCatalog = catalog
-            modelThinkingLevels = levels
+            applyPiCatalog(catalog, levels)
         case let .ready(history, supportsImages, commands):
             guard phase == .connecting else { return }
             if let directory = workingDirectory { piCommandsByDirectory[directory] = commands }
@@ -4794,7 +4929,7 @@ final class WorkspaceModel: ObservableObject {
                 self.error = error.localizedDescription
                 queueDelivery.paused = true
             }
-        case .commitMessage:
+        case .commitMessage, .agentStatus, .statusDone:
             break
         case let .forked(threadID, error):
             finishFork(threadID, failure: error)
@@ -4947,7 +5082,10 @@ extension WorkspaceModel {
                 threadID: parent.id, sessionDir: store.history(project: project.id, conversation: parent.id).path,
                 cutoff: child.cutoff
             )
-            let worker = try makeProcess(store.config, cwd)
+            // A side chat on Codex, Claude or GitHub Copilot runs on that agent's program, with the parent's
+            // conversation as text: their sessions can't be copied up to a message as Pi's can.
+            let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", cwd)
+                : try makeProcess(store.config, cwd)
             session.process = worker
             session.error = nil
             session.phase = .connecting
@@ -4963,7 +5101,9 @@ extension WorkspaceModel {
                                              config: config, toolPermission: project.toolPermission,
                                              requireHistory: child.hasStarted, sideChatSource: source,
                                              readableThreads: readableThreads(excluding: child.id),
-                                             launchArgs: try launchArguments(for: config)))
+                                             launchArgs: config.provider.isAgent ? nil : try launchArguments(for: config),
+                                             runtime: config.provider.isAgent
+                                                ? workspace.preferences(for: config.provider).agentRuntime : nil))
         } catch {
             sideChatFailed(session, error.localizedDescription)
         }
@@ -5029,7 +5169,8 @@ extension WorkspaceModel {
             }
             let id = UUID()
             try saveSideChat(scope) { $0.submissionID = id }
-            let context = child.hasStarted ? nil : SideChat.context(after: child.cutoff, in: messages)
+            let context = child.hasStarted ? nil
+                : SideChat.context(after: child.model.provider.isAgent ? nil : child.cutoff, in: messages)
             do {
                 let mentioned = threadContexts(in: child.prompt)
                 try worker.send(SendPrompt(turnID: id, text: child.prompt, submissionID: id,

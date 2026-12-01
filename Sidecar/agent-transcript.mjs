@@ -1,0 +1,108 @@
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+// tncode's own history for a thread that runs on an agent's program (Codex, Claude, GitHub Copilot), as T3 Code keeps
+// its own: what the user sent and the agent's replies, beside the id of the agent's session that continues it.
+// Pi threads keep Pi's session file instead.
+
+export const agentThreadFile = "agent-thread.json";
+export const agentMessagesFile = "messages.ndjson";
+export const agentProviders = ["codex", "claude", "copilot"];
+
+const maxImageBase64 = Math.ceil((4 * 1024 * 1024) / 3) * 4;
+
+/** The agent and its session for a thread folder, or undefined when the folder has no agent thread. */
+export function readAgentThread(sessionDir) {
+  const path = join(sessionDir, agentThreadFile);
+  if (!existsSync(path)) return;
+  try {
+    const value = JSON.parse(readFileSync(path, "utf8"));
+    if (!agentProviders.includes(value?.agent)) return;
+    return { agent: value.agent, session: typeof value.session === "string" && value.session ? value.session : undefined };
+  } catch {
+    return;
+  }
+}
+
+/** The saved records, oldest first. Lines a crash cut short are skipped. */
+export function readAgentMessages(sessionDir) {
+  const path = join(sessionDir, agentMessagesFile);
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").split("\n").flatMap((line) => {
+    if (!line.trim()) return [];
+    try {
+      const record = JSON.parse(line);
+      return (record?.role === "user" || record?.role === "assistant") && typeof record.id === "string" &&
+        typeof record.text === "string" ? [record] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function sentText(attachment) {
+  const { mimeType, textData } = attachment ?? {};
+  return mimeType === "text/plain" && typeof textData === "string" && textData ? { mimeType, data: textData } : undefined;
+}
+
+function sentImage(attachment) {
+  const { mimeType, imageData } = attachment ?? {};
+  return (mimeType === "image/png" || mimeType === "image/jpeg") && typeof imageData === "string" && imageData &&
+    imageData.length <= maxImageBase64 ? { mimeType, data: imageData } : undefined;
+}
+
+/** A thread's history in the form the app shows, like worker.mjs's history(). */
+export function agentHistory(records) {
+  return records.map(({ id, role, text, queuedID, submissionID, attachments, incompleteReply }) => ({
+    id, role, text, queuedID, submissionID,
+    attachments: attachments?.map((attachment) => ({
+      id: attachment.id, name: attachment.name, mimeType: attachment.mimeType,
+      hasImage: Boolean(sentImage(attachment)),
+      hasText: attachment.mimeType === "text/plain" ? Boolean(sentText(attachment)) : undefined,
+    })),
+    // Forks copy Pi's session file; an agent's session cannot be cut at a message yet.
+    canFork: false,
+    incompleteReply,
+  }));
+}
+
+/**
+ * Opens the thread folder's history for `agent`, creating it for a new thread. Throws when the folder belongs to
+ * Pi or to another agent.
+ */
+export function openAgentTranscript(sessionDir, { agent }) {
+  const saved = readAgentThread(sessionDir);
+  if (saved && saved.agent !== agent) throw new Error("This conversation was made with another agent.");
+  if (readdirSync(sessionDir).some((name) => name.endsWith(".jsonl"))) {
+    throw new Error("This conversation was made with Pi.");
+  }
+  let session = saved?.session;
+  const writeThread = () => writeFileSync(join(sessionDir, agentThreadFile),
+    JSON.stringify({ version: 1, agent, session: session ?? null }) + "\n", { mode: 0o600, flush: true });
+  if (!saved) writeThread();
+  let records = readAgentMessages(sessionDir);
+
+  return {
+    get session() { return session; },
+    saveSession(id) {
+      if (typeof id !== "string" || !id || id === session) return;
+      session = id;
+      writeThread();
+    },
+    records: () => records,
+    history: () => agentHistory(records),
+    /** Saves a record and returns it. */
+    append(record) {
+      const saved = { id: randomUUID(), at: Date.now(), ...record };
+      appendFileSync(join(sessionDir, agentMessagesFile), JSON.stringify(saved) + "\n", { mode: 0o600, flush: true });
+      records = [...records, saved];
+      return saved;
+    },
+    sentAttachment(type, messageID, attachmentID) {
+      const record = records.find(({ id, role }) => id === messageID && role === "user");
+      const attachment = record?.attachments?.find(({ id }) => id === attachmentID);
+      return type === "readSentImage" ? sentImage(attachment) : sentText(attachment);
+    },
+  };
+}

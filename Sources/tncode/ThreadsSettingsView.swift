@@ -279,6 +279,7 @@ extension ToolPermission {
         switch self {
         case .supervised: String(localized: "Ask before commands and file changes.")
         case .autoAcceptEdits: String(localized: "Auto-approve edits, ask before other actions.")
+        case .auto: String(localized: "Supported providers approve routine actions; others still ask.")
         case .fullAccess: String(localized: "Allow commands and edits without prompts.")
         }
     }

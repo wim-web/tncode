@@ -1,0 +1,337 @@
+import assert from "node:assert/strict";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { open, permissionDisposition, signInMessage, status } from "./copilot-agent.mjs";
+
+const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
+const mcp = { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } };
+const mcpEntry = { type: "http", name: "tncode", url: mcp.url, headers: [{ name: "Authorization", value: "Bearer secret" }] };
+
+// A fake `copilot` in a fresh folder: findAgent runs only an executable outside the project and any repository.
+function fakeCopilot(t, env = {}) {
+  const root = mkdtempSync(join(tmpdir(), "tncode-copilot-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "bin"));
+  const binaryPath = join(root, "bin", "copilot");
+  copyFileSync(join(import.meta.dirname, "fixtures/acp-agent.mjs"), binaryPath);
+  chmodSync(binaryPath, 0o755);
+  const cwd = join(root, "project");
+  mkdirSync(cwd);
+  const logFile = join(root, "messages.jsonl");
+  const runtime = {
+    binaryPath,
+    launchArgs: "",
+    env: { HOME: root, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, FAKE_ACP_LOG: logFile, ...env },
+  };
+  const messages = () => existsSync(logFile)
+    ? readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+  return {
+    root, cwd, runtime, messages,
+    params: (method) => messages().filter((message) => message.method === method).map(({ params }) => params),
+    pids: () => messages().filter((message) => message.pid).map(({ pid }) => pid),
+  };
+}
+
+function fakeHost({ approve = async () => true } = {}) {
+  const seen = { saved: [], notices: [], cards: [] };
+  return {
+    seen,
+    host: {
+      saveSession: (id) => seen.saved.push(id),
+      approve: async (card) => {
+        seen.cards.push(card);
+        return approve(card);
+      },
+      ask: async () => ({ status: "cancelled" }),
+      notice: (level, text) => seen.notices.push([level, text]),
+    },
+  };
+}
+
+async function openCopilot(t, fake, { host = fakeHost().host, ...options } = {}) {
+  const agent = await open({
+    cwd: fake.cwd, model: "gpt-5.3-codex", permission: "supervised", mcp, runtime: fake.runtime, host, ...options,
+  });
+  t.after(() => agent.close());
+  return agent;
+}
+
+async function turn(agent, text, { images = [], signal = new AbortController().signal, onText } = {}) {
+  const texts = [];
+  const activities = [];
+  const result = await agent.turn({
+    text, images, signal,
+    onText: (value) => {
+      texts.push(value);
+      onText?.(value);
+    },
+    onActivity: (label) => activities.push(label),
+  });
+  return { ...result, texts, activities };
+}
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test("a new thread starts a Copilot session with tncode's MCP server, its model and effort, and streams the reply", async (t) => {
+  const fake = fakeCopilot(t);
+  const { seen, host } = fakeHost();
+  const agent = await openCopilot(t, fake, { effort: "high", host, runtime: { ...fake.runtime, launchArgs: "--log-level 'debug'" } });
+  assert.deepEqual(seen.saved, ["fake-session-1"]);
+  assert.equal(agent.supportsImages, true);
+  assert.equal(agent.steer, undefined);
+
+  const [started] = fake.messages();
+  assert.deepEqual(started.argv, ["--acp", "--log-level", "debug"]);
+  assert.equal(started.cwd, realpathSync(fake.cwd));
+  const [init] = fake.params("initialize");
+  assert.equal(init.protocolVersion, 1);
+  assert.deepEqual(init.clientInfo, { name: "tncode", version: "1.0.0" });
+  assert.deepEqual(init.clientCapabilities.fs, { readTextFile: false, writeTextFile: false });
+  assert.equal(init.clientCapabilities.terminal, false);
+  const events = init.clientCapabilities._meta["github.com/copilot"].events;
+  for (const name of ["assistant.turn_start", "assistant.idle", "assistant.message_delta", "session.compaction_complete", "tool.execution_start"]) {
+    assert.ok(events.includes(name), name);
+  }
+  assert.deepEqual(fake.params("session/new"), [{ cwd: fake.cwd, mcpServers: [mcpEntry] }]);
+  // The model first, then the effort it lists; Copilot's own mode stays as it is.
+  assert.deepEqual(fake.params("session/set_config_option"), [
+    { sessionId: "fake-session-1", configId: "model", value: "gpt-5.3-codex" },
+    { sessionId: "fake-session-1", configId: "reasoning_effort", value: "high" },
+  ]);
+
+  const reply = await turn(agent, "hello there", { images: [{ mimeType: "image/png", data: png }] });
+  assert.equal(reply.error, undefined);
+  // A subagent's text is not part of the reply, and nothing Copilot said before the turn is either.
+  assert.equal(reply.text, "Hello [gpt-5.3-codex high images=image/png]");
+  assert.deepEqual(reply.texts, ["Hel", "Hello", "Hello [gpt-5.3-codex high images=image/png]"]);
+  assert.deepEqual(reply.activities, ["Read README.md", "ls -la"]);
+  assert.deepEqual(fake.params("session/prompt"), [{
+    sessionId: "fake-session-1",
+    prompt: [{ type: "text", text: "hello there" }, { type: "image", data: png, mimeType: "image/png" }],
+  }]);
+
+  const [pid] = fake.pids();
+  await agent.close();
+  assert.equal(alive(pid), false);
+});
+
+test("the model is always set, an effort the model lacks is left alone, and an unknown model keeps Copilot's", async (t) => {
+  // session/new names a built-in default (github/copilot-cli#5363), so even the "current" model is set.
+  const current = fakeCopilot(t);
+  await openCopilot(t, current, { model: "claude-sonnet-5.5" });
+  assert.deepEqual(current.params("session/set_config_option").map(({ configId, value }) => [configId, value]),
+    [["model", "claude-sonnet-5.5"]]);
+
+  const auto = fakeCopilot(t);
+  await openCopilot(t, auto, { model: "auto", effort: "high" });
+  assert.deepEqual(auto.params("session/set_config_option").map(({ configId, value }) => [configId, value]), [["model", "auto"]]);
+
+  const unknown = fakeCopilot(t);
+  const { seen, host } = fakeHost();
+  await openCopilot(t, unknown, { model: "retired-model", effort: "low", host });
+  assert.deepEqual(unknown.params("session/set_config_option").map(({ configId, value }) => [configId, value]),
+    [["reasoning_effort", "low"]]);
+  assert.deepEqual(seen.notices, [["warning", "GitHub Copilot does not offer retired-model, so it uses its default model."]]);
+});
+
+test("an existing thread loads its Copilot session without its replay, and a failed load starts a new one", async (t) => {
+  const fake = fakeCopilot(t);
+  const { seen, host } = fakeHost();
+  const agent = await openCopilot(t, fake, { session: "saved-1", host });
+  assert.deepEqual(fake.params("session/load"), [{ sessionId: "saved-1", cwd: fake.cwd, mcpServers: [mcpEntry] }]);
+  assert.deepEqual(fake.params("session/new"), []);
+  assert.deepEqual(seen.saved, []);
+  assert.deepEqual(fake.params("session/set_config_option")[0], { sessionId: "saved-1", configId: "model", value: "gpt-5.3-codex" });
+  const reply = await turn(agent, "say hi");
+  assert.deepEqual([reply.text, reply.error], ["ok", undefined]);
+
+  const failing = fakeCopilot(t, { FAKE_ACP_LOAD: "fail" });
+  const other = fakeHost();
+  await openCopilot(t, failing, { session: "gone-1", host: other.host });
+  assert.equal(failing.params("session/load").length, 1);
+  assert.equal(failing.params("session/new").length, 1);
+  assert.deepEqual(other.seen.saved, ["fake-session-1"]);
+  assert.deepEqual(other.seen.notices.map(([level]) => level), ["warning"]);
+});
+
+test("images go only to a Copilot that takes them", async (t) => {
+  const fake = fakeCopilot(t, { FAKE_ACP_IMAGES: "0" });
+  const agent = await openCopilot(t, fake);
+  assert.equal(agent.supportsImages, false);
+  const reply = await turn(agent, "hello", { images: [{ mimeType: "image/png", data: png }] });
+  assert.equal(reply.text, "Hello [gpt-5.3-codex medium images=]");
+  assert.deepEqual(fake.params("session/prompt")[0].prompt, [{ type: "text", text: "hello" }]);
+});
+
+test("permission requests follow the thread's permission mode", async (t) => {
+  const expected = {
+    // [word, card tool or undefined when allowed without a card, outcome]
+    supervised: [["run", "bash", "allow-once"], ["edit", "edit", "allow-once"], ["read", undefined, "allow-once"],
+      ["fetch", "fetch", "allow-once"]],
+    autoAcceptEdits: [["run", "bash", "allow-once"], ["edit", undefined, "allow-once"], ["read", undefined, "allow-once"]],
+    auto: [["run", undefined, "allow-once"], ["edit", undefined, "allow-once"], ["fetch", undefined, "allow-once"]],
+    fullAccess: [["run", undefined, "allow-once"], ["edit", undefined, "allow-once"], ["fetch", undefined, "allow-once"]],
+  };
+  for (const [permission, cases] of Object.entries(expected)) {
+    const fake = fakeCopilot(t);
+    const { seen, host } = fakeHost();
+    const agent = await openCopilot(t, fake, { permission, host });
+    for (const [word, tool, outcome] of cases) {
+      seen.cards.length = 0;
+      const reply = await turn(agent, word);
+      assert.equal(reply.text, `outcome=${outcome}`, `${permission} ${word}`);
+      assert.deepEqual(seen.cards.map((card) => card.tool), tool ? [tool] : [], `${permission} ${word}`);
+    }
+  }
+
+  // The card shows what Copilot asks about; declining rejects once, and an agent without reject_once is cancelled.
+  const fake = fakeCopilot(t);
+  let answer = false;
+  const { seen, host } = fakeHost({ approve: async () => answer });
+  const agent = await openCopilot(t, fake, { host });
+  assert.equal((await turn(agent, "run")).text, "outcome=reject-once");
+  assert.deepEqual(seen.cards.at(-1), { tool: "bash", details: "List files\nls -la" });
+  assert.equal((await turn(agent, "edit")).text, "outcome=reject-once");
+  assert.deepEqual(seen.cards.at(-1), { tool: "edit", details: "Edit notes.txt\n/tmp/notes.txt" });
+  assert.equal((await turn(agent, "always")).text, "outcome=cancelled");
+  answer = true;
+  assert.equal((await turn(agent, "always")).text, "outcome=allow-always");
+
+  // Parallel requests get one card at a time.
+  let showing = 0;
+  let most = 0;
+  const parallel = fakeHost({
+    approve: async () => {
+      most = Math.max(most, ++showing);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      showing -= 1;
+      return true;
+    },
+  });
+  const both = await openCopilot(t, fakeCopilot(t), { host: parallel.host });
+  assert.equal((await turn(both, "two")).text, "allow-once,allow-once");
+  assert.deepEqual(parallel.seen.cards.map(({ details }) => details), ["Run a\necho a", "Run b\necho b"]);
+  assert.equal(most, 1);
+});
+
+test("Stop cancels the prompt and keeps the partial reply, also while a card waits", async (t) => {
+  const fake = fakeCopilot(t);
+  const stop = new AbortController();
+  let shown;
+  const cardShown = new Promise((resolve) => { shown = resolve; });
+  const { host } = fakeHost({
+    // tncode's host answers a pending card with false when the turn stops.
+    approve: () => {
+      shown();
+      return new Promise((resolve) => stop.signal.addEventListener("abort", () => resolve(false), { once: true }));
+    },
+  });
+  const agent = await openCopilot(t, fake, { host });
+  const waiting = new AbortController();
+  const reply = await turn(agent, "wait", { signal: waiting.signal, onText: () => waiting.abort() });
+  assert.deepEqual([reply.text, reply.error], ["partial", undefined]);
+  assert.deepEqual(fake.params("session/cancel"), [{ sessionId: "fake-session-1" }]);
+
+  const card = turn(agent, "run", { signal: stop.signal });
+  await cardShown;
+  stop.abort();
+  const stopped = await card;
+  assert.deepEqual([stopped.text, stopped.error], ["outcome=cancelled", undefined]);
+  assert.deepEqual(fake.messages().find((message) => message.id === "perm-1")?.result, { outcome: { outcome: "cancelled" } });
+});
+
+test("a turn ends at Copilot's idle while session/prompt stays open (github/copilot-cli#5293)", async (t) => {
+  const fake = fakeCopilot(t);
+  const agent = await openCopilot(t, fake);
+  const early = await turn(agent, "async work");
+  assert.deepEqual([early.text, early.error], ["done early", undefined]);
+  const next = await turn(agent, "say more");
+  assert.deepEqual([next.text, next.error], ["ok", undefined]);
+});
+
+test("a lost Copilot session says so and restarts Copilot on the next turn", async (t) => {
+  const fake = fakeCopilot(t);
+  const agent = await openCopilot(t, fake);
+  const lost = await turn(agent, "lost");
+  assert.equal(lost.error, "GitHub Copilot lost this session. Send the message again to restart it.");
+  const [first] = fake.pids();
+  const again = await turn(agent, "say again");
+  assert.deepEqual([again.text, again.error], ["ok", undefined]);
+  assert.equal(alive(first), false);
+  assert.equal(fake.params("initialize").length, 2);
+  assert.deepEqual(fake.params("session/load").map(({ sessionId }) => sessionId), ["fake-session-1"]);
+
+  assert.equal((await turn(agent, "refuse")).error, "GitHub Copilot refused this request.");
+});
+
+test("a signed-out Copilot opens, and each turn asks the user to sign in", async (t) => {
+  const fake = fakeCopilot(t, { FAKE_ACP_AUTH: "missing" });
+  const agent = await openCopilot(t, fake);
+  assert.equal(agent.supportsImages, true);
+  const reply = await turn(agent, "hello");
+  assert.deepEqual([reply.text, reply.error], ["", signInMessage]);
+  assert.equal(fake.params("session/prompt").length, 0);
+  assert.equal(fake.pids().filter(alive).length, 0);
+});
+
+test("status lists Copilot's models and each model's efforts without sending a prompt", async (t) => {
+  const fake = fakeCopilot(t);
+  const result = await status({ runtime: fake.runtime, cwd: fake.cwd });
+  assert.deepEqual(result, {
+    installed: true,
+    version: "1.0.117",
+    auth: "authenticated",
+    models: [
+      { id: "auto", name: "Auto" },
+      { id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5", isDefault: true, efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "max" },
+      { id: "gpt-5.3-codex", name: "GPT-5.3-Codex", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+    ],
+  });
+  const [created] = fake.params("session/new");
+  assert.deepEqual(created.mcpServers, []);
+  assert.notEqual(created.cwd, fake.cwd);
+  assert.equal(existsSync(created.cwd), false);
+  assert.equal(fake.params("session/prompt").length, 0);
+  // The current model is probed first, and the session is put back on it.
+  assert.deepEqual(fake.params("session/set_config_option").map(({ value }) => value),
+    ["claude-sonnet-5.5", "auto", "gpt-5.3-codex", "claude-sonnet-5.5"]);
+  assert.deepEqual(fake.params("session/delete"), []);
+  assert.equal(fake.pids().filter(alive).length, 0);
+
+  const deleting = fakeCopilot(t, { FAKE_ACP_DELETE: "1" });
+  assert.equal((await status({ runtime: deleting.runtime, cwd: deleting.cwd })).auth, "authenticated");
+  assert.deepEqual(deleting.params("session/delete"), [{ sessionId: "fake-session-1" }]);
+});
+
+test("status tells a signed-out Copilot and a missing one apart", async (t) => {
+  const signedOut = fakeCopilot(t, { FAKE_ACP_AUTH: "missing" });
+  assert.deepEqual(await status({ runtime: signedOut.runtime, cwd: signedOut.cwd }),
+    { installed: true, version: "1.0.117", auth: "unauthenticated", models: [], error: signInMessage });
+  assert.equal(signedOut.pids().filter(alive).length, 0);
+
+  const missing = fakeCopilot(t);
+  assert.deepEqual(await status({ runtime: { ...missing.runtime, binaryPath: join(missing.root, "nowhere", "copilot") }, cwd: missing.cwd }),
+    { installed: false, auth: "unknown", models: [], error: "The configured GitHub Copilot CLI executable is unavailable." });
+});
+
+test("the permission policy matches T3 Code's ACP client policy", () => {
+  for (const permission of ["supervised", "autoAcceptEdits", "auto", "fullAccess"]) {
+    for (const kind of ["read", "search", "think"]) assert.equal(permissionDisposition(permission, kind), "allow");
+  }
+  for (const kind of ["edit", "delete", "move", "execute", "fetch", "other"]) {
+    assert.equal(permissionDisposition("supervised", kind), "ask");
+    assert.equal(permissionDisposition("autoAcceptEdits", kind), ["edit", "delete", "move"].includes(kind) ? "allow" : "ask");
+    assert.equal(permissionDisposition("auto", kind), "allow");
+    assert.equal(permissionDisposition("fullAccess", kind), "allow");
+    assert.equal(permissionDisposition("unknown", kind), "ask");
+  }
+});

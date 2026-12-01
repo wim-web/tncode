@@ -27,7 +27,8 @@ jobs:
           cache-dependency-path: Sidecar/package-lock.json
 
       - name: Install pinned Sidecar dependencies
-        run: npm --prefix Sidecar ci --ignore-scripts --no-audit --no-fund
+        # The Claude Agent SDK's bundled Claude Code (optional) and its peers stay out, as in the app.
+        run: npm --prefix Sidecar ci --ignore-scripts --no-audit --no-fund --omit=optional --omit=peer
 
       - name: Run headless verification
         run: node scripts/verify-headless.mjs

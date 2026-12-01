@@ -11,7 +11,7 @@ const usage = `Usage: node scripts/verify-headless.mjs
 Runs Pi worker and session fixtures on loopback HTTP, checkout Git, and every
 Swift test that does not create AppKit windows. Requires macOS, Swift 6.2+,
 Node.js 22.19+, and the pinned Sidecar dependencies. From tncode, install them with
-npm --prefix Sidecar ci --ignore-scripts.
+npm --prefix Sidecar ci --ignore-scripts --omit=optional --omit=peer.
 
 Swift tests that create AppKit windows skip unless TNCODE_TEST_DESKTOP=dedicated.
 Run them, verify-app.mjs, verify-file-drops.mjs, and verify-native-paste.mjs in a
@@ -40,7 +40,7 @@ async function verify() {
   const manifest = join(sidecar, sdk, "package.json");
   const locked = JSON.parse(readFileSync(join(sidecar, "package-lock.json"), "utf8")).packages[sdk].version;
   assert(existsSync(manifest) && JSON.parse(readFileSync(manifest, "utf8")).version === locked,
-    "Install the pinned Pi SDK with npm --prefix Sidecar ci --ignore-scripts from tncode.");
+    "Install the pinned Pi SDK with npm --prefix Sidecar ci --ignore-scripts --omit=optional --omit=peer from tncode.");
   const developer = spawnSync("/usr/bin/xcode-select", ["--print-path"], { encoding: "utf8" });
   assert(developer.status === 0 && existsSync(developer.stdout.trim()),
     "Select an installed Xcode toolchain before running the Swift checks.");

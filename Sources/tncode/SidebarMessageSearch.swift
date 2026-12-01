@@ -36,11 +36,10 @@ struct SidebarMessageSearch: Equatable, Sendable {
             let rootFD = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
             guard rootFD >= 0 else { throw WorkspaceHistory.accessError(errno) }
             defer { close(rootFD) }
-            guard let file = try WorkspaceHistory.open(in: rootFD, projectID: thread.projectID,
-                                                       threadID: thread.threadID) else { return [] }
+            guard let (file, agent) = try openHistory(in: rootFD, thread: thread) else { return [] }
             defer { try? file.close() }
             var matches: [TranscriptOccurrence] = []
-            let valid = try visitBranch(in: file, threadID: thread.threadID) { id, message in
+            let valid = try visitMessages(in: file, threadID: thread.threadID, agent: agent) { id, message in
                 for range in term.ranges(in: message.visibleText).reversed() {
                     matches.append(TranscriptOccurrence(messageID: id, range: range))
                 }
@@ -69,11 +68,10 @@ struct SidebarMessageSearch: Equatable, Sendable {
         var matches: [UUID: Match] = [:]
         for thread in threads {
             try Task.checkCancellation()
-            guard let file = try? WorkspaceHistory.open(in: rootFD, projectID: thread.projectID,
-                                                        threadID: thread.threadID) else { continue }
+            guard let (file, agent) = try? Self.openHistory(in: rootFD, thread: thread) else { continue }
             defer { try? file.close() }
             do {
-                matches[thread.threadID] = try match(in: file, threadID: thread.threadID)
+                matches[thread.threadID] = try match(in: file, threadID: thread.threadID, agent: agent)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -83,9 +81,9 @@ struct SidebarMessageSearch: Equatable, Sendable {
         return matches
     }
 
-    private func match(in file: FileHandle, threadID: UUID) throws -> Match? {
+    private func match(in file: FileHandle, threadID: UUID, agent: Bool) throws -> Match? {
         var match: Match?
-        let valid = try Self.visitBranch(in: file, threadID: threadID) { id, message in
+        let valid = try Self.visitMessages(in: file, threadID: threadID, agent: agent) { id, message in
             guard match == nil else { return }
             let text = message.visibleText
             guard let hit = term.ranges(in: text, firstOnly: true).first,
@@ -98,6 +96,37 @@ struct SidebarMessageSearch: Equatable, Sendable {
                           excerpt + (end == text.endIndex ? "" : "…"))
         }
         return valid ? match : nil
+    }
+
+    /// A thread's history: Pi's session, or tncode's own for Codex, Claude and GitHub Copilot (agent-transcript.mjs).
+    private static func openHistory(in rootFD: Int32, thread: Thread) throws -> (FileHandle, agent: Bool)? {
+        if let file = try WorkspaceHistory.open(in: rootFD, projectID: thread.projectID, threadID: thread.threadID) {
+            return (file, false)
+        }
+        return try WorkspaceHistory.open(in: rootFD, projectID: thread.projectID, threadID: thread.threadID,
+                                         named: WorkspaceHistory.agentMessagesFile).map { ($0, true) }
+    }
+
+    /// Visits the messages newest first, as the transcript is searched from its end.
+    private static func visitMessages(in file: FileHandle, threadID: UUID, agent: Bool,
+                                      visit: (String, Message) -> Void) throws -> Bool {
+        guard agent else { return try visitBranch(in: file, threadID: threadID, visit: visit) }
+        let decoder = JSONDecoder()
+        var records: [AgentRecord] = []
+        try WorkspaceHistory.readLines(in: file) { line in
+            if let record = try? decoder.decode(AgentRecord.self, from: line) { records.append(record) }
+        }
+        for record in records.reversed() {
+            try Task.checkCancellation()
+            visit(record.id, Message(text: record.text, role: record.role))
+        }
+        return true
+    }
+
+    private struct AgentRecord: Decodable {
+        let id: String
+        let role: ChatMessage.Role
+        let text: String
     }
 
     private static func visitBranch(in file: FileHandle, threadID: UUID,
@@ -158,6 +187,11 @@ struct SidebarMessageSearch: Equatable, Sendable {
         let role: ChatMessage.Role
 
         var visibleText: String { String(TranscriptText.rendered(text, role: role).characters) }
+
+        init(text: String, role: ChatMessage.Role) {
+            self.text = text
+            self.role = role
+        }
 
         private enum Field: String, CodingKey { case role, content, workspaceInput }
         private struct WorkspaceInput: Decodable { let text: String }

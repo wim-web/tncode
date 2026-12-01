@@ -3,6 +3,8 @@ import CryptoKit
 import Darwin
 
 enum Provider: String, Codable, CaseIterable, Identifiable {
+    /// Agents that run on their own program, as T3 Code runs them: Codex app-server, Claude Code and the Copilot CLI.
+    case codex, claude, copilot
     case openai, anthropic, local
     case piAnthropic = "pi:anthropic"
     case piOpenAI = "pi:openai"
@@ -10,10 +12,13 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
     case piCopilot = "pi:github-copilot"
 
     var id: Self { self }
+    /// Runs on the agent's own program (agent-worker.mjs) instead of Pi.
+    var isAgent: Bool { [.codex, .claude, .copilot].contains(self) }
     var piProviderID: String? {
         rawValue.hasPrefix("pi:") ? String(rawValue.dropFirst(3)) : nil
     }
     var missingCredentialMessage: String {
+        if isAgent { return String(localized: "Sign in with the \(label) CLI, then try again.") }
         if isRetired { return String(localized: "Sign in with ChatGPT in Settings › Providers.") }
         return piProviderID == nil ? String(localized: "Save an API key for this provider in Settings.")
             : String(localized: "Sign in to this account in Settings › Providers.")
@@ -23,12 +28,15 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .openai, .piOpenAI: .piCodex
         case .anthropic: .piAnthropic
-        case .local: nil
+        case .local, .codex, .claude, .copilot: nil
         default: self
         }
     }
     var label: String {
         switch self {
+        case .codex: "Codex"
+        case .claude: "Claude"
+        case .copilot: "GitHub Copilot"
         case .openai: String(localized: "OpenAI (API key)")
         case .anthropic: String(localized: "Anthropic (API key)")
         case .local: String(localized: "Local OpenAI-compatible")
@@ -40,6 +48,9 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
     }
     var defaultModel: String {
         switch self {
+        case .codex: "gpt-6.2-sol"
+        case .claude: "claude-opus-5-5"
+        case .copilot: "auto"
         case .openai: "gpt-5-mini"
         case .anthropic: "claude-sonnet-4-6"
         case .local: "smollm2:135m"
@@ -885,7 +896,8 @@ final class WorkspaceStore {
         let directory = history(project: project, conversation: conversation)
         do {
             return try FileManager.default.contentsOfDirectory(atPath: directory.path).contains {
-                $0.hasSuffix(".jsonl") || $0 == "codex-thread.json"
+                // Pi's session, tncode's own history of a Codex, Claude or GitHub Copilot thread, or the earlier Codex route's.
+                $0.hasSuffix(".jsonl") || $0 == "messages.ndjson" || $0 == "codex-thread.json"
             }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return false

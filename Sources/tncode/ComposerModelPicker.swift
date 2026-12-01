@@ -18,6 +18,8 @@ struct ComposerModelPicker: View {
     let effort: ModelEffort
     let disabled: Bool
     let permission: ToolPermission?
+    /// The modes the provider offers; Pi has no Auto.
+    let permissionModes: [ToolPermission]
     let permissionDisabled: Bool
     let choose: (ComposerModelOption) -> Void
     let chooseLevel: (ModelSettings.ThinkingLevel) -> Void
@@ -43,7 +45,8 @@ struct ComposerModelPicker: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     init(providers: [ComposerModelProvider], favorites: Set<ModelSettings.Identity>, current: ModelSettings,
-         currentName: String, effort: ModelEffort, disabled: Bool, permission: ToolPermission?, permissionDisabled: Bool,
+         currentName: String, effort: ModelEffort, disabled: Bool, permission: ToolPermission?,
+         permissionModes: [ToolPermission] = ToolPermission.allCases, permissionDisabled: Bool,
          choose: @escaping (ComposerModelOption) -> Void,
          chooseLevel: @escaping (ModelSettings.ThinkingLevel) -> Void,
          toggleFavorite: @escaping (ModelSettings.Identity) -> Void,
@@ -56,6 +59,7 @@ struct ComposerModelPicker: View {
         self.effort = effort
         self.disabled = disabled
         self.permission = permission
+        self.permissionModes = permissionModes
         self.permissionDisabled = permissionDisabled
         self.choose = choose
         self.chooseLevel = chooseLevel
@@ -163,10 +167,15 @@ struct ComposerModelPicker: View {
 
     // MARK: Provider rail
 
-    /// Providers this thread can use come first; the rest stay visible but disabled.
-    private var railProviders: [ComposerModelProvider] {
-        providers.filter { !$0.locked } + providers.filter(\.locked)
+    /// The agents, then Pi's accounts, as Settings → Providers groups them. In each group the providers this thread
+    /// can use come first; the rest stay visible but disabled.
+    private var railGroups: [[ComposerModelProvider]] {
+        [providers.filter { $0.provider.isAgent }, providers.filter { !$0.provider.isAgent }]
+            .map { group in group.filter { !$0.locked } + group.filter(\.locked) }
+            .filter { !$0.isEmpty }
     }
+
+    private var railProviders: [ComposerModelProvider] { railGroups.flatMap { $0 } }
 
     private var providerRail: some View {
         ScrollView(.vertical) {
@@ -176,12 +185,14 @@ struct ComposerModelPicker: View {
                         .t3Font(size: 16)
                         .foregroundStyle(palette.foreground)
                 }
-                Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1).accessibilityHidden(true)
-                ForEach(railProviders) { provider in
-                    railButton(.provider(provider.account), help: railHelp(provider),
-                               identifier: "composer-model-provider-\(provider.account)", disabled: provider.locked) {
-                        ProviderGlyph(provider: provider.provider, size: 20)
-                            .foregroundStyle(palette.foreground)
+                ForEach(Array(railGroups.enumerated()), id: \.offset) { _, group in
+                    Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1).accessibilityHidden(true)
+                    ForEach(group) { provider in
+                        railButton(.provider(provider.account), help: railHelp(provider),
+                                   identifier: "composer-model-provider-\(provider.account)", disabled: provider.locked) {
+                            ProviderGlyph(provider: provider.provider, size: 20)
+                                .foregroundStyle(palette.foreground)
+                        }
                     }
                 }
             }
@@ -449,7 +460,7 @@ struct ComposerModelPicker: View {
             Spacer(minLength: 0)
             if let permission {
                 T3MenuButton(placement: T3PopupPlacement(side: .top, align: .end), items: {
-                    ToolPermission.allCases.map { option in
+                    permissionModes.map { option in
                         .radio(option.title, verbatim: true, icon: .lucide(option.t3Glyph), selected: option == permission,
                                check: true, identifier: "composer-model-permission-\(option.rawValue)") {
                             setPermission(option)

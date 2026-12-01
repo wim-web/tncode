@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { test } from "node:test";
+import { agentMessagesFile, agentThreadFile } from "./agent-transcript.mjs";
+
+const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
+
+function startWorker(t, home) {
+  const child = spawn(process.execPath, [join(import.meta.dirname, "agent-worker.mjs")], {
+    cwd: home,
+    env: { HOME: home, PATH: "/usr/bin:/bin", TNCODE_TEST_AGENT_ADAPTER: join(import.meta.dirname, "fixtures/fake-agent.mjs") },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  t.after(() => child.kill());
+  const events = [];
+  const waiters = [];
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const event = JSON.parse(line);
+    const waiter = waiters.find(({ match }) => match(event));
+    if (!waiter) return events.push(event);
+    waiters.splice(waiters.indexOf(waiter), 1);
+    waiter.resolve(event);
+  });
+  return {
+    events,
+    send: (command) => child.stdin.write(JSON.stringify(command) + "\n"),
+    next: (match) => {
+      const found = events.find(match);
+      if (found) {
+        events.splice(events.indexOf(found), 1);
+        return Promise.resolve(found);
+      }
+      return new Promise((resolve) => waiters.push({ match, resolve }));
+    },
+    exited: new Promise((resolve) => child.once("exit", resolve)),
+    close: () => child.stdin.end(),
+  };
+}
+
+function openCommand(home, threadID, overrides = {}) {
+  return {
+    type: "open",
+    cwd: home,
+    sessionDir: join(home, "sessions", threadID),
+    threadID,
+    config: { provider: "codex", model: "gpt-test", thinkingLevel: "high" },
+    toolPermission: "auto",
+    runtime: { binaryPath: "", launchArgs: "" },
+    ...overrides,
+  };
+}
+
+test("an agent thread runs turns, keeps tncode's own history and reopens the agent's session", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID().toUpperCase();
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, threadID));
+  assert.deepEqual(await worker.next((event) => event.type === "notice"), { type: "notice", level: "info", text: "opened gpt-test" });
+  const ready = await worker.next((event) => event.type === "ready");
+  assert.deepEqual(ready, { type: "ready", messages: [], supportsImages: true, commands: [] });
+
+  const turnID = randomUUID().toUpperCase();
+  const attachmentID = randomUUID().toUpperCase();
+  const submissionID = randomUUID().toUpperCase();
+  worker.send({
+    type: "prompt", turnID, text: "hello there", submissionID,
+    attachments: [{ id: attachmentID, name: "dot.png", payload: { mimeType: "image/png", data: png } }],
+  });
+  assert.equal((await worker.next((event) => event.type === "activity")).text, "read");
+  assert.equal((await worker.next((event) => event.type === "partial")).text, "Hello");
+  const finished = await worker.next((event) => event.type === "finished");
+  assert.equal(finished.error, undefined);
+  assert.deepEqual(finished.messages.map(({ role, text }) => [role, text]), [
+    ["user", "hello there"],
+    ["assistant", "gpt-test | auto | high | new | images=1 | tncode | loopback | hello there"],
+  ]);
+  assert.equal(finished.messages[0].submissionID, submissionID);
+  assert.deepEqual(finished.messages[0].attachments,
+    [{ id: attachmentID, name: "dot.png", mimeType: "image/png", hasImage: true }]);
+
+  const requestID = randomUUID().toUpperCase();
+  worker.send({ type: "readSentImage", requestID, messageID: finished.messages[0].id, attachmentID });
+  assert.deepEqual((await worker.next((event) => event.type === "sentImage")).image, { mimeType: "image/png", data: png });
+
+  const failing = randomUUID().toUpperCase();
+  worker.send({ type: "prompt", turnID: failing, text: "fail now" });
+  assert.equal((await worker.next((event) => event.type === "finished")).error, "The agent failed on purpose.");
+  worker.close();
+  await worker.exited;
+
+  const sessionDir = join(home, "sessions", threadID);
+  assert.deepEqual(JSON.parse(readFileSync(join(sessionDir, agentThreadFile), "utf8")),
+    { version: 1, agent: "codex", session: "fake-session-1" });
+  assert.equal(readFileSync(join(sessionDir, agentMessagesFile), "utf8").trim().split("\n").length, 3);
+
+  // Opening again continues the agent's own session and shows the saved history.
+  const reopened = startWorker(t, home);
+  reopened.send(openCommand(home, threadID));
+  const again = await reopened.next((event) => event.type === "ready");
+  assert.deepEqual(again.messages.map(({ role }) => role), ["user", "assistant", "user"]);
+  const next = randomUUID().toUpperCase();
+  reopened.send({ type: "prompt", turnID: next, text: "again" });
+  const done = await reopened.next((event) => event.type === "finished");
+  assert.equal(done.messages.at(-1).text, "gpt-test | auto | high | fake-session-1 | images=0 | tncode | loopback | again");
+
+  // The thread belongs to Codex; another agent cannot open it.
+  reopened.close();
+  const other = startWorker(t, home);
+  other.send(openCommand(home, threadID, { config: { provider: "claude", model: "claude-test" } }));
+  assert.equal((await other.next((event) => event.type === "fatal")).error, "This conversation was made with another agent.");
+});
+
+test("approvals, questions, steering and Stop go through tncode's cards and inputs", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID().toUpperCase();
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, threadID, { toolPermission: "supervised" }));
+  await worker.next((event) => event.type === "ready");
+
+  const approveTurn = randomUUID().toUpperCase();
+  worker.send({ type: "prompt", turnID: approveTurn, text: "approve it" });
+  const card = await worker.next((event) => event.type === "toolApproval");
+  assert.deepEqual({ ...card, requestID: undefined },
+    { type: "toolApproval", requestID: undefined, threadID, turnID: approveTurn, tool: "bash", details: "echo hi" });
+  worker.send({ type: "toolApprovalResult", requestID: card.requestID, threadID, turnID: approveTurn, decision: "approve" });
+  assert.equal((await worker.next((event) => event.type === "finished")).messages.at(-1).text, "approved");
+
+  const askTurn = randomUUID().toUpperCase();
+  worker.send({ type: "prompt", turnID: askTurn, text: "ask me" });
+  const question = await worker.next((event) => event.type === "agentQuestion");
+  assert.deepEqual(question.questions.map(({ header, options }) => [header, options.map(({ label }) => label)]),
+    [["Color", ["Red", "Blue"]]]);
+  worker.send({
+    type: "agentQuestionResult", scope: question.scope, decision: "answer",
+    answers: [{ questionID: "1", kind: "options", selected: [1] }],
+  });
+  assert.deepEqual(JSON.parse((await worker.next((event) => event.type === "finished")).messages.at(-1).text),
+    { status: "answered", answers: [{ questionID: "1", selected: ["Blue"] }] });
+
+  const steerTurn = randomUUID().toUpperCase();
+  worker.send({ type: "prompt", turnID: steerTurn, text: "steer please" });
+  assert.equal((await worker.next((event) => event.type === "inputMode")).mode, "steer");
+  const queuedID = randomUUID().toUpperCase();
+  worker.send({ type: "steer", turnID: steerTurn, queuedID, text: "also this" });
+  const steered = await worker.next((event) => event.type === "finished");
+  assert.deepEqual(steered.messages.slice(-3).map(({ role, text, queuedID: id }) => [role, text, id]), [
+    ["user", "steer please", undefined],
+    ["user", "also this", queuedID],
+    ["assistant", "steered: also this", undefined],
+  ]);
+
+  const waitTurn = randomUUID().toUpperCase();
+  worker.send({ type: "prompt", turnID: waitTurn, text: "wait forever" });
+  await worker.next((event) => event.type === "partial" && event.text === "partial reply");
+  worker.send({ type: "cancel", turnID: waitTurn });
+  const stopped = await worker.next((event) => event.type === "finished");
+  assert.equal(stopped.error, undefined);
+  assert.deepEqual([stopped.messages.at(-1).text, stopped.messages.at(-1).incompleteReply], ["partial reply", "interrupted"]);
+});
+
+test("a folder with Pi's history does not open on an agent", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID().toUpperCase();
+  const command = openCommand(home, threadID);
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(command.sessionDir, { recursive: true });
+  writeFileSync(join(command.sessionDir, threadID + ".jsonl"), "{}\n");
+  const worker = startWorker(t, home);
+  worker.send(command);
+  assert.equal((await worker.next((event) => event.type === "fatal")).error, "This conversation was made with Pi.");
+});
+
+test("agent-status reports each agent's program and leaves out what the app does not read", async (t) => {
+  const child = spawn(process.execPath, [join(import.meta.dirname, "agent-status.mjs")], {
+    env: { HOME: tmpdir(), PATH: "/usr/bin:/bin", TNCODE_TEST_AGENT_STATUS: join(import.meta.dirname, "fixtures/fake-status.mjs") },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  t.after(() => child.kill());
+  const lines = [];
+  createInterface({ input: child.stdout }).on("line", (line) => lines.push(JSON.parse(line)));
+  child.stdin.write(JSON.stringify({ type: "status", agents: [
+    { provider: "codex", binaryPath: "/opt/codex" }, { provider: "claude" }, { provider: "pi:anthropic" },
+  ] }) + "\n");
+  await new Promise((resolve) => child.once("exit", resolve));
+  assert.deepEqual(lines, [
+    { type: "agentStatus", provider: "codex", installed: true, version: "1.2.3", auth: "authenticated",
+      authLabel: "ChatGPT Pro", models: [{ id: "m1", name: "Model 1", efforts: ["low", "high"], isDefault: true }] },
+    { type: "agentStatus", provider: "claude", installed: true, auth: "unknown", models: [], error: "The probe crashed." },
+    { type: "done" },
+  ]);
+});
