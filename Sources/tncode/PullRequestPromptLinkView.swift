@@ -34,7 +34,7 @@ struct PullRequestPromptLinkView: View {
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Text(title)
-                    .font(.title3.weight(.semibold))
+                    .t3Font(.title3, weight: .semibold)
                     .accessibilityIdentifier("prompt-link-title")
                 Text(numberLabel)
                     .accessibilityIdentifier("prompt-link-pull-request")
@@ -78,7 +78,7 @@ struct PullRequestPromptLinkView: View {
             Text(verbatim: checkout.details.pullRequest.title)
                 .accessibilityIdentifier("prompt-link-pr-title")
             Text(verbatim: "\(checkout.details.headRef) · \(checkout.details.headOID)")
-                .font(.system(.caption, design: .monospaced))
+                .t3Font(.caption, design: .monospaced)
                 .textSelection(.enabled)
                 .accessibilityIdentifier("prompt-link-pr-head")
             Text(verbatim: checkout.root)

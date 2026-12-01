@@ -117,14 +117,14 @@ struct T3DialogHeader: View {
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: title)
-                .font(.system(size: 20, weight: .semibold))
+                .t3Font(size: 20, weight: .semibold)
                 .lineSpacing(3)
                 .foregroundStyle(palette.foreground)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             if let description {
                 Text(verbatim: description)
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .foregroundStyle(palette.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -175,7 +175,7 @@ struct T3DialogButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 14, weight: .medium))
+                .t3Font(size: 14, weight: .medium)
                 .lineLimit(1)
                 .foregroundStyle(foreground)
                 .padding(.horizontal, 11)

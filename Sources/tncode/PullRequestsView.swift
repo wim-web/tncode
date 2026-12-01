@@ -39,7 +39,7 @@ struct GitHubUtilityPageView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text(verbatim: page.title)
-                    .font(.system(size: 14, weight: .medium))
+                    .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
@@ -252,7 +252,7 @@ private struct GitHubListView: View {
             Text(verbatim: reader.directory)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .font(.caption)
+                .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("\(prefix)-checkout")
             HStack(spacing: 8) {
@@ -316,7 +316,7 @@ private struct GitHubListView: View {
     private func listColumn(_ list: GitHubListPage, paging: GitHubBrowserModel.Paging) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: list.repository.slug)
-                .font(.subheadline.weight(.semibold))
+                .t3Font(.subheadline, weight: .semibold)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .accessibilityIdentifier("\(prefix)-repository")
@@ -364,7 +364,7 @@ private struct GitHubListView: View {
         return Button { model.select(item, in: repository) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: title ?? item.title)
-                    .font(.callout.weight(.medium))
+                    .t3Font(.callout, weight: .medium)
                     .lineLimit(2)
                 HStack(spacing: 4) {
                     Text("#\(item.number) · \(item.stateLabel)")
@@ -373,12 +373,12 @@ private struct GitHubListView: View {
                             .lineLimit(1)
                     }
                 }
-                .font(.caption)
+                .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 let labels = item.labelNames
                 if !labels.isEmpty {
                     Text(verbatim: labels.joined(separator: ", "))
-                        .font(.caption)
+                        .t3Font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -406,7 +406,7 @@ private struct GitHubListView: View {
         case .failed(let message):
             VStack(alignment: .leading, spacing: 6) {
                 Text(message)
-                    .font(.caption)
+                    .t3Font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("\(prefix)-page-error")
                 Button("Retry") { model.loadMore() }
@@ -678,7 +678,7 @@ struct PullRequestDetailsView: View {
         let item = details.pullRequest
         return VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: "#\(item.number) \(item.title)")
-                .font(.title3.weight(.semibold))
+                .t3Font(.title3, weight: .semibold)
                 .accessibilityIdentifier("pr-detail-title")
             HStack {
                 Text(item.stateLabel)
@@ -686,10 +686,10 @@ struct PullRequestDetailsView: View {
                     Text(verbatim: "· @\(login)")
                 }
             }
-            .font(.callout)
+            .t3Font(.callout)
             .foregroundStyle(.secondary)
             Text(verbatim: "\(details.headRef) → \(details.baseRef)")
-                .font(.caption.monospaced())
+                .t3Font(.caption, design: .monospaced)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             Link(destination: details.url) {
@@ -697,7 +697,7 @@ struct PullRequestDetailsView: View {
             }
             .accessibilityIdentifier("pr-open")
             Divider()
-            Text("Checks").font(.headline)
+            Text("Checks").t3Font(.headline)
             if details.checks.isEmpty {
                 Text("No checks reported")
                     .foregroundStyle(.secondary)
@@ -708,7 +708,7 @@ struct PullRequestDetailsView: View {
             }
             if !details.body.isEmpty {
                 Divider()
-                Text("Description").font(.headline)
+                Text("Description").t3Font(.headline)
                 Text(verbatim: details.body).textSelection(.enabled)
             }
         }
@@ -720,14 +720,14 @@ struct PullRequestDetailsView: View {
         let title = [check.workflowName, check.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " / ")
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: check.name).font(.callout)
+                Text(verbatim: check.name).t3Font(.callout)
                 if let workflow = check.workflowName, !workflow.isEmpty {
-                    Text(verbatim: workflow).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: workflow).t3Font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 4)
             Text(verbatim: check.statusLabel)
-                .font(.caption)
+                .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("pr-check-status-\(index)")
             if check.hasFailureLog {
@@ -781,11 +781,11 @@ private struct PullRequestCheckLogView: View {
                 }
             }
             Text(verbatim: check.name)
-                .font(.title3.weight(.semibold))
+                .t3Font(.title3, weight: .semibold)
                 .accessibilityIdentifier("pr-check-log-title")
             if let workflow = check.workflowName, !workflow.isEmpty {
                 Text(verbatim: workflow)
-                    .font(.caption)
+                    .t3Font(.caption)
                     .foregroundStyle(.secondary)
             }
             Divider()
@@ -796,13 +796,13 @@ private struct PullRequestCheckLogView: View {
             case .success(let log):
                 if log.truncated {
                     Text("Showing the end of this log.")
-                        .font(.caption)
+                        .t3Font(.caption)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("pr-check-log-truncated")
                 }
                 ScrollView {
                     Text(verbatim: log.text)
-                        .font(.caption.monospaced())
+                        .t3Font(.caption, design: .monospaced)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("pr-check-log-text")

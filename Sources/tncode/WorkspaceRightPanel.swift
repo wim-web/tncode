@@ -523,7 +523,7 @@ private struct PanelTabChip: View {
             .accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityIdentifier("right-panel-tab-\(id)")
         }
-        .font(.system(size: 12))
+        .t3Font(size: 12)
         .foregroundStyle(active || hovering ? palette.foreground : palette.mutedForeground)
         .padding(.leading, 6)
         .padding(.trailing, 8)
@@ -556,7 +556,7 @@ struct T3PanelLauncherRowStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.foreground)
                 .padding(.horizontal, 10)
                 .frame(height: 32)
@@ -605,7 +605,7 @@ struct T3MenuRowStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.foreground)
                 .padding(.horizontal, 8)
                 .frame(minHeight: 28)
@@ -651,7 +651,7 @@ struct T3MenuRowLabel: View {
             Group {
                 switch icon {
                 case .symbol(let name):
-                    Image(systemName: name).font(.system(size: 13))
+                    Image(systemName: name).t3Font(size: 13)
                 case .lucide(let glyph):
                     LucideIcon(glyph, size: 16)
                 }
@@ -662,7 +662,7 @@ struct T3MenuRowLabel: View {
             Spacer(minLength: 12)
             if let shortcut {
                 Text(shortcut)
-                    .font(.system(size: 12, weight: .medium))
+                    .t3Font(size: 12, weight: .medium)
                     .tracking(1.2)
                     .foregroundStyle(palette.mutedForeground)
             }

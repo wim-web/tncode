@@ -719,6 +719,7 @@ struct ComposerCommandMenuView: View {
     var maxHeight: CGFloat = .infinity
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.t3Typography) private var typography
 
     private static let rowHeight: CGFloat = 28
     private static let listPadding: CGFloat = 8
@@ -729,7 +730,7 @@ struct ComposerCommandMenuView: View {
         Group {
             if menu.items.isEmpty {
                 Text(menu.emptyText)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.secondaryLabel)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
@@ -748,7 +749,8 @@ struct ComposerCommandMenuView: View {
             if let tooltip {
                 GeometryReader { proxy in
                     let rect = proxy[tooltip.anchor]
-                    let width = ComposerMenuTooltip.width(of: tooltip.text, limit: proxy.size.width - 16)
+                    let width = ComposerMenuTooltip.width(of: tooltip.text, limit: proxy.size.width - 16,
+                                                              typography: typography)
                     // Centered over the description, kept inside the menu.
                     let half = width / 2
                     let x = min(max(rect.midX, half + 8), max(half + 8, proxy.size.width - half - 8))
@@ -805,7 +807,7 @@ struct ComposerCommandMenuView: View {
                 icon(item, palette: palette)
                 ComposerCommandRowLayout {
                     label(item, palette: palette)
-                        .font(.system(size: 12, weight: .medium))
+                        .t3Font(size: 12, weight: .medium)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     ComposerCommandDescription(text: item.description, active: active, color: palette.secondaryLabel)
@@ -914,7 +916,7 @@ private struct ComposerSkillBadge: View {
         HStack(spacing: 4) {
             LucideIcon(skill.badgeIcon, size: 12)
             Text(verbatim: skill.badge(withSkillSuffix: suffix))
-                .font(.system(size: 11, weight: .medium))
+                .t3Font(size: 11, weight: .medium)
                 .lineLimit(1)
         }
         .foregroundStyle(palette.secondaryLabel)
@@ -932,16 +934,17 @@ private struct ComposerCommandDescription: View {
     let active: Bool
     let color: Color
     @State private var width: CGFloat = 0
+    @Environment(\.t3Typography) private var typography
 
     private var truncated: Bool {
         guard !text.isEmpty, width > 0 else { return false }
-        let ideal = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width
+        let ideal = (text as NSString).size(withAttributes: [.font: typography.interfaceNSFont(size: 12)]).width
         return ideal > width + 0.5
     }
 
     var body: some View {
         Text(verbatim: text)
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .foregroundStyle(color)
             .lineLimit(1)
             .truncationMode(.tail)
@@ -979,15 +982,15 @@ private struct ComposerMenuTooltip: View {
     @Environment(\.t3Themes) private var t3Themes
 
     /// The bubble's width: the text on one line, or wrapped at 360pt or the room there is.
-    static func width(of text: String, limit: CGFloat) -> CGFloat {
-        let ideal = ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width) + 1
+    static func width(of text: String, limit: CGFloat, typography: T3Typography) -> CGFloat {
+        let ideal = ceil((text as NSString).size(withAttributes: [.font: typography.interfaceNSFont(size: 12)]).width) + 1
         return min(ideal, max(80, min(limit, 360) - padding * 2)) + padding * 2
     }
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         Text(verbatim: text)
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .foregroundStyle(palette.foreground)
             .multilineTextAlignment(.leading)
             .frame(width: width - Self.padding * 2, alignment: .leading)

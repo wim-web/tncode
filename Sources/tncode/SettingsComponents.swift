@@ -36,7 +36,7 @@ struct SettingsSection<Content: View, Trailing: View, Icon: View, TitleAction: V
                         HStack(spacing: 8) {
                             icon
                             Text(localized: title)
-                                .font(.system(size: 16, weight: .semibold))
+                                .t3Font(size: 16, weight: .semibold)
                                 .foregroundStyle(palette.foreground)
                                 .lineLimit(1)
                                 .accessibilityAddTraits(.isHeader)
@@ -128,7 +128,7 @@ struct SettingsRow<Control: View, Detail: View>: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(localized: title)
-                            .font(.system(size: 14, weight: .medium))
+                            .t3Font(size: 14, weight: .medium)
                             .foregroundStyle(palette.foreground)
                         // The reset slot keeps its 20×20 space even when empty, as in T3 Code.
                         ZStack { if let reset { reset } }.frame(width: 20, height: 20)
@@ -136,7 +136,7 @@ struct SettingsRow<Control: View, Detail: View>: View {
                     .frame(minHeight: 20)
                     if let description {
                         Text(localized: description)
-                            .font(.system(size: 12))
+                            .t3Font(size: 12)
                             .lineSpacing(3)
                             .foregroundStyle(palette.mutedForeground)
                             .frame(maxWidth: 672, alignment: .leading)
@@ -146,7 +146,7 @@ struct SettingsRow<Control: View, Detail: View>: View {
                     }
                     if let status {
                         Text(localized: status)
-                            .font(.system(size: 12))
+                            .t3Font(size: 12)
                             .foregroundStyle(palette.mutedForeground)
                             .padding(.top, 2)
                             .accessibilityIdentifier(statusID ?? "")
@@ -178,7 +178,7 @@ struct SettingsResetButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "arrow.uturn.backward").font(.system(size: 10, weight: .medium))
+            Image(systemName: "arrow.uturn.backward").t3Font(size: 10, weight: .medium)
         }
         .buttonStyle(T3IconButtonStyle(size: 20))
         .help("Reset to default")
@@ -202,7 +202,7 @@ struct SettingsMessage: View {
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         Text(localized: text)
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .foregroundStyle(isError ? palette.destructiveForeground : palette.mutedForeground)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -241,7 +241,7 @@ struct T3TextFieldStyle: TextFieldStyle {
     func _body(configuration: TextField<Self._Label>) -> some View {
         configuration
             .textFieldStyle(.plain)
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .modifier(T3FieldChrome(height: height))
     }
 }
@@ -392,7 +392,7 @@ struct T3SelectTrigger<Value: View>: View {
         let inset: CGFloat = height >= 32 ? 11 : 9
         HStack(spacing: height >= 32 ? 8 : 6) {
             value
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.foreground)
                 .lineLimit(1)
             if width != nil || minWidth != nil || expands { Spacer(minLength: 0) }
@@ -477,7 +477,7 @@ struct T3SegmentedControl<Value: Hashable>: View {
                 let selected = option.value == selection
                 Button { selection = option.value } label: {
                     Text(localized: option.label)
-                        .font(.system(size: 12, weight: .medium))
+                        .t3Font(size: 12, weight: .medium)
                         .foregroundStyle(selected ? palette.foreground : palette.mutedForeground)
                         .lineLimit(1)
                         .padding(.horizontal, 10)
@@ -533,7 +533,7 @@ struct T3Kbd: View {
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         Text(localized: text)
-            .font(.system(size: 12, weight: .medium))
+            .t3Font(size: 12, weight: .medium)
             .foregroundStyle(palette.mutedForeground)
             .padding(.horizontal, 4)
             .frame(minWidth: 20, minHeight: 20)
@@ -565,7 +565,7 @@ struct T3SmallButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: height <= 24 ? 12 : 14, weight: .medium))
+                .t3Font(size: height <= 24 ? 12 : 14, weight: .medium)
                 .lineLimit(1)
                 .foregroundStyle(foreground)
                 .padding(.horizontal, height <= 24 ? 7 : 9)
@@ -720,12 +720,12 @@ struct SettingsAdvancedGroup<Content: View>: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .medium))
+                        .t3Font(size: 11, weight: .medium)
                         .rotationEffect(.degrees(open ? 90 : 0))
                     Text("Advanced")
                     Spacer(minLength: 0)
                 }
-                .font(.system(size: 12, weight: .medium))
+                .t3Font(size: 12, weight: .medium)
                 .foregroundStyle(hovering ? palette.foreground : palette.mutedForeground)
                 .padding(.horizontal, 16)
                 .frame(minHeight: 40)

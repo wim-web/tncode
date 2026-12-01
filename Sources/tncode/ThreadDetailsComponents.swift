@@ -279,7 +279,7 @@ private struct ThreadDetailsRowBody: View {
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         configuration.label
-            .font(.system(size: 13, weight: .medium))
+            .t3Font(size: 13, weight: .medium)
             .foregroundStyle(muted && !hovering ? palette.mutedForeground : palette.detailsRowText)
             .padding(.horizontal, 10)
             .padding(.vertical, multiline ? 6 : 0)
@@ -340,7 +340,7 @@ struct ThreadDetailsLockedRow<Content: View>: View {
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 10) { content() }
-            .font(.system(size: 13, weight: .medium))
+            .t3Font(size: 13, weight: .medium)
             .foregroundStyle(palette.isDark ? palette.mutedForeground : palette.detailsRowText)
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
@@ -386,7 +386,7 @@ struct ThreadDetailsSelectRow<Content: View>: View {
                     }
                     .onHover { hoveringChevron = $0 }
             }
-            .font(.system(size: 13, weight: .medium))
+            .t3Font(size: 13, weight: .medium)
             .foregroundStyle(palette.detailsRowText)
             .frame(maxWidth: .infinity)
             .frame(height: 32)
@@ -445,7 +445,7 @@ struct ThreadDetailsSplitRow<Primary: View>: View {
             .accessibilityLabel(Text(localized: secondaryLabel))
             .onHover { hoveringSecondary = $0 }
         }
-        .font(.system(size: 13, weight: .medium))
+        .t3Font(size: 13, weight: .medium)
         .foregroundStyle(palette.detailsRowText)
         .frame(height: 32)
         .background(hoveringGroup || menuOpen ? fill : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -486,7 +486,7 @@ struct ThreadDetailsHeading: View {
 
     var body: some View {
         Text(verbatim: title)
-            .font(.system(size: 11, weight: .medium))
+            .t3Font(size: 11, weight: .medium)
             .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
             .lineLimit(1)
             .padding(.horizontal, 10)
@@ -550,7 +550,7 @@ struct ThreadRelationshipRow: View {
         HStack(spacing: 10) {
             ThreadRelationshipIcon(glyph: glyph, status: status)
             Text(verbatim: title)
-                .font(.system(size: 14, weight: .medium))
+                .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(palette.foreground.opacity(0.85))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -558,7 +558,7 @@ struct ThreadRelationshipRow: View {
                 .foregroundStyle(palette.mutedForeground)
                 .opacity(hovering ? 1 : 0)
             Text(verbatim: statusLabel)
-                .font(.system(size: 11))
+                .t3Font(size: 11)
                 .foregroundStyle(status == .failed ? palette.destructiveForeground : palette.mutedForeground)
                 .fixedSize()
         }
@@ -581,7 +581,7 @@ struct ThreadLineageShowMore: View {
                 LucideIcon(.plus)
                 Text("Show \(count) more")
             }
-            .font(.system(size: 14, weight: .medium))
+            .t3Font(size: 14, weight: .medium)
             .foregroundStyle(hovering ? palette.detailsRowText : palette.mutedForeground.opacity(0.7))
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)

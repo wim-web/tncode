@@ -11,7 +11,7 @@ struct WorktreeLaunchView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(localized: status.title)
-                .font(.callout.weight(.semibold))
+                .t3Font(.callout, weight: .semibold)
                 .accessibilityIdentifier("worktree-launch-status")
             if let failure = launch.failure {
                 ViewThatFits(in: .vertical) {
@@ -108,7 +108,7 @@ struct WorktreeLaunchView: View {
                           id: "worktree-launch-path")
             }
         }
-        .font(.callout)
+        .t3Font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 4)
     }
@@ -125,7 +125,7 @@ struct WorktreeLaunchView: View {
 
     private func diagnostic(_ failure: String) -> some View {
         Text(failure)
-            .font(.callout)
+            .t3Font(.callout)
             .foregroundStyle(.red)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,7 +134,7 @@ struct WorktreeLaunchView: View {
 
     private var prompt: some View {
         Text(launch.prompt)
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("worktree-launch-prompt")

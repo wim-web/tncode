@@ -41,7 +41,7 @@ struct BrowserPreviewView: View {
                 let inMiniPlayer = preview.miniPlayer?.tab.id == tab.id
                 if inMiniPlayer || preview.floatingTab?.id == tab.id {
                     Text(inMiniPlayer ? "This tab is in the Mini Player." : "This tab is in a floating window.")
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                         .foregroundStyle(palette.mutedForeground)
                         .multilineTextAlignment(.center)
                         .padding(32)
@@ -124,7 +124,7 @@ private struct BrowserTabChip: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("browser-tab-\(tab.id)")
         }
-        .font(.system(size: 12))
+        .t3Font(size: 12)
         .foregroundStyle(selected || hovering ? palette.foreground : palette.mutedForeground)
         .padding(.leading, 6)
         .padding(.trailing, 8)
@@ -212,7 +212,7 @@ struct BrowserSessionView: View {
             }
             if session.profile != .standard {
                 Text(verbatim: session.profile.label)
-                    .font(.system(size: 12, weight: .medium))
+                    .t3Font(size: 12, weight: .medium)
                     .lineLimit(1)
                     .foregroundStyle(palette.foreground)
                     .padding(.horizontal, 3)
@@ -266,7 +266,7 @@ private struct BrowserAddressField: View {
         HStack(spacing: 0) {
             TextField("Search or enter URL", text: $session.address)
                 .textFieldStyle(.plain)
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.foreground)
                 .focused(focused)
                 .accessibilityLabel(Text(localized: "Search or enter URL"))
@@ -382,7 +382,7 @@ private struct BrowserMoreMenu: View {
                     zoomButton(.minus, "Zoom out", id: "browser-zoom-out", outline: true, action: session.zoomOut)
                         .disabled(!session.canZoomOut)
                     Text(verbatim: "\(session.zoom)%")
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .monospacedDigit()
                         .foregroundStyle(palette.mutedForeground)
                         .frame(minWidth: 48)
@@ -393,14 +393,14 @@ private struct BrowserMoreMenu: View {
                         .accessibilityValue("\(session.zoom)%")
                 }
             }
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .frame(minHeight: 28)
             separator(palette)
             Text("Profile: \(session.profile.label)")
-                .font(.system(size: 12, weight: .medium))
+                .t3Font(size: 12, weight: .medium)
                 .foregroundStyle(palette.mutedForeground)
                 .lineLimit(1)
                 .frame(maxWidth: 256, alignment: .leading)
@@ -428,7 +428,7 @@ private struct BrowserMoreMenu: View {
                 Spacer(minLength: 0)
                 if let shortcut {
                     Text(verbatim: shortcut)
-                        .font(.system(size: 12, weight: .medium))
+                        .t3Font(size: 12, weight: .medium)
                         .tracking(1.2)
                         .foregroundStyle(T3Palette(colorScheme, t3Themes).secondaryLabel)
                 }
@@ -553,7 +553,7 @@ struct BrowserPageContent: View {
                 if empty {
                     if surface == .miniPlayer {
                         Text("Open a URL in the Browser panel.")
-                            .font(.system(size: 14))
+                            .t3Font(size: 14)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .padding()
@@ -622,7 +622,7 @@ private struct BrowserFindBar: View {
         HStack(spacing: 2) {
             TextField("Find in page", text: Binding(get: { session.find?.query ?? "" }, set: session.editFindQuery))
                 .textFieldStyle(.plain)
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(noMatches ? palette.destructive : palette.foreground)
                 .focused(focused)
                 .accessibilityLabel(Text(localized: "Find in page"))
@@ -701,7 +701,7 @@ private struct BrowserZoomIndicator: View {
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         Text(verbatim: "\(zoom)%")
-            .font(.system(size: 12, weight: .medium))
+            .t3Font(size: 12, weight: .medium)
             .monospacedDigit()
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 10)
@@ -749,12 +749,12 @@ private struct BrowserNoticeToast: View {
                             .foregroundStyle(palette.destructive)
                             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
                         Text(localized: toast.title)
-                            .font(.system(size: 14, weight: .medium))
+                            .t3Font(size: 14, weight: .medium)
                             .foregroundStyle(palette.foreground)
                     }
                     if let detail = toast.detail {
                         Text(localized: detail)
-                            .font(.system(size: 14))
+                            .t3Font(size: 14)
                             .foregroundStyle(palette.mutedForeground)
                             .textSelection(.enabled)
                     }
@@ -822,10 +822,10 @@ private struct BrowserEmptyState: View {
             .accessibilityHidden(true)
             .padding(.bottom, 24)
             Text("No preview yet")
-                .font(.system(size: 20, weight: .semibold))
+                .t3Font(size: 20, weight: .semibold)
                 .foregroundStyle(palette.foreground)
             Text("Type a URL above, or run a dev script. Local servers this thread starts will show up here automatically.")
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .lineSpacing(3)
                 .foregroundStyle(palette.mutedForeground)
                 .multilineTextAlignment(.center)
@@ -868,13 +868,13 @@ private struct BrowserUnreachableView: View {
                         .accessibilityHidden(true)
                         .padding(.bottom, 24)
                     Text("This site can’t be reached")
-                        .font(.system(size: 24, weight: .semibold))
+                        .t3Font(size: 24, weight: .semibold)
                         .foregroundStyle(palette.foreground)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.bottom, 12)
                     (Text(verbatim: host).fontWeight(.semibold).foregroundColor(palette.foreground)
                         + Text(String(localized: ": \(reason).")))
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                         .lineSpacing(5)
                         .foregroundStyle(palette.mutedForeground)
                         .fixedSize(horizontal: false, vertical: true)
@@ -895,7 +895,7 @@ private struct BrowserUnreachableView: View {
                                 .foregroundStyle(palette.mutedForeground)
                             }
                         }
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(palette.muted.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
@@ -905,7 +905,7 @@ private struct BrowserUnreachableView: View {
                         .accessibilityIdentifier("browser-error-tips")
                     }
                     Text(verbatim: errorCode.uppercased())
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .tracking(0.3)
                         .foregroundStyle(palette.mutedForeground.opacity(0.7))
                         .textSelection(.enabled)

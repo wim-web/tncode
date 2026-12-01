@@ -97,7 +97,7 @@ struct WorkspaceArchiveView: View {
                 .monospacedDigit()
                 .accessibilityIdentifier("files-archive-summary")
         }
-        .font(.caption)
+        .t3Font(.caption)
         .padding(8)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("files-archive-preview")
@@ -252,6 +252,6 @@ struct WorkspaceArchiveView: View {
     private func dateLabel(_ date: Date?) -> String { date?.formatted(date: .abbreviated, time: .omitted) ?? "—" }
 
     private func notice(_ text: String, id: String) -> some View {
-        Text(localized: text).font(.callout).foregroundStyle(.secondary).padding(8).accessibilityIdentifier(id)
+        Text(localized: text).t3Font(.callout).foregroundStyle(.secondary).padding(8).accessibilityIdentifier(id)
     }
 }

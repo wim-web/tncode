@@ -35,7 +35,7 @@ struct T3Calendar: View {
                 step(-1, glyph: .chevronLeft, label: "Go to the Previous Month", palette: palette)
                 Text(verbatim: month.formatted(Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone)
                     .month(.wide).year()))
-                    .font(.system(size: 14, weight: .medium))
+                    .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground)
                     .frame(maxWidth: .infinity)
                     .accessibilityAddTraits(.isHeader)
@@ -47,7 +47,7 @@ struct T3Calendar: View {
                     ForEach(weeks.first ?? [], id: \.self) { day in
                         Text(verbatim: day.formatted(Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone)
                             .weekday(.short)))
-                            .font(.system(size: 12, weight: .medium))
+                            .t3Font(size: 12, weight: .medium)
                             .foregroundStyle(palette.mutedForeground.opacity(0.72))
                             .frame(width: Self.cell, height: Self.cell)
                             .accessibilityHidden(true)
@@ -80,7 +80,7 @@ struct T3Calendar: View {
         let isToday = calendar.isDate(day, inSameDayAs: today)
         return Button { select(day) } label: {
             Text(verbatim: String(calendar.component(.day, from: day)))
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .strikethrough(disabled)
                 .foregroundStyle(selected ? palette.primaryForeground
                                  : outside || disabled ? palette.mutedForeground.opacity(0.72) : palette.foreground)

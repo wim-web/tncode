@@ -2341,3 +2341,37 @@
 "Declined" = "拒否しました";
 "Request ended" = "リクエストが終了しました";
 "Could not store the secret." = "シークレットを保存できませんでした。";
+
+/* Settings › Appearance › Typography */
+"Interface font" = "インターフェイスのフォント";
+"Prompt font" = "プロンプトのフォント";
+"Code font" = "コードのフォント";
+"Terminal font" = "ターミナルのフォント";
+"Monospace font" = "等幅フォント";
+"Everything outside code blocks and the terminal." = "コードブロックとターミナル以外のすべて。";
+"Only the box you write prompts in. Mono works well here." = "プロンプトを書く入力欄のみ。等幅フォントが適しています。";
+"Code blocks, diffs, and file previews." = "コードブロック、差分、ファイルのプレビュー。";
+"Terminal output, independent from code blocks and diffs." = "ターミナルの出力。コードブロックや差分とは別に設定します。";
+"Code blocks, diffs, file previews, and the terminal." = "コードブロック、差分、ファイルのプレビュー、ターミナル。";
+"Reset interface font to default" = "インターフェイスのフォントをデフォルトにリセット";
+"Reset prompt font to default" = "プロンプトのフォントをデフォルトにリセット";
+"Reset code font to default" = "コードのフォントをデフォルトにリセット";
+"Reset terminal font to default" = "ターミナルのフォントをデフォルトにリセット";
+"Reset monospace font to default" = "等幅フォントをデフォルトにリセット";
+"Interface font size" = "インターフェイスのフォントサイズ";
+"Prompt font size" = "プロンプトのフォントサイズ";
+"Code font size" = "コードのフォントサイズ";
+"Terminal font size" = "ターミナルのフォントサイズ";
+"%@ family" = "%@ のファミリー";
+"Search fonts…" = "フォントを検索…";
+"No fonts found." = "フォントが見つかりません。";
+"“%@” isn’t monospace" = "「%@」は等幅フォントではありません";
+"Code and terminal need a fixed-width font, so the current font was kept." = "コードとターミナルには固定幅フォントが必要なため、現在のフォントを維持しました。";
+"Separate fonts" = "フォントを個別に設定";
+"Set the prompt, code, and terminal fonts separately instead of one monospace font." = "1 つの等幅フォントの代わりに、プロンプト、コード、ターミナルのフォントを個別に設定します。";
+"Font smoothing" = "フォントのスムージング";
+"Use thinner grayscale text smoothing instead of the macOS default." = "macOS のデフォルトの代わりに、細めのグレースケールのテキストスムージングを使用します。";
+"Reset font smoothing to default" = "フォントのスムージングをデフォルトにリセット";
+"Prompt font preview" = "プロンプトのフォントのプレビュー";
+"Code font preview" = "コードのフォントのプレビュー";
+"Terminal font preview" = "ターミナルのフォントのプレビュー";

@@ -14,7 +14,7 @@ struct ThreadLocationView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Thread workspace").font(.title3.weight(.semibold))
+            Text("Thread workspace").t3Font(.title3, weight: .semibold)
             Button {
                 choose(.project)
             } label: {
@@ -26,7 +26,7 @@ struct ThreadLocationView: View {
                 ProgressView().controlSize(.small)
             } else if let refs {
                 Divider()
-                Text("New worktree").font(.callout.weight(.semibold))
+                Text("New worktree").t3Font(.callout, weight: .semibold)
                 HStack(spacing: 8) {
                     Text("Base branch")
                     T3Select("Base branch", selection: $base,
@@ -48,7 +48,7 @@ struct ThreadLocationView: View {
                 let otherCheckouts = checkouts.filter { $0.path != project.path }
                 if !otherCheckouts.isEmpty {
                     Divider()
-                    Text("Existing worktrees").font(.callout.weight(.semibold))
+                    Text("Existing worktrees").t3Font(.callout, weight: .semibold)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 7) {
                             ForEach(otherCheckouts, id: \.path) { checkout in
@@ -58,7 +58,7 @@ struct ThreadLocationView: View {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Label(checkout.branch ?? String(localized: "Detached HEAD"), systemImage: "arrow.triangle.branch")
                                         Text(checkout.path)
-                                            .font(.caption.monospaced())
+                                            .t3Font(.caption, design: .monospaced)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
@@ -74,11 +74,11 @@ struct ThreadLocationView: View {
                 }
             } else {
                 Text("Git worktrees are available in projects with a Git repository.")
-                    .font(.callout)
+                    .t3Font(.callout)
                     .foregroundStyle(.secondary)
             }
             if let error {
-                Text(error).font(.callout).foregroundStyle(.red)
+                Text(error).t3Font(.callout).foregroundStyle(.red)
                     .accessibilityIdentifier("workspace-error")
             }
             HStack {

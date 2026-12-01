@@ -91,7 +91,7 @@ struct ComposerModelPicker: View {
                         modelList(rows, highlighted: highlighted?.id, jumps: jumps, searching: searching)
                     } else if setup == nil {
                         Text(localized: emptyLabel(searching: searching))
-                            .font(.system(size: 14))
+                            .t3Font(size: 14)
                             .foregroundStyle(palette.mutedForeground)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
@@ -173,7 +173,7 @@ struct ComposerModelPicker: View {
             VStack(spacing: 4) {
                 railButton(.favorites, help: "Favorites", identifier: "composer-model-favorites") {
                     Image(systemName: "star.fill")
-                        .font(.system(size: 16))
+                        .t3Font(size: 16)
                         .foregroundStyle(palette.foreground)
                 }
                 Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1).accessibilityHidden(true)
@@ -239,13 +239,13 @@ struct ComposerModelPicker: View {
     private var searchField: some View {
         HStack(spacing: 4) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
+                .t3Font(size: 13)
                 .foregroundStyle(palette.mutedForeground.opacity(0.55))
                 .frame(width: 16, height: 16)
                 .accessibilityHidden(true)
             TextField("Search models…", text: $query)
                 .textFieldStyle(.plain)
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .focused($searchFocused)
                 .accessibilityIdentifier("composer-model-search")
                 .submitScope()
@@ -294,13 +294,13 @@ struct ComposerModelPicker: View {
                         .foregroundStyle(palette.foreground)
                     HStack(spacing: 8) {
                         Text(option.name)
-                            .font(.system(size: 14))
+                            .t3Font(size: 14)
                             .foregroundStyle(palette.foreground)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if selected {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 10, weight: .semibold))
+                                .t3Font(size: 10, weight: .semibold)
                                 .foregroundStyle(palette.mutedForeground)
                                 .frame(width: 14, height: 14)
                                 .accessibilityHidden(true)
@@ -327,7 +327,7 @@ struct ComposerModelPicker: View {
                 let label = favorite ? "Remove from favorites" : "Add to favorites"
                 Button { toggleFavorite(option.id) } label: {
                     Image(systemName: favorite ? "star.fill" : "star")
-                        .font(.system(size: 11))
+                        .t3Font(size: 11)
                         .foregroundStyle(favorite ? palette.warning : palette.mutedForeground)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
@@ -355,7 +355,7 @@ struct ComposerModelPicker: View {
                 .buttonStyle(InlineLinkButtonStyle(palette: palette))
                 .accessibilityIdentifier("composer-model-provider-setup")
         }
-        .font(.system(size: 12))
+        .t3Font(size: 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 4)
         .padding(.vertical, 6)
@@ -371,12 +371,12 @@ struct ComposerModelPicker: View {
                 Text("Effort").foregroundStyle(palette.mutedForeground)
                 Spacer(minLength: 0)
                 Text(currentName)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.mutedForeground)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .frame(height: 26)
             .padding(.bottom, 6)
             .overlay(alignment: .bottom) { divider(vertical: false) }
@@ -387,7 +387,7 @@ struct ComposerModelPicker: View {
                 VStack(spacing: 2) {
                     if !effort.isChoosable {
                         Text("No effort levels")
-                            .font(.system(size: 14))
+                            .t3Font(size: 14)
                             .foregroundStyle(palette.mutedForeground)
                             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                             .padding(.horizontal, 8)
@@ -419,18 +419,18 @@ struct ComposerModelPicker: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if selected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .semibold))
+                        .t3Font(size: 10, weight: .semibold)
                         .frame(width: 14, height: 14)
                         .accessibilityHidden(true)
                 } else if isDefault {
                     // T3 Code marks the default level only while another one is chosen.
                     Text("Default")
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(palette.mutedForeground.opacity(0.7))
                         .lineLimit(1)
                 }
             }
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 8)
             .frame(height: 32)
@@ -461,7 +461,7 @@ struct ComposerModelPicker: View {
                         Text(localized: permission.title)
                         LucideIcon(.chevronUp, size: 12)
                     }
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(open ? palette.foreground : palette.mutedForeground)
                     .padding(.horizontal, 8)
                     .frame(height: 28)
@@ -556,7 +556,7 @@ private struct UnavailableBadge: View {
 
     var body: some View {
         Text("Unavailable")
-            .font(.system(size: 10, weight: .medium))
+            .t3Font(size: 10, weight: .medium)
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 3)
             .frame(minHeight: 16)
@@ -599,7 +599,7 @@ private struct InlineLinkButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .t3Font(size: 12, weight: .medium)
             .foregroundStyle(palette.foreground)
             .underline(hovering)
             .onHover { hovering = $0 }

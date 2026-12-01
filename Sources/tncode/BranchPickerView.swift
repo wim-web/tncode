@@ -24,7 +24,7 @@ struct ThreadBranchButton: View {
                     .frame(maxWidth: 240, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            .font(.system(size: 12))
+            .t3Font(size: 12)
         }
         .buttonStyle(T3ChipButtonStyle(height: 24, horizontalPadding: 7,
                                        foreground: palette.isDark ? palette.mutedForeground : palette.foreground.opacity(0.7)))
@@ -148,7 +148,7 @@ struct BranchPickerView: View {
                 .foregroundStyle(palette.mutedForeground.opacity(0.55))
             TextField("Search refs...", text: $query)
                 .textFieldStyle(.plain)
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .focused($searchFocused)
                 .onAppear { searchFocused = true }
                 .onChange(of: query) { highlighted = nil }
@@ -171,7 +171,7 @@ struct BranchPickerView: View {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 64)
         } else if items.isEmpty {
             Text("No refs found.")
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.mutedForeground)
                 .frame(maxWidth: .infinity)
                 .padding(8)
@@ -219,7 +219,7 @@ struct BranchPickerView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if let badge {
                             Text(badge)
-                                .font(.system(size: 10))
+                                .t3Font(size: 10)
                                 .foregroundStyle(palette.mutedForeground.opacity(0.45))
                         }
                     }
@@ -240,7 +240,7 @@ struct BranchPickerView: View {
             select(item)
         } label: {
             label()
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.foreground)
                 .padding(.horizontal, 8)
                 .frame(minHeight: Self.rowHeight)
@@ -280,7 +280,7 @@ struct BranchPickerView: View {
                 LucideIcon(.refreshCw, size: 12)
                 Text("Start from remote").lineLimit(1)
             }
-            .font(.system(size: 12, weight: .medium))
+            .t3Font(size: 12, weight: .medium)
             .foregroundStyle(palette.mutedForeground)
             Spacer(minLength: 0)
             Toggle("", isOn: isOn)
@@ -300,7 +300,7 @@ struct BranchPickerView: View {
 
     private func status(_ text: String, color: Color) -> some View {
         Text(verbatim: text)
-            .font(.system(size: 12, weight: .medium))
+            .t3Font(size: 12, weight: .medium)
             .foregroundStyle(color)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

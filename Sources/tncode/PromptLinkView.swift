@@ -30,7 +30,7 @@ struct PromptLinkView: View {
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Text(alreadyOpened ? "This link is open" : "Review shared prompt")
-                    .font(.title3.weight(.semibold))
+                    .t3Font(.title3, weight: .semibold)
                     .accessibilityIdentifier("prompt-link-title")
                 if let repository = review.link.repository {
                     Text("Repository: \(repository.slug)")
@@ -121,7 +121,7 @@ struct PromptLinkView: View {
                             Button { selection = project } label: {
                                 VStack(alignment: .leading) {
                                     Text(project.title)
-                                    Text(project.path).font(.caption).foregroundStyle(.secondary)
+                                    Text(project.path).t3Font(.caption).foregroundStyle(.secondary)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }

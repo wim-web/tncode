@@ -231,7 +231,6 @@ enum T3Type {
     /// 14px text with a 22.75px line box (leading-relaxed).
     static let bodyLineSpacing: CGFloat = 22.75 - 17
     static let small: CGFloat = 12
-    static let code: CGFloat = 13
 }
 
 extension Color {
@@ -273,7 +272,7 @@ struct T3IconButtonStyle: ButtonStyle {
         var body: some View {
             let lit = hovering || active
             configuration.label
-                .font(.system(size: 15, weight: .regular))
+                .t3Font(size: 15, weight: .regular)
                 .foregroundStyle(foreground ?? (onBackdrop ? .white.opacity(lit ? 1 : 0.9)
                                                 : lit ? palette.foreground : palette.mutedForeground))
                 .frame(width: size, height: size)
@@ -309,7 +308,7 @@ struct T3ToggleButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 15, weight: .regular))
+                .t3Font(size: 15, weight: .regular)
                 .foregroundStyle(isEnabled ? palette.foreground.opacity(0.8) : palette.mutedForeground)
                 .frame(width: 28, height: 28)
                 .background(pressed || (hovering && isEnabled) || configuration.isPressed ? palette.accentFill : .clear,
@@ -414,7 +413,7 @@ struct T3ButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 14, weight: .medium))
+                .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(kind == .primary ? palette.primaryForeground : palette.foreground)
                 .padding(.leading, 9)
                 .padding(.trailing, 10)
@@ -462,7 +461,7 @@ struct AnyButtonStyle: ButtonStyle {
 /// Up arrow drawn like the original 14×14 send glyph (stroke 1.8, round caps).
 struct T3SendGlyph: View {
     var body: some View {
-        Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold))
+        Image(systemName: "arrow.up").t3Font(size: 14, weight: .semibold)
     }
 }
 
@@ -618,7 +617,7 @@ struct T3SidebarIconButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 14, weight: .regular))
+                .t3Font(size: 14, weight: .regular)
                 .foregroundStyle(hovering || active ? palette.sidebarForeground : palette.sidebarIcon)
                 .padding(.horizontal, fitsLabel ? 8 : 0)
                 .frame(width: fitsLabel ? nil : size, height: size)
@@ -650,7 +649,7 @@ struct T3SidebarOutlineButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 11, weight: .medium))
+                .t3Font(size: 11, weight: .medium)
                 .foregroundStyle(hovering ? palette.sidebarForeground : palette.sidebarMuted)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)

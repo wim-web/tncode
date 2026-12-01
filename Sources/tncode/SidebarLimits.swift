@@ -192,7 +192,7 @@ struct SidebarLimitsDetails: View {
                     }
                 }
             }
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(width: 248, alignment: .leading)

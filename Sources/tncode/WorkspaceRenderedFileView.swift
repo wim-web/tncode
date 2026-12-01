@@ -106,7 +106,7 @@ struct WorkspaceRenderedFileView: View {
     }
 
     private func notice(_ message: String, id: String) -> some View {
-        Text(localized: message).font(.callout).foregroundStyle(.secondary).padding(8)
+        Text(localized: message).t3Font(.callout).foregroundStyle(.secondary).padding(8)
             .accessibilityIdentifier(id)
     }
 }
@@ -136,6 +136,7 @@ struct WorkspaceReadOnlyTable: NSViewRepresentable {
             column.resizingMask = []
             view.addTableColumn(column)
         }
+        context.coordinator.font = Self.cellFont(context.environment.t3Typography)
         view.dataSource = context.coordinator
         view.delegate = context.coordinator
 
@@ -147,11 +148,30 @@ struct WorkspaceReadOnlyTable: NSViewRepresentable {
         return scroll
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {}
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let font = Self.cellFont(context.environment.t3Typography)
+        guard context.coordinator.font != font else { return }
+        context.coordinator.font = font
+        (scroll.documentView as? NSTableView)?.reloadData()
+    }
+
+    /// The small system size (11pt) in the interface font.
+    fileprivate static func cellFont(_ typography: T3Typography) -> NSFont {
+        typography.interfaceNSFont(size: NSFont.smallSystemFontSize)
+    }
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let rows: [[String]]
         let cellIdentifier: String
+        var font = WorkspaceReadOnlyTable.cellFont(T3Typography()) {
+            didSet { singleLineHeight = Self.singleLineHeight(font) }
+        }
+        /// A one-line cell, which a larger interface font can make taller than the table's row height.
+        private(set) var singleLineHeight = singleLineHeight(WorkspaceReadOnlyTable.cellFont(T3Typography()))
+
+        private static func singleLineHeight(_ font: NSFont) -> CGFloat {
+            ceil(NSLayoutManager().defaultLineHeight(for: font)) + 2 * DelimitedCell.verticalInset
+        }
 
         init(rows: [[String]], cellIdentifier: String) {
             self.rows = rows
@@ -161,13 +181,13 @@ struct WorkspaceReadOnlyTable: NSViewRepresentable {
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            var height = tableView.rowHeight
+            var height = max(tableView.rowHeight, singleLineHeight)
             for value in rows[row] {
                 if value.utf8.count <= 8, value.utf8.allSatisfy({ (32...126).contains($0) }) { continue }
                 let bounds = (value as NSString).boundingRect(
                     with: NSSize(width: DelimitedCell.textWidth, height: .greatestFiniteMagnitude),
                     options: [.usesLineFragmentOrigin, .usesFontLeading],
-                    attributes: [.font: DelimitedCell.font]
+                    attributes: [.font: font]
                 )
                 height = max(height, ceil(bounds.height) + 2 * DelimitedCell.verticalInset)
             }
@@ -180,6 +200,7 @@ struct WorkspaceReadOnlyTable: NSViewRepresentable {
             let label = (tableView.makeView(withIdentifier: identifier, owner: nil) as? DelimitedCell)
                 ?? DelimitedCell()
             let values = rows[row]
+            label.field.font = font
             label.field.stringValue = values.indices.contains(index) ? values[index] : ""
             label.field.setAccessibilityIdentifier("\(cellIdentifier)-\(row + 1)-\(index + 1)")
             return label
@@ -192,13 +213,11 @@ private final class DelimitedCell: NSTableCellView {
     static let verticalInset: CGFloat = 4
     private static let horizontalInset: CGFloat = 8
     static var textWidth: CGFloat { columnWidth - 2 * horizontalInset }
-    static let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
     let field = NSTextField(wrappingLabelWithString: "")
 
     init() {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier("DelimitedCell")
-        field.font = Self.font
         field.preferredMaxLayoutWidth = Self.textWidth
         field.isSelectable = true
         field.translatesAutoresizingMaskIntoConstraints = false

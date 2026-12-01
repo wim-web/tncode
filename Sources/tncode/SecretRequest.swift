@@ -173,11 +173,11 @@ struct SecretRequestCard: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: request.label)
-                    .font(.system(size: 14, weight: .medium))
+                    .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground)
                 if !request.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(verbatim: request.reason)
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                         .foregroundStyle(palette.mutedForeground)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -196,7 +196,7 @@ struct SecretRequestCard: View {
                     .buttonStyle(T3ButtonStyle(kind: .outline))
                     .accessibilityIdentifier("secret-request-open-page")
                     Text(verbatim: url.absoluteString)
-                        .font(.system(size: 12, design: .monospaced))
+                        .t3Font(size: 12, design: .monospaced)
                         .foregroundStyle(palette.mutedForeground)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -207,7 +207,7 @@ struct SecretRequestCard: View {
                     ForEach(inputs) { input in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: input.label)
-                                .font(.system(size: 12, weight: .medium))
+                                .t3Font(size: 12, weight: .medium)
                                 .foregroundStyle(palette.mutedForeground)
                             field(input, palette: palette)
                         }
@@ -221,7 +221,7 @@ struct SecretRequestCard: View {
             }
             if let error {
                 Text(verbatim: error)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.destructive)
                     .accessibilityIdentifier("secret-request-error")
             }
@@ -230,11 +230,11 @@ struct SecretRequestCard: View {
                     LucideIcon(.shieldCheck, size: 14).accessibilityHidden(true)
                     Text(verbatim: request.privacyNote).fixedSize(horizontal: false, vertical: true)
                 }
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(palette.mutedForeground)
                 Spacer(minLength: 8)
                 Button(action: decline) {
-                    Text("Decline").font(.system(size: 12, weight: .medium))
+                    Text("Decline").t3Font(size: 12, weight: .medium)
                 }
                 .buttonStyle(T3ChipButtonStyle(height: 24, foreground: palette.mutedForeground))
                 .disabled(submitting)
@@ -282,7 +282,7 @@ struct SecretRequestCard: View {
                 }
             }
             .textFieldStyle(.plain)
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .foregroundStyle(palette.foreground)
             .focused($focused, equals: input.id)
             .onSubmit(submit)

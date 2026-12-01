@@ -26,6 +26,7 @@ struct WorkspaceView: View {
     var attachmentSavePicker: ChatFileSavePicker = .native
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.t3Typography) private var typography
     /// A Dev build's sidebar artwork or version pill (SidebarChromeHeader).
     @Environment(\.environmentIdentification) private var identification
     @AppStorage(SidebarPreference.groupByProject) private var grouped = false
@@ -841,17 +842,17 @@ struct WorkspaceView: View {
         let returning = model.workspace.welcomeCompleted == true || !model.workspace.projects.isEmpty
         return VStack(alignment: .leading, spacing: 18) {
             Text("Welcome to tncode")
-                .font(.system(size: 30, weight: .semibold))
+                .t3Font(size: 30, weight: .semibold)
                 .tracking(-0.75)
                 .foregroundStyle(palette.foreground)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("welcome-title")
             Text(ready ? LocalizedStringKey("Open a project to start chatting.")
                  : "Sign in with your account to start chatting. You can also open a project first.")
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.mutedForeground)
             LabeledContent("Model", value: defaultModel.displayModel)
-                .font(.system(size: 14))
+                .t3Font(size: 14)
             HStack(spacing: 8) {
                 Button(ready ? "Provider Settings…" : "Sign in…") {
                     model.openSettings(.model, anchor: ready ? nil : .accountSignIn)
@@ -890,9 +891,9 @@ struct WorkspaceView: View {
                 Button(action: openHomeDraft) {
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
                         // "tncode" set like T3 Code's wordmark: a bold mark followed by a muted word.
-                        Text(verbatim: "tn").font(.system(size: 15, weight: .bold))
+                        Text(verbatim: "tn").t3Font(size: 15, weight: .bold)
                             .foregroundStyle(onBackdrop ? Color.white : palette.sidebarForeground)
-                        Text(verbatim: "code").font(.system(size: 14, weight: .medium)).tracking(-0.35)
+                        Text(verbatim: "code").t3Font(size: 14, weight: .medium).tracking(-0.35)
                             .foregroundStyle(onBackdrop ? Color.white.opacity(0.7) : palette.mutedForeground)
                     }
                     .padding(.horizontal, 4)
@@ -925,12 +926,12 @@ struct WorkspaceView: View {
                     model.showArchive = false
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "archivebox").font(.system(size: 12))
+                        Image(systemName: "archivebox").t3Font(size: 12)
                         Text("Archived threads")
                         Spacer(minLength: 0)
-                        Image(systemName: "xmark").font(.system(size: 10))
+                        Image(systemName: "xmark").t3Font(size: 10)
                     }
-                    .font(.system(size: 12, weight: .medium))
+                    .t3Font(size: 12, weight: .medium)
                     .padding(.horizontal, 10)
                     .frame(height: 28)
                     .contentShape(Rectangle())
@@ -1005,7 +1006,7 @@ struct WorkspaceView: View {
                 VStack(spacing: 8) {
                     LucideIcon(.folderPlus, size: 20).foregroundStyle(palette.mutedForeground)
                     Text("Drop folders to add projects")
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                         .foregroundStyle(palette.sidebarForeground)
                 }
                 .multilineTextAlignment(.center)
@@ -1034,7 +1035,7 @@ struct WorkspaceView: View {
                 Button { utilityPage = nil } label: {
                     HStack(spacing: 8) {
                         LucideIcon(.arrowLeft).foregroundStyle(palette.sidebarIcon)
-                        Text("Back").font(.system(size: 14, weight: .medium))
+                        Text("Back").t3Font(size: 14, weight: .medium)
                             .foregroundStyle(palette.sidebarMuted.opacity(0.8))
                         Spacer(minLength: 0)
                     }
@@ -1077,7 +1078,7 @@ struct WorkspaceView: View {
                 .buttonStyle(T3TextLinkStyle(color: palette.sidebarForeground, underline: true))
                 .accessibilityIdentifier("undo-snooze")
         }
-        .font(.system(size: 11))
+        .t3Font(size: 11)
         .lineLimit(1)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(count == 1 ? "Snoozed 1 thread" : "Snoozed \(count) threads")
@@ -1158,7 +1159,7 @@ struct WorkspaceView: View {
                         .accessibilityIdentifier("sidebar-clear-project-scope")
                 }
             }
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .foregroundStyle(palette.mutedForeground.opacity(0.6))
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
@@ -1171,14 +1172,14 @@ struct WorkspaceView: View {
     private var sidebarEmptyState: some View {
         VStack(spacing: 8) {
             Text("No projects yet")
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(palette.mutedForeground.opacity(0.6))
                 .frame(minHeight: 16)
             Button {
                 model.openFolder()
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "plus").font(.system(size: 10, weight: .medium))
+                    Image(systemName: "plus").t3Font(size: 10, weight: .medium)
                     Text("Add project")
                 }
             }
@@ -1394,10 +1395,10 @@ struct WorkspaceView: View {
             Spacer(minLength: 0)
             Text(count.formatted())
             Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .medium))
+                .t3Font(size: 10, weight: .medium)
                 .rotationEffect(.degrees(expanded ? 0 : -90))
         }
-        .font(.system(size: 12))
+        .t3Font(size: 12)
         .foregroundStyle(palette.sidebarMuted)
         .padding(.horizontal, 8)
         .frame(height: 32)
@@ -1415,11 +1416,11 @@ struct WorkspaceView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
+                    .t3Font(size: 9, weight: .semibold)
                     .rotationEffect(.degrees(section.collapsed ? -90 : 0))
                     .foregroundStyle(palette.sidebarIcon)
                 Text(verbatim: section.title)
-                    .font(.system(size: 12, weight: groupID == nil ? .medium : .semibold))
+                    .t3Font(size: 12, weight: groupID == nil ? .medium : .semibold)
                     .foregroundStyle(groupID == nil ? palette.sidebarMuted : palette.sidebarForeground.opacity(0.9))
                     .lineLimit(1)
                 if section.collapsed, let dot = folderDot(section.threads) {
@@ -1428,7 +1429,7 @@ struct WorkspaceView: View {
                 Rectangle().fill(palette.border).frame(height: 1).frame(maxWidth: .infinity)
                     .accessibilityHidden(true)
                 Text(section.folders.count.formatted())
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .monospacedDigit()
                     .foregroundStyle(palette.sidebarMuted)
             }
@@ -1459,7 +1460,7 @@ struct WorkspaceView: View {
     private func shelfDropTarget(_ placement: SidebarThreadPlacement, label: String? = nil, id: String) -> some View {
         Group {
             if let label {
-                Text(localized: label).font(.system(size: 12, weight: .medium)).foregroundStyle(palette.sidebarMuted)
+                Text(localized: label).t3Font(size: 12, weight: .medium).foregroundStyle(palette.sidebarMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, 10).padding(.top, 4).padding(.bottom, 2)
                     .accessibilityIdentifier(id)
@@ -1498,7 +1499,7 @@ struct WorkspaceView: View {
                 HStack(spacing: 4) {
                     // Shortened by hand: a width cap would stretch a short name to the cap.
                     Text(verbatim: group.name.count > 16 ? group.name.prefix(15) + "…" : group.name)
-                        .font(.system(size: 13))
+                        .t3Font(size: 13)
                         .foregroundStyle(palette.sidebarForeground)
                         .lineLimit(1)
                         .fixedSize()
@@ -1571,7 +1572,7 @@ struct WorkspaceView: View {
                                         projectName: project.isScratch ? nil : project.title)
                             .accessibilityHidden(true)
                         Text(project.displayTitle).lineLimit(1)
-                            .font(.system(size: 14, weight: .medium))
+                            .t3Font(size: 14, weight: .medium)
                             .foregroundStyle(palette.sidebarForeground.opacity(0.9))
                         if !expanded, let dot = folderDot(hidden) {
                             Circle().fill(dot).frame(width: 6, height: 6).accessibilityHidden(true)
@@ -1580,10 +1581,10 @@ struct WorkspaceView: View {
                         if hovering {
                             Color.clear.frame(width: 24, height: 1).accessibilityHidden(true)
                         } else if !expanded && !hidden.isEmpty {
-                            Text(hidden.count.formatted()).font(.system(size: 12)).monospacedDigit()
+                            Text(hidden.count.formatted()).t3Font(size: 12).monospacedDigit()
                         }
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .medium))
+                            .t3Font(size: 10, weight: .medium)
                             .rotationEffect(.degrees(expanded ? 0 : -90))
                     }
                     .padding(.horizontal, 10)
@@ -1737,14 +1738,14 @@ struct WorkspaceView: View {
                     draftPen
                     rowProjectIcon(row)
                     Text(row.project.displayTitle).lineLimit(1)
-                        .font(.system(size: 12, weight: .medium))
+                        .t3Font(size: 12, weight: .medium)
                         .foregroundStyle(palette.secondaryLabel)
                     Spacer(minLength: 0)
                     if hovering { draftControls(row).hidden() }
                 }
                 .frame(height: 20)
                 Text(draftPreviewTitle(row.thread))
-                    .font(.system(size: 14, weight: .medium))
+                    .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground.opacity(0.9))
                     .lineLimit(1)
                     .frame(height: 20)
@@ -1760,7 +1761,7 @@ struct WorkspaceView: View {
                     rowProjectIcon(row)
                     if row.pinned { pinMark(row) }
                     Text(row.project.displayTitle).lineLimit(1)
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(palette.secondaryLabel)
                     Spacer(minLength: 0)
                     cardStatusSlot(row, hovering: hovering)
@@ -1798,12 +1799,12 @@ struct WorkspaceView: View {
                 Spacer(minLength: 0)
                 if row.pinned { pinMark(row) }
                 HStack(spacing: 4) {
-                    Image(systemName: "alarm").font(.system(size: 10))
+                    Image(systemName: "alarm").t3Font(size: 10)
                     Text(ThreadSnoozeSchedule.deadlineLabel(deadline, after: model.snoozeClock))
                         .monospacedDigit()
                         .accessibilityIdentifier("snooze-deadline-\(row.link.id)")
                 }
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(palette.info)
                 .lineLimit(1)
                 .fixedSize()
@@ -1911,7 +1912,7 @@ struct WorkspaceView: View {
                 inlineRenameField(rename)
             } else {
                 Text(row.thread.displayTitle)
-                    .font(.system(size: 14, weight: recedes ? .regular : .medium))
+                    .t3Font(size: 14, weight: recedes ? .regular : .medium)
                     .foregroundStyle(color)
                     .lineLimit(1)
             }
@@ -1920,7 +1921,7 @@ struct WorkspaceView: View {
 
     private func rowTime(_ row: SidebarRowContext) -> some View {
         Text(row.thread.lastActiveAt.map { SidebarTimeLabel.compact($0, now: model.snoozeClock) } ?? "")
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .monospacedDigit()
             .foregroundStyle(palette.secondaryLabel)
             .lineLimit(1)
@@ -1946,7 +1947,7 @@ struct WorkspaceView: View {
 
     private var penImage: some View {
         Image(systemName: "square.and.pencil")
-            .font(.system(size: 10, weight: .medium))
+            .t3Font(size: 10, weight: .medium)
             .foregroundStyle(palette.warning)
             .frame(width: 12, height: 12)
     }
@@ -2024,7 +2025,7 @@ struct WorkspaceView: View {
                 model.wakeThread(row.target, until: deadline)
             } label: {
                 SidebarRowControlLabel {
-                    Image(systemName: "clock.badge.xmark").font(.system(size: 10))
+                    Image(systemName: "clock.badge.xmark").t3Font(size: 10)
                         .padding(.horizontal, 6)
                         .frame(height: 24)
                 }
@@ -2043,7 +2044,7 @@ struct WorkspaceView: View {
                 model.moveConversation(row.link.id, in: row.project.id, to: .active)
             } label: {
                 SidebarRowControlLabel {
-                    Image(systemName: "arrow.uturn.backward").font(.system(size: 11))
+                    Image(systemName: "arrow.uturn.backward").t3Font(size: 11)
                         .padding(.horizontal, 6)
                         .frame(height: 24)
                 }
@@ -2069,7 +2070,7 @@ struct WorkspaceView: View {
                     model.discardUnsentMessage(row.link.id, in: row.project.id)
                 } label: {
                     SidebarRowControlLabel {
-                        Image(systemName: "xmark").font(.system(size: 11))
+                        Image(systemName: "xmark").t3Font(size: 11)
                             .padding(.horizontal, 6)
                             .frame(maxHeight: .infinity)
                     }
@@ -2109,10 +2110,10 @@ struct WorkspaceView: View {
         } label: {
             SidebarRowControlLabel {
                 HStack(spacing: 4) {
-                    Image(systemName: "checkmark").font(.system(size: compact ? 10 : 11, weight: .medium))
+                    Image(systemName: "checkmark").t3Font(size: compact ? 10 : 11, weight: .medium)
                     if !compact { Text(localized: "Settle") }
                 }
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .padding(.horizontal, compact ? 8 : 6)
                 .frame(maxHeight: .infinity)
             }
@@ -2130,7 +2131,7 @@ struct WorkspaceView: View {
             model.discardDraft(row.link.id, in: row.project.id)
         } label: {
             SidebarRowControlLabel {
-                Image(systemName: "xmark").font(.system(size: 10))
+                Image(systemName: "xmark").t3Font(size: 10)
                     .padding(.horizontal, 4)
                     .frame(height: 20)
             }
@@ -2148,11 +2149,11 @@ struct WorkspaceView: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: SidebarRowState.Badge.woke.symbol)
-                    .font(.system(size: compact ? 10 : 13, weight: .medium))
+                    .t3Font(size: compact ? 10 : 13, weight: .medium)
                     .frame(width: compact ? 12 : 16, height: compact ? 12 : 16)
                 Text(localized: SidebarRowState.Badge.woke.label)
             }
-            .font(.system(size: 12, weight: .medium))
+            .t3Font(size: 12, weight: .medium)
             .foregroundStyle(SidebarRowState.Badge.woke.color(palette))
             .fixedSize()
             .frame(height: compact ? 24 : 20)
@@ -2395,9 +2396,9 @@ struct WorkspaceView: View {
     private func archiveFailureNotice(_ failure: ArchiveFailure) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Failed to archive thread \"\(failure.request.title)\"")
-                .font(.callout.weight(.semibold))
+                .t3Font(.callout, weight: .semibold)
                 .accessibilityIdentifier("archive-thread-error")
-            Text(failure.message).font(.caption)
+            Text(failure.message).t3Font(.caption)
             HStack {
                 Button("Retry") { archive(failure.request) }
                     .disabled(!model.canChangeArchive(for: failure.request.threadID))
@@ -2518,7 +2519,7 @@ struct WorkspaceView: View {
                         if model.failedStartupDraftProject != nil {
                             VStack(spacing: 12) {
                                 Text("Couldn’t start a new thread")
-                                    .font(.title2.weight(.semibold))
+                                    .t3Font(.title2, weight: .semibold)
                                     .accessibilityIdentifier("startup-draft-error")
                                 Text("The project is still available. Try opening the draft again.")
                                     .foregroundStyle(.secondary)
@@ -2762,7 +2763,7 @@ struct WorkspaceView: View {
                 }
         } else {
             Text("This thread has no linked items.")
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.mutedForeground)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -2837,7 +2838,7 @@ struct WorkspaceView: View {
                 .id(location)
         } else {
             Text("Files will be available when the worktree is ready.")
-                .font(.callout)
+                .t3Font(.callout)
                 .foregroundStyle(.secondary)
                 .padding(12)
                 .accessibilityIdentifier("files-pending-worktree")
@@ -2851,7 +2852,7 @@ struct WorkspaceView: View {
                 if let error = model.error {
                     Text(error).foregroundStyle(.red)
                 }
-                Text(project.displayTitle).font(.system(size: 30, weight: .semibold)).lineLimit(1)
+                Text(project.displayTitle).t3Font(size: 30, weight: .semibold).lineLimit(1)
                 Button("New Thread") { startThread(in: project.id) }
                     .buttonStyle(T3ButtonStyle(kind: .primary))
                     .disabled(model.blocksLeavingThread)
@@ -2879,7 +2880,7 @@ struct WorkspaceView: View {
             : "Add a project to start your first thread."
         return VStack(spacing: 4) {
             Text("What should we work on?")
-                .font(.system(size: 30, weight: .semibold))
+                .t3Font(size: 30, weight: .semibold)
                 .foregroundStyle(palette.foreground)
                 .frame(minHeight: 36)
                 .accessibilityAddTraits(.isHeader)
@@ -2899,7 +2900,7 @@ struct WorkspaceView: View {
                     .padding(.top, 8)
             }
         }
-        .font(.system(size: 14))
+        .t3Font(size: 14)
         .multilineTextAlignment(.center)
         .frame(maxWidth: 448)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2927,7 +2928,7 @@ struct WorkspaceView: View {
     private func emptyHomeActionLabel(_ title: LocalizedStringKey, icon: String, muted: Bool = false) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 13))
+                .t3Font(size: 13)
                 .foregroundStyle(muted ? palette.mutedForeground : palette.primaryForeground)
                 .frame(width: 16)
                 .accessibilityHidden(true)
@@ -2984,7 +2985,7 @@ struct WorkspaceView: View {
                 }
             }
         }
-        .font(.system(size: 14, weight: .medium))
+        .t3Font(size: 14, weight: .medium)
         // A collapsed sidebar leaves the traffic lights and the sidebar toggle over the header.
         .padding(.leading, sidebarHidden ? WorkspaceLayout.titlebarContentLeft : 20)
         .padding(.trailing, 12)
@@ -3162,13 +3163,13 @@ struct WorkspaceView: View {
     }
 
     private func draftHeadline(_ project: Project, thread: Conversation) -> some View {
-        let heading = Font.system(size: 30, weight: .regular)
+        let heading = typography.font(size: 30)
         return VStack(spacing: 8) {
             if canChooseDraftProject(thread.id) {
                 if project.isScratch {
                     Text("What should we work on?").font(heading).tracking(-0.75)
                     draftProjectTrigger(project, thread: thread)
-                        .font(.system(size: 14, weight: .medium))
+                        .t3Font(size: 14, weight: .medium)
                 } else {
                     ViewThatFits(in: .horizontal) {
                         // "What should we build in %@?" keeps the project picker where each language puts it.
@@ -3177,14 +3178,14 @@ struct WorkspaceView: View {
                         HStack(spacing: 0) {
                             Text(verbatim: parts.first ?? "").font(heading).tracking(-0.75)
                             draftProjectTrigger(project, thread: thread)
-                                .font(.system(size: 30, weight: .medium))
+                                .t3Font(size: 30, weight: .medium)
                             Text(verbatim: parts.count > 1 ? parts[1] : "").font(heading).tracking(-0.75)
                         }
                         .fixedSize()
                         VStack(spacing: 8) {
                             Text("What should we build?").font(heading).tracking(-0.75)
                             draftProjectTrigger(project, thread: thread)
-                                .font(.system(size: 16, weight: .medium))
+                                .t3Font(size: 16, weight: .medium)
                         }
                     }
                     .frame(minHeight: 36)
@@ -3198,7 +3199,7 @@ struct WorkspaceView: View {
                         }
                     }
                     .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground, underline: true))
-                    .font(.system(size: 14, weight: .medium))
+                    .t3Font(size: 14, weight: .medium)
                     .frame(height: 24)
                     .help(model.keybindings.config.label(for: .chatNewWithoutProject) ?? "")
                     .accessibilityHint(shortcutHint("Start without a project", .chatNewWithoutProject))
@@ -3679,7 +3680,7 @@ struct WorkspaceView: View {
                     Text(verbatim: "#\(link.reference.number)").monospacedDigit()
                     ProviderLogoShape(logo: .gitHub).fill(style: FillStyle(eoFill: true)).frame(width: 12, height: 12)
                 }
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(palette.mutedForeground)
                 .padding(.leading, 36)
                 .padding(.trailing, 10)
@@ -3916,7 +3917,7 @@ struct WorkspaceView: View {
     private func panelLauncher(_ thread: Conversation) -> some View {
         VStack(spacing: 12) {
             Text("Open a surface")
-                .font(.system(size: 14, weight: .medium))
+                .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(palette.foreground)
             panelSurfaceActions(thread, identifierPrefix: "panel-launcher", launcher: true)
                 .buttonStyle(T3PanelLauncherRowStyle())
@@ -4136,7 +4137,7 @@ struct WorkspaceView: View {
                     Color.clear.frame(height: 24)
                     if selection != nil, target == nil, model.phase != .connecting {
                         Text("The matching message is no longer available.")
-                            .font(.system(size: 14))
+                            .t3Font(size: 14)
                             .foregroundStyle(palette.mutedForeground)
                             .padding(.bottom, 16)
                     }
@@ -4237,12 +4238,12 @@ struct WorkspaceView: View {
                 if model.activeThreadFind?.thread == find.thread { model.threadFind?.editQuery(String(text.prefix(200))) }
             }))
             .textFieldStyle(.plain)
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .focused($findFocused)
             .accessibilityIdentifier("thread-find-query")
             if let label = find.status.label {
                 Text(label)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .monospacedDigit()
                     .foregroundStyle(noMatches ? palette.destructiveForeground : palette.mutedForeground)
                     .frame(minWidth: 40, alignment: .trailing)
@@ -4252,7 +4253,7 @@ struct WorkspaceView: View {
             if find.status == .failed {
                 Button("Retry") { model.threadFind?.refresh() }
                     .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground))
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .accessibilityIdentifier("thread-find-retry")
             }
             findBarButton("chevron.up", label: "Previous match", id: "thread-find-previous") {
@@ -4281,7 +4282,7 @@ struct WorkspaceView: View {
 
     private func findBarButton(_ symbol: String, label: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+            Image(systemName: symbol).t3Font(size: 12, weight: .medium)
         }
         .buttonStyle(T3RoundGhostButtonStyle())
         .accessibilityLabel(Text(localized: label))
@@ -4294,10 +4295,10 @@ struct WorkspaceView: View {
             Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1)
             Button { model.openForkLink(threadID) } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.branch").font(.system(size: 11))
+                    Image(systemName: "arrow.triangle.branch").t3Font(size: 11)
                     Text(source ? "Forked from conversation" : "Conversation fork")
                 }
-                .font(.system(size: 11, weight: .medium))
+                .t3Font(size: 11, weight: .medium)
                 .foregroundStyle(palette.mutedForeground)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
@@ -4442,7 +4443,7 @@ struct WorkspaceView: View {
             }
         }
         .buttonStyle(.borderless)
-        .font(.callout)
+        .t3Font(.callout)
     }
 
     private func saveFile(_ opener: ChatAttachment.Opener, fromPreview: Bool) {
@@ -4509,7 +4510,7 @@ struct WorkspaceView: View {
                     Text(verbatim: model.activity).foregroundStyle(palette.mutedForeground.opacity(0.7)).lineLimit(1)
                 }
             }
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .monospacedDigit()
             .foregroundStyle(palette.mutedForeground)
             .padding(.horizontal, 4)
@@ -4546,9 +4547,7 @@ struct WorkspaceView: View {
                 ChatMarkdownView(text: text)
             } else {
                 Text(verbatim: text)
-                    .font(.system(size: T3Type.body))
-                    .lineSpacing(T3Type.bodyLineSpacing)
-                    .padding(.vertical, T3Type.bodyLineSpacing / 2)
+                    .t3BodyText()
                     .foregroundStyle(palette.foreground)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -4561,7 +4560,7 @@ struct WorkspaceView: View {
                     sentFileCard(attachment, owner: attachmentOwner)
                 } else {
                     Label(attachment.name, systemImage: attachment.hasImage == true ? "photo" : "doc.text")
-                        .font(.callout)
+                        .t3Font(.callout)
                         .accessibilityIdentifier("sent-attachment-\(attachment.id)")
                 }
             }
@@ -4630,7 +4629,7 @@ struct WorkspaceView: View {
         return HStack(spacing: 8) {
             if let incomplete = message.incompleteReply {
                 Text(verbatim: incomplete == .interrupted ? "interrupted" : "truncated")
-                    .font(.system(size: 10, design: .monospaced))
+                    .t3Font(size: 10, design: .monospaced)
                     .foregroundStyle(palette.mutedForeground)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -4642,7 +4641,7 @@ struct WorkspaceView: View {
             CopyMessageButton(text: text, pasteboard: workspacePasteboard)
             if message.canFork == true && !meta.thread.archived {
                 Button { model.forkResponse(message.id) } label: {
-                    Image(systemName: "arrow.triangle.branch").font(.system(size: 11))
+                    Image(systemName: "arrow.triangle.branch").t3Font(size: 11)
                 }
                 .buttonStyle(T3IconButtonStyle(size: 24))
                 .help("Fork from this response")
@@ -4697,7 +4696,7 @@ struct WorkspaceView: View {
             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
             .accessibilityHidden(true)
             Text(verbatim: notice.message)
-                .font(.system(size: 13))
+                .t3Font(size: 13)
                 .foregroundStyle(palette.mutedForeground)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -4733,7 +4732,7 @@ struct WorkspaceView: View {
                             .accessibilityIdentifier("dismiss-composer-error")
                     }
                 }
-                .font(.callout)
+                .t3Font(.callout)
             }
         }
     }
@@ -4753,7 +4752,7 @@ struct WorkspaceView: View {
                         Button("Retry Saving") { model.savePendingComposer() }
                             .accessibilityIdentifier("retry-saving-draft")
                     }
-                    .font(.callout)
+                    .t3Font(.callout)
                 }
                 composerError(for: thread.id)
                 if let launch = thread.worktreeLaunch, !model.phase.isRunning {
@@ -4764,7 +4763,7 @@ struct WorkspaceView: View {
                 snoozeConversationStatus(thread, project: project)
                 if thread.importedPiSessionID != nil {
                     Text("Read-only Pi transcript. The original account is unknown, so replies are unavailable here.")
-                        .font(.callout)
+                        .t3Font(.callout)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("imported-pi-transcript")
                 }
@@ -4909,7 +4908,7 @@ struct WorkspaceView: View {
                         LucideIcon(project.toolPermission.t3Glyph, size: 12)
                         Text(verbatim: project.toolPermission.title).lineLimit(1)
                     }
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                 }
                 .buttonStyle(T3ChipButtonStyle(height: 24, horizontalPadding: 7, foreground: stripForeground,
                                                active: showingPermissions))
@@ -4928,7 +4927,7 @@ struct WorkspaceView: View {
                 }
             }
         }
-        .font(.system(size: 12))
+        .t3Font(size: 12)
         .foregroundStyle(stripForeground)
         .padding(.horizontal, 8)
         .padding(.top, 8)
@@ -4941,10 +4940,10 @@ struct WorkspaceView: View {
 
     private func stripLabel(_ title: String, icon: String) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 11)).accessibilityHidden(true)
+            Image(systemName: icon).t3Font(size: 11).accessibilityHidden(true)
             Text(localized: title).lineLimit(1).frame(maxWidth: 240, alignment: .leading).fixedSize(horizontal: true, vertical: false)
         }
-        .font(.system(size: 12))
+        .t3Font(size: 12)
     }
 
     @ViewBuilder
@@ -4960,7 +4959,7 @@ struct WorkspaceView: View {
                 Button("Wake now") { model.wakeThread(target, until: deadline) }
                     .accessibilityIdentifier("wake-open-thread")
             }
-            .font(.callout)
+            .t3Font(.callout)
         case let .woke(at: deadline):
             HStack {
                 Label("Woke from snooze", systemImage: "clock")
@@ -4969,7 +4968,7 @@ struct WorkspaceView: View {
                 Button("Dismiss") { model.dismissWoke(target, at: deadline) }
                     .accessibilityIdentifier("dismiss-open-thread-woke")
             }
-            .font(.callout)
+            .t3Font(.callout)
         case nil:
             EmptyView()
         }
@@ -5153,7 +5152,7 @@ struct WorkspaceView: View {
                 .frame(maxWidth: 224, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
             }
-            .font(.system(size: 14, weight: .medium))
+            .t3Font(size: 14, weight: .medium)
         }
         .accessibilityLabel("Choose model, \(title)")
         .accessibilityIdentifier("active-model")
@@ -5227,7 +5226,7 @@ struct WorkspaceView: View {
         HStack(spacing: 6) {
             if model.editingQueuedMessageID != nil {
                 Button(action: model.updateQueuedMessage) {
-                    Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold))
+                    Image(systemName: "checkmark").t3Font(size: 13, weight: .semibold)
                 }
                 .buttonStyle(T3SendButtonStyle())
                 .help("Update queued message")
@@ -5257,7 +5256,7 @@ struct WorkspaceView: View {
             } else if !model.phase.isRunning || model.sideChatCommand != nil {
                 if model.queuePaused && model.canStartQueuedMessage && !model.queuedMessages.isEmpty && !composerHasDraft {
                     Button(action: model.resumeQueuedMessages) {
-                        Image(systemName: "play.fill").font(.system(size: 12))
+                        Image(systemName: "play.fill").t3Font(size: 12)
                     }
                     .buttonStyle(T3SendButtonStyle())
                     .help("Resume thread")
@@ -5285,7 +5284,7 @@ struct WorkspaceView: View {
                 .disabled(!model.phase.canStop)
             }
         }
-        .font(.system(size: 12))
+        .t3Font(size: 12)
         .background { CommandKeyMonitor(held: $commandHeld).frame(width: 0, height: 0).accessibilityHidden(true) }
     }
 
@@ -5719,7 +5718,7 @@ struct WorkspaceView: View {
     private func inlineRenameField(_ rename: InlineRename) -> some View {
         TextField("Thread title", text: $title)
             .textFieldStyle(.plain)
-            .font(.system(size: 14, weight: .medium))
+            .t3Font(size: 14, weight: .medium)
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 2)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -5934,7 +5933,7 @@ private struct DetailsChangesRow: View {
                     Text(verbatim: "-\(deletions)")
                         .foregroundStyle(deletions > 0 ? palette.destructiveForeground : palette.mutedForeground)
                 }
-                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .t3Font(size: 13, weight: .medium, design: .monospaced)
                 .monospacedDigit()
                 .fixedSize()
             }
@@ -5952,7 +5951,7 @@ private struct HoverChevron: ViewModifier {
         content
             .overlay(alignment: .trailing) {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
+                    .t3Font(size: 10, weight: .semibold)
                     .foregroundStyle(color)
                     .frame(width: 14, height: 14)
                     .opacity(hovering ? 1 : 0)
@@ -5986,7 +5985,7 @@ private struct CopyMessageButton: View {
             }
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                .font(.system(size: 11, weight: copied ? .semibold : .regular))
+                .t3Font(size: 11, weight: copied ? .semibold : .regular)
         }
         .buttonStyle(T3IconButtonStyle(size: 24, foreground: copied ? palette.primary : nil))
         .help(copied ? Text("Copied") : Text("Copy message"))
@@ -6022,7 +6021,7 @@ private struct CollapsibleUserText<Content: View>: View {
             if collapsible {
                 Button(expanded ? "Show less" : "Show full message") { expanded.toggle() }
                     .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground))
-                    .font(.system(size: 12, weight: .medium))
+                    .t3Font(size: 12, weight: .medium)
                     .accessibilityIdentifier("toggle-full-message")
             }
         }

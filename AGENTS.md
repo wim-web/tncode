@@ -31,6 +31,7 @@
 | 実機スクリプトと `scripts/ax.swift` は `TNCODE_TEST_DESKTOP=dedicated` なしで動かさない | `scripts/fixtures/desktop-session.mjs` と `scripts/ax.swift` の無条件ガード + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
 | ウィンドウを作るテストと `finishLaunching()` は先に `try requireTestDesktop()` を呼ぶ（スナップショットは `DesignSnapshotSession.open()`） | `Tests/tncodeTests/TestDesktop.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
 | `.keyDown` 監視は `WindowKeyMonitor` を経由して `T3PopupStack` を守る | `Sources/tncode/WindowKeyMonitor.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
+| 文字のフォントは `t3Font`・`t3CodeFont`・`t3BodyText`・`t3GlyphFont`・`T3Typography` を通し、設定の Typography（ファミリーとサイズ）に従わせる。`.font(.system(...))`、`.font(.caption)` などや `NSFont.systemFont(ofSize:)` を直接使わない | `Sources/tncode/T3Typography.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
 | `Localization/ja.lproj/Localizable.strings` に構文誤り・重複・書式指定子不一致・未訳キーを残さない | `scripts/check-repo.mjs`（`plutil -lint`・重複・書式・`Sources/tncode` 照合、`verify-headless.mjs` / CI） |
 | デバイス設定の変更検出とリセットは所有者ごとの単一テーブルから導く | `AppearanceSettings.defaultSettings` / `Workspace.deviceDefaultSettings` / `SettingsView.localDeviceSettings` + `AppearanceSettingsTests` |
 | Sidecar の実行ファイルとテストを手書き配列で同期しない | `scripts/fixtures/sidecar-files.mjs` と `scripts/build-app.sh` の自動列挙 |

@@ -46,7 +46,7 @@ struct ProviderSettingsView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 12, weight: .medium))
+                    .t3Font(size: 12, weight: .medium)
                     .rotationEffect(.degrees(refreshing ? 360 : 0))
                     .animation(refreshing ? .linear(duration: 0.6) : nil, value: refreshing)
                 if refreshing {
@@ -170,14 +170,14 @@ private struct ProviderInstanceListRow: View {
                 ProviderInstanceIcon(provider: provider, accent: preferences.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: name)
-                        .font(.system(size: 14, weight: .medium))
+                        .t3Font(size: 14, weight: .medium)
                         .foregroundStyle(palette.foreground)
                         .lineLimit(1)
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if status.needsAttention { ProviderStatusDot(key: status.key) }
                         Text(verbatim: status.needsAttention && status.detail != nil
                              ? "\(status.headline) · \(status.detail!)" : status.headline)
-                            .font(.system(size: 12))
+                            .t3Font(size: 12)
                             .foregroundStyle(palette.mutedForeground.opacity(0.8))
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -374,13 +374,13 @@ struct SettingsStatusRow: View {
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 4) {
             Text("Status")
-                .font(.system(size: 14, weight: .medium))
+                .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(palette.foreground)
                 .frame(minHeight: 20)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if status.needsAttention { ProviderStatusDot(key: status.key) }
                 Text(verbatim: status.detail.map { "\(status.headline) · \($0)" } ?? status.headline)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("provider-status")
@@ -404,6 +404,7 @@ private struct ProviderAccountRow: View {
     @StateObject private var signIn = ProviderSignIn()
     @State private var method = ""
     @State private var answer = ""
+    @Environment(\.t3Typography) private var typography
 
     private var supportsCode: Bool { [.piCodex, .piAnthropic].contains(provider) }
     private var signedIn: Bool { model.piLogins.profiles().contains { $0.provider == provider } }
@@ -437,7 +438,7 @@ private struct ProviderAccountRow: View {
                             NSPasteboard.general.setString(url.absoluteString, forType: .string)
                         }
                     } label: {
-                        Image(systemName: "doc.on.doc").font(.system(size: 13))
+                        Image(systemName: "doc.on.doc").t3Font(size: 13)
                     }
                     .buttonStyle(T3IconButtonStyle(size: 28))
                     .help("Copy sign-in link")
@@ -454,9 +455,9 @@ private struct ProviderAccountRow: View {
             }
         } detail: {
             if let code = signIn.instructions?.deviceCode {
-                (Text("Enter code ") + Text(verbatim: code).font(.system(size: 14, design: .monospaced)) +
+                (Text("Enter code ") + Text(verbatim: code).font(typography.font(size: 14, design: .monospaced)) +
                  Text(" in your browser."))
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("provider-login-device-code")
             }
@@ -475,7 +476,7 @@ private struct ProviderAccountRow: View {
             Text(prompt.kind == .manual_code
                  ? String(localized: "If the final localhost page does not load, paste its full URL here.")
                  : prompt.message)
-                .font(.system(size: 14))
+                .t3Font(size: 14)
             if prompt.kind == .select {
                 HStack(spacing: 6) {
                     ForEach(prompt.options ?? []) { option in
@@ -538,7 +539,7 @@ private struct ProviderAPIKeyRow: View {
                         self.error = error.localizedDescription
                     }
                 } label: {
-                    Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
+                    Image(systemName: "xmark").t3Font(size: 12, weight: .medium)
                 }
                 .buttonStyle(T3IconButtonStyle(size: 28, foreground: palette.destructiveForeground,
                                                hoverFill: palette.destructive.opacity(0.1)))
@@ -604,7 +605,7 @@ private struct ProviderModelsSection: View {
         SettingsSection("Models") {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Model preferences and custom models are saved in this workspace.")
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.mutedForeground)
                     .padding(.bottom, 12)
                 HStack(spacing: 8) {
@@ -621,7 +622,7 @@ private struct ProviderModelsSection: View {
                         .buttonStyle(T3SmallButtonStyle(kind: .ghost, height: 24))
                     }
                     Text(countText(total: entries.count, favorites: favoriteCount, hidden: hiddenCount))
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(palette.mutedForeground)
                     Spacer(minLength: 0)
                     if !adding {
@@ -629,7 +630,7 @@ private struct ProviderModelsSection: View {
                             adding = true
                         } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
+                                Image(systemName: "plus").t3Font(size: 10, weight: .semibold)
                                 Text("Add custom model")
                             }
                         }
@@ -641,7 +642,7 @@ private struct ProviderModelsSection: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if visible.isEmpty {
                         Text(filtering ? "No models match." : "No models reported for this provider yet.")
-                            .font(.system(size: 12))
+                            .t3Font(size: 12)
                             .foregroundStyle(palette.mutedForeground)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 8)
@@ -705,7 +706,7 @@ private struct ProviderModelsSection: View {
 
     private func groupLabel(_ title: String, first: Bool) -> some View {
         Text(localized: title)
-            .font(.system(size: 11))
+            .t3Font(size: 11)
             .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
             .padding(.horizontal, 8)
             .padding(.top, first ? 4 : 20)
@@ -808,7 +809,7 @@ private struct ProviderModelRow: View {
         HStack(spacing: 8) {
             Button(action: toggleFavorite) {
                 Image(systemName: favorite ? "star.fill" : "star")
-                    .font(.system(size: 11))
+                    .t3Font(size: 11)
                     .foregroundStyle(favorite ? palette.warning : palette.mutedForeground)
             }
             .buttonStyle(T3IconButtonStyle(size: 20))
@@ -817,19 +818,19 @@ private struct ProviderModelRow: View {
             .frame(width: 24)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(verbatim: name)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(hidden ? palette.mutedForeground : palette.foreground.opacity(0.9))
                     .lineLimit(1)
                     .layoutPriority(1)
                 if name != slug {
                     Text(verbatim: slug)
-                        .font(.system(size: 11, design: .monospaced))
+                        .t3Font(size: 11, design: .monospaced)
                         .foregroundStyle(palette.mutedForeground.opacity(0.7))
                         .lineLimit(1)
                 }
                 if custom {
                     Text("custom")
-                        .font(.system(size: 11))
+                        .t3Font(size: 11)
                         .foregroundStyle(palette.mutedForeground.opacity(0.7))
                 }
             }
@@ -864,7 +865,7 @@ private struct ProviderModelRow: View {
     private func iconButton(_ symbol: String, help: LocalizedStringKey, label: Text,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 10, weight: .medium))
+            Image(systemName: symbol).t3Font(size: 10, weight: .medium)
         }
         .buttonStyle(T3IconButtonStyle(size: 20))
         .help(help)
@@ -888,7 +889,7 @@ private struct ProviderAccentColorButton: View {
                 if let color {
                     RoundedRectangle(cornerRadius: 8).fill(color)
                 } else {
-                    Image(systemName: "plus").font(.system(size: 12, weight: .medium))
+                    Image(systemName: "plus").t3Font(size: 12, weight: .medium)
                 }
             }
             .frame(width: 28, height: 28)
@@ -973,7 +974,7 @@ private struct ProviderAccentColorPanel: View {
                 .accessibilityLabel("Accent color hue")
                 TextField("Custom hex accent color", text: $hex)
                     .textFieldStyle(T3TextFieldStyle(height: 24))
-                    .font(.system(size: 12, design: .monospaced))
+                    .t3Font(size: 12, design: .monospaced)
                     .labelsHidden()
                     .onSubmit(applyHex)
                     .onChange(of: hex) { _, text in if HSV(hex: text) != nil, text.lowercased() != current { applyHex() } }
@@ -991,7 +992,7 @@ private struct ProviderAccentColorPanel: View {
                 Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1)
                 Button(action: clear) {
                     HStack(spacing: 6) {
-                        Image(systemName: "xmark").font(.system(size: 11))
+                        Image(systemName: "xmark").t3Font(size: 11)
                         Text("Clear color")
                         Spacer(minLength: 0)
                     }

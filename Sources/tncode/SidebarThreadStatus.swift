@@ -120,7 +120,7 @@ struct SidebarRowStatusLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: badge.symbol)
-                .font(.system(size: compact ? 10 : 13, weight: .medium))
+                .t3Font(size: compact ? 10 : 13, weight: .medium)
                 .frame(width: compact ? 12 : 16, height: compact ? 12 : 16)
             Text(localized: badge.label)
             if let workingSince, !compact {
@@ -131,7 +131,7 @@ struct SidebarRowStatusLabel: View {
                 .accessibilityHidden(true)
             }
         }
-        .font(.system(size: 12, weight: .medium))
+        .t3Font(size: 12, weight: .medium)
         .lineLimit(1)
         .fixedSize()
         .foregroundStyle(badge.color(T3Palette(colorScheme, t3Themes)))

@@ -129,7 +129,7 @@ struct ChatImagePreviewDialog: View {
                     ChatImagePreviewContent(item: item, bounds: bounds, pasteboard: pasteboard, load: load, close: close,
                                             navigate: items.count > 1 ? navigate : nil) {
                         Text(verbatim: items.count == 1 ? item.name : "\(item.name) (\(index + 1)/\(items.count))")
-                            .font(.system(size: 12))
+                            .t3Font(size: 12)
                             .foregroundStyle(.white.opacity(0.8))
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -146,7 +146,7 @@ struct ChatImagePreviewDialog: View {
                     }
                     Button(action: close) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .medium))
+                            .t3Font(size: 13, weight: .medium)
                             .frame(width: 16, height: 16)
                     }
                     .buttonStyle(MediaCloseStyle())
@@ -170,7 +170,7 @@ struct ChatImagePreviewDialog: View {
     private func navigationButton(_ step: Int, symbol: String, label: LocalizedStringKey, id: String) -> some View {
         Button { navigate(step) } label: {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .medium))
+                .t3Font(size: 16, weight: .medium)
                 .frame(width: 20, height: 20)
         }
         .buttonStyle(MediaNavigationStyle())
@@ -293,7 +293,7 @@ private struct ChatImagePreviewContent<Caption: View>: View {
                 } else {
                     // EXPANDED_MEDIA_STATE_CLASS_NAME: a black 192pt box with the reason in white.
                     Text("Image unavailable. The file may have been moved or deleted.")
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
                         .padding(24)
@@ -315,7 +315,7 @@ private struct ChatImagePreviewContent<Caption: View>: View {
             caption()
             if let actionError {
                 Text(actionError)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.destructiveForeground)
                     .accessibilityIdentifier("image-preview-action-error")
             }
