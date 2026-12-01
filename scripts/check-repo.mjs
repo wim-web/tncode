@@ -130,6 +130,27 @@ function lineAt(source, index) {
   return line;
 }
 
+function swiftBlockEnd(source, brace) {
+  let depth = 1;
+  let end = brace + 1;
+  while (end < source.length && depth > 0) {
+    if (source[end] === "{") depth += 1;
+    else if (source[end] === "}") depth -= 1;
+    end += 1;
+  }
+  return end;
+}
+
+function hasEarlierDesktopGuard(beforeCall) {
+  const scopes = [false];
+  for (const [token] of beforeCall.matchAll(/[{}]|\btry\s+requireTestDesktop\s*\(\s*\)/g)) {
+    if (token === "{") scopes.push(false);
+    else if (token === "}") scopes.pop();
+    else scopes[scopes.length - 1] = true;
+  }
+  return scopes.includes(true);
+}
+
 function findSwiftFunctionBlocks(cleaned) {
   const blocks = [];
   const headerRe = /\b(?:func\s+(\w+)|init(?:[?!])?)\b/g;
@@ -168,20 +189,12 @@ function findSwiftFunctionBlocks(cleaned) {
     }
     if (cleaned[i] !== "{") continue;
     const brace = i;
-    let depth = 1;
-    let end = brace + 1;
-    while (end < cleaned.length && depth > 0) {
-      if (cleaned[end] === "{") depth += 1;
-      else if (cleaned[end] === "}") depth -= 1;
-      end += 1;
-    }
+    const end = swiftBlockEnd(cleaned, brace);
     blocks.push({
       name: match[1] ?? "init",
-      line: lineAt(cleaned, start),
       start,
       brace,
       end,
-      body: cleaned.slice(brace, end),
     });
   }
   // Keep outermost func/init blocks so nested helper funcs inherit their enclosing function's guard.
@@ -198,29 +211,43 @@ function checkWindowTests(root, errors) {
     const relPath = relative(root, fullPath);
     const raw = readFileSync(fullPath, "utf8");
     const cleaned = stripSwiftCommentsAndStrings(raw);
-    const subclasses = Array.from(cleaned.matchAll(/\bclass\s+(\w+)\s*:\s*(?:NSWindow|NSPanel)\b/g), m => m[1]);
-    const ctorNames = [...baseNames, ...subclasses].map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    const windowCallRe = new RegExp(`\\b(?:${ctorNames.join("|")})\\s*\\(|\\bfinishLaunching\\s*\\(`, "g");
+    const subclassRe = /\bclass\s+(\w+)\s*:\s*(?:AppKit\s*\.\s*)?(?:NSWindow|NSPanel)\b[^{]*\{/g;
+    const subclasses = Array.from(cleaned.matchAll(subclassRe), match => {
+      const start = match.index + match[0].length - 1;
+      return { name: match[1], start, end: swiftBlockEnd(cleaned, start) };
+    });
+    const ctorNames = [...baseNames, ...subclasses.map(subclass => subclass.name)];
+    const windowCallRe = new RegExp([
+      String.raw`\b(?:${ctorNames.join("|")})(?:\s*\.\s*init)?\s*\(`,
+      String.raw`(?<delegatingInit>\b(?:self|super)\s*\.\s*init\s*\(\s*contentRect\s*:)`,
+      String.raw`\bfinishLaunching\s*\(`,
+    ].join("|"), "g");
 
-    const matches = Array.from(cleaned.matchAll(windowCallRe));
+    const matches = Array.from(cleaned.matchAll(windowCallRe)).filter(match =>
+      !match.groups.delegatingInit ||
+      subclasses.some(({ start, end }) => match.index > start && match.index < end));
     if (matches.length === 0) continue;
 
     const blocks = findSwiftFunctionBlocks(cleaned);
     const coveredIndices = new Set();
 
     for (const block of blocks) {
-      const firstCall = block.body.match(windowCallRe);
-      if (!firstCall) continue;
-      for (const match of matches) {
-        if (match.index >= block.brace && match.index < block.end) coveredIndices.add(match.index);
-      }
-      const callIndex = block.body.search(windowCallRe);
-      const guardIndex = block.body.search(/\brequireTestDesktop\s*\(/);
-      if (guardIndex === -1 || guardIndex > callIndex) {
-        const callLine = lineAt(cleaned, block.brace + callIndex);
+      const calls = matches.filter(match => match.index >= block.brace && match.index < block.end);
+      if (calls.length === 0) continue;
+      for (const match of calls) coveredIndices.add(match.index);
+      const testMethod = block.name.startsWith("test");
+      const unguarded = calls.find(call => {
+        const beforeCall = cleaned.slice(block.brace + 1, call.index);
+        return testMethod
+          ? !/^\s*try\s+requireTestDesktop\s*\(\s*\)/.test(beforeCall)
+          : !hasEarlierDesktopGuard(beforeCall);
+      });
+      if (unguarded) {
+        const callLine = lineAt(cleaned, unguarded.index);
+        const guardLocation = testMethod ? "at the start of the test" : "before the call";
         errors.push(
-          `${relPath}:${callLine}: ${block.name} calls ${firstCall[0].trim()} without an earlier \`try requireTestDesktop()\` ` +
-          `(define/call it via Tests/tncodeTests/TestDesktop.swift, or use DesignSnapshotSession.open() for opt-in design snapshots).`
+          `${relPath}:${callLine}: ${block.name} calls ${unguarded[0].trim()}. Call \`try requireTestDesktop()\` ${guardLocation} ` +
+          `(Tests/tncodeTests/TestDesktop.swift), or use DesignSnapshotSession.open() for opt-in design snapshots.`
         );
       }
     }
