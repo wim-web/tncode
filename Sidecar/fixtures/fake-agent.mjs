@@ -5,7 +5,19 @@ export async function open({ model, effort, permission, session, mcp, host }) {
   let steered = [];
   return {
     supportsImages: true,
-    async turn({ text, images, onText, onActivity, signal }) {
+    // A model named gpt-skills lists skills the way the Claude and Codex adapters return them.
+    skills: model === "gpt-skills" ? [
+      { name: "review", shortDescription: "Review the diff", description: "Reviews every change.", scope: "repo",
+        path: "/repo/.codex/skills/review/SKILL.md", enabled: true },
+      { name: "deploy", description: "Ships it.", scope: "user", path: "/home/.claude/skills/deploy/SKILL.md" },
+      { name: "off", description: "Turned off.", enabled: false },
+      { name: "model-only", description: "Only Claude calls it.", userInvocable: false },
+      { name: "Review", description: "Same name, other case." },
+      { name: " ", description: "No name." },
+    ] : undefined,
+    async turn({ text, images, mentions, onText, onActivity, signal }) {
+      const typed = mentions ? text.slice(mentions.from, mentions.to) : undefined;
+      if (typed?.startsWith("mentions")) return { text: `typed=${typed}` };
       const word = text.split(/\s/, 1)[0];
       if (word === "approve") {
         onActivity("bash");

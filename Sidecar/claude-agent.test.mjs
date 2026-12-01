@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { AgentError } from "./agent-exec.mjs";
@@ -491,6 +491,27 @@ test("images go before the text as base64 blocks", async (t) => {
   });
   assert.equal(withImages.parent_tool_use_id, null);
   assert.deepEqual(plain.message, { role: "user", content: "plain" });
+  await session.close();
+});
+
+test("Claude Code's skills are listed for the folder, and a $skill the user typed runs as /skill", async (t) => {
+  const home = folder(t);
+  const skill = join(home, ".claude", "skills", "deploy", "SKILL.md");
+  mkdirSync(dirname(skill), { recursive: true });
+  writeFileSync(skill, "---\ndescription: Ship it\n---\nDeploy.\n");
+  const sdk = fakeClaudeSdk({ onPrompt: (record, message) => record.emit(...reply(message.uuid, "Done."), result(message.uuid)) });
+  const { session } = await openClaude(t, sdk, { home });
+  assert.deepEqual(session.skills.map(({ name, scope, description }) => [name, scope, description]),
+    [["deploy", "user", "Ship it"]]);
+  // A side chat's context before the user's words names no skill.
+  await turnOf(session, "Context $deploy\n\nplease $deploy now", { mentions: { from: 17, to: 35 } });
+  await turnOf(session, "no skill here");
+  const [withSkill, plain] = sdk.queries[0].prompts;
+  assert.deepEqual(withSkill.message.content, [
+    { type: "text", text: "Context $deploy\n\nplease /deploy now" },
+    { type: "text", text: "/deploy now" },
+  ]);
+  assert.equal(plain.message.content, "no skill here");
   await session.close();
 });
 

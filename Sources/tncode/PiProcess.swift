@@ -14,13 +14,16 @@ struct ChatMessage: Decodable, Identifiable {
     var attachments: [SentAttachment]? = nil
 }
 
-/// A command Pi offers in the composer's `/` and `$` menus: Pi RPC's get_commands, with /compact first.
+/// A command in the composer's `/` and `$` menus: Pi RPC's get_commands with /compact first, or the skills of
+/// Claude or Codex.
 struct PiCommand: Codable, Equatable {
     enum Source: String, Codable { case builtin, `extension`, prompt, skill }
     let name: String
     var description: String? = nil
     let source: Source
     var scope: String? = nil
+    /// A skill's SKILL.md, which tells a Codex plugin's skill apart.
+    var path: String? = nil
 
     /// A skill's own name, without Pi's `skill:` prefix.
     var skillName: String? {

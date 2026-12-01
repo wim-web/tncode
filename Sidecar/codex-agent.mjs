@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { AgentError, agentEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
 import { JsonRpcProcess } from "./json-rpc.mjs";
+import { mentionRange, skillMentionPattern } from "./skill-mentions.mjs";
 
 // Codex through `codex app-server`, as T3 Code's CodexAdapterV2 runs it: one app-server per tncode thread, the
 // permission mode sent with every turn, and Codex's approval, app access and question requests shown as tncode cards.
@@ -219,6 +220,34 @@ export async function status({ runtime = {}, cwd } = {}) {
   } finally {
     await connection?.rpc.close();
   }
+}
+
+/** T3 Code's parseCodexSkillsListResponse: the skills `skills/list` found for the thread's folder. */
+export function codexSkills(response, cwd) {
+  const data = list(response?.data);
+  const entry = data.find((item) => item?.cwd === cwd);
+  return (entry ? list(entry.skills) : data.flatMap((item) => list(item?.skills))).flatMap((skill) => {
+    if (!object(skill) || typeof skill.name !== "string" || !skill.name) return [];
+    const shortDescription = skill.shortDescription ?? skill.interface?.shortDescription ?? undefined;
+    return [{
+      name: skill.name,
+      path: skill.path,
+      enabled: skill.enabled,
+      ...(skill.description && { description: skill.description }),
+      ...(skill.scope && { scope: skill.scope }),
+      ...(skill.interface?.displayName && { displayName: skill.interface.displayName }),
+      ...(shortDescription && { shortDescription }),
+    }];
+  });
+}
+
+/**
+ * Codex reads a skill only as `$name`, and the composer also takes other currency signs (T3 Code's
+ * codexSkillMentionText). Only the part the user typed changes.
+ */
+export function codexSkillMentionText(prompt, range) {
+  const { from, to } = mentionRange(range, prompt);
+  return prompt.slice(0, from) + prompt.slice(from, to).replace(skillMentionPattern, "$1$$$2") + prompt.slice(to);
 }
 
 function userInput(prompt, images = []) {
@@ -599,13 +628,17 @@ export async function open(options) {
   const { rpc } = await connect({ runtime, cwd, onNotification, onRequest, onClose });
   let summary = "auto";
   let supportsImages = true;
+  let skills = [];
   let threadParams;
   try {
-    const [config, requirements, models] = await Promise.all([
+    const [config, requirements, models, skillList] = await Promise.all([
       rpc.call("config/read", { cwd, includeLayers: false }, { timeoutMs: 10_000 }).catch(() => undefined),
       rpc.call("configRequirements/read", undefined, { timeoutMs: 10_000 }).catch(() => undefined),
       listModels(rpc, 10_000).catch(() => []),
+      // The composer's `$` and `/` menus list these, as T3 Code lists Codex's skills for a folder.
+      rpc.call("skills/list", { cwds: [cwd] }, { timeoutMs: 10_000 }).catch(() => undefined),
     ]);
+    skills = codexSkills(skillList, cwd);
     const userConfig = object(config?.config) ? config.config : undefined;
     // Catalogues can default summaries to "none", and turn/start overrides the user's config, so pass theirs through.
     if (text(userConfig?.model_reasoning_summary)) summary = userConfig.model_reasoning_summary;
@@ -653,8 +686,9 @@ export async function open(options) {
 
   return {
     supportsImages,
+    skills,
 
-    async turn({ text: prompt, images = [], onText, onActivity, signal }) {
+    async turn({ text: prompt, images = [], mentions, onText, onActivity, signal }) {
       if (closed) throw new AgentError("closed", "The Codex connection was closed.");
       if (running()) throw new AgentError("busy", "Codex is still working on the previous message.");
       const run = { signal, onText, onActivity, text: "", messages: new Map(), items: new Map(), activities: new Map() };
@@ -668,7 +702,7 @@ export async function open(options) {
         if (signal?.aborted) return { text: "" };
         const response = await rpc.call("turn/start", {
           threadId,
-          input: userInput(prompt, images),
+          input: userInput(codexSkillMentionText(prompt, mentions), images),
           cwd,
           model,
           ...(codexEffort && { effort: codexEffort }),
@@ -692,14 +726,14 @@ export async function open(options) {
       }
     },
 
-    async steer({ text: prompt, images = [] }) {
+    async steer({ text: prompt, images = [], mentions }) {
       const run = running();
       if (!run) return false;
       await run.started;
       if (!run.turnId || run.ended) return false;
       try {
-        await rpc.call("turn/steer", { threadId, expectedTurnId: run.turnId, input: userInput(prompt, images) },
-          { timeoutMs: 30_000 });
+        const input = userInput(codexSkillMentionText(prompt, mentions), images);
+        await rpc.call("turn/steer", { threadId, expectedTurnId: run.turnId, input }, { timeoutMs: 30_000 });
         return true;
       } catch {
         return false;

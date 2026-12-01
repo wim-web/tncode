@@ -54,6 +54,29 @@ final class ComposerPiMenusTests: XCTestCase {
         XCTAssertEqual(skill.badge(withSkillSuffix: true), String(localized: "Project Skill"))
     }
 
+    /// Claude's and Codex's skills carry their own scopes and paths; T3 Code badges them by both.
+    func testSkillBadgesFollowT3SourceKinds() {
+        func skill(_ scope: String?, path: String? = nil) -> ComposerSkill? {
+            ComposerSkill(PiCommand(name: "skill:x", source: .skill, scope: scope, path: path))
+        }
+        let cases: [(ComposerSkill?, ComposerSkill.Source, String, String, LucideGlyph)] = [
+            (skill("repo"), .repo, String(localized: "Repo"), String(localized: "Repo Skill"), .folder),
+            (skill("project"), .project, String(localized: "skill.source.project", defaultValue: "Project"),
+             String(localized: "Project Skill"), .folder),
+            (skill("user"), .personal, String(localized: "Personal"), String(localized: "Personal Skill"), .userRound),
+            (skill("system"), .system, String(localized: "System"), String(localized: "System Skill"), .settings),
+            (skill("user", path: "/Users/me/.codex/plugins/cache/tools/skills/x/SKILL.md"), .app,
+             String(localized: "App"), String(localized: "App Skill"), .blocks),
+            (skill(nil), .other, String(localized: "Provider"), String(localized: "Provider Skill"), .package),
+        ]
+        for (skill, source, badge, suffixed, icon) in cases {
+            XCTAssertEqual(skill?.source, source)
+            XCTAssertEqual(skill?.badge(withSkillSuffix: false), badge)
+            XCTAssertEqual(skill?.badge(withSkillSuffix: true), suffixed)
+            XCTAssertEqual(skill?.badgeIcon, icon)
+        }
+    }
+
     func testAtMenuOffersAtMostFiveThreadsForAQueryBestFirst() {
         let now = Date()
         let threads = (0..<7).map { index in
@@ -134,10 +157,12 @@ final class ComposerPiMenusTests: XCTestCase {
         }
         guard case .ready(_, _, let commands) = try decode("""
         {"type":"ready","messages":[],"commands":[{"name":"compact","source":"builtin"},
-         {"name":"skill:pdf","description":"Read PDFs","source":"skill","scope":"user"},{"name":"x","source":"later"}]}
+         {"name":"skill:pdf","description":"Read PDFs","source":"skill","scope":"user"},{"name":"x","source":"later"},
+         {"name":"skill:review","source":"skill","scope":"repo","path":"/repo/.codex/skills/review/SKILL.md"}]}
         """) else { return XCTFail("ready") }
-        XCTAssertEqual(commands.map(\.name), ["compact", "skill:pdf"])
+        XCTAssertEqual(commands.map(\.name), ["compact", "skill:pdf", "skill:review"])
         XCTAssertEqual(commands[1].skillName, "pdf")
+        XCTAssertEqual(commands[2].path, "/repo/.codex/skills/review/SKILL.md")
         guard case .ready(_, _, let none) = try decode(#"{"type":"ready","messages":[]}"#) else { return XCTFail("ready") }
         XCTAssertEqual(none, [])
 

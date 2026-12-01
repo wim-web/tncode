@@ -2179,10 +2179,14 @@
 "Commands" = "コマンド";
 
 /* Pi's commands, skills, threads and pull requests in the composer menus (T3 Code's translations). */
+"App Skill" = "アプリのスキル";
+"Repo" = "リポジトリ";
+"Repo Skill" = "リポジトリのスキル";
 "Project Skill" = "プロジェクトのスキル";
 "skill.source.project" = "プロジェクト";
 "Personal Skill" = "個人のスキル";
 "Personal" = "個人";
+"System Skill" = "システムのスキル";
 "Provider Skill" = "プロバイダーのスキル";
 "Run provider skill" = "プロバイダーのスキルを実行";
 "%@ skill" = "%@ のスキル";
