@@ -45,7 +45,8 @@ const adapters = {
 
 const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = process.stderr.write.bind(process.stderr);
-const { parseSessionEntries, SessionManager } = await import("@earendil-works/pi-coding-agent");
+// Pi's SDK takes about a third of a second to load and only read_thread needs it, so it loads on the first read.
+const loadPi = () => import("@earendil-works/pi-coding-agent");
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const emit = (event) => { if (connected) write(JSON.stringify(event) + "\n"); };
@@ -160,7 +161,7 @@ async function open(command) {
   const saved = transcript.history();
   if (saved.length) emit({ type: "history", messages: saved });
 
-  threadReader = createThreadReader({ pi: { parseSessionEntries, SessionManager }, redact });
+  threadReader = createThreadReader({ loadPi, redact });
   threadReader.remember(command.readableThreads);
   secrets = createSecretRequests({ threadID, currentTurn, emit, redact });
   questions = createAgentQuestions({ threadID, currentTurn, emit, redact, stopTurn: stopActive });

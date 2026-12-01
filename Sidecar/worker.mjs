@@ -640,7 +640,7 @@ async function open(command) {
   }
   const noTools = config.provider === "local" && !config.localTools;
   if (!noTools) {
-    threadReader = createThreadReader({ pi: { parseSessionEntries, SessionManager }, redact });
+    threadReader = createThreadReader({ loadPi: () => ({ parseSessionEntries, SessionManager }), redact });
     threadReader.remember(command.readableThreads);
     // A secret card hands the agent a file for its commands.
     secrets = createSecretRequests({ threadID, currentTurn, emit, redact });
