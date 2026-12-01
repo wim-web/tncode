@@ -4076,32 +4076,58 @@ struct WorkspaceView: View {
                     }
                     let messages = model.messages
                     let notices = model.threadNotices[thread.id] ?? []
+                    let agentProvider = model.effectiveModel.provider.isAgent
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                         let isMatch = message.id == target?.messageID
                         let endsTurn = index == messages.count - 1 ? !model.isStreamingReply
                             : messages[index + 1].role == .user
-                        VStack(alignment: .leading, spacing: 0) {
-                            messageRow(message.text, role: message.role, attachments: message.attachments ?? [],
-                                       attachmentOwner: .sent(thread: thread.id, message: message.id),
-                                       selection: isMatch ? target : nil, laneWidth: layout.composerWidth,
-                                       meta: message.role == .assistant && endsTurn ? .init(message: message, thread: thread) : nil)
-                                .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: index))
-                                .modifier(TranscriptProgressDisclosure(id: message.isProgress == true && !isMatch ? message.id : nil,
-                                                                       expanded: $expandedProgress))
-                                .accessibilityElement(children: .contain)
-                                .accessibilityIdentifier("transcript-message-\(message.id)")
-                                .accessibilityAddTraits(isMatch ? .isSelected : [])
-                            if let origin = thread.forkOrigin, origin.messageID == message.id {
-                                forkHistoryLink("Open source conversation", threadID: origin.threadID, source: true)
-                                    .padding(.bottom, 8)
-                            }
-                            ForEach(forks[message.id] ?? []) { child in
-                                forkHistoryLink("Open fork", threadID: child.id, source: false)
-                                    .help(child.title)
-                                    .padding(.bottom, 8)
-                            }
+                        let source = thread.forkOrigin.flatMap { origin in
+                            origin.messageID == message.id
+                                ? TranscriptRowInputs.ForkLink(threadID: origin.threadID, title: "",
+                                                               canOpen: model.canOpenForkLink(origin.threadID))
+                                : nil
                         }
-                        .padding(.bottom, message.role == .user || endsTurn ? 16 : 8)
+                        let inputs = TranscriptRowInputs(
+                            message: message, index: index, endsTurn: endsTurn, selection: isMatch ? target : nil,
+                            progressExpanded: expandedProgress.contains(message.id), laneWidth: layout.composerWidth,
+                            threadID: thread.id, threadArchived: thread.archived, source: source,
+                            forks: (forks[message.id] ?? []).map {
+                                .init(threadID: $0.id, title: $0.title, canOpen: model.canOpenForkLink($0.id))
+                            },
+                            canFork: message.role == .assistant && endsTurn && model.canForkResponse(message),
+                            agentProvider: agentProvider, colorScheme: colorScheme, themes: t3Themes, typography: typography)
+                        // Reads only `row`: a row whose inputs did not change is not built again.
+                        TranscriptMessageRow(inputs: inputs) { row in
+                            let message = row.message
+                            let isMatch = row.selection != nil
+                            VStack(alignment: .leading, spacing: 0) {
+                                messageRow(message.text, role: message.role, attachments: message.attachments ?? [],
+                                           attachmentOwner: .sent(thread: row.threadID, message: message.id),
+                                           selection: row.selection, laneWidth: row.laneWidth,
+                                           meta: message.role == .assistant && row.endsTurn
+                                               ? .init(message: message, threadArchived: row.threadArchived,
+                                                       canFork: row.canFork, agentProvider: row.agentProvider)
+                                               : nil)
+                                    .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: row.index))
+                                    .modifier(TranscriptProgressDisclosure(id: message.isProgress == true && !isMatch ? message.id : nil,
+                                                                           expanded: $expandedProgress))
+                                    .accessibilityElement(children: .contain)
+                                    .accessibilityIdentifier("transcript-message-\(message.id)")
+                                    .accessibilityAddTraits(isMatch ? .isSelected : [])
+                                if let source = row.source {
+                                    forkHistoryLink("Open source conversation", threadID: source.threadID, source: true,
+                                                    canOpen: source.canOpen)
+                                        .padding(.bottom, 8)
+                                }
+                                ForEach(row.forks, id: \.threadID) { child in
+                                    forkHistoryLink("Open fork", threadID: child.threadID, source: false, canOpen: child.canOpen)
+                                        .help(child.title)
+                                        .padding(.bottom, 8)
+                                }
+                            }
+                            .padding(.bottom, message.role == .user || row.endsTurn ? 16 : 8)
+                        }
+                        .equatable()
                         .id(TranscriptAnchor.message(message.id))
                         ForEach(notices.filter { $0.afterMessageID == message.id }) { notice in
                             noticeRow(notice.notice)
@@ -4114,7 +4140,8 @@ struct WorkspaceView: View {
                     }
                     if let origin = thread.forkOrigin, model.phase == .closed,
                        !model.messages.contains(where: { $0.id == origin.messageID }) {
-                        forkHistoryLink("Open source conversation", threadID: origin.threadID, source: true)
+                        forkHistoryLink("Open source conversation", threadID: origin.threadID, source: true,
+                                        canOpen: model.canOpenForkLink(origin.threadID))
                     }
                     if model.isStreamingReply {
                         TranscriptStreamReader(stream: model.stream) { stream in
@@ -4248,7 +4275,7 @@ struct WorkspaceView: View {
     }
 
     /// TimelineSystemDivider: a centered pill on a hairline that opens the fork or its source.
-    private func forkHistoryLink(_ help: LocalizedStringKey, threadID: UUID, source: Bool) -> some View {
+    private func forkHistoryLink(_ help: LocalizedStringKey, threadID: UUID, source: Bool, canOpen: Bool) -> some View {
         HStack(spacing: 8) {
             Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1)
             Button { model.openForkLink(threadID) } label: {
@@ -4266,7 +4293,7 @@ struct WorkspaceView: View {
             .buttonStyle(.plain)
             .help(help)
             .accessibilityIdentifier(source ? "open-source-conversation" : "open-fork-\(threadID)")
-            .disabled(!model.canOpenForkLink(threadID))
+            .disabled(!canOpen)
             .fixedSize()
             Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1)
         }
@@ -4437,7 +4464,9 @@ struct WorkspaceView: View {
 
     struct MessageMeta {
         let message: ChatMessage
-        let thread: Conversation
+        let threadArchived: Bool
+        let canFork: Bool
+        let agentProvider: Bool
     }
 
     private func workingLabel(activity: String) -> String {
@@ -4590,7 +4619,7 @@ struct WorkspaceView: View {
         let message = meta.message
         return HStack(spacing: 8) {
             if let incomplete = message.incompleteReply {
-                let agent = model.effectiveModel.provider.isAgent
+                let agent = meta.agentProvider
                 Text(verbatim: incomplete == .interrupted ? "interrupted" : "truncated")
                     .t3Font(size: 10, design: .monospaced)
                     .foregroundStyle(palette.mutedForeground)
@@ -4604,7 +4633,7 @@ struct WorkspaceView: View {
                           : Text("This reply reached a token limit. Pi may skip it when continuing."))
             }
             CopyMessageButton(text: text, pasteboard: workspacePasteboard)
-            if message.canFork == true && !meta.thread.archived {
+            if message.canFork == true && !meta.threadArchived {
                 Button { model.forkResponse(message.id) } label: {
                     Image(systemName: "arrow.triangle.branch").t3Font(size: 11)
                 }
@@ -4612,7 +4641,7 @@ struct WorkspaceView: View {
                 .help("Fork from this response")
                 .accessibilityLabel("Fork from this response")
                 .accessibilityIdentifier("fork-from-response-\(message.id)")
-                .disabled(!model.canForkResponse(message))
+                .disabled(!meta.canFork)
             }
         }
         .padding(.horizontal, 4)

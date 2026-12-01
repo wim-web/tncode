@@ -289,7 +289,7 @@ struct ComposerAttachment: Codable, Equatable, Identifiable {
     }
 }
 
-struct SentAttachment: Codable, Identifiable {
+struct SentAttachment: Codable, Equatable, Identifiable {
     let id: UUID
     let name: String
     let mimeType: String

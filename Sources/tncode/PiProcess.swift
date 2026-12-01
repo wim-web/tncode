@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-struct ChatMessage: Codable, Identifiable {
+struct ChatMessage: Codable, Equatable, Identifiable {
     enum Role: String, Codable { case user, assistant }
     enum IncompleteReply: String, Codable { case interrupted, truncated }
     let id: String
