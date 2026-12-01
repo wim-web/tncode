@@ -54,8 +54,6 @@ struct WorkspaceView: View {
     @State private var detailsHeights = DetailsHeights()
     /// The branch picker opened from the details card, so it hangs under that row instead of showing as a sheet.
     @State private var branchPickerInDetails = false
-    /// A workspace chosen in the details card, applied once the thread's terminals are closed.
-    @State private var pendingWorkspaceChoice: ThreadLocationChoice?
     @State private var maximizedPanels: Set<UUID> = []
     @State private var panelAddButtonFrame: CGRect?
     @State private var detailsChanges: DetailsChanges?
@@ -75,10 +73,11 @@ struct WorkspaceView: View {
     @State private var selectedFiles: [WorkspaceFilesLocation: String] = [:]
     @State private var fileLineReveal: WorkspaceFileLineReveal?
     @State private var choosingWorkspace = false
+    @State private var composerWorkspace: DraftProjectScope?
     @State private var choosingBranch: WorkspaceModel.BranchPickerScope?
     @State private var loadedBranch: (scope: WorkspaceModel.BranchPickerScope, branch: String?)?
     @State private var restoreBranchComposerFocus = false
-    @State private var terminalWorkspaceChange: UUID?
+    @State private var terminalWorkspaceChange: WorkspaceChange?
     @State private var draftProjectPicker: DraftProjectPickerPresentation?
     @State private var composerModelPicker: ComposerModelPresentation?
     @State private var paletteStart = CommandPaletteSession()
@@ -95,7 +94,7 @@ struct WorkspaceView: View {
     @State private var archiveConfirmation: ArchiveRequest?
     @State private var archiveFailure: ArchiveFailure?
     @State private var notice: Notice?
-    @State private var checkoutsWithBranches: Set<String> = []
+    @State private var checkoutBranches: [String: String] = [:]
     @State private var copyTask: Task<Void, Never>?
     @State private var composerOverlayHeight: CGFloat = 0
     @FocusState private var focusedComposer: UUID?
@@ -146,6 +145,18 @@ struct WorkspaceView: View {
         static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
             value = nextValue() ?? value
         }
+    }
+
+    private struct ComposerWorkspaceAnchor: PreferenceKey {
+        static var defaultValue: DraftProjectScope? { nil }
+        static func reduce(value: inout DraftProjectScope?, nextValue: () -> DraftProjectScope?) {
+            value = nextValue() ?? value
+        }
+    }
+
+    private struct WorkspaceChange {
+        let scope: DraftProjectScope
+        let choice: ThreadLocationChoice
     }
 
     private struct SidebarProjectsAnchor: PreferenceKey {
@@ -299,7 +310,7 @@ struct WorkspaceView: View {
                 if let request = model.projectPicker { addProjectOverlay(request) }
             }
             .onChange(of: model.showingCommandPalette) { _, open in
-                if !open { finishCommandPalette() }
+                if open { composerWorkspace = nil } else { finishCommandPalette() }
             }
             .onChange(of: model.projectPicker?.id) { _, id in
                 if id == nil { finishProjectPicker() }
@@ -310,6 +321,7 @@ struct WorkspaceView: View {
             }
             .onChange(of: model.showingSettings) { _, showing in
                 if showing {
+                    composerWorkspace = nil
                     composerModelPicker = nil
                     showingSidebarFilters = false
                 }
@@ -492,7 +504,7 @@ struct WorkspaceView: View {
         }
         .background(ChatFileSavePanel(request: saveRequest, picker: attachmentSavePicker))
         .tint(accent)
-        .background {
+        .backgroundPreferenceValue(ComposerWorkspaceAnchor.self) { workspaceAnchor in
             WindowKeyMonitor { event, window in
                 guard imageIndex == nil else { return false }
                 if fileContent != nil {
@@ -580,8 +592,9 @@ struct WorkspaceView: View {
                 }
                 guard acceptsWorkspaceCommands(in: window) else { return false }
                 switch command {
-                case .composerWorkspace? where model.canChangeWorkspace:
-                    chooseWorkspace()
+                case .composerWorkspace?:
+                    guard let workspaceAnchor, workspaceAnchor == model.draftProjectScope, model.canChangeWorkspace else { return false }
+                    composerWorkspace = workspaceAnchor
                     return true
                 case .composerBranch? where branchDisplay != nil:
                     return openBranchPicker()
@@ -635,6 +648,9 @@ struct WorkspaceView: View {
             if focusScratchHeadline != scope { focusScratchHeadline = nil }
             if let draftProjectPicker, draftProjectPicker.scope != scope { self.draftProjectPicker = nil }
             if composerModelPicker?.scope != scope { composerModelPicker = nil }
+            composerWorkspace = nil
+            choosingWorkspace = false
+            terminalWorkspaceChange = nil
             showingComposerStash = false
         }
         .onChange(of: model.conversation?.id) { _, _ in
@@ -658,6 +674,7 @@ struct WorkspaceView: View {
         }
         .onChange(of: model.showingWelcome) { _, showing in
             if showing {
+                composerWorkspace = nil
                 showingSidebarFilters = false
                 focusedComposer = nil
             } else if model.projectPicker == nil {
@@ -684,17 +701,21 @@ struct WorkspaceView: View {
         let branchRequest = copyBranchReadRequest
         return workspaceContent
         .task(id: branchRequest) {
-            var checkouts: Set<String> = []
+            var branches: [String: String] = [:]
             for path in branchRequest.paths {
                 if Task.isCancelled { return }
                 if let branch = try? await GitWorkspace(path: path).currentBranch(), !branch.isEmpty {
-                    checkouts.insert(path)
+                    branches[path] = branch
                 }
             }
-            if !Task.isCancelled { checkoutsWithBranches = checkouts }
+            if !Task.isCancelled { checkoutBranches = branches }
         }
         .sheet(isPresented: $choosingWorkspace) {
-            if let project = model.project { ThreadLocationView(project: project, model: model) }
+            if let project = model.project, let thread = model.conversation, let scope = model.draftProjectScope {
+                ThreadLocationView(project: project, thread: thread, model: model) { choice in
+                    try await applyWorkspaceChange(.init(scope: scope, choice: choice))
+                }
+            }
         }
         .t3Dialog(item: $customSnooze, width: CustomSnoozeView.width, onDismiss: {
             guard openOptionsAfterSnooze else { return }
@@ -723,7 +744,7 @@ struct WorkspaceView: View {
             guard let scope = model.branchPickerScope else { return }
             if scope.location.awaitsDefaultBase {
                 await model.chooseDefaultWorktreeBase(in: scope)
-                return
+                guard model.branchPickerScope == scope else { return }
             }
             do {
                 let branch = try await GitWorkspace(path: scope.directory).currentBranch()
@@ -735,16 +756,8 @@ struct WorkspaceView: View {
         .t3ConfirmDialog(item: $terminalWorkspaceChange,
                          title: { _ in String(localized: "Close this thread’s terminals?") },
                          message: { _ in String(localized: "Workspace changes require a new terminal in the selected folder.") },
-                         destructive: true, identifier: { _ in "terminal-workspace-change" }) { thread in
-            guard model.conversation?.id == thread else { return }
-            openTerminals.removeAll { $0.id.thread == thread }
-            closePanelTerminals(in: thread)
-            if let choice = pendingWorkspaceChoice {
-                pendingWorkspaceChoice = nil
-                applyWorkspaceChoice(choice)
-            } else {
-                choosingWorkspace = true
-            }
+                         destructive: true, identifier: { _ in "terminal-workspace-change" }) { change in
+            changeWorkspace(change, closeTerminals: true)
         }
         .t3ConfirmDialog(item: $closingTerminals, title: { $0.title }, message: { $0.message }, destructive: true,
                          identifier: { "close-\($0.accessibilitySuffix)" }) { request in
@@ -2193,9 +2206,9 @@ struct WorkspaceView: View {
         var paths = Set(threads.compactMap {
             ThreadCopyTarget(project: $0.project, thread: $0.thread).branchReadPath
         })
-        if let project = model.project, let thread = model.conversation,
-           let path = ThreadCopyTarget(project: project, thread: thread).branchReadPath {
-            paths.insert(path)
+        if let project = model.project, let thread = model.conversation {
+            if let path = ThreadCopyTarget(project: project, thread: thread).branchReadPath { paths.insert(path) }
+            if let previous = project.previousWorktreePath(for: thread) { paths.insert(previous) }
         }
         return CopyBranchReadRequest(paths: paths, revision: model.repositoryRevision)
     }
@@ -2213,7 +2226,7 @@ struct WorkspaceView: View {
 
     private func threadCopyMenu(_ thread: Conversation, project: Project) -> some View {
         let target = ThreadCopyTarget(project: project, thread: thread)
-        let hasBranch = target.branchReadPath.map(checkoutsWithBranches.contains) ?? (target.draftBase?.isEmpty == false)
+        let hasBranch = target.branchReadPath.map { checkoutBranches[$0] != nil } ?? (target.draftBase?.isEmpty == false)
         let prefix = target.isDraft ? "draft-copy" : "thread-copy"
         let hasPath = !target.isDraft || !target.path.isEmpty
         return Menu("Copy") {
@@ -2477,6 +2490,9 @@ struct WorkspaceView: View {
                 .padding(.trailing, placement?.chatInset ?? 0)
                 .allowsHitTesting(placement?.maximized != true)
                 .accessibilityHidden(placement?.maximized == true)
+                .transformPreference(ComposerWorkspaceAnchor.self) { scope in
+                    if placement?.maximized == true || placement?.overlays == true { scope = nil }
+                }
                 if let placement {
                     if placement.overlays {
                         // RightPanelSheet: the chat dims behind a sheet that closes on an outside click.
@@ -3384,17 +3400,7 @@ struct WorkspaceView: View {
         let location = thread.workingLocation
         // T3 Code locks the row once the thread has a message (envLocked).
         let unlocked = model.canChangeWorkspace && isRepo && model.messages.isEmpty
-        let workspaceLabel: String = switch location {
-        case .newWorktree: String(localized: "New worktree")
-        case let .worktree(worktree, _):
-            unlocked ? String(localized: "Current worktree") : URL(fileURLWithPath: worktree).lastPathComponent
-        case .project: unlocked ? String(localized: "Current checkout") : String(localized: "Local checkout")
-        }
-        let glyph: LucideGlyph = switch location {
-        case .newWorktree: .folderGit2
-        case .worktree: .folderGit
-        case .project: .folder
-        }
+        let workspaceLabel = location.workspaceLabel(unlocked: unlocked)
         let content = Group {
             ThisMacIcon()
                 .foregroundStyle(palette.mutedForeground)
@@ -3402,15 +3408,15 @@ struct WorkspaceView: View {
             Text(verbatim: ThisMac.name)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            ThreadDetailsIcon(glyph: glyph)
+            ThreadDetailsIcon(glyph: location.workspaceGlyph)
                 .help(Text(verbatim: location.needsWorktree ? workspaceLabel : path))
         }
         Group {
-            if unlocked {
+            if unlocked, let scope = model.draftProjectScope {
                 ThreadDetailsSelectRow(open: detailsMenu == .workspace, action: { detailsMenu = .workspace }) { content }
                     .t3Popup(isPresented: detailsMenuBinding(.workspace),
                              placement: T3PopupPlacement(align: .start, matchesAnchorWidth: true)) {
-                        T3Menu(items: detailsWorkspaceItems(project, thread), dismiss: { detailsMenu = nil })
+                        workspaceMenu(project, thread, scope: scope)
                     }
             } else {
                 ThreadDetailsLockedRow { content }
@@ -3430,69 +3436,58 @@ struct WorkspaceView: View {
         .accessibilityIdentifier("details-location")
     }
 
-    /// RunContextSelector's Workspace group: the checkout the thread is in, a new worktree, or the worktree another
-    /// thread of the project used last.
-    private func detailsWorkspaceItems(_ project: Project, _ thread: Conversation) -> [T3MenuItem] {
+    private func workspaceMenu(_ project: Project, _ thread: Conversation, scope: DraftProjectScope,
+                               composerStyle: T3Menu.Style? = nil) -> some View {
         let location = thread.workingLocation
+        let prefix = composerStyle == nil ? "details-workspace" : "composer-workspace"
+        let previous = project.previousWorktreePath(for: thread)
         var items: [T3MenuItem] = [
             .label("Workspace"),
             .radio(location.isExistingWorktree ? "Current worktree" : "Current checkout",
                    icon: .lucide(location.isExistingWorktree ? .folderGit : .folder), selected: !location.needsWorktree,
-                   identifier: "details-workspace-current") {
-                if location.needsWorktree { changeDetailsWorkspace(.project) }
+                   identifier: prefix + "-current") {
+                if location.needsWorktree { changeWorkspace(.init(scope: scope, choice: .project)) }
             },
             .radio("New worktree", icon: .lucide(.folderGit2), selected: location.needsWorktree,
-                   identifier: "details-workspace-new-worktree") {
-                guard !location.needsWorktree else { return }
-                Task {
-                    do {
-                        let git = GitWorkspace(path: project.path)
-                        let refs = try await git.branchRefs()
-                        let base = GitBranchRef.defaultWorktreeBase(in: refs, current: try await git.currentBranch())
-                        changeDetailsWorkspace(.create(branch: "thread-" + thread.id.uuidString.prefix(8).lowercased(),
-                                                       base: base?.id ?? ""))
-                    } catch {
-                        model.error = error.localizedDescription
-                    }
-                }
+                   identifier: prefix + "-new-worktree") {
+                changeWorkspace(.init(scope: scope, choice: .newWorktree))
             },
         ]
-        let previous = project.conversations
-            .filter { $0.id != thread.id && !$0.archived }
-            .sorted { ($0.lastActiveAt ?? .distantPast) > ($1.lastActiveAt ?? .distantPast) }
-            .lazy.compactMap { conversation -> String? in
-                if case let .worktree(path, _) = conversation.workingLocation { return path }
-                return nil
-            }
-            .first
-        if let previous, location.directory(in: project) != previous {
-            items.append(.radio("Previous worktree", subtitle: URL(fileURLWithPath: previous).lastPathComponent,
-                                icon: .lucide(.history), selected: false,
-                                identifier: "details-workspace-previous") {
-                changeDetailsWorkspace(.existing(path: previous))
+        if let previous {
+            items.append(.radio("Previous worktree", subtitle: checkoutBranches[previous],
+                                icon: .lucide(.history), selected: false, identifier: prefix + "-previous") {
+                changeWorkspace(.init(scope: scope, choice: .existing(path: previous)))
             })
         }
-        return items
-    }
-
-    /// Moves the draft, after asking to close its terminals as the composer's workspace control does.
-    private func changeDetailsWorkspace(_ choice: ThreadLocationChoice) {
-        guard let thread = model.conversation else { return }
-        if openTerminals.contains(where: { $0.id.thread == thread.id }) || rightPanels[thread.id]?.terminals.isEmpty == false {
-            pendingWorkspaceChoice = choice
-            terminalWorkspaceChange = thread.id
-            return
+        return T3Menu(items: items, style: composerStyle ?? .menu,
+                      width: composerStyle != nil && previous != nil ? 336 : nil,
+                      highlighted: composerStyle == .select ? items.firstIndex(where: { $0.mark == .radio(true) }) : nil) {
+            if composerStyle == nil { detailsMenu = nil } else { composerWorkspace = nil }
         }
-        applyWorkspaceChoice(choice)
     }
 
-    private func applyWorkspaceChoice(_ choice: ThreadLocationChoice) {
+    private func changeWorkspace(_ change: WorkspaceChange, closeTerminals: Bool = false) {
         Task {
             do {
-                try await model.changeThreadLocation(choice)
+                try await applyWorkspaceChange(change, closeTerminals: closeTerminals)
             } catch {
-                model.error = error.localizedDescription
+                if change.scope == model.draftProjectScope { model.error = error.localizedDescription }
             }
+        }
+    }
+
+    private func applyWorkspaceChange(_ change: WorkspaceChange, closeTerminals: Bool = false) async throws {
+        guard change.scope == model.draftProjectScope, model.canChangeWorkspace,
+              let thread = model.conversation, change.choice.changes(thread.workingLocation) else { return }
+        let hasTerminals = openTerminals.contains { $0.id.thread == thread.id } || rightPanels[thread.id]?.terminals.isEmpty == false
+        if hasTerminals && !closeTerminals {
+            terminalWorkspaceChange = change
+            return
+        }
+        try await model.changeThreadLocation(change.choice)
+        if closeTerminals {
+            openTerminals.removeAll { $0.id.thread == thread.id }
+            closePanelTerminals(in: thread.id)
         }
     }
 
@@ -4796,8 +4791,6 @@ struct WorkspaceView: View {
     private func composerContextStrip(_ project: Project, _ thread: Conversation, width: CGFloat,
                                       showsPermissions: Bool) -> some View {
         let branch = branchDisplay
-        let isCheckout = thread.workingLocation == .project && branch != nil
-        let location = isCheckout ? "Current checkout" : thread.workingLocation.label
         let compact = width < 576
         let branchButton = branch.map {
             ThreadBranchButton(branch: $0.branch, label: $0.label,
@@ -4813,20 +4806,7 @@ struct WorkspaceView: View {
                 }
         }
         return HStack(spacing: 4) {
-            Group {
-                if model.canChangeWorkspace {
-                    Button(action: chooseWorkspace) {
-                        stripLabel(location, icon: "folder")
-                    }
-                    .buttonStyle(T3ChipButtonStyle(height: 24, horizontalPadding: 8, foreground: stripForeground))
-                    .accessibilityLabel("Thread workspace, \(thread.workingLocation.label)")
-                    .accessibilityIdentifier("choose-workspace")
-                } else {
-                    stripLabel(location, icon: isCheckout ? "folder" : "desktopcomputer")
-                        .foregroundStyle(stripForeground)
-                        .padding(.horizontal, 8)
-                }
-            }
+            composerWorkspaceControl(project, thread, isRepo: branch != nil, compact: compact)
             if compact { branchButton }
             Spacer(minLength: 0)
             Group {
@@ -4876,12 +4856,41 @@ struct WorkspaceView: View {
         palette.isDark ? palette.mutedForeground : palette.foreground.opacity(0.7)
     }
 
-    private func stripLabel(_ title: String, icon: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).t3Font(size: 11).accessibilityHidden(true)
-            Text(localized: title).lineLimit(1).frame(maxWidth: 240, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+    @ViewBuilder
+    private func composerWorkspaceControl(_ project: Project, _ thread: Conversation, isRepo: Bool, compact: Bool) -> some View {
+        let location = thread.workingLocation
+        let unlocked = model.canChangeWorkspace && model.messages.isEmpty
+        let title = isRepo ? location.workspaceLabel(unlocked: unlocked) : location.label
+        let label = HStack(spacing: 6) {
+            LucideIcon(location.workspaceGlyph, size: 12)
+            Text(verbatim: title).lineLimit(1)
         }
         .t3Font(size: 12)
+        if unlocked && (isRepo || location != .project), let scope = model.draftProjectScope {
+            Button {
+                if isRepo { composerWorkspace = scope } else { choosingWorkspace = true }
+            } label: { label }
+            .buttonStyle(T3ChipButtonStyle(height: 24, horizontalPadding: 8, foreground: stripForeground,
+                                           active: composerWorkspace == scope))
+            .accessibilityLabel(Text("Thread workspace, \(title)"))
+            .accessibilityIdentifier("choose-workspace")
+            .contextMenu {
+                Button("Thread workspace") { if model.draftProjectScope == scope { choosingWorkspace = true } }
+                    .accessibilityIdentifier("configure-workspace")
+            }
+            .preference(key: ComposerWorkspaceAnchor.self, value: isRepo ? scope : nil)
+            .t3Popup(isPresented: Binding(get: { isRepo && composerWorkspace == scope },
+                                          set: { if !$0 { composerWorkspace = nil } }),
+                     placement: T3PopupPlacement(side: compact ? .top : .bottom, align: .start,
+                                                 matchesAnchorWidth: !compact)) {
+                workspaceMenu(project, thread, scope: scope, composerStyle: compact ? .menu : .select)
+            }
+            .onDisappear { if composerWorkspace == scope { composerWorkspace = nil } }
+        } else {
+            label
+                .foregroundStyle(stripForeground)
+                .padding(.horizontal, 8)
+        }
     }
 
     @ViewBuilder
@@ -5516,21 +5525,9 @@ struct WorkspaceView: View {
         focusedComposer = model.conversation?.id
     }
 
-    private func chooseWorkspace() {
-        pendingWorkspaceChoice = nil
-        if let thread = model.conversation, openTerminals.contains(where: { $0.id.thread == thread.id }) ||
-            rightPanels[thread.id]?.terminals.isEmpty == false {
-            terminalWorkspaceChange = thread.id
-        } else {
-            choosingWorkspace = true
-        }
-    }
-
     private var branchDisplay: (branch: String?, label: String?)? {
         guard let scope = model.branchPickerScope else { return nil }
-        if case let .newWorktree(_, base) = scope.location {
-            // An empty base is waiting for Git (chooseDefaultWorktreeBase); show no branch until it is known.
-            guard !base.isEmpty else { return nil }
+        if case let .newWorktree(_, base) = scope.location, !base.isEmpty {
             let branch = GitBranchRef.displayName(base)
             let useRemote = model.conversation?.worktreeStartsFromRemote == true
             let label = useRemote && base.hasPrefix("refs/heads/")
@@ -5538,6 +5535,7 @@ struct WorkspaceView: View {
             return (branch, label)
         }
         guard let loadedBranch, loadedBranch.scope == scope else { return nil }
+        if scope.location.awaitsDefaultBase { return (nil, String(localized: "Select ref")) }
         return (loadedBranch.branch, nil)
     }
 

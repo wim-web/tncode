@@ -268,7 +268,21 @@ struct NewThreadWorkspace: Equatable {
 enum ThreadLocationChoice {
     case project
     case existing(path: String)
+    case newWorktree
     case create(branch: String, base: String)
+
+    func changes(_ location: ThreadLocation) -> Bool {
+        switch (self, location) {
+        case (.project, .project), (.newWorktree, .newWorktree):
+            false
+        case let (.existing(path), .worktree(current, _)):
+            path != current
+        case let (.create(branch, base), .newWorktree(currentBranch, currentBase)):
+            branch.trimmingCharacters(in: .whitespacesAndNewlines) != currentBranch || base != currentBase
+        default:
+            true
+        }
+    }
 }
 
 enum ThreadShelf: String, Codable {
@@ -473,6 +487,16 @@ struct Project: Codable, Identifiable {
 
     var lastActivity: Date {
         max(createdAt ?? .distantPast, conversations.compactMap(\.lastActiveAt).max() ?? .distantPast)
+    }
+
+    func previousWorktreePath(for thread: Conversation) -> String? {
+        let currentPath = thread.workingLocation.directory(in: self)
+        let previous = conversations.filter { candidate in
+            guard candidate.id != thread.id, !candidate.archived, candidate.isDraft != true,
+                  case let .worktree(path, _) = candidate.workingLocation else { return false }
+            return path != currentPath
+        }.max { ($0.lastActiveAt ?? .distantPast) < ($1.lastActiveAt ?? .distantPast) }
+        return previous?.workingLocation.directory(in: self)
     }
 
     mutating func openLatestThreadOrDraft(startingIn start: NewThreadWorkspace) {

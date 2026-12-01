@@ -610,6 +610,23 @@ struct DetailsCardHeight: Layout {
 }
 
 extension ThreadLocation {
+    func workspaceLabel(unlocked: Bool) -> String {
+        switch self {
+        case .newWorktree: String(localized: "New worktree")
+        case let .worktree(path, _):
+            unlocked ? String(localized: "Current worktree") : URL(fileURLWithPath: path).lastPathComponent
+        case .project: unlocked ? String(localized: "Current checkout") : String(localized: "Local checkout")
+        }
+    }
+
+    var workspaceGlyph: LucideGlyph {
+        switch self {
+        case .project: .folder
+        case .worktree: .folderGit
+        case .newWorktree: .folderGit2
+        }
+    }
+
     /// A worktree the thread already runs in, as opposed to one it will create.
     var isExistingWorktree: Bool {
         if case .worktree = self { return true }

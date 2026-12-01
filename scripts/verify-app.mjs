@@ -19,7 +19,7 @@ import { verifyAttachmentUI } from "./verify-attachment-ui.mjs";
 import { linkFixturePullRequest, verifyLinkOnlyDraftMove, verifyRestoredLink } from "./verify-linked-prs.mjs";
 import { createUsageFixture } from "./fixtures/usage.mjs";
 import { verifyUsage } from "./verify-usage-ui.mjs";
-import { createWorkspaceControlsFixture, setWorktreeLocation, verifyWorkspaceControls } from "./verify-workspace-controls.mjs";
+import { createWorkspaceControlsFixture, openThreadWorkspaceOptions, setWorktreeLocation, verifyWorkspaceControls } from "./verify-workspace-controls.mjs";
 import { verifyConversationControls } from "./verify-conversation-controls.mjs";
 import { verifyDraftProjects } from "./verify-draft-project-chooser.mjs";
 import { verifyWorktreeBases } from "./verify-worktree-bases.mjs";
@@ -609,8 +609,7 @@ exec /bin/sh -i
 }
 
 async function chooseNewWorktree(branch, expectedCheckouts = 1) {
-  await until(() => visible("choose-workspace"), "thread workspace button");
-  press("choose-workspace");
+  await openThreadWorkspaceOptions(panelDriver);
   await until(() => visible("worktree-branch"), "worktree creation controls");
   await delay(240);
   await setField("worktree-branch", branch);
@@ -668,11 +667,14 @@ async function verifyExistingDraft(projectID, savedID, checkout) {
   const index = readIndex();
   assert.equal(index.selectedProject, projectID);
   assert.notEqual(index.projects.find(p => p.id === projectID).selectedConversation, savedID);
+  await until(() => visible("choose-workspace"), "draft workspace control");
   press("choose-workspace");
-  const option = "existing-worktree-" + checkout;
-  await until(() => visible(option), "existing worktree in the picker");
-  press(option);
-  await until(() => !tree().includes('id="worktree-base"') && visible("choose-workspace").includes("Worktree"), "existing checkout selected");
+  await until(() => visible("composer-workspace-previous"), "previous thread's worktree in the menu");
+  pressDismissal("composer-workspace-previous");
+  await until(() => {
+    const project = readIndex().projects.find(p => p.id === projectID);
+    return project.conversations.find(t => t.id === project.selectedConversation)?.location?.worktree?.path === checkout;
+  }, "draft switched to the previous checkout");
   await verifyDraftCopy("draft-copy-path", checkout);
   await verifyDraftCopy("draft-copy-branch", git(checkout, "branch", "--show-current"));
   await verifyLinkOnlyDraftMove(panelDriver, readIndex);
@@ -983,10 +985,11 @@ async function verifyConversations() {
   const index = () => JSON.parse(readFileSync(join(workspace, "workspace.json"), "utf8"));
   const draftID = index().projects[0].selectedConversation;
   if (worktreeTest) {
+    await until(() => visible("choose-workspace"), "draft workspace control");
     press("choose-workspace");
-    await until(() => visible("use-project-workspace"), "local folder workspace");
-    press("use-project-workspace");
-    await until(() => !tree().includes('id="use-project-workspace"') && visible("choose-workspace").includes("Local"), "selected local draft");
+    await until(() => visible("composer-workspace-current"), "current checkout in the menu");
+    pressDismissal("composer-workspace-current");
+    await until(() => !tree().includes('id="composer-workspace-current"') && visible("composer-branch").includes("main"), "selected local draft");
   }
   await verifyDraftCopy("draft-copy-path", project);
   if (worktreeTest) {

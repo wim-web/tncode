@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { openThreadWorkspaceOptions } from "./verify-workspace-controls.mjs";
 
 export async function verifyMovedFileDraft(driver, { directory, repository, git, conversation }) {
   const { press, visible, value, until, tree, setField, dismiss, checkCopy } = driver;
@@ -12,7 +13,7 @@ export async function verifyMovedFileDraft(driver, { directory, repository, git,
   const has = id => { try { return Boolean(visible(id)); } catch { return false; } };
   const where = () => conversation().location?.worktree?.path;
   async function select(checkout) {
-    press("choose-workspace");
+    await openThreadWorkspaceOptions(driver);
     const option = await until(() => {
       if (!checkout) return visible("use-project-workspace") && "use-project-workspace";
       return Array.from(tree().matchAll(/id="(existing-worktree-([^"]+))"/g)).find(match =>

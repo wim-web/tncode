@@ -384,7 +384,6 @@ struct T3MenuItem {
     /// Localization key, or the text itself when `isVerbatim`.
     var title = ""
     var isVerbatim = false
-    /// Second line in muted 12pt.
     var subtitle: String?
     /// Outline badge after the title, such as "Default".
     var badge: String?
@@ -710,10 +709,11 @@ private struct T3MenuRow: View {
                     if let badge = item.badge { T3OutlineBadge(title: badge) }
                 }
                 if let subtitle = item.subtitle {
-                    Text(localized: subtitle)
+                    Text(verbatim: subtitle)
                         .t3Font(size: 12)
                         .foregroundStyle(palette.mutedForeground)
-                        .lineLimit(2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
