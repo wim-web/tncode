@@ -66,7 +66,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
             }
             content.addAttribute(.font, value: font, range: range)
         }
-        if view.textStorage?.isEqual(to: content) != true { view.textStorage?.setAttributedString(content) }
+        if view.textStorage?.isEqual(to: content) != true { view.setText(content) }
         view.configure(row: row, block: block, line: line, cell: cell)
     }
 

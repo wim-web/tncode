@@ -340,13 +340,27 @@ class TranscriptRunView: NSTextView {
     weak var owner: TranscriptSelectionController?
     var start = TranscriptTextPosition(row: 0)
     private var dragHighlight: NSRange?
+    /// The current text's sizes by proposed width. SwiftUI proposes the same width many times over while it lays
+    /// a transcript out, and each measurement lays out the whole text.
+    private var measuredSizes: [CGFloat: CGSize] = [:]
 
     func measuredSize(for proposal: ProposedViewSize) -> CGSize {
         let width = min(proposal.width ?? .greatestFiniteMagnitude, .greatestFiniteMagnitude)
+        if let size = measuredSizes[width] { return size }
         // The text container tracks the view's installed width, which is still zero during its first measurement.
         let size = attributedString().boundingRect(with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
                                                           options: [.usesLineFragmentOrigin, .usesFontLeading]).size
-        return CGSize(width: min(width, ceil(size.width)), height: ceil(size.height))
+        let measured = CGSize(width: min(width, ceil(size.width)), height: ceil(size.height))
+        // A live resize proposes a new width at every step.
+        if measuredSizes.count >= 4 { measuredSizes.removeAll() }
+        measuredSizes[width] = measured
+        return measured
+    }
+
+    /// Replaces the text. Every change to it comes through here, so no size measured for the old text is reused.
+    func setText(_ text: NSAttributedString) {
+        textStorage?.setAttributedString(text)
+        measuredSizes.removeAll()
     }
 
     func configure(row: TranscriptSelectionRow?, block: Int, line: Int = 0, cell: Int = 0) {
