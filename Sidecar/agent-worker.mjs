@@ -156,6 +156,9 @@ async function open(command) {
   mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
   transcript = openAgentTranscript(sessionDir, { agent: config.provider });
   if (command.requireHistory && !transcript.records().length) throw new Error("The linked thread’s history is missing.");
+  // The saved history shows while tncode's tools and the agent's program start; `ready` follows with the same.
+  const saved = transcript.history();
+  if (saved.length) emit({ type: "history", messages: saved });
 
   threadReader = createThreadReader({ pi: { parseSessionEntries, SessionManager }, redact });
   threadReader.remember(command.readableThreads);

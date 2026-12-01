@@ -185,6 +185,62 @@ final class TranscriptSnapshotTests: XCTestCase {
     }
 
     @MainActor
+    func testAnEarlyHistoryShowsWhileTheWorkerOpensAndConfirmsASendOnce() throws {
+        let fixture = try SnapshotFixture()
+        defer { fixture.cleanUp() }
+        let submission = UUID()
+        do {
+            let store = try WorkspaceStore(root: fixture.root)
+            var saved = try store.load()
+            saved.projects[0].conversations[0].composerText = "Ship it"
+            saved.projects[0].conversations[0].composerSubmission = .init(previousUserMessageID: "first-reply",
+                                                                          id: submission)
+            try store.save(saved)
+        }
+        let model = fixture.model()
+        defer { model.shutdown() }
+        model.connect()
+        XCTAssertTrue(model.messages.isEmpty)
+        var history = fixture.first
+        history[2].submissionID = submission
+
+        fixture.worker.emit(.history(history))
+        XCTAssertEqual(model.phase, .connecting)
+        XCTAssertEqual(model.messages.map(\.id), history.map(\.id))
+        XCTAssertNil(model.conversation?.composerSubmission)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertFalse(model.canForkResponse(history[1]))
+        fixture.worker.emit(.ready(history))
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.messages.map(\.id), history.map(\.id))
+        XCTAssertNil(model.conversation?.composerSubmission)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertTrue(model.canForkResponse(history[1]))
+    }
+
+    @MainActor
+    func testAnEarlyHistoryReplacesTheSnapshotWhileTheWorkerOpens() throws {
+        let fixture = try SnapshotFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.model()
+        defer { model.shutdown() }
+        model.connect()
+        fixture.worker.emit(.ready(fixture.first))
+        model.selectConversation(fixture.other, in: fixture.project)
+        fixture.worker.emit(.ready(fixture.second))
+        model.selectConversation(fixture.thread, in: fixture.project)
+        XCTAssertEqual(model.messages.map(\.id), fixture.first.map(\.id))
+
+        let longer = fixture.first + [ChatMessage(id: "first-later", role: .user, text: "One more thing")]
+        fixture.worker.emit(.history(longer))
+        XCTAssertEqual(model.phase, .connecting)
+        XCTAssertEqual(model.messages.map(\.id), longer.map(\.id))
+        fixture.worker.emit(.ready(longer))
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.messages.map(\.id), longer.map(\.id))
+    }
+
+    @MainActor
     func testSentImagesAskedForWhileTheWorkerOpensLoadOnceItIsReady() async throws {
         let fixture = try SnapshotFixture()
         defer { fixture.cleanUp() }

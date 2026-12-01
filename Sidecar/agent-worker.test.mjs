@@ -85,6 +85,8 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
   assert.deepEqual(await worker.next((event) => event.type === "notice"), { type: "notice", level: "info", text: "opened gpt-test" });
   const ready = await worker.next((event) => event.type === "ready");
   assert.deepEqual(ready, { type: "ready", messages: [], supportsImages: true, commands: [] });
+  // A new thread has no saved history to show early.
+  assert(!worker.events.some((event) => event.type === "history"));
 
   const turnID = randomUUID().toUpperCase();
   const attachmentID = randomUUID().toUpperCase();
@@ -123,8 +125,12 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
   // Opening again continues the agent's own session and shows the saved history.
   const reopened = startWorker(t, home);
   reopened.send(openCommand(home, threadID));
+  // The saved history arrives before the agent's program opens, and `ready` repeats it.
+  await reopened.next((event) => event.type === "notice");
+  const early = reopened.events.find((event) => event.type === "history");
   const again = await reopened.next((event) => event.type === "ready");
   assert.deepEqual(again.messages.map(({ role }) => role), ["user", "assistant", "user"]);
+  assert.deepEqual(early?.messages, again.messages);
   const next = randomUUID().toUpperCase();
   reopened.send({ type: "prompt", turnID: next, text: "again" });
   const done = await reopened.next((event) => event.type === "finished");
