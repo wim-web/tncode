@@ -6,6 +6,37 @@ import XCTest
 /// Thread details state and sizing, without windows.
 @MainActor
 final class ThreadDetailsTests: XCTestCase {
+    func testPreviousWorktreeOffersTheMostRecentDifferentCheckout() {
+        func thread(_ path: String, at time: TimeInterval, archived: Bool = false) -> Conversation {
+            Conversation(id: UUID(), title: path, archived: archived, lastActiveAt: Date(timeIntervalSince1970: time),
+                         location: .worktree(path: path, base: nil))
+        }
+        let current = thread("/current", at: 10)
+        var unsent = thread("/unsent", at: 11)
+        unsent.isDraft = true
+        var project = Project(id: UUID(), path: "/project", title: "Project", conversations: [
+            current, thread("/current", at: 9), thread("/archived", at: 8, archived: true), unsent,
+        ])
+        XCTAssertNil(project.previousWorktreePath(for: current))
+
+        project.conversations += [thread("/older", at: 1), thread("/previous", at: 7)]
+        XCTAssertEqual(project.previousWorktreePath(for: current), "/previous")
+        let draft = Conversation(id: UUID(), title: "New thread", isDraft: true)
+        XCTAssertEqual(project.previousWorktreePath(for: draft), "/current")
+    }
+
+    func testReselectingTheWorkspaceDoesNotRequestAMove() {
+        let linked = ThreadLocation.worktree(path: "/linked", base: "main")
+        let planned = ThreadLocation.newWorktree(branch: "topic", base: "refs/heads/main")
+        XCTAssertFalse(ThreadLocationChoice.project.changes(.project))
+        XCTAssertFalse(ThreadLocationChoice.existing(path: "/linked").changes(linked))
+        XCTAssertFalse(ThreadLocationChoice.newWorktree.changes(planned))
+        XCTAssertFalse(ThreadLocationChoice.create(branch: "topic", base: "refs/heads/main").changes(planned))
+        XCTAssertTrue(ThreadLocationChoice.project.changes(planned))
+        XCTAssertTrue(ThreadLocationChoice.existing(path: "/other").changes(linked))
+        XCTAssertTrue(ThreadLocationChoice.create(branch: "topic", base: "refs/heads/stable").changes(planned))
+    }
+
     func testInlineCardStartsOpenAndOnlyClosedThreadsAreStored() {
         let first = UUID(), second = UUID()
         var visibility = ThreadDetailsVisibility()

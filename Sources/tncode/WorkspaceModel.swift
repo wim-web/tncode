@@ -3689,9 +3689,10 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func changeThreadLocation(_ choice: ThreadLocationChoice) async throws {
-        guard canChangeWorkspace, let project, let conversation else {
+        guard canChangeWorkspace, let project, let conversation, let scope = draftProjectScope else {
             throw WorkspaceError("Choose the workspace before the first message.")
         }
+        guard choice.changes(conversation.workingLocation) else { return }
         let git = GitWorkspace(path: project.path)
         let location: ThreadLocation = try await performGitMutation {
             let location: ThreadLocation
@@ -3703,6 +3704,9 @@ final class WorkspaceModel: ObservableObject {
                     throw WorkspaceError("This worktree is no longer registered with the repository.")
                 }
                 location = .worktree(path: checkout.path, base: nil)
+            case .newWorktree:
+                let base = try await git.defaultWorktreeBase()
+                location = .newWorktree(branch: ThreadLocation.defaultWorktreeBranch(for: conversation.id), base: base?.id ?? "")
             case let .create(branch, base):
                 let branch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
                 location = .newWorktree(branch: branch, base: base)
@@ -3713,6 +3717,7 @@ final class WorkspaceModel: ObservableObject {
             }
             return location
         }
+        guard draftProjectScope == scope else { throw CancellationError() }
         try saveThread(conversation.id) { thread in
             if !location.needsWorktree {
                 thread.worktreeStartsFromRemote = nil

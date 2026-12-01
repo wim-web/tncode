@@ -2,7 +2,9 @@ import SwiftUI
 
 struct ThreadLocationView: View {
     let project: Project
+    let thread: Conversation
     @ObservedObject var model: WorkspaceModel
+    let changeLocation: (ThreadLocationChoice) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var refs: [GitBranchRef]?
     @State private var checkouts: [GitCheckout] = []
@@ -99,8 +101,8 @@ struct ThreadLocationView: View {
                 checkouts = try await git.worktrees()
                 refs = branches
                 base = GitBranchRef.defaultWorktreeBase(in: branches, current: current)?.id ?? ""
-                branch = model.conversation.map { ThreadLocation.defaultWorktreeBranch(for: $0.id) } ?? "thread-work"
-                if case let .newWorktree(savedBranch, savedBase) = model.conversation?.workingLocation {
+                branch = ThreadLocation.defaultWorktreeBranch(for: thread.id)
+                if case let .newWorktree(savedBranch, savedBase) = thread.workingLocation {
                     branch = savedBranch
                     if !savedBase.isEmpty {
                         base = branches.first { $0.id == savedBase }?.id
@@ -120,7 +122,7 @@ struct ThreadLocationView: View {
     private func choose(_ choice: ThreadLocationChoice) {
         Task {
             do {
-                try await model.changeThreadLocation(choice)
+                try await changeLocation(choice)
                 dismiss()
             } catch let failure {
                 error = failure.localizedDescription

@@ -214,14 +214,17 @@ final class WorktreeLaunchTests: XCTestCase {
         XCTAssertTrue(model.workspace.startNewWorktreesFromRemote)
 
         let base = try await fixture.defaultBase()
-        try await model.changeThreadLocation(.create(branch: "from-default", base: base))
+        let threadID = try XCTUnwrap(model.conversation?.id)
+        model.draft = Fixture.draft
+        try await model.changeThreadLocation(.newWorktree)
         await ready(model)
-        XCTAssertEqual(model.conversation?.workingLocation, .newWorktree(branch: "from-default", base: "refs/heads/stable"))
+        XCTAssertEqual(model.conversation?.workingLocation,
+                       .newWorktree(branch: ThreadLocation.defaultWorktreeBranch(for: threadID), base: "refs/heads/stable"))
+        XCTAssertEqual(model.draft, Fixture.draft)
         XCTAssertEqual(model.conversation?.worktreeStartsFromRemote, true)
         _ = try await GitWorkspace(path: fixture.repo.path).branchChoices()
         XCTAssertEqual(try fixture.git(["rev-parse", "refs/remotes/origin/stable"]), remote.cachedHead)
         try await fixture.assertCheckouts([fixture.repo.path])
-        model.draft = Fixture.draft
         model.send()
         await recorded(model)
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"], at: fixture.target()), remote.remoteHead)
@@ -256,6 +259,24 @@ final class WorktreeLaunchTests: XCTestCase {
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), remote.cachedHead)
         XCTAssertEqual(try String(contentsOf: fixture.repo.appendingPathComponent("README.md"), encoding: .utf8),
                        "original edit\n")
+    }
+
+    func testNewWorktreeCanPickItsBaseAfterStartingFromDetachedHEAD() async throws {
+        let fixture = try await Fixture()
+        let base = try fixture.git(["symbolic-ref", "HEAD"]).trimmingCharacters(in: .newlines)
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        try fixture.git(["switch", "--detach", "HEAD"])
+        let model = fixture.open()
+        defer { model.terminate() }
+        try model.openProject(fixture.repo)
+        try await model.changeThreadLocation(.newWorktree)
+        let scope = try XCTUnwrap(model.branchPickerScope)
+        XCTAssertTrue(scope.location.awaitsDefaultBase)
+        try await model.changeThreadBranch(.existing(base), in: scope)
+        XCTAssertEqual(try fixture.savedThread().workingLocation,
+                       .newWorktree(branch: ThreadLocation.defaultWorktreeBranch(for: scope.threadID), base: base))
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        try await fixture.assertCheckouts([fixture.repo.path])
     }
 
     func testWorkspaceSettingStartsDraftsInANewWorktreeFromTheDefaultBase() async throws {

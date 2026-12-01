@@ -71,11 +71,12 @@ export async function verifyWorktreeBases(driver, { root, git, endpoint, credent
     if (thread().id === original) driver.dismiss("command-palette-new-thread-project-" + projectID);
     await until(() => thread().id !== original && visible("composer"), "new draft ready");
   }
-  async function choose(name, ref, fromRemote) {
+  async function choose(ref, fromRemote) {
+    const name = "thread-" + thread().id.slice(0, 8).toLowerCase();
+    await until(() => visible("choose-workspace"), "draft workspace control");
     press("choose-workspace");
-    await until(() => visible("worktree-branch"), "new worktree form");
-    await setField("worktree-branch", name);
-    press("create-worktree");
+    await until(() => visible("composer-workspace-new-worktree"), "new worktree in the workspace menu");
+    driver.dismiss("composer-workspace-new-worktree");
     await until(() => thread().location?.newWorktree?.branch === name && visible("composer-branch"), "planned worktree " + name);
     press("composer-branch");
     await until(() => visible("git-start-from-remote"), "per-draft remote toggle");
@@ -122,7 +123,7 @@ export async function verifyWorktreeBases(driver, { root, git, endpoint, credent
     press("start-from-origin");
     await until(() => index().newWorktreesStartFromRemote === false, "local default for new worktrees");
     press("settings-close");
-    await choose("local-proof", "stable", false);
+    await choose("stable", false);
     await run("Choose local stable.", local, "Local revision");
     assert.equal(git(project, "rev-parse", "origin/stable"), common);
     await settings();
@@ -130,7 +131,7 @@ export async function verifyWorktreeBases(driver, { root, git, endpoint, credent
     await until(() => index().newWorktreesStartFromRemote == null && enabled("start-from-origin"), "restored remote default");
     press("settings-close");
     await draft();
-    await choose("remote-proof", "stable", true);
+    await choose("stable", true);
     await setField("composer", "Fetch remote stable.");
     await quit();
     await launch("model-settings", workspace);
@@ -140,7 +141,7 @@ export async function verifyWorktreeBases(driver, { root, git, endpoint, credent
     await run("Fetch remote stable.", remote, "Remote revision");
     assert.equal(git(project, "rev-parse", "origin/stable"), remote);
     await draft();
-    await choose("missing-remote-proof", "only-local", true);
+    await choose("only-local", true);
     await run("Use the available local ref.", local, "Local revision");
     assert.equal(git(project, "worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).length, 4);
     await quit();

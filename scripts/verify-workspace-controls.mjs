@@ -4,6 +4,14 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { closeTerminalPane, verifyInteractiveShell } from "./verify-terminal-panes.mjs";
 
+export async function openThreadWorkspaceOptions({ showMenu, until, visible, dismiss }) {
+  await until(() => visible("choose-workspace"), "draft workspace control");
+  showMenu("choose-workspace");
+  await until(() => visible("configure-workspace"), "Thread workspace in the context menu");
+  dismiss("configure-workspace");
+  await until(() => visible("use-project-workspace"), "workspace configuration sheet");
+}
+
 export async function setWorktreeLocation({ press, setField, visible, tree, until, keyFor }, index, location) {
   press("model-settings");
   await until(() => visible("settings-nav-worktrees"), "Worktrees settings");
@@ -107,21 +115,36 @@ export async function verifyWorkspaceControls(driver, fixture, git, record, rela
 
   focus("composer");
   keyFor("composer", 7, "cmd", "shift");
-  await until(() => visible("use-project-workspace"), "Command-Shift-X opens the workspace picker");
-  press("use-project-workspace");
+  await until(() => visible("composer-workspace-current") && visible("composer-workspace-new-worktree"),
+    "Command-Shift-X opens the workspace menu");
+  assert(!tree().includes('id="worktree-branch"'));
+  assert(!tree().includes('id="composer-workspace-previous"'), "An unused linked checkout is not a previous thread workspace.");
+  dismiss("composer-workspace-current");
   await until(() => sameDraft() && visible("composer-branch").includes("main"), "draft using the project checkout");
   press("toggle-terminal");
   await until(() => focused("thread-terminal"), "active terminal for shortcut exclusion");
   for (const code of [7, 5]) {
     keyFor("thread-terminal", code, "cmd", "shift");
     assert(focused("thread-terminal"));
-    assert(!/id="(?:git-branch-search|use-project-workspace)"/.test(tree()));
+    assert(!/id="(?:git-branch-search|composer-workspace-current)"/.test(tree()));
   }
   keyFor("thread-terminal", 32, "cmd");
   assert(focused("thread-terminal") && !tree().includes('id="settings-heading-usage"'));
+  press("choose-workspace");
+  await until(() => visible("composer-workspace-current"), "workspace menu while the terminal stays open");
+  dismiss("composer-workspace-current");
+  await until(() => !tree().includes('id="composer-workspace-current"') && sameDraft() && visible("thread-terminal"),
+    "reselecting the checkout preserves the draft and terminal");
+  press("choose-workspace");
+  await until(() => visible("composer-workspace-new-worktree"), "new worktree choice");
+  dismiss("composer-workspace-new-worktree");
+  await until(() => visible("cancel-terminal-workspace-change"), "terminal confirmation after choosing a different workspace");
+  dismiss("cancel-terminal-workspace-change");
+  await until(() => sameDraft() && visible("thread-terminal") && visible("composer-branch").includes("main"),
+    "cancelled workspace change keeps the current branch and terminal");
   await closeTerminalPane(driver);
   await until(() => !tree().includes('id="thread-terminal"') && visible("composer-branch"), "terminal close returned to the draft");
-  record("Command-Shift-X opened the workspace picker from the draft. The focused terminal retained both Command-Shift-X and Command-Shift-G.");
+  record("Command-Shift-X opened the workspace menu from the draft. Reselecting the checkout and cancelling a change kept the draft and terminal. The focused terminal retained both Command-Shift-X and Command-Shift-G.");
   await until(() => { showMenu("composer-branch"); return true; }, "right-click the exposed branch button");
   await until(() => visible("git-copy-branch"), "Copy branch name in the context menu");
   dismiss("git-copy-branch");
