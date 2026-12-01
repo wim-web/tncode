@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Settings → Appearance (T3 Code's AppearanceSettingsPanel): the theme library under one untitled section,
-/// then Interface and Typography.
+/// then Interface and Typography (`TypographySettingsSection`).
 struct AppearanceSettingsView: View {
     @ObservedObject var settings: AppearanceSettings
     var settingsFocus: FocusState<SettingsFocus?>.Binding
@@ -9,7 +9,6 @@ struct AppearanceSettingsView: View {
     @ObservedObject var limits: ProviderLimitsStore
     let refreshLimits: () -> Void
     @AppStorage(SidebarLimitsSelection.storageKey) private var sidebarLimits = ""
-    @AppStorage(DiffPreferences.wordWrap) private var wordWrap = DiffPreferences.defaultWordWrap
     @AppStorage(ThreadDetailsItems.storageKey) private var hiddenDetailsItems = ""
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
@@ -50,23 +49,16 @@ struct AppearanceSettingsView: View {
                              options: ChatWidth.allCases.map { ($0, $0.title) }, defaultValue: .comfortable)
                         .settingsTarget(.chatWidth, focus: settingsFocus)
                 }
+                SettingsDivider()
                 threadDetailsRow
+                SettingsDivider()
                 sidebarLimitsRow
                 SettingsDivider()
                 SettingsAdvancedGroup(targets: [.environmentIdentification]) {
                     environmentIdentificationRow
                 }
             }
-            SettingsSection("Typography") {
-                SettingsRow("Word wrap", description: "Wrap long lines in code blocks, diffs, and file previews by default.",
-                            reset: wordWrap == DiffPreferences.defaultWordWrap ? nil :
-                                SettingsResetButton("Reset word wrapping to default", id: "reset-word-wrap") {
-                                    wordWrap = DiffPreferences.defaultWordWrap
-                                }) {
-                    SettingsSwitch("Wrap code, diffs, and file previews by default", isOn: $wordWrap)
-                        .settingsTarget(.wordWrap, focus: settingsFocus)
-                }
-            }
+            TypographySettingsSection(settings: settings, settingsFocus: settingsFocus)
         }
         .foregroundStyle(palette.foreground)
         .accessibilityElement(children: .contain)
@@ -148,7 +140,7 @@ struct AppearanceSettingsView: View {
 
     private func heading(_ title: String) -> some View {
         Text(localized: title)
-            .font(.system(size: 16, weight: .semibold))
+            .t3Font(size: 16, weight: .semibold)
             .frame(minHeight: 28)
             .padding(.horizontal, 16)
     }
@@ -250,7 +242,7 @@ private struct AppearanceModeTile: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border.opacity(0.6)) }
                 Text(verbatim: label)
-                    .font(.system(size: 12, weight: .medium))
+                    .t3Font(size: 12, weight: .medium)
                     .foregroundStyle(active ? palette.foreground : palette.mutedForeground)
                     .frame(maxWidth: .infinity)
             }
@@ -395,7 +387,7 @@ private struct ThemeLibraryCard: View {
             .frame(minHeight: 80)
             HStack(spacing: 8) {
                 Text(verbatim: theme.label)
-                    .font(.system(size: 14, weight: .medium))
+                    .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -471,7 +463,7 @@ private struct ThemePreviewCircle: View {
             .overlay(alignment: .bottomTrailing) {
                 if picked {
                     Image(systemName: dark ? "moon" : "sun.max")
-                        .font(.system(size: 10, weight: .medium))
+                        .t3Font(size: 10, weight: .medium)
                         .foregroundStyle(palette.foreground)
                         .frame(width: 20, height: 20)
                         .background(palette.canvas, in: Circle())

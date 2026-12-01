@@ -28,9 +28,9 @@ struct AboutView: View {
                                 VStack(alignment: .leading, spacing: 12) {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text("Open-source notices are unavailable")
-                                            .font(.system(size: 14, weight: .medium))
+                                            .t3Font(size: 14, weight: .medium)
                                         Text("The license manifest could not load.")
-                                            .font(.system(size: 12))
+                                            .t3Font(size: 12)
                                             .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground.opacity(0.8))
                                     }
                                     .accessibilityIdentifier("licenses-unavailable")
@@ -89,13 +89,13 @@ struct AboutView: View {
         let row = VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Version")
-                    .font(.system(size: 14, weight: .medium))
+                    .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground)
                 AboutVersionLabel(version: info.version ?? String(localized: "Unavailable"))
             }
             .frame(minHeight: 20)
             Text("Current version of the application.")
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(palette.mutedForeground)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -124,7 +124,7 @@ private struct AboutVersionLabel: View {
         let palette = T3Palette(colorScheme, t3Themes)
         // Selectable text keeps the version readable by VoiceOver as its value; a click copies it.
         Text(verbatim: version)
-            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .t3Font(size: 11, weight: .medium, design: .monospaced)
             .foregroundStyle(hovering ? palette.foreground : palette.mutedForeground)
             .underline(hovering)
             .textSelection(.enabled)
@@ -169,7 +169,7 @@ private struct LicensesView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if filtered.isEmpty {
                     Text("No licenses match that search.")
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                         .foregroundStyle(palette.mutedForeground)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 32)
@@ -190,14 +190,14 @@ private struct LicensesView: View {
             HStack(spacing: 8) {
                 Text(query.isEmpty ? String(localized: "\(notices.count) notices")
                                    : String(localized: "\(filtered.count) of \(notices.count)"))
-                    .font(.system(size: 12).monospacedDigit())
+                    .t3Font(size: 12).monospacedDigit()
                     .foregroundStyle(palette.mutedForeground)
                 if searching || !query.isEmpty {
                     HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(palette.mutedForeground)
+                        Image(systemName: "magnifyingglass").t3Font(size: 11).foregroundStyle(palette.mutedForeground)
                         TextField("Search licenses", text: $query)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 14))
+                            .t3Font(size: 14)
                             .focused($searchFocused)
                             .onSubmit { if query.isEmpty { searching = false } }
                             .onChange(of: searchFocused) { _, focused in if !focused && query.isEmpty { searching = false } }
@@ -210,7 +210,7 @@ private struct LicensesView: View {
                         searching = true
                         searchFocused = true
                     } label: {
-                        Image(systemName: "magnifyingglass").font(.system(size: 11))
+                        Image(systemName: "magnifyingglass").t3Font(size: 11)
                     }
                     .buttonStyle(T3IconButtonStyle(size: 20))
                     .help("Search licenses")
@@ -245,24 +245,24 @@ private struct LicenseRow: View {
             Button(action: toggle) {
                 HStack(spacing: 10) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .medium))
+                        .t3Font(size: 11, weight: .medium)
                         .foregroundStyle(palette.mutedForeground)
                         .rotationEffect(.degrees(open ? 90 : 0))
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(verbatim: notice.name)
-                            .font(.system(size: 14, weight: .medium))
+                            .t3Font(size: 14, weight: .medium)
                             .foregroundStyle(palette.foreground)
                             .lineLimit(1)
                         if let version = notice.version {
                             Text(verbatim: version)
-                                .font(.system(size: 12, design: .monospaced))
+                                .t3Font(size: 12, design: .monospaced)
                                 .foregroundStyle(palette.mutedForeground)
                         }
                     }
                     Spacer(minLength: 8)
                     if let license = notice.license {
                         Text(verbatim: license)
-                            .font(.system(size: 12))
+                            .t3Font(size: 12)
                             .foregroundStyle(palette.mutedForeground)
                             .lineLimit(1)
                     }
@@ -278,13 +278,13 @@ private struct LicenseRow: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if notice.texts.isEmpty {
                         Text("No notice text is included for this dependency.")
-                            .font(.system(size: 12))
+                            .t3Font(size: 12)
                             .foregroundStyle(palette.mutedForeground)
                             .accessibilityIdentifier("license-text-unavailable")
                     }
                     ForEach(notice.texts) { entry in
                         Text(entry.text)
-                            .font(.system(size: 12, design: .monospaced))
+                            .t3Font(size: 12, design: .monospaced)
                             .lineSpacing(5)
                             .foregroundStyle(palette.foreground.opacity(0.8))
                             .textSelection(.enabled)

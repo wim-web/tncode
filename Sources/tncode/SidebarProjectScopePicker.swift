@@ -102,7 +102,7 @@ struct SidebarProjectScopePicker: View {
             .padding(.top, 10)
             if results.choices.isEmpty {
                 Text("No matching projects.")
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .foregroundStyle(palette.mutedForeground)
                     .frame(maxWidth: .infinity, minHeight: 32)
                     .accessibilityIdentifier("project-filter-no-results")
@@ -161,7 +161,7 @@ struct SidebarProjectScopePicker: View {
 
     private func sectionLabel(_ title: LocalizedStringKey) -> some View {
         Text(title)
-            .font(.system(size: 12, weight: .medium))
+            .t3Font(size: 12, weight: .medium)
             .foregroundStyle(palette.mutedForeground)
             .padding(.horizontal, 8)
             .padding(.top, 6)
@@ -185,9 +185,9 @@ struct SidebarProjectScopePicker: View {
         return Button { select(choice) } label: {
             HStack(spacing: 8) {
                 SidebarScopeIcon(selected: selected) {
-                    Image(systemName: icon).font(.system(size: 14)).foregroundStyle(palette.mutedForeground)
+                    Image(systemName: icon).t3Font(size: 14).foregroundStyle(palette.mutedForeground)
                 }
-                Text(title).font(.system(size: 14))
+                Text(title).t3Font(size: 14)
             }
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -209,10 +209,10 @@ struct SidebarProjectScopePicker: View {
                     SidebarScopeIcon(selected: selected) {
                         LucideIcon(.layers, size: 14).foregroundStyle(palette.mutedForeground)
                     }
-                    Text(verbatim: group.name).font(.system(size: 14)).lineLimit(1)
+                    Text(verbatim: group.name).t3Font(size: 14).lineLimit(1)
                     Spacer(minLength: 8)
                     Text(count.formatted())
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .monospacedDigit()
                         .foregroundStyle(palette.mutedForeground)
                 }
@@ -248,7 +248,7 @@ struct SidebarProjectScopePicker: View {
         return Button { select(.newGroup) } label: {
             HStack(spacing: 8) {
                 Image(systemName: "plus")
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .frame(width: 16, height: 16)
                     .accessibilityHidden(true)
                 Group {
@@ -258,7 +258,7 @@ struct SidebarProjectScopePicker: View {
                         Text("Create group…")
                     }
                 }
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .lineLimit(1)
             }
             .foregroundStyle(palette.mutedForeground)
@@ -381,13 +381,13 @@ private struct SidebarProjectGroupEditor: View {
                     .help("Back")
                     .accessibilityLabel("Back")
                     .accessibilityIdentifier("project-group-editor-back")
-                Text("Edit group").font(.system(size: 13, weight: .semibold))
+                Text("Edit group").t3Font(size: 13, weight: .semibold)
             }
             .padding(.horizontal, 8)
             .padding(.top, 8)
             TextField(text: $name, prompt: Text(verbatim: group.name)) { Text("Group name") }
                 .textFieldStyle(.plain)
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .focused($nameFocused)
                 .onSubmit(finish)
                 .padding(.horizontal, 10)
@@ -415,14 +415,14 @@ private struct SidebarProjectGroupEditor: View {
                     back()
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 13))
+                .t3Font(size: 13)
                 .foregroundStyle(palette.destructive)
                 .accessibilityIdentifier("project-group-delete")
                 Spacer(minLength: 8)
                 Group {
                     if count == 1 { Text("1 project") } else { Text("\(count) projects") }
                 }
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(palette.mutedForeground)
             }
             .padding(.horizontal, 12)
@@ -440,7 +440,7 @@ private struct SidebarProjectGroupEditor: View {
                 checkbox(included)
                 ProjectIconView(icon: project.icon, fallback: "bubble.left",
                                 projectName: project.isScratch ? nil : project.title)
-                Text(verbatim: project.displayTitle).font(.system(size: 14)).lineLimit(1)
+                Text(verbatim: project.displayTitle).t3Font(size: 14).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
@@ -463,7 +463,7 @@ private struct SidebarProjectGroupEditor: View {
             .overlay {
                 if on {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 9, weight: .heavy))
+                        .t3Font(size: 9, weight: .heavy)
                         .foregroundStyle(palette.primaryForeground)
                 } else {
                     RoundedRectangle(cornerRadius: 4).strokeBorder(palette.mutedForeground.opacity(0.6))
@@ -491,7 +491,7 @@ private struct SidebarProjectSearch: NSViewRepresentable {
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 14)
+        field.font = context.environment.t3Typography.interfaceNSFont(size: 14)
         field.placeholderString = String(localized: "Search projects...")
         field.setAccessibilityLabel(String(localized: "Search projects"))
         let coordinator = context.coordinator
@@ -507,6 +507,8 @@ private struct SidebarProjectSearch: NSViewRepresentable {
 
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.search = self
+        let font = context.environment.t3Typography.interfaceNSFont(size: 14)
+        if field.font != font { field.font = font }
         if field.currentEditor() == nil, field.stringValue != text { field.stringValue = text }
     }
 

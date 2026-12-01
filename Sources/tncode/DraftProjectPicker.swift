@@ -60,7 +60,7 @@ struct DraftProjectPicker: View {
                     query = value
                 }))
                     .textFieldStyle(.plain)
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .focused($searchFocused)
                     .accessibilityLabel("Search projects")
                     .accessibilityIdentifier("draft-project-search")
@@ -76,7 +76,7 @@ struct DraftProjectPicker: View {
             .padding(.top, 10)
             if destinations.isEmpty {
                 Text("No matching projects.")
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .foregroundStyle(palette.mutedForeground)
                     .frame(maxWidth: .infinity)
                     .padding(8)
@@ -179,7 +179,7 @@ struct DraftProjectPicker: View {
                     .accessibilityHidden(true)
                     Text(verbatim: title)
                         .lineLimit(1)
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 8)
@@ -195,7 +195,7 @@ struct DraftProjectPicker: View {
                 let action = pinned ? String(localized: "Unpin \(project.title)") : String(localized: "Pin \(project.title)")
                 Button { togglePin(project.id) } label: {
                     Image(systemName: pinned ? "pin.fill" : "pin")
-                        .font(.system(size: 11))
+                        .t3Font(size: 11)
                         .foregroundStyle(palette.mutedForeground)
                         .opacity(pinned || destination == selected ? 1 : 0)
                         .frame(width: 24, height: Self.rowHeight)

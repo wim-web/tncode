@@ -43,7 +43,7 @@ struct ComposerTextField: NSViewRepresentable {
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 14)
+        field.font = context.environment.t3Typography.promptNSFont
         field.cell?.usesSingleLineMode = false
         field.cell?.wraps = true
         field.cell?.isScrollable = false
@@ -72,6 +72,12 @@ struct ComposerTextField: NSViewRepresentable {
         if commandMenu?.field !== field { commandMenu?.field = field }
         commandMenu?.context = commandMenuContext
         field.isEnabled = context.environment.isEnabled
+        let font = context.environment.t3Typography.promptNSFont
+        if field.font != font {
+            field.font = font
+            (field.currentEditor() as? NSTextView)?.font = font
+            field.invalidateIntrinsicContentSize()
+        }
         field.placeholderString = placeholder
         if let cell = field.cell as? Cell {
             let color = NSColor(T3Palette(context.environment.colorScheme, context.environment.t3Themes).mutedForeground)
@@ -258,7 +264,7 @@ struct ComposerTextField: NSViewRepresentable {
             get {
                 guard let text = placeholderString else { return nil }
                 return NSAttributedString(string: text, attributes: [
-                    .font: font ?? NSFont.systemFont(ofSize: 14),
+                    .font: font ?? T3Typography().promptNSFont,
                     .foregroundColor: placeholderColor
                 ])
             }

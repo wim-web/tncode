@@ -6,7 +6,8 @@ import XCTest
 /// Renders the workspace offscreen for design comparison with T3 Code (1080×720, as in reference/screens captures).
 /// Set TNCODE_DESIGN_SNAPSHOTS to an output directory to write PNGs, and optionally
 /// TNCODE_DESIGN_STATES to a comma-separated list of empty, draft, thread, collapsed, sidebar, sidebar-folders,
-/// sidebar-folders-multiline, settings-<page> (for example settings-general) or add-project, add-project-search and
+/// sidebar-folders-multiline, settings-<page> (for example settings-general, or settings-appearance#word-wrap to scroll
+/// to a row) or add-project, add-project-search and
 /// add-project-url (Add project over a draft with fixture ghq repositories). The sidebar states show every row
 /// status: working, approval, done, failed, woke, unsent, pinned and snoozed, as cards or inside project folders
 /// on one or two lines. The window is never shown.
@@ -42,7 +43,10 @@ final class DesignSnapshotTests: XCTestCase {
         // "thread@ocean" renders the state with a built-in theme in both modes.
         let parts = name.split(separator: "@").map(String.init)
         let theme = parts.count > 1 ? T3ThemeID(rawValue: parts[1]) ?? .t3Code : .t3Code
-        let baseName = parts[0]
+        // "settings-appearance#interface-font" scrolls the settings page to that row.
+        let anchorParts = parts[0].split(separator: "#", maxSplits: 1).map(String.init)
+        let baseName = anchorParts[0]
+        let settingsAnchor = anchorParts.count > 1 ? SettingsAnchor(rawValue: anchorParts[1]) : nil
         let settingsPage = baseName.hasPrefix("settings-") ? SettingsPage(rawValue: String(baseName.dropFirst("settings-".count))) : nil
         if baseName.hasPrefix("settings-"), settingsPage == nil { throw XCTSkip("Unknown settings page in \(name).") }
         let sidebarStates = baseName.hasPrefix("sidebar")
@@ -158,7 +162,7 @@ final class DesignSnapshotTests: XCTestCase {
             started[2].connection.onEvent?(.finished(turnID: started[2].prompt.turnID, [], error: nil))
             started[3].connection.onEvent?(.finished(turnID: started[3].prompt.turnID, [], error: "The request failed."))
         }
-        if let settingsPage { model.openSettings(settingsPage) }
+        if let settingsPage { model.openSettings(settingsPage, anchor: settingsAnchor) }
         if addProjectQuery != nil { model.openFolder() }
         XCTAssertNil(model.startupFailure)
         let suite = "DesignSnapshot.\(UUID().uuidString)"
@@ -175,6 +179,10 @@ final class DesignSnapshotTests: XCTestCase {
         let appearanceSettings = AppearanceSettings(defaults: defaults)
         appearanceSettings.lightTheme = theme
         appearanceSettings.darkTheme = theme
+        // TNCODE_DESIGN_SEPARATE_FONTS=1 shows Typography's prompt, code and terminal rows.
+        if ProcessInfo.processInfo.environment["TNCODE_DESIGN_SEPARATE_FONTS"] == "1" {
+            appearanceSettings.typography.separate = true
+        }
         let product = WorkspaceView(model: model, chatWidthMode: .comfortable, browserDefaults: defaults,
                                     workspacePasteboard: pasteboard)
             .modifier(SettingsPresentation(model: model, appearance: appearanceSettings,
@@ -182,6 +190,7 @@ final class DesignSnapshotTests: XCTestCase {
             .defaultAppStorage(defaults)
             .environment(\.colorScheme, scheme)
             .environment(\.t3Themes, T3ThemeChoice(light: theme, dark: theme))
+            .t3Typography(appearanceSettings.typography)
             .background(WindowChrome().frame(width: 0, height: 0))
             .frame(width: Self.size.width, height: Self.size.height)
             .ignoresSafeArea()

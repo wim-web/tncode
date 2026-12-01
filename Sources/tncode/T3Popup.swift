@@ -502,7 +502,7 @@ struct T3Menu: View {
             if let searchPrompt { searchField(searchPrompt) }
             if items.isEmpty, searchPrompt != nil {
                 Text("No matches found.")
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
                     .frame(maxWidth: .infinity)
                     .padding(8)
@@ -565,7 +565,7 @@ struct T3Menu: View {
             TextField(text: $query, prompt: Text(localized: prompt)) { Text(localized: prompt) }
                 .textFieldStyle(.plain)
                 .labelsHidden()
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.foreground)
                 .focused($searching)
         }
@@ -674,7 +674,7 @@ private struct T3MenuRow: View {
                 standard(palette, ink: ink)
             }
         }
-        .font(.system(size: 14))
+        .t3Font(size: 14)
         .foregroundStyle(ink)
         .padding(.leading, 8)
         .padding(.trailing, item.mark.isCheckbox ? 16 : 8)
@@ -697,7 +697,7 @@ private struct T3MenuRow: View {
                 Group {
                     switch icon {
                     case .lucide(let glyph): LucideIcon(glyph, size: 16)
-                    case .symbol(let name): Image(systemName: name).font(.system(size: 13))
+                    case .symbol(let name): Image(systemName: name).t3Font(size: 13)
                     case .view(let view): view
                     }
                 }
@@ -711,7 +711,7 @@ private struct T3MenuRow: View {
                 }
                 if let subtitle = item.subtitle {
                     Text(localized: subtitle)
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(palette.mutedForeground)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -727,7 +727,7 @@ private struct T3MenuRow: View {
             }
             if let shortcut = item.shortcut {
                 Text(verbatim: shortcut)
-                    .font(.system(size: 12, weight: .medium))
+                    .t3Font(size: 12, weight: .medium)
                     .tracking(1.2)
                     .foregroundStyle(palette.secondaryLabel)
                     .lineLimit(1)
@@ -783,7 +783,7 @@ struct T3OutlineBadge: View {
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         Text(localized: title)
-            .font(.system(size: 10, weight: .medium))
+            .t3Font(size: 10, weight: .medium)
             .foregroundStyle(palette.foreground)
             .lineLimit(1)
             .padding(.horizontal, 3)
@@ -816,7 +816,7 @@ struct T3MenuGroupLabel: View {
 
     var body: some View {
         Text(localized: title)
-            .font(.system(size: 12, weight: .medium))
+            .t3Font(size: 12, weight: .medium)
             .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
             .lineLimit(1)
             .padding(.horizontal, 8)

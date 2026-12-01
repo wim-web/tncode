@@ -35,7 +35,7 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
                 }
                 if let error = model.attachmentSendError {
                     Text(error)
-                        .font(.callout)
+                        .t3Font(.callout)
                         .foregroundStyle(.red)
                         .accessibilityIdentifier("attachment-send-error")
                 }
@@ -60,7 +60,7 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
                 Spacer(minLength: 0)
                 controls()
             }
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .frame(minHeight: 32)
             .padding(.horizontal, 9)
             .padding(.bottom, 9)
@@ -166,7 +166,7 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
                 }
                 .buttonStyle(T3TextLinkStyle(color: palette.foreground, underline: true))
                 Text(verbatim: Self.sizeLabel(payload.data.count))
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.secondaryLabel)
                     .fixedSize()
             } else {
@@ -177,7 +177,7 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Attach again") { chooseFiles(replacing: attachment.id) }
                     .buttonStyle(T3TextLinkStyle(color: palette.secondaryLabel, underline: true))
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .fixedSize()
                     .disabled(!model.canEditAttachments)
                     .accessibilityLabel("Attach \(attachment.name) again")
@@ -193,7 +193,7 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
             .accessibilityLabel("Remove \(attachment.name)")
             .accessibilityIdentifier("remove-attachment-\(attachment.id)")
         }
-        .font(.system(size: 14))
+        .t3Font(size: 14)
         .foregroundStyle(palette.foreground)
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)

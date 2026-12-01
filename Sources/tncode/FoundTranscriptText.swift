@@ -8,6 +8,7 @@ struct FoundTranscriptText: NSViewRepresentable {
 
     final class View: NSTextView {
         var rendered: AttributedString?
+        var typography: T3Typography?
         var findSelection: ThreadFindSession.Selection?
         var needsReveal = false
 
@@ -31,11 +32,13 @@ struct FoundTranscriptText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: View, context: Context) {
-        let changed = view.rendered != rendered
+        let typography = context.environment.t3Typography
+        let changed = view.rendered != rendered || view.typography != typography
         guard changed || view.findSelection != selection else { return }
         if changed {
-            view.textStorage?.setAttributedString(styledText())
+            view.textStorage?.setAttributedString(styledText(typography))
             view.rendered = rendered
+            view.typography = typography
         }
         let full = NSRange(location: 0, length: view.string.utf16.count)
         view.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: full)
@@ -48,16 +51,16 @@ struct FoundTranscriptText: NSViewRepresentable {
         view.needsLayout = true
     }
 
-    private func styledText() -> NSAttributedString {
+    private func styledText(_ typography: T3Typography) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 4
+        paragraph.lineSpacing = 4 * typography.scale
         let content = NSMutableAttributedString(attributedString: NSAttributedString(rendered))
         let full = NSRange(location: 0, length: content.length)
         content.addAttributes([.paragraphStyle: paragraph, .foregroundColor: NSColor.labelColor], range: full)
         content.enumerateAttribute(.inlinePresentationIntent, in: full) { value, range, _ in
             let intent = InlinePresentationIntent(rawValue: (value as? NSNumber)?.uintValue ?? 0)
-            var font = intent.contains(.code) ? NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
-                                              : NSFont.systemFont(ofSize: 14)
+            var font = intent.contains(.code) ? typography.monospacedNSFont(size: 14)
+                                              : typography.interfaceNSFont(size: 14)
             if intent.contains(.stronglyEmphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
             if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
             content.addAttribute(.font, value: font, range: range)

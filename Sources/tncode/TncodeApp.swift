@@ -146,6 +146,7 @@ struct TncodeApp: App {
                 .frame(minWidth: 800, minHeight: 540)
                 // Outermost so Settings and other overlays use the chosen themes too.
                 .environment(\.t3Themes, appearance.themes)
+                .t3Typography(appearance.typography)
                 .environment(\.environmentIdentification, appearance.identification)
         }
         .handlesExternalEvents(matching: [ThreadLink.scheme])
@@ -184,6 +185,7 @@ struct TncodeApp: App {
         Window("About \(AboutInfo().name)", id: AboutView.windowID) {
             AboutWindow()
                 .environment(\.t3Themes, appearance.themes)
+                .t3Typography(appearance.typography)
         }
         .defaultSize(width: 760, height: 520)
         .windowResizability(.contentMinSize)

@@ -273,7 +273,7 @@ struct ComposerShoulderRowStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(open || hovering ? palette.foreground : palette.mutedForeground)
                 .frame(minHeight: 24)
                 .background(hovering ? palette.foreground.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 12))
@@ -295,7 +295,7 @@ struct ComposerShoulderSurface: ViewModifier {
         let shape = UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16)
         let hidden = ComposerShoulder.overlap - 1
         content
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .contentShape(Rectangle())
             .padding(.bottom, ComposerShoulder.overlap)
             .background {
@@ -343,7 +343,7 @@ struct ComposerBanner: View {
             Group {
                 switch icon {
                 case .glyph(let glyph): LucideIcon(glyph, size: 14)
-                case .text(let text): Text(verbatim: text).font(.system(size: 12))
+                case .text(let text): Text(verbatim: text).t3Font(size: 12)
                 }
             }
             .foregroundStyle(palette.secondaryLabel)
@@ -357,7 +357,7 @@ struct ComposerBanner: View {
                         .foregroundStyle(palette.secondaryLabel)
                 }
             }
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -13,7 +13,7 @@ struct SidebarScopeIcon<Icon: View>: View {
             .overlay(alignment: .bottomTrailing) {
                 if selected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 8, weight: .heavy))
+                        .t3Font(size: 8, weight: .heavy)
                         .foregroundStyle(palette.primaryForeground)
                         .frame(width: 12, height: 12)
                         .background(palette.primary, in: Circle())
@@ -54,7 +54,7 @@ struct SidebarProjectScopeRow: View {
                         ProjectIconView(icon: project.icon, fallback: "bubble.left",
                                         projectName: project.isScratch ? nil : project.title)
                     }
-                    Text(verbatim: project.displayTitle).font(.system(size: 14))
+                    Text(verbatim: project.displayTitle).t3Font(size: 14)
                 }
                 .lineLimit(1)
                 .padding(.horizontal, 8)
@@ -71,7 +71,7 @@ struct SidebarProjectScopeRow: View {
             .accessibilityAddTraits(included ? .isSelected : [])
             HStack(spacing: 0) {
                 if let openSettings, highlighted {
-                    Button(action: openSettings) { Image(systemName: "gearshape").font(.system(size: 14)) }
+                    Button(action: openSettings) { Image(systemName: "gearshape").t3Font(size: 14) }
                         .buttonStyle(T3IconButtonStyle(size: 24))
                         .help("Project settings for \(project.title)")
                         .accessibilityLabel("Project settings for \(project.title)")

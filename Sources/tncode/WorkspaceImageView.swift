@@ -72,7 +72,7 @@ struct WorkspaceImageView: View {
             fileButton("Actual image size", "arrow.up.left.and.arrow.down.right", id: "files-image-actual-size") { zoom = 1 }
                 .accessibilityAddTraits(zoom == 1 ? .isSelected : [])
         }
-        .font(.caption.monospacedDigit())
+        .t3Font(.caption).monospacedDigit()
         .padding(.horizontal, 8)
         .frame(height: toolbarHeight)
     }

@@ -168,7 +168,7 @@ struct SettingsView: View {
                     .focused($focus, equals: .heading)
                     .accessibilityIdentifier("settings-heading-\(page.rawValue)")
             }
-            .font(.system(size: 14, weight: .medium))
+            .t3Font(size: 14, weight: .medium)
             .lineLimit(1)
             Spacer(minLength: 0)
             if page == .general {
@@ -177,7 +177,7 @@ struct SettingsView: View {
                     focus = .heading
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "arrow.counterclockwise").font(.system(size: 12, weight: .medium))
+                        Image(systemName: "arrow.counterclockwise").t3Font(size: 12, weight: .medium)
                         Text("Restore device defaults")
                     }
                 }
@@ -205,12 +205,12 @@ struct SettingsView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13))
+                    .t3Font(size: 13)
                     .foregroundStyle(palette.mutedForeground.opacity(0.8))
                     .accessibilityHidden(true)
                 TextField("Search settings", text: $search.query, prompt: Text("Search"))
                     .textFieldStyle(.plain)
-                    .font(.system(size: 14, weight: .medium))
+                    .t3Font(size: 14, weight: .medium)
                     .focused($focus, equals: .search)
                     .accessibilityIdentifier("settings-search")
                 if search.query.isEmpty {
@@ -219,7 +219,7 @@ struct SettingsView: View {
                     Button {
                         clearSearch()
                     } label: {
-                        Image(systemName: "xmark").font(.system(size: 10, weight: .medium))
+                        Image(systemName: "xmark").t3Font(size: 10, weight: .medium)
                     }
                     .buttonStyle(T3IconButtonStyle(size: 16))
                     .accessibilityLabel("Clear settings search")
@@ -238,7 +238,7 @@ struct SettingsView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     if let title = group.title {
                                         Text(localized: title)
-                                            .font(.system(size: 12, weight: .medium))
+                                            .t3Font(size: 12, weight: .medium)
                                             .foregroundStyle(palette.mutedForeground.opacity(0.8))
                                             .padding(.horizontal, 8)
                                             .padding(.bottom, 0)
@@ -253,7 +253,7 @@ struct SettingsView: View {
                             }
                         } else if rows.isEmpty {
                             Text("No settings found")
-                                .font(.system(size: 12))
+                                .t3Font(size: 12)
                                 .foregroundStyle(palette.mutedForeground)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 24)
@@ -397,7 +397,7 @@ struct SettingsView: View {
 
     private var projectUnavailable: some View {
         Text("This project is no longer available.")
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .foregroundStyle(palette.mutedForeground)
             .accessibilityIdentifier("settings-project-unavailable")
     }
@@ -762,19 +762,19 @@ struct SettingsNavigationRow: View {
         let emphasized = selected || hovering
         HStack(alignment: subtitle == nil ? .center : .top, spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(emphasized ? palette.foreground : palette.sidebarIcon)
                 .frame(width: 16)
                 .padding(.top, subtitle == nil ? 0 : 2)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(localized: title)
-                    .font(.system(size: 14, weight: .medium))
+                    .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(emphasized || subtitle != nil ? palette.foreground : palette.mutedForeground.opacity(0.8))
                     .lineLimit(1)
                 if let subtitle {
                     Text(localized: subtitle)
-                        .font(.system(size: 11))
+                        .t3Font(size: 11)
                         .foregroundStyle(palette.mutedForeground.opacity(0.75))
                         .lineLimit(1)
                 }

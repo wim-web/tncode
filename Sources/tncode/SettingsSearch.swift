@@ -96,6 +96,12 @@ enum SettingsAnchor: String {
     case sidebarLimits = "sidebar-limits"
     case environmentIdentification = "environment-identification"
     case threadDetailsItems = "thread-details-items"
+    case interfaceFont = "interface-font"
+    case promptFont = "prompt-font"
+    case codeFont = "code-font"
+    case terminalFont = "terminal-font"
+    case separateFonts = "separate-fonts"
+    case fontSmoothing = "font-smoothing"
     case wordWrap = "word-wrap"
     case hideWhitespaceChanges = "hide-whitespace-changes"
     case sendShortcut = "send-shortcut"
@@ -349,6 +355,18 @@ struct SettingsSearch {
               keywords: "rate limits quota remaining ring gauge subscription claude chatgpt copilot"),
         .init(page: .appearance, anchor: .environmentIdentification, title: "Environment identification",
               keywords: "dev nightly latest channel artwork pill label hide none"),
+        .init(page: .appearance, anchor: .interfaceFont, title: "Interface font",
+              keywords: "typography family size system sans"),
+        .init(page: .appearance, anchor: .promptFont, title: "Prompt font",
+              keywords: "typography family size composer input"),
+        .init(page: .appearance, anchor: .codeFont, title: "Code font",
+              keywords: "typography family size monospace code blocks diffs file previews"),
+        .init(page: .appearance, anchor: .terminalFont, title: "Terminal font",
+              keywords: "typography family size monospace output"),
+        .init(page: .appearance, anchor: .separateFonts, title: "Separate fonts",
+              keywords: "typography advanced prompt code terminal font family size individually"),
+        .init(page: .appearance, anchor: .fontSmoothing, title: "Font smoothing",
+              keywords: "typography text grayscale anti aliasing macos thin"),
         .init(page: .appearance, anchor: .wordWrap, title: "Word wrap", keywords: "long lines code blocks diffs file previews"),
         .init(page: .chat, title: "Chat", keywords: "composer follow-ups"),
         .init(page: .chat, anchor: .sendShortcut, title: "Send shortcut",

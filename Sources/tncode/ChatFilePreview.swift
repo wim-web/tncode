@@ -37,7 +37,7 @@ struct ChatFilePreview: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             Text("Attachment unavailable.")
-                                .font(.system(size: 14))
+                                .t3Font(size: 14)
                                 .foregroundStyle(palette.mutedForeground)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .accessibilityIdentifier("file-preview-unavailable")
@@ -75,7 +75,7 @@ struct ChatFilePreview: View {
                     .padding(.horizontal, 2)
                     .fixedSize()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .medium))
+                    .t3Font(size: 10, weight: .medium)
                     .foregroundStyle(palette.mutedForeground.opacity(0.6))
                     .frame(width: 14, height: 14)
                     .padding(.horizontal, 4)
@@ -94,7 +94,7 @@ struct ChatFilePreview: View {
                         .fixedSize()
                 }
             }
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             if text != nil {
                 action(copied ? "Copied" : "Copy contents", symbol: copied ? "checkmark" : "doc.on.doc",
@@ -128,7 +128,7 @@ struct ChatFilePreview: View {
     private func action(_ label: String, symbol: String, id: String, palette: T3Palette,
                         perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
-            Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+            Image(systemName: symbol).t3Font(size: 12, weight: .medium)
         }
         .buttonStyle(T3IconButtonStyle(size: 28, foreground: palette.mutedForeground))
         .help(Text(localized: label))

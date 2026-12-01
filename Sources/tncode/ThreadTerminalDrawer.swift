@@ -459,11 +459,11 @@ struct TerminalGroupChrome<Panes: View>: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(verbatim: "\(group.panes.count)")
-                        .font(.system(size: 10))
+                        .t3Font(size: 10)
                         .monospacedDigit()
                         .foregroundStyle(palette.mutedForeground.opacity(0.7))
                 }
-                .font(.system(size: 11))
+                .t3Font(size: 11)
                 .foregroundStyle(active || hovering ? palette.foreground : palette.mutedForeground)
                 .padding(.horizontal, 6)
                 .frame(height: 22)
@@ -520,7 +520,7 @@ private struct TerminalListRow: View {
             .accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityIdentifier(selectIdentifier)
         }
-        .font(.system(size: 12))
+        .t3Font(size: 12)
         .foregroundStyle(active || hovering ? palette.foreground : palette.mutedForeground)
         .padding(.leading, 6)
         .padding(.trailing, 8)

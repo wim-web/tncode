@@ -77,6 +77,14 @@ final class AppearanceSettingsTests: XCTestCase {
             ("lightTheme", { $0.lightTheme = .ocean }),
             ("darkTheme", { $0.darkTheme = .grove }),
             ("environmentIdentification", { $0.environmentIdentification = .pill }),
+            ("interface font family", { $0.typography.sans = "Helvetica" }),
+            ("interface font size", { $0.typography.interfaceSize = 18 }),
+            ("prompt font family", { $0.typography.composer = "Menlo" }),
+            ("prompt font size", { $0.typography.promptSize = 16 }),
+            ("code font family", { $0.typography.code = "Menlo" }),
+            ("code font size", { $0.typography.codeSize = 15 }),
+            ("terminal font family", { $0.typography.terminal = "Menlo" }),
+            ("terminal font size", { $0.typography.terminalSize = 14 }),
         ]
         for (label, mutate) in mutations {
             mutate(settings)
@@ -85,6 +93,67 @@ final class AppearanceSettingsTests: XCTestCase {
             XCTAssertTrue(settings.changedSettingNames.isEmpty, "restoreDefaults must clear \(label).")
             XCTAssertEqual(settings.environmentIdentification, .defaultValue)
         }
+    }
+
+    func testTypographyPersistsAndRestoresWithoutSeparateFonts() throws {
+        let suite = "AppearanceSettingsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppearanceSettings(defaults: defaults)
+        XCTAssertEqual(settings.typography, T3Typography())
+        let chosen = T3Typography(sans: "Helvetica", composer: "Courier New", code: "Menlo", terminal: "Courier New",
+                                  interfaceSize: 18, promptSize: 15, codeSize: 12, terminalSize: 10, separate: true)
+        settings.typography = chosen
+        XCTAssertEqual(AppearanceSettings(defaults: defaults).typography, chosen)
+        XCTAssertEqual(settings.changedSettingNames.filter { $0.localizedCaseInsensitiveContains("font") }.count, 4,
+                       "Each font row reports one changed setting: \(settings.changedSettingNames)")
+
+        // Restore device defaults puts back the fonts; "Separate fonts" is a local view preference, as in T3 Code.
+        settings.restoreDefaults()
+        var expected = T3Typography()
+        expected.separate = true
+        XCTAssertEqual(settings.typography, expected)
+        XCTAssertEqual(AppearanceSettings(defaults: defaults).typography, expected)
+        XCTAssertTrue(settings.changedSettingNames.isEmpty)
+    }
+
+    func testOutOfRangeFontSizesFallBackToTheirDefaults() throws {
+        let suite = "AppearanceSettingsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.setPersistentDomain([
+            "appearance.fontSizeInterface": 11,
+            "appearance.fontSizePrompt": 21,
+            "appearance.fontSizeCode": "big",
+            "appearance.fontSizeTerminal": 8,
+            "appearance.fontFamilyCode": "Menlo",
+        ], forName: suite)
+        let typography = AppearanceSettings(defaults: defaults).typography
+        XCTAssertEqual(typography.interfaceSize, T3Typography.defaultInterfaceSize)
+        XCTAssertEqual(typography.promptSize, T3Typography.defaultPromptSize)
+        XCTAssertEqual(typography.codeSize, T3Typography.defaultCodeSize)
+        XCTAssertEqual(typography.terminalSize, 8)
+        XCTAssertEqual(typography.code, "Menlo")
+    }
+
+    func testFontSmoothingWritesTheAppsFontSmoothingPreference() throws {
+        let suite = "AppearanceSettingsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppearanceSettings(defaults: defaults)
+        XCTAssertTrue(settings.fontSmoothing, "T3 Code smooths fonts thin by default.")
+        XCTAssertEqual(defaults.object(forKey: FontSmoothing.preferenceKey) as? Int, 0)
+
+        settings.fontSmoothing = false
+        XCTAssertNil(defaults.object(forKey: FontSmoothing.preferenceKey), "Off leaves the system's setting in charge.")
+        let reloaded = AppearanceSettings(defaults: defaults)
+        XCTAssertFalse(reloaded.fontSmoothing)
+        XCTAssertNil(defaults.object(forKey: FontSmoothing.preferenceKey))
+
+        reloaded.fontSmoothing = true
+        XCTAssertEqual(defaults.object(forKey: FontSmoothing.preferenceKey) as? Int, 0)
     }
 
     func testWorkspaceDeviceDefaultsReportAndResetTheSameFields() {

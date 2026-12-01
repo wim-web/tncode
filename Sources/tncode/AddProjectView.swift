@@ -53,6 +53,7 @@ struct AddProjectView: View {
     @FocusState private var searchFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.t3Typography) private var typography
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
     private var relinking: Bool { request.relinking != nil }
@@ -100,14 +101,14 @@ struct AddProjectView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .foregroundStyle(palette.mutedForeground)
                     .frame(width: 24)
                     .accessibilityHidden(true)
                 TextField(relinking ? String(localized: "Search repositories")
                                     : String(localized: "Search repositories or paste a Git URL"), text: $query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .focused($searchFocused)
                     .disabled(cloning != nil)
                     .accessibilityIdentifier("add-project-search")
@@ -122,7 +123,7 @@ struct AddProjectView: View {
             .padding([.horizontal, .bottom], 8)
             if let error {
                 Text(verbatim: error)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.destructiveForeground)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -210,7 +211,7 @@ struct AddProjectView: View {
     private func groupView(_ group: RowGroup, selected: String?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: group.title)
-                .font(.system(size: 12, weight: .medium))
+                .t3Font(size: 12, weight: .medium)
                 .foregroundStyle(palette.mutedForeground)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
@@ -219,7 +220,7 @@ struct AddProjectView: View {
                 .accessibilityIdentifier("add-project-group-\(group.id)")
             if let message = group.message {
                 Text(verbatim: message)
-                    .font(.system(size: 13))
+                    .t3Font(size: 13)
                     .foregroundStyle(palette.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8)
@@ -247,7 +248,7 @@ struct AddProjectView: View {
                         Spacer(minLength: 0)
                         if registered(row) {
                             Text("Added")
-                                .font(.system(size: 11, weight: .medium))
+                                .t3Font(size: 11, weight: .medium)
                                 .foregroundStyle(palette.mutedForeground)
                                 .padding(.horizontal, 6)
                                 .frame(height: 16)
@@ -298,7 +299,7 @@ struct AddProjectView: View {
             AttributedString(String(localized: "Browse for a folder…"))
         }
         return Text(text)
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .foregroundStyle(palette.foreground)
             .lineLimit(1)
     }
@@ -315,7 +316,7 @@ struct AddProjectView: View {
             AttributedString(String(localized: "Choose a folder outside ghq"))
         }
         return Text(text)
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .foregroundStyle(palette.mutedForeground.opacity(0.7))
             .lineLimit(1)
             .truncationMode(.head)
@@ -328,7 +329,7 @@ struct AddProjectView: View {
         for (offset, character) in text.enumerated() {
             var piece = AttributedString(String(character))
             if marked.contains(offset) {
-                piece.font = .system(size: size, weight: .semibold)
+                piece.font = typography.font(size: size, weight: .semibold)
                 piece.underlineStyle = Text.LineStyle(pattern: .solid, color: palette.primary)
             }
             result += piece
@@ -361,7 +362,7 @@ struct AddProjectView: View {
             }
             Spacer(minLength: 0)
         }
-        .font(.system(size: 14, weight: .medium))
+        .t3Font(size: 14, weight: .medium)
         .foregroundStyle(palette.mutedForeground)
         .lineLimit(1)
         .padding(.horizontal, 16)
@@ -372,7 +373,7 @@ struct AddProjectView: View {
 
     private func key<Content: View>(_ content: Content) -> some View {
         content
-            .font(.system(size: 12, weight: .medium))
+            .t3Font(size: 12, weight: .medium)
             .imageScale(.small)
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 4)
@@ -470,12 +471,12 @@ struct GhqCloneView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Clone repository").font(.title3.weight(.semibold))
+            Text("Clone repository").t3Font(.title3, weight: .semibold)
             Text(verbatim: remote.argument)
                 .textSelection(.enabled)
                 .accessibilityIdentifier("prompt-link-clone-remote")
             VStack(alignment: .leading, spacing: 4) {
-                Text("Destination folder").font(.callout.weight(.medium))
+                Text("Destination folder").t3Font(.callout, weight: .medium)
                 Text(verbatim: AddProjectView.abbreviated(destination ?? remote.relativePath))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -483,7 +484,7 @@ struct GhqCloneView: View {
             }
             if let error {
                 Text(error)
-                    .font(.callout)
+                    .t3Font(.callout)
                     .foregroundStyle(.red)
                     .accessibilityIdentifier("project-clone-error")
             }
