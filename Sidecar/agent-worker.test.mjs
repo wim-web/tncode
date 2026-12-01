@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -85,6 +85,8 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
   assert.deepEqual(await worker.next((event) => event.type === "notice"), { type: "notice", level: "info", text: "opened gpt-test" });
   const ready = await worker.next((event) => event.type === "ready");
   assert.deepEqual(ready, { type: "ready", messages: [], supportsImages: true, commands: [] });
+  // A new thread has no saved history to show early.
+  assert(!worker.events.some((event) => event.type === "history"));
 
   const turnID = randomUUID().toUpperCase();
   const attachmentID = randomUUID().toUpperCase();
@@ -123,8 +125,12 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
   // Opening again continues the agent's own session and shows the saved history.
   const reopened = startWorker(t, home);
   reopened.send(openCommand(home, threadID));
+  // The saved history arrives before the agent's program opens, and `ready` repeats it.
+  await reopened.next((event) => event.type === "notice");
+  const early = reopened.events.find((event) => event.type === "history");
   const again = await reopened.next((event) => event.type === "ready");
   assert.deepEqual(again.messages.map(({ role }) => role), ["user", "assistant", "user"]);
+  assert.deepEqual(early?.messages, again.messages);
   const next = randomUUID().toUpperCase();
   reopened.send({ type: "prompt", turnID: next, text: "again" });
   const done = await reopened.next((event) => event.type === "finished");
@@ -135,6 +141,32 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
   const other = startWorker(t, home);
   other.send(openCommand(home, threadID, { config: { provider: "claude", model: "claude-test" } }));
   assert.equal((await other.next((event) => event.type === "fatal")).error, "This conversation was made with another agent.");
+});
+
+test("an agent reads an attached Pi thread with read_thread", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+  const piThread = randomUUID().toUpperCase();
+  const piDir = join(home, "sessions", piThread);
+  mkdirSync(piDir, { recursive: true });
+  const manager = SessionManager.create(home, piDir, { id: piThread });
+  manager.appendMessage({ role: "user", content: [{ type: "text", text: "Pi question" }], timestamp: Date.now() });
+  manager.appendMessage({
+    role: "assistant", content: [{ type: "text", text: "Pi answer" }], stopReason: "stop", timestamp: Date.now(),
+  });
+
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID().toUpperCase(), {
+    readableThreads: [{ threadID: piThread, title: "Pi thread", sessionDir: piDir }],
+  }));
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: `read-thread ${piThread}` });
+  const finished = await worker.next((event) => event.type === "finished");
+  assert.equal(finished.error, undefined);
+  const read = JSON.parse(finished.messages.at(-1).text);
+  assert.equal(read.title, "Pi thread");
+  assert.deepEqual(read.messages.map(({ role, text }) => [role, text]), [["user", "Pi question"], ["assistant", "Pi answer"]]);
 });
 
 test("approvals, questions, steering and Stop go through tncode's cards and inputs", async (t) => {

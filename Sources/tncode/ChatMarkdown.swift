@@ -227,17 +227,14 @@ struct ChatMarkdownView: View {
     let text: String
     /// Assistant prose is foreground at 90%; user text uses the full foreground.
     var emphasis: Double = 0.9
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
-    @Environment(\.t3Typography) private var typography
-
-    private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
         let blocks = ChatMarkdownBlock.parse(text)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                view(for: block)
+                // A streamed reply grows at its end, so the blocks before the last one keep what they built.
+                ChatMarkdownBlockView(block: block, emphasis: emphasis)
+                    .equatable()
                     .environment(\.transcriptBlock, index)
                     .padding(.top, index == 0 ? 0 : Self.gap(blocks[index - 1], block))
             }
@@ -264,6 +261,22 @@ struct ChatMarkdownView: View {
         }
         return max(bottom(previous), top(next))
     }
+}
+
+/// One block of a reply, built again only when the block or its emphasis changes. The palette and type come from
+/// its own environment, which updates it on its own.
+private struct ChatMarkdownBlockView: View, Equatable {
+    let block: ChatMarkdownBlock
+    let emphasis: Double
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.t3Typography) private var typography
+
+    private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
+
+    var body: some View { view(for: block) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.block == rhs.block && lhs.emphasis == rhs.emphasis }
 
     @ViewBuilder
     private func view(for block: ChatMarkdownBlock) -> some View {

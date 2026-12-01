@@ -31,7 +31,7 @@ test("read_thread reads only attached threads, across /clear, a page at a time",
     manager.appendMessage(text("user", "x".repeat(20_000)));
     manager.appendMessage({ ...text("assistant", "y".repeat(20_000)), stopReason: "stop" });
   });
-  const reader = createThreadReader({ pi, redact: (value) => value.replaceAll("secret", "[removed]") });
+  const reader = createThreadReader({ loadPi: () => pi, redact: (value) => value.replaceAll("secret", "[removed]") });
   const read = async (args) => JSON.parse((await reader.tool.call(args)).content[0].text);
 
   assert.deepEqual(await read({ threadId: thread.id }), { error: "The user has not attached a thread with this ID." });

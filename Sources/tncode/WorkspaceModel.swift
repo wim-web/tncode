@@ -61,6 +61,20 @@ final class WorkspaceModel: ObservableObject {
         var attachments: [ComposerAttachment]?
     }
 
+    /// What views read from the composer's text while it is open: whether it is empty (`hasDraftContent`) or blank
+    /// (the send, queue and steer buttons) and whether it is a `/side` command (`sideChatCommand`).
+    private struct ComposerTextFacts: Equatable {
+        let isEmpty: Bool
+        let isBlank: Bool
+        let startsSideChat: Bool
+
+        init(_ text: String) {
+            isEmpty = text.isEmpty
+            isBlank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            startsSideChat = SideChat.command(in: text) != nil
+        }
+    }
+
     private struct QueueDelivery {
         var paused = true
         var mode = PiInputMode.waiting
@@ -133,11 +147,23 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    @Published private(set) var workspace = Workspace()
+    /// Every change tells the views, except a character typed into the open thread's composer: `editDraft` writes
+    /// it quietly and tells them only when something they derive from the text changes.
+    @SelectivelyPublished private(set) var workspace = Workspace()
     @Published private(set) var phase: Phase = .closed
-    @Published private(set) var messages: [ChatMessage] = []
-    @Published private(set) var partial = ""
-    @Published private(set) var activity = ""
+    @Published private(set) var messages: [ChatMessage] = [] {
+        // Anything else put here is the worker's history or a reset.
+        didSet { showsTranscriptSnapshot = false }
+    }
+    /// `messages` is the thread's saved `TranscriptSnapshot`, shown while its worker opens the thread.
+    private var showsTranscriptSnapshot = false
+    /// The streaming reply and the running tool change with every chunk, so only the views that show them observe
+    /// `stream`. Everything else reads `isStreamingReply`.
+    let stream = TranscriptStream()
+    var partial: String { stream.partial }
+    var activity: String { stream.activity }
+    /// Whether `partial` holds a reply. It changes when a reply starts and ends, not with each chunk.
+    @Published private(set) var isStreamingReply = false
     @Published private(set) var pendingToolApproval: ToolApproval?
     @Published private(set) var pendingAgentQuestion: PendingAgentQuestion?
     /// Pi's commands and skills for the composer's `/` and `$` menus, from the last session opened in each folder.
@@ -195,7 +221,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private(set) var composerRevision = 0
-    @Published private var queueEdit: QueueEdit? {
+    /// Quiet for a typed character, as `workspace` is.
+    @SelectivelyPublished private var queueEdit: QueueEdit? = nil {
         didSet {
             if oldValue?.sessionID != queueEdit?.sessionID {
                 fileMentionDrag = nil
@@ -237,11 +264,13 @@ final class WorkspaceModel: ObservableObject {
             }
         }
         composerRevision += 1
+        // The field already shows what was typed, so the views hear of it only when a fact they show changes.
+        if ComposerTextFacts(text) != ComposerTextFacts(draft) { objectWillChange.send() }
         if queueEdit != nil {
-            queueEdit?.text = text
+            _queueEdit.quiet?.text = text
             return true
         }
-        workspace.projects[p].conversations[t].composerText = text.isEmpty ? nil : text
+        _workspace.quiet.projects[p].conversations[t].composerText = text.isEmpty ? nil : text
         for session in sideChatSessions.values where session.scope.parentID == threadID {
             session.emptySlash = nil
         }
@@ -343,6 +372,18 @@ final class WorkspaceModel: ObservableObject {
         return payload?.text == nil ? nil : payload
     }
 
+    private func sendSentAttachmentReads(to worker: any PiConnection) {
+        let reads = sentAttachmentReadsAfterOpening
+        sentAttachmentReadsAfterOpening.removeAll()
+        for read in reads where sentAttachmentRequests[read.requestID] != nil {
+            do {
+                try worker.send(read)
+            } catch {
+                sentAttachmentRequests.removeValue(forKey: read.requestID)?.resume(returning: nil)
+            }
+        }
+    }
+
     func sentTextFile(threadID: UUID, messageID: String, attachmentID: UUID) -> SentAttachment? {
         guard conversation?.id == threadID else { return nil }
         return messages.first { $0.id == messageID && $0.role == .user }?
@@ -357,6 +398,11 @@ final class WorkspaceModel: ObservableObject {
         let payload: ComposerAttachment.Payload? = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 sentAttachmentRequests[request.requestID] = continuation
+                // A worker answers once it has opened the thread; a snapshot shows the transcript before that.
+                if phase == .connecting {
+                    sentAttachmentReadsAfterOpening.append(request)
+                    return
+                }
                 do {
                     try process.send(request)
                 } catch {
@@ -706,6 +752,8 @@ final class WorkspaceModel: ObservableObject {
     private var modelThinkingLevels: [Provider: [String: [ModelSettings.ThinkingLevel]]] = [:]
     private var pendingThreadLink: (worker: any PiConnection, result: CheckedContinuation<Bool, Error>)?
     private var sentAttachmentRequests: [UUID: CheckedContinuation<ComposerAttachment.Payload?, Never>] = [:]
+    /// Reads of sent attachments asked for while the worker opens the thread, sent once it is ready.
+    private var sentAttachmentReadsAfterOpening: [ReadSentAttachment] = []
     private var activeTurnID: UUID?
     private var stopTimeout: Task<Void, Never>?
     /// What Codex, Claude and GitHub Copilot's programs reported (agent-status.mjs), for Settings › Providers and
@@ -1178,6 +1226,7 @@ final class WorkspaceModel: ObservableObject {
         connectedThread = nil
         let requests = sentAttachmentRequests
         sentAttachmentRequests.removeAll()
+        sentAttachmentReadsAfterOpening.removeAll()
         for continuation in requests.values { continuation.resume(returning: nil) }
         if forkRequest != nil {
             forkRequest = nil
@@ -4408,8 +4457,8 @@ final class WorkspaceModel: ObservableObject {
         if fresh, let thread { freshSessionThreads.remove(thread) }
         activeTurnID = turnID
         if let thread = connectedThread?.threadID ?? conversation?.id { turnStartTimes[thread] = now() }
-        partial = ""
-        activity = ""
+        setPartial("")
+        stream.setActivity("")
         error = nil
         phase = .running
         if let thread = conversation, thread.snoozedUntil != nil {
@@ -4463,7 +4512,7 @@ final class WorkspaceModel: ObservableObject {
               approval.requestID == requestID, approval.turnID == activeTurnID,
               approval.threadID == conversation?.id else { return }
         pendingToolApproval = nil
-        if decision == .decline { activity = "" }
+        if decision == .decline { stream.setActivity("") }
         do {
             try process.send(ToolApprovalResult(approval, decision: decision))
         } catch {
@@ -4527,10 +4576,15 @@ final class WorkspaceModel: ObservableObject {
     private func resetConnection(keepingThread: Bool = false, keepingRepository: Bool = false) {
         shutdown(keepingQueue: keepingThread)
         if !keepingThread { messages = [] }
-        partial = ""
-        activity = ""
+        setPartial("")
+        stream.setActivity("")
         // Reopening on new settings leaves the checkout alone, so Git and GitHub views keep their contents.
         if !keepingRepository { repositoryRevision += 1 }
+    }
+
+    private func setPartial(_ text: String) {
+        stream.setPartial(text)
+        if isStreamingReply == text.isEmpty { isStreamingReply = !text.isEmpty }
     }
 
     func connect() {
@@ -4572,6 +4626,12 @@ final class WorkspaceModel: ObservableObject {
             }
             let worker = try conversationWorker(store, command: command)
             attach(worker, config: command.config)
+            if !keepingThread, let snapshot = TranscriptSnapshot.load(
+                threadID: conversation.id, from: store.history(project: project.id, conversation: conversation.id)
+            ) {
+                messages = snapshot
+                showsTranscriptSnapshot = true
+            }
             reopeningForSettings = reopening
             sendsAfterReopening = sendsAfter
             try worker.send(command)
@@ -4641,6 +4701,13 @@ final class WorkspaceModel: ObservableObject {
         return ThreadKey(projectID: project.id, threadID: conversation.id)
     }
 
+    /// Keeps the history a worker reported for `thread`, shown the next time the thread opens.
+    private func saveTranscriptSnapshot(_ history: [ChatMessage], of thread: ThreadKey?) {
+        guard let store, let thread else { return }
+        TranscriptSnapshot.save(history, threadID: thread.threadID,
+                                in: store.history(project: thread.projectID, conversation: thread.threadID))
+    }
+
     /// Leaving a thread mid-turn hands the turn to the background instead of stopping it.
     private func parkRunningTurn() {
         guard phase.isRunning, let worker = process, let turnID = activeTurnID, let thread = connectedThread,
@@ -4674,8 +4741,8 @@ final class WorkspaceModel: ObservableObject {
         backgroundTurns[turn.thread.threadID] = nil
         bind(turn.worker, config: turn.model)
         messages = turn.messages
-        partial = turn.partial
-        activity = turn.activity
+        setPartial(turn.partial)
+        stream.setActivity(turn.activity)
         activeTurnID = turn.turnID
         pendingToolApproval = turn.approval
         pendingAgentQuestion = turn.question
@@ -4706,6 +4773,7 @@ final class WorkspaceModel: ObservableObject {
         case let .history(history):
             turn.messages = history
             turn.partial = ""
+            saveTranscriptSnapshot(history, of: turn.thread)
         case let .partial(text):
             turn.partial = text
             turn.activity = ""
@@ -4749,8 +4817,9 @@ final class WorkspaceModel: ObservableObject {
         case let .queueRejected(turnID, queuedID, _):
             guard turnID == turn.turnID, turn.queueDelivery.inFlight.remove(queuedID) != nil else { return }
             turn.queueDelivery.paused = true
-        case let .finished(turnID, _, error, _):
+        case let .finished(turnID, history, error, _):
             guard turnID == turn.turnID else { return }
+            saveTranscriptSnapshot(history, of: turn.thread)
             endParkedTurn(id, error: error)
         case let .fatal(error):
             endParkedTurn(id, error: error)
@@ -4826,6 +4895,8 @@ final class WorkspaceModel: ObservableObject {
         let interruptedTurn = phase.isRunning ? connectedThread : nil
         shutdown()
         if let interruptedTurn, !workspaceViewed { recordUnseenTurnEnd(interruptedTurn, failed: true) }
+        // A snapshot stands in only while the worker opens the thread; a thread that did not open shows none.
+        if showsTranscriptSnapshot { messages = [] }
         if preparingWorktree {
             failWorktreeLaunch(at: .openThread, message: message)
         } else {
@@ -4961,9 +5032,11 @@ final class WorkspaceModel: ObservableObject {
             sendsAfterReopening = false
             reopeningForSettings = false
             messages = history
+            saveTranscriptSnapshot(history, of: connectedThread)
             supportsImageInput = supportsImages
             reconcileQueue(history)
             phase = .ready
+            sendSentAttachmentReads(to: worker)
             if let pending = pendingThreadLink, pending.worker === worker {
                 pendingThreadLink = nil
                 finishOpeningThreadLink()
@@ -4985,14 +5058,15 @@ final class WorkspaceModel: ObservableObject {
             if sendsAfter { send() }
         case let .history(history):
             messages = history
-            partial = ""
+            setPartial("")
+            saveTranscriptSnapshot(history, of: connectedThread)
             reconcileComposerSubmission(in: history)
             confirmWorktreePrompt(in: history)
         case let .partial(text):
-            partial = text
-            activity = ""
+            setPartial(text)
+            stream.setActivity("")
         case let .activity(tool):
-            activity = tool
+            stream.setActivity(tool)
         case let .toolApproval(approval):
             guard phase == .running, approval.turnID == activeTurnID,
                   approval.threadID == conversation?.id else { return }
@@ -5016,7 +5090,7 @@ final class WorkspaceModel: ObservableObject {
         case let .agentQuestionEnded(end):
             guard pendingAgentQuestion?.request.scope == end.scope else { return }
             pendingAgentQuestion = nil
-            activity = ""
+            stream.setActivity("")
             if end.status == .expired {
                 awaitStopAcknowledgement(turnID: end.scope.turnID, from: worker)
                 error = String(localized: "The question expired. You can send a new message after the turn ends.")
@@ -5070,8 +5144,9 @@ final class WorkspaceModel: ObservableObject {
             activeTurnID = nil
             if let thread = connectedThread?.threadID { turnStartTimes[thread] = nil }
             messages = history
-            partial = ""
-            activity = ""
+            saveTranscriptSnapshot(history, of: connectedThread)
+            setPartial("")
+            stream.setActivity("")
             repositoryRevision += 1
             phase = .ready
             if !workspaceViewed, let thread = connectedThread { recordUnseenTurnEnd(thread, failed: error != nil) }
@@ -5102,7 +5177,9 @@ extension WorkspaceModel {
     var canStartSideChat: Bool {
         guard !gitMutationInProgress, !preparingWorktree, let parent = conversation, !parent.archived,
               parent.importedPiSessionID == nil,
-              parent.worktreeLaunch == nil, !parent.workingLocation.needsWorktree else { return false }
+              parent.worktreeLaunch == nil, !parent.workingLocation.needsWorktree,
+              // A side chat starts from the parent's history once its worker has reported it.
+              !showsTranscriptSnapshot else { return false }
         return messages.contains { $0.role == .user }
     }
 

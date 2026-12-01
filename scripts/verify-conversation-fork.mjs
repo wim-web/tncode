@@ -246,6 +246,8 @@ try {
   const source = readFileSync(parentFile, "utf8");
 
   open(parentID);
+  // The saved history arrives before Pi's tools and session start, and `ready` repeats it.
+  assert.deepEqual((await receive("history")).messages, parent);
   assert.deepEqual((await receive("ready")).messages, parent);
   assert.match((await fork(childID, stale)).error, /active conversation branch/);
   assert.match((await fork(childID, prefix[2].id)).error, /active conversation branch/);
@@ -274,6 +276,7 @@ try {
   await close();
 
   open(childID, cutoff.id);
+  assert.deepEqual((await receive("history")).messages, inherited);
   assert.deepEqual((await receive("ready")).messages, inherited);
   const continued = await completed(prompt("Child continuation"));
   assert.deepEqual(continued.slice(0, 4), inherited);

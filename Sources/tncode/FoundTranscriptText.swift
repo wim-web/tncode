@@ -37,7 +37,7 @@ struct FoundTranscriptText: NSViewRepresentable {
         let changed = view.rendered != rendered || view.typography != typography
         guard changed || view.findSelection != selection else { return }
         if changed {
-            view.textStorage?.setAttributedString(styledText(typography))
+            view.setText(styledText(typography))
             view.rendered = rendered
             view.typography = typography
         }

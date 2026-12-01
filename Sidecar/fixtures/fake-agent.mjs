@@ -39,6 +39,17 @@ export async function open({ model, effort, permission, session, mcp, host }) {
         return { text: "steered: " + steered.join(",") };
       }
       if (word === "fail") return { text: "", error: "The agent failed on purpose." };
+      if (word === "read-thread") {
+        // As an agent calls tncode's MCP server: "read-thread <thread id>" answers with what read_thread returned.
+        const { McpClient, StreamableHttpTransport } = await import("@earendil-works/pi-mcp");
+        const client = new McpClient({ name: "fake-agent", version: "1.0.0" });
+        await client.connect(new StreamableHttpTransport({ url: mcp.url, headers: mcp.headers }));
+        try {
+          return { text: (await client.callTool("read_thread", { threadId: text.split(/\s/)[1] })).content[0].text };
+        } finally {
+          await client.close();
+        }
+      }
       onActivity("read");
       onText("Hello");
       return {

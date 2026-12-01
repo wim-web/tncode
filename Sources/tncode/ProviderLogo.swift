@@ -14,14 +14,20 @@ enum ProviderLogo {
         }
     }
 
-    fileprivate var path: String {
+    /// The SVG path, parsed once per logo: every sidebar row and picker asks its shape for a path on each layout.
+    fileprivate var outline: Path {
         switch self {
-        case .openAI: Self.openAIPath
-        case .claude: Self.claudePath
-        case .anthropic: Self.anthropicPath
-        case .gitHub: Self.gitHubPath
+        case .openAI: Self.openAIOutline
+        case .claude: Self.claudeOutline
+        case .anthropic: Self.anthropicOutline
+        case .gitHub: Self.gitHubOutline
         }
     }
+
+    private static let openAIOutline = SVGPathData.parse(openAIPath)
+    private static let claudeOutline = SVGPathData.parse(claudePath)
+    private static let anthropicOutline = SVGPathData.parse(anthropicPath)
+    private static let gitHubOutline = SVGPathData.parse(gitHubPath)
 
     /// Claude keeps its own color, as in T3 Code; the other marks take the text color.
     var brandColor: Color? { self == .claude ? Color(red: 0xd9 / 255, green: 0x77 / 255, blue: 0x57 / 255) : nil }
@@ -84,8 +90,7 @@ struct ProviderLogoShape: Shape {
         let box = logo.viewBox
         let scale = min(rect.width / box.width, rect.height / box.height)
         let offset = CGPoint(x: rect.midX - box.width * scale / 2, y: rect.midY - box.height * scale / 2)
-        let path = SVGPathData.parse(logo.path)
-        return path.applying(CGAffineTransform(translationX: -box.minX, y: -box.minY)
+        return logo.outline.applying(CGAffineTransform(translationX: -box.minX, y: -box.minY)
             .concatenating(CGAffineTransform(scaleX: scale, y: scale))
             .concatenating(CGAffineTransform(translationX: offset.x, y: offset.y)))
     }

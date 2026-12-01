@@ -615,6 +615,9 @@ async function open(command) {
   if (inheritedCutoff && !hasForkHistory(manager, inheritedCutoff)) {
     throw new Error("The side chat’s starting history is incomplete.");
   }
+  // The saved history shows while tncode's tools, Pi's resources and the agent session start; `ready` follows.
+  const saved = history();
+  if (saved.length) emit({ type: "history", messages: saved });
   const appendMessage = manager.appendMessage.bind(manager);
   manager.appendMessage = (message) => {
     const safeMessage = redactValue(message);
@@ -637,7 +640,7 @@ async function open(command) {
   }
   const noTools = config.provider === "local" && !config.localTools;
   if (!noTools) {
-    threadReader = createThreadReader({ pi: { parseSessionEntries, SessionManager }, redact });
+    threadReader = createThreadReader({ loadPi: () => ({ parseSessionEntries, SessionManager }), redact });
     threadReader.remember(command.readableThreads);
     // A secret card hands the agent a file for its commands.
     secrets = createSecretRequests({ threadID, currentTurn, emit, redact });

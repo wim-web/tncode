@@ -59,7 +59,7 @@ export function threadContextNote({ threadID, title }) {
  * The read-only tool behind `@` thread mentions, an MCP tool of tncode's server (mcp-server.mjs). It reads only threads
  * the app named, from their saved history.
  */
-export function createThreadReader({ pi, redact }) {
+export function createThreadReader({ loadPi, redact }) {
   const threads = new Map();
 
   return {
@@ -90,7 +90,7 @@ export function createThreadReader({ pi, redact }) {
         if (!thread) return toolJSON({ error: "The user has not attached a thread with this ID." });
         let messages;
         try {
-          messages = savedThreadMessages(thread.sessionDir, pi);
+          messages = savedThreadMessages(thread.sessionDir, await loadPi());
         } catch {
           return toolJSON({ error: "The thread's history could not be read." });
         }
