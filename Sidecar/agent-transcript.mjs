@@ -54,7 +54,7 @@ function sentImage(attachment) {
 
 /** A thread's history in the form the app shows, like worker.mjs's history(). */
 export function agentHistory(records) {
-  return records.map(({ id, role, text, queuedID, submissionID, attachments, incompleteReply }) => ({
+  return records.map(({ id, role, text, queuedID, submissionID, attachments, incompleteReply, isProgress }) => ({
     id, role, text, queuedID, submissionID,
     attachments: attachments?.map((attachment) => ({
       id: attachment.id, name: attachment.name, mimeType: attachment.mimeType,
@@ -63,7 +63,7 @@ export function agentHistory(records) {
     })),
     // Forks copy Pi's session file; an agent's session cannot be cut at a message yet.
     canFork: false,
-    incompleteReply,
+    incompleteReply, ...(isProgress === true && { isProgress }),
   }));
 }
 

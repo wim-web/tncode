@@ -55,6 +55,27 @@ function openCommand(home, threadID, overrides = {}) {
   };
 }
 
+test("progress reopens separately from the final reply", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const open = openCommand(home, randomUUID());
+  const worker = startWorker(t, home);
+  worker.send(open);
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "phases" });
+  const { messages } = await worker.next((event) => event.type === "finished");
+  assert.deepEqual(messages.map(({ role, text, isProgress }) => [role, text, isProgress]), [
+    ["user", "phases", undefined], ["assistant", "First update\n\nSecond update", true],
+    ["assistant", "Final reply", undefined],
+  ]);
+  worker.close();
+  await worker.exited;
+  const reopened = startWorker(t, home);
+  reopened.send(open);
+  assert.deepEqual((await reopened.next((event) => event.type === "ready")).messages, messages);
+  reopened.close();
+});
+
 test("an agent thread runs turns, keeps tncode's own history and reopens the agent's session", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));

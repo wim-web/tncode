@@ -1,0 +1,409 @@
+import AppKit
+import SwiftUI
+
+/// Addresses follow reading order even when a lazy row has scrolled out of the view hierarchy.
+struct TranscriptTextPosition: Comparable {
+    let row: Int
+    let block: Int
+    let line: Int
+    let cell: Int
+    var offset: Int
+
+    init(row: Int, block: Int = 0, line: Int = 0, cell: Int = 0, offset: Int = 0) {
+        self.row = row
+        self.block = block
+        self.line = line
+        self.cell = cell
+        self.offset = offset
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.row, lhs.block, lhs.line, lhs.cell, lhs.offset) < (rhs.row, rhs.block, rhs.line, rhs.cell, rhs.offset)
+    }
+}
+
+struct TranscriptSelectionPart {
+    let start: TranscriptTextPosition
+    let separator: String
+    let text: String
+}
+
+/// A value snapshot keeps selection endpoints tied to the rows and rendered text they were picked from.
+struct TranscriptSelectionDocument {
+    let messages: [ChatMessage]
+    let partial: String
+    let expandedProgress: Set<String>
+    var foundMessageID: String? = nil
+
+    private enum Row: Equatable {
+        case message(String, text: String, markdown: Bool)
+        case partial(String)
+    }
+
+    private func content(at row: Int) -> Row? {
+        guard messages.indices.contains(row) else { return row == messages.count && !partial.isEmpty ? .partial(partial) : nil }
+        let message = messages[row]
+        let found = message.id == foundMessageID
+        guard message.isProgress != true || found || expandedProgress.contains(message.id), !message.text.isEmpty else { return nil }
+        return .message(message.id, text: message.text, markdown: message.role == .assistant && !found)
+    }
+
+    func parts(forRow row: Int) -> [TranscriptSelectionPart] {
+        let source: String
+        switch content(at: row) {
+        case .none: return []
+        case .message(_, let text, false):
+            let displayed = String(TranscriptText.rendered(text, role: messages[row].role).characters)
+            return [.init(start: .init(row: row), separator: "\n\n", text: displayed)]
+        case .message(_, let text, true), .partial(let text):
+            source = text
+        }
+        let markdown = TranscriptText.displaySource(source, role: .assistant, forMarkdown: true)
+        return ChatMarkdownBlock.parse(markdown).enumerated().flatMap { $1.selectionParts(row: row, block: $0) }
+    }
+
+    var fullRange: TranscriptDragRange? {
+        let rows = 0...messages.count
+        guard let first = rows.lazy.compactMap({ parts(forRow: $0).first }).first,
+              let last = rows.reversed().lazy.compactMap({ parts(forRow: $0).last }).first else { return nil }
+        var end = last.start
+        end.offset = last.text.utf16.count
+        return .init(anchor: first.start, extent: end)
+    }
+
+    func preserves(_ selection: TranscriptDragRange, from previous: Self) -> Bool {
+        for row in min(selection.anchor.row, selection.extent.row)...max(selection.anchor.row, selection.extent.row) {
+            let old = previous.content(at: row), new = content(at: row)
+            guard old != new else { continue }
+            guard case .partial(let before) = old else { return false }
+            switch new {
+            case .partial(let after), .message(_, let after, true):
+                guard after.hasPrefix(before) else { return false }
+            default: return false
+            }
+            // An appended Markdown delimiter can reformat earlier text in the streaming row.
+            let last = max(selection.anchor, selection.extent)
+            let prefix = TranscriptDragRange(anchor: .init(row: row), extent: last)
+            if prefix.text(partsForRow: previous.parts(forRow:)) != prefix.text(partsForRow: parts(forRow:)) { return false }
+        }
+        return true
+    }
+}
+
+struct TranscriptDragRange {
+    let anchor: TranscriptTextPosition
+    var extent: TranscriptTextPosition
+
+    func within(_ start: TranscriptTextPosition, length: Int) -> NSRange? {
+        var end = start
+        end.offset = length
+        let lower = min(anchor, extent), upper = max(anchor, extent)
+        guard start <= upper, lower <= end else { return nil }
+        let from = max(start, lower).offset
+        return NSRange(location: from, length: min(end, upper).offset - from)
+    }
+
+    func text(partsForRow: (Int) -> [TranscriptSelectionPart]) -> String {
+        var result = ""
+        var first = true
+        for row in min(anchor.row, extent.row)...max(anchor.row, extent.row) {
+            for part in partsForRow(row) {
+                let string = part.text as NSString
+                guard let range = within(part.start, length: string.length) else { continue }
+                if !first { result += part.separator }
+                first = false
+                if range.length > 0 {
+                    result += string.substring(with: string.rangeOfComposedCharacterSequences(for: range))
+                }
+            }
+        }
+        return result
+    }
+}
+
+struct TranscriptSelectionRow {
+    let owner: TranscriptSelectionController
+    let index: Int
+}
+
+private struct TranscriptRowKey: EnvironmentKey {
+    static let defaultValue: TranscriptSelectionRow? = nil
+}
+
+private struct TranscriptBlockKey: EnvironmentKey {
+    static let defaultValue = 0
+}
+
+extension EnvironmentValues {
+    var transcriptSelectionRow: TranscriptSelectionRow? {
+        get { self[TranscriptRowKey.self] }
+        set { self[TranscriptRowKey.self] = newValue }
+    }
+
+    var transcriptBlock: Int {
+        get { self[TranscriptBlockKey.self] }
+        set { self[TranscriptBlockKey.self] = newValue }
+    }
+}
+
+@MainActor
+final class TranscriptSelectionController {
+    weak var surface: TranscriptSelectionSurface.View?
+    private let views = NSHashTable<TranscriptRunView>.weakObjects()
+    private var range: TranscriptDragRange?
+    private var press: (point: NSPoint, link: URL?)?
+    private var dragPoint: NSPoint?
+    private var monitor: Any?
+    private var timer: Timer?
+
+    var hasSelection: Bool { range.map { $0.anchor != $0.extent } == true }
+    var holdsScrollPosition: Bool { press != nil || hasSelection }
+
+    func update(from previous: TranscriptSelectionDocument?, to current: TranscriptSelectionDocument) {
+        if let range, let previous, !current.preserves(range, from: previous) { clear() }
+    }
+
+    func register(_ view: TranscriptRunView) {
+        views.add(view)
+        highlight(view)
+    }
+
+    func begin(_ event: NSEvent, in view: TranscriptRunView) {
+        clear()
+        guard let surface, let window = surface.window, window.makeFirstResponder(surface) else { return }
+        let point = view.convert(event.locationInWindow, from: nil)
+        let anchor = view.position(at: point)
+        range = .init(anchor: anchor, extent: anchor)
+        press = (event.locationInWindow, view.link(at: point))
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self, event.window === self.surface?.window else { return event }
+            if event.type == .leftMouseDown {
+                self.clear()
+                return event
+            }
+            guard self.press != nil else { return event }
+            self.track(event)
+            return nil
+        }
+    }
+
+    private func track(_ event: NSEvent) {
+        guard let press else { return }
+        let point = event.locationInWindow
+        if event.type == .leftMouseUp {
+            if dragPoint != nil { extend(to: point) }
+            let link = dragPoint == nil ? press.link : nil
+            endTracking()
+            if let link { surface?.openLink?(link) }
+            return
+        }
+        if dragPoint == nil {
+            guard hypot(point.x - press.point.x, point.y - press.point.y) >= 2 else { return }
+            let timer = Timer(timeInterval: 1 / 30.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scrollAndExtend() }
+            }
+            self.timer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        dragPoint = point
+        extend(to: point)
+    }
+
+    private func scrollAndExtend() {
+        guard let point = dragPoint, let surface, let scroll = surface.enclosingScrollView else { return }
+        let clip = scroll.contentView
+        let visible = clip.convert(clip.bounds, to: nil)
+        let top = visible.maxY - 16
+        let bottom = min(top, visible.minY + surface.bottomInset + 16)
+        let distance = max(0, point.y - top) - max(0, bottom - point.y)
+        if distance != 0 {
+            var bounds = clip.bounds
+            let step = min(32, max(1, abs(distance) / 3))
+            bounds.origin.y += (distance > 0 ? -step : step) * (clip.isFlipped ? 1 : -1)
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+        }
+        extend(to: point)
+    }
+
+    private func extend(to point: NSPoint) {
+        guard let surface, let window = surface.window, let clip = surface.enclosingScrollView?.contentView else { return }
+        let viewport = clip.convert(clip.bounds, to: nil)
+        let point = NSPoint(x: point.x, y: min(viewport.maxY, max(viewport.minY + surface.bottomInset, point.y)))
+        var closest: (view: TranscriptRunView, point: NSPoint, dy: CGFloat, dx: CGFloat)?
+        for view in views.allObjects where view.owner === self && view.window === window && !view.isHiddenOrHasHiddenAncestor {
+            let rect = view.visibleRect.intersection(view.bounds)
+            guard !rect.isEmpty else { continue }
+            let local = view.convert(point, from: nil)
+            let dx = max(0, rect.minX - local.x, local.x - rect.maxX)
+            let dy = max(0, rect.minY - local.y, local.y - rect.maxY)
+            if let closest, (closest.dy, closest.dx) <= (dy, dx) { continue }
+            closest = (view, local, dy, dx)
+        }
+        guard let closest else { return }
+        let extent = closest.view.position(at: closest.point)
+        guard range?.extent != extent else { return }
+        range?.extent = extent
+        views.allObjects.forEach(highlight)
+    }
+
+    private func highlight(_ view: TranscriptRunView) {
+        let length = view.string.utf16.count
+        let selected = range?.within(view.start, length: length)
+        view.showDragHighlight(selected)
+    }
+
+    func selectAll() {
+        range = surface?.document?.fullRange
+        views.allObjects.forEach(highlight)
+    }
+
+    func copy(to pasteboard: NSPasteboard) {
+        guard let range, let document = surface?.document else { return }
+        let text = range.text(partsForRow: document.parts(forRow:))
+        guard !text.isEmpty else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    private func endTracking() {
+        press = nil
+        dragPoint = nil
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func clear() {
+        endTracking()
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        range = nil
+        views.allObjects.forEach(highlight)
+    }
+}
+
+/// Owns Copy and mouse tracking for the lifetime of the transcript, including when the starting row is recycled.
+struct TranscriptSelectionSurface: NSViewRepresentable {
+    let owner: TranscriptSelectionController
+    let thread: UUID
+    let bottomInset: CGFloat
+    let pasteboard: NSPasteboard
+    let document: TranscriptSelectionDocument
+    @Environment(\.openURL) private var openURL
+
+    final class View: NSView, NSUserInterfaceValidations {
+        weak var owner: TranscriptSelectionController?
+        var thread: UUID?
+        var bottomInset: CGFloat = 0
+        var pasteboard: NSPasteboard = .general
+        var document: TranscriptSelectionDocument?
+        var openLink: ((URL) -> Void)?
+        override var acceptsFirstResponder: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func selectAll(_ sender: Any?) { owner?.selectAll() }
+        @objc func copy(_ sender: Any?) { owner?.copy(to: pasteboard) }
+
+        func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+            item.action != #selector(copy(_:)) || owner?.hasSelection == true
+        }
+
+        override func resignFirstResponder() -> Bool {
+            owner?.clear()
+            return super.resignFirstResponder()
+        }
+    }
+
+    func makeNSView(context: Context) -> View { View() }
+
+    func updateNSView(_ view: View, context: Context) {
+        if view.thread != thread { owner.clear() }
+        view.thread = thread
+        view.owner = owner
+        view.bottomInset = bottomInset
+        view.pasteboard = pasteboard
+        owner.update(from: view.document, to: document)
+        view.document = document
+        view.openLink = { openURL($0) }
+        owner.surface = view
+    }
+
+    static func dismantleNSView(_ view: View, coordinator: ()) {
+        if let owner = view.owner, owner.surface === view {
+            owner.clear()
+            owner.surface = nil
+        }
+    }
+}
+
+class TranscriptRunView: NSTextView {
+    weak var owner: TranscriptSelectionController?
+    var start = TranscriptTextPosition(row: 0)
+    private var dragHighlight: NSRange?
+
+    func measuredSize(for proposal: ProposedViewSize) -> CGSize {
+        let width = min(proposal.width ?? .greatestFiniteMagnitude, .greatestFiniteMagnitude)
+        // The text container tracks the view's installed width, which is still zero during its first measurement.
+        let size = attributedString().boundingRect(with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
+                                                          options: [.usesLineFragmentOrigin, .usesFontLeading]).size
+        return CGSize(width: min(width, ceil(size.width)), height: ceil(size.height))
+    }
+
+    func configure(row: TranscriptSelectionRow?, block: Int, line: Int = 0, cell: Int = 0) {
+        owner = row?.owner
+        start = .init(row: row?.index ?? 0, block: block, line: line, cell: cell)
+        owner?.register(self)
+    }
+
+    var findHighlight: NSRange?
+
+    func showDragHighlight(_ range: NSRange?) {
+        let new = range.flatMap { $0.length > 0 ? $0 : nil }
+        guard new != dragHighlight else { return }
+        if let previous = dragHighlight {
+            let valid = NSIntersectionRange(previous, NSRange(location: 0, length: string.utf16.count))
+            layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: valid)
+            if let findHighlight, NSMaxRange(findHighlight) <= string.utf16.count {
+                layoutManager?.addTemporaryAttribute(.backgroundColor, value: NSColor.findHighlightColor, forCharacterRange: findHighlight)
+            }
+        }
+        if let new {
+            layoutManager?.addTemporaryAttribute(.backgroundColor, value: NSColor.selectedTextBackgroundColor, forCharacterRange: new)
+        }
+        dragHighlight = new
+    }
+
+    func position(at point: NSPoint) -> TranscriptTextPosition {
+        var result = start
+        result.offset = point.y < bounds.minY ? 0 : point.y >= bounds.maxY ? string.utf16.count
+            : min(string.utf16.count, characterIndexForInsertion(at: point))
+        return result
+    }
+
+    func link(at point: NSPoint) -> URL? {
+        guard let layoutManager, let textContainer else { return nil }
+        let location = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        let glyph = layoutManager.glyphIndex(for: location, in: textContainer)
+        guard glyph < layoutManager.numberOfGlyphs,
+              layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: textContainer).contains(location) else { return nil }
+        let index = layoutManager.characterIndexForGlyph(at: glyph)
+        return textStorage?.attribute(.link, at: index, effectiveRange: nil) as? URL
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard dragHighlight != nil, let surface = owner?.surface else { return super.menu(for: event) }
+        let menu = NSMenu()
+        let copy = menu.addItem(withTitle: String(localized: "Copy"), action: #selector(TranscriptSelectionSurface.View.copy(_:)), keyEquivalent: "")
+        copy.target = surface
+        return menu
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let owner, owner.surface?.window != nil, event.clickCount == 1, !event.modifierFlags.contains(.control) {
+            owner.begin(event, in: self)
+        } else {
+            owner?.clear()
+            super.mouseDown(with: event)
+        }
+    }
+}

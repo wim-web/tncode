@@ -19,6 +19,7 @@ export async function open({ model, effort, permission, session, mcp, host }) {
       const typed = mentions ? text.slice(mentions.from, mentions.to) : undefined;
       if (typed?.startsWith("mentions")) return { text: `typed=${typed}` };
       const word = text.split(/\s/, 1)[0];
+      if (word === "phases") return { text: "Final reply", progress: "First update\n\nSecond update" };
       if (word === "approve") {
         onActivity("bash");
         const approved = await host.approve({ tool: "bash", details: "echo hi" });

@@ -1,0 +1,162 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import tncode
+
+@MainActor
+final class TranscriptSelectionTests: XCTestCase {
+    func testCopiesVisibleRangeInEitherDirectionIncludingOffscreenRows() {
+        let messages: [ChatMessage] = [
+            .init(id: "q", role: .user, text: "前🇯🇵質問"),
+            .init(id: "progress", role: .assistant, text: "Hidden", isProgress: true),
+            .init(id: "a", role: .assistant, text: """
+            ## **Answer**
+
+            - [site](https://example.org)
+            - next
+
+            | yes | no |
+            | --- | --- |
+            | A | B |
+
+            ```swift
+            let a = "**literal**"
+            ```
+            """)
+        ]
+        var document = TranscriptSelectionDocument(messages: messages, partial: "Last **reply**", expandedProgress: [])
+        let first = TranscriptTextPosition(row: 0, offset: 1)
+        let last = TranscriptTextPosition(row: 3, offset: 4)
+        let forward = TranscriptDragRange(anchor: first, extent: last)
+        let backward = TranscriptDragRange(anchor: last, extent: first)
+        let expected = "🇯🇵質問\n\nAnswer\n\n• site\n• next\n\nyes\tno\nA\tB\n\nlet a = \"**literal**\"\n\nLast"
+        XCTAssertEqual(forward.text(partsForRow: document.parts), expected)
+        XCTAssertEqual(backward.text(partsForRow: document.parts), expected)
+        document = .init(messages: messages, partial: "", expandedProgress: ["progress"])
+        XCTAssertTrue(forward.text(partsForRow: document.parts).contains("\n\nHidden\n\n"))
+    }
+
+    func testResponderSelectAllAndCopySkipCollapsedProgress() {
+        let doc = TranscriptSelectionDocument(messages: [.init(id: "1", role: .assistant, text: "Hidden", isProgress: true),
+                                                        .init(id: "2", role: .assistant, text: "**Visible** reply")],
+                                              partial: "More", expandedProgress: [])
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let owner = TranscriptSelectionController()
+        let responder = TranscriptSelectionSurface.View()
+        owner.surface = responder
+        responder.owner = owner
+        responder.document = doc
+        responder.pasteboard = board
+        responder.selectAll(nil)
+        responder.copy(nil)
+        XCTAssertEqual(board.string(forType: .string), "Visible reply\n\nMore")
+    }
+
+    func testEmptyRangeAndExtentAtGraphemeBoundaryExcludeNextCharacter() {
+        let document = TranscriptSelectionDocument(messages: [.init(id: "u", role: .user, text: "a🇯🇵b")],
+                                                  partial: "👩🏽‍💻 result", expandedProgress: [])
+        let caret = TranscriptTextPosition(row: 0, offset: 1)
+        XCTAssertEqual(TranscriptDragRange(anchor: caret, extent: caret).text(partsForRow: document.parts), "")
+        XCTAssertEqual(TranscriptDragRange(anchor: caret, extent: .init(row: 1)).text(partsForRow: document.parts), "🇯🇵b\n\n")
+    }
+
+    func testStreamingAppendPreservesSelectedPrefixAndReplacementInvalidatesIt() {
+        let messages: [ChatMessage] = [.init(id: "a", role: .assistant, text: "Earlier")]
+        let old = TranscriptSelectionDocument(messages: messages, partial: "End now", expandedProgress: [])
+        let range = TranscriptDragRange(anchor: .init(row: 0, offset: 2), extent: .init(row: 1, offset: 3))
+        let appended = TranscriptSelectionDocument(messages: messages, partial: "End now and later", expandedProgress: [])
+        XCTAssertTrue(appended.preserves(range, from: old))
+        let settled = TranscriptSelectionDocument(messages: messages + [.init(id: "final", role: .assistant, text: "End now and later")],
+                                                 partial: "", expandedProgress: [])
+        XCTAssertTrue(settled.preserves(range, from: old))
+        let replaced = TranscriptSelectionDocument(messages: messages + [.init(id: "p", role: .assistant, text: "Progress", isProgress: true)],
+                                                  partial: "", expandedProgress: [])
+        XCTAssertFalse(replaced.preserves(range, from: old))
+        let stable = TranscriptDragRange(anchor: .init(row: 0), extent: .init(row: 0, offset: 3))
+        XCTAssertTrue(replaced.preserves(stable, from: old))
+    }
+
+    func testMarkdownUsesSizedTextRunsForProseCodeAndTable() throws {
+        _ = NSApplication.shared
+        let body = String(repeating: "wrapped prose ", count: 12)
+        let host = NSHostingView(rootView: ChatMarkdownView(text: body + "\n\n```\ncode()\n```\n\n| A | B |\n| --- | --- |\n| C | D |"))
+        host.frame = NSRect(x: 0, y: 0, width: 230, height: 800)
+        host.layoutSubtreeIfNeeded()
+        let runs = textRuns(in: host)
+        let prose = try XCTUnwrap(runs.first { $0.string == body.trimmingCharacters(in: .whitespaces) })
+        let code = try XCTUnwrap(runs.first { $0.string == "code()" })
+        XCTAssertGreaterThan(prose.frame.height, code.frame.height * 2)
+        XCTAssertGreaterThan(code.frame.width, 0)
+        XCTAssertEqual(code.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, T3Typography().codeNSFont)
+        let cells = runs.filter { ["A", "B", "C", "D"].contains($0.string) }
+        XCTAssertEqual(cells.count, 4)
+        XCTAssertTrue(cells.allSatisfy { $0.frame.width > 0 && $0.frame.width < 50 && $0.frame.height > 0 })
+    }
+
+    func testDraggingPastViewportScrollsAndCopiesThroughLastVisibleCharacter() async throws {
+        try requireTestDesktop()
+        _ = NSApplication.shared
+        let messages: [ChatMessage] = (0..<30).map {
+            .init(id: String($0), role: .assistant, text: "Message **\($0)** body")
+        }
+        let document = TranscriptSelectionDocument(messages: messages, partial: "", expandedProgress: [])
+        let owner = TranscriptSelectionController()
+        let threadID = UUID()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let host = NSHostingView(rootView: ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                ForEach(Array(messages.enumerated()), id: \.element.id) { row, message in
+                    ChatMarkdownView(text: message.text)
+                        .environment(\.transcriptSelectionRow, .init(owner: owner, index: row))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                TranscriptSelectionSurface(owner: owner, thread: threadID, bottomInset: 0, pasteboard: board, document: document)
+            }
+        })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 160),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let first = try XCTUnwrap(textRuns(in: host).first { $0.string == "Message 0 body" })
+        let scroll = try XCTUnwrap(first.enclosingScrollView)
+        let start = first.convert(NSPoint(x: first.bounds.minX, y: first.bounds.midY), to: nil)
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint) throws {
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+        try mouse(.leftMouseDown, at: start)
+        let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: nil)
+        try mouse(.leftMouseDragged, at: .init(x: start.x + 2, y: viewport.minY - 80))
+        var last: TranscriptRunView?
+        for _ in 0..<160 {
+            host.layoutSubtreeIfNeeded()
+            last = textRuns(in: host).first { $0.string == "Message 29 body" && !$0.visibleRect.isEmpty }
+            if last != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let endView = try XCTUnwrap(last, "The drag should scroll without further mouse motion.")
+        let end = endView.convert(NSPoint(x: endView.bounds.maxX, y: endView.visibleRect.midY), to: nil)
+        try mouse(.leftMouseDragged, at: end)
+        try mouse(.leftMouseUp, at: end)
+        let edit = NSMenu()
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        let commandC = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                     timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                     characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8))
+        XCTAssertTrue(edit.performKeyEquivalent(with: commandC))
+        XCTAssertEqual(board.string(forType: .string), messages.indices.map { "Message \($0) body" }.joined(separator: "\n\n"))
+    }
+
+    private func textRuns(in view: NSView) -> [TranscriptRunView] {
+        if let run = view as? TranscriptRunView { return [run] }
+        return view.subviews.flatMap(textRuns)
+    }
+}

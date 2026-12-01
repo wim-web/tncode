@@ -97,6 +97,7 @@ struct WorkspaceView: View {
     @State private var checkoutBranches: [String: String] = [:]
     @State private var copyTask: Task<Void, Never>?
     @State private var composerOverlayHeight: CGFloat = 0
+    @State private var transcriptSelection = TranscriptSelectionController()
     @FocusState private var focusedComposer: UUID?
     @FocusState private var focusedDraftProject: UUID?
     @State private var focusScratchHeadline: DraftProjectScope?
@@ -118,6 +119,7 @@ struct WorkspaceView: View {
     @State private var targetingComposerDrop = false
     @State private var imagePreview: ChatImagePreview?
     @State private var filePreview: ChatAttachment.Opener?
+    @State private var expandedProgress: Set<String> = []
     @State private var fileSaveRequest: FileSaveRequest?
     @FocusState private var focusedAttachmentOpener: ChatAttachment.Opener?
     @FocusState private var focusedFileDownload: ChatAttachment.Opener?
@@ -658,6 +660,7 @@ struct WorkspaceView: View {
             deletingSideChat = nil
         }
         .onChange(of: model.threadSelectionRevision) { _, _ in
+            expandedProgress.removeAll()
             filePreview = nil
             fileSaveRequest = nil
         }
@@ -4078,6 +4081,9 @@ struct WorkspaceView: View {
                                        attachmentOwner: .sent(thread: thread.id, message: message.id),
                                        selection: isMatch ? target : nil, laneWidth: layout.composerWidth,
                                        meta: message.role == .assistant && endsTurn ? .init(message: message, thread: thread) : nil)
+                                .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: index))
+                                .modifier(TranscriptProgressDisclosure(id: message.isProgress == true && !isMatch ? message.id : nil,
+                                                                       expanded: $expandedProgress))
                                 .accessibilityElement(children: .contain)
                                 .accessibilityIdentifier("transcript-message-\(message.id)")
                                 .accessibilityAddTraits(isMatch ? .isSelected : [])
@@ -4108,6 +4114,7 @@ struct WorkspaceView: View {
                     }
                     if !model.partial.isEmpty {
                         messageRow(model.partial, role: .assistant, laneWidth: layout.composerWidth)
+                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: messages.count))
                             .accessibilityIdentifier("streaming-reply")
                             .padding(.bottom, 8)
                     }
@@ -4134,6 +4141,12 @@ struct WorkspaceView: View {
                 .frame(width: layout.composerWidth)
                 .padding(.leading, layout.composerLeading)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    TranscriptSelectionSurface(owner: transcriptSelection, thread: thread.id,
+                                               bottomInset: composerOverlayHeight, pasteboard: workspacePasteboard,
+                                               document: .init(messages: model.messages, partial: model.partial,
+                                                               expandedProgress: expandedProgress, foundMessageID: target?.messageID))
+                }
             }
             .mask {
                 VStack(spacing: 0) {
@@ -4146,13 +4159,19 @@ struct WorkspaceView: View {
                 if let id { reader.scrollTo(TranscriptAnchor.message(id), anchor: .center) }
             }
             .onChange(of: model.messages.count) { _, _ in
-                if target == nil, imagePreview == nil { reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom) }
+                if target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
+                    reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
+                }
             }
             .onChange(of: model.partial) { _, _ in
-                if target == nil, imagePreview == nil { reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom) }
+                if target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
+                    reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
+                }
             }
             .onChange(of: model.pendingAgentQuestion?.request.secret != nil) { _, secret in
-                if secret, target == nil, imagePreview == nil { reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom) }
+                if secret, target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
+                    reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
+                }
             }
         }
     }
@@ -4460,23 +4479,22 @@ struct WorkspaceView: View {
         return String(localized: "\(hours)h \(String(format: "%02d", minutes % 60))m")
     }
 
-    private func messageRow(_ text: String, role: ChatMessage.Role, attachments: [SentAttachment] = [],
+    private func messageRow(_ source: String, role: ChatMessage.Role, attachments: [SentAttachment] = [],
                             attachmentOwner: ChatAttachment.Owner? = nil,
                             selection: ThreadFindSession.Selection? = nil, laneWidth: CGFloat = 736,
                             meta: MessageMeta? = nil) -> some View {
-        let rendered = TranscriptText.rendered(text, role: role)
+        let text = TranscriptText.displaySource(source, role: role, forMarkdown: true)
         let images = role == .user ? attachments.filter { $0.hasImage == true } : []
         let files = attachments.filter { role != .user || $0.hasImage != true }
         let textView = Group {
             if let selection {
-                FoundTranscriptText(rendered: rendered, selection: selection)
+                FoundTranscriptText(rendered: TranscriptText.rendered(source, role: role), selection: selection)
             } else if role == .assistant {
                 ChatMarkdownView(text: text)
             } else {
-                Text(verbatim: text)
-                    .t3BodyText()
-                    .foregroundStyle(palette.foreground)
-                    .textSelection(.enabled)
+                let spacing = T3Type.bodyLineSpacing * typography.scale
+                SelectableTranscriptText(AttributedString(text), color: palette.foreground, spacing: spacing)
+                    .padding(.vertical, spacing / 2)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -4539,7 +4557,7 @@ struct WorkspaceView: View {
                         .padding(.vertical, 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } actions: {
-                    assistantMeta(meta, text: text)
+                    assistantMeta(meta, text: TranscriptText.displaySource(source, role: role))
                 }
             } else {
                 body

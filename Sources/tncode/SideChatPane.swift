@@ -13,7 +13,10 @@ struct SideChatPane: View {
     let close: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.t3Typography) private var typography
     @State private var commandMenu = ComposerCommandMenu()
+    @State private var expandedProgress: Set<String> = []
+    @State private var transcriptSelection = TranscriptSelectionController()
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
     private var scope: SideChatScope { session.scope }
@@ -58,23 +61,36 @@ struct SideChatPane: View {
                     SideChatContextDivider(parentTitle: parentTitle)
                         .padding(.top, 4)
                         .padding(.bottom, 12)
-                    ForEach(session.messages) { message in
+                    ForEach(Array(session.messages.enumerated()), id: \.element.id) { index, message in
                         messageRow(message.text, role: message.role, attachments: message.attachments ?? [])
+                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: index))
+                            .modifier(TranscriptProgressDisclosure(id: message.isProgress == true ? message.id : nil,
+                                                                   expanded: $expandedProgress))
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("side-chat-message-\(message.id)")
                             .padding(.bottom, 16)
                     }
                     if !session.partial.isEmpty {
                         messageRow(session.partial, role: .assistant)
+                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: session.messages.count))
                             .accessibilityIdentifier("side-chat-streaming-reply")
                             .padding(.bottom, 8)
                     }
                     Color.clear.frame(height: 1).id("side-chat-bottom")
                 }
                 .padding(.horizontal, 16)
+                .background {
+                    TranscriptSelectionSurface(owner: transcriptSelection, thread: scope.id, bottomInset: 0,
+                                               pasteboard: pasteboard, document: .init(messages: session.messages,
+                                               partial: session.partial, expandedProgress: expandedProgress))
+                }
             }
-            .onChange(of: session.messages.last?.id, initial: true) { _, _ in reader.scrollTo("side-chat-bottom") }
-            .onChange(of: session.partial) { _, _ in reader.scrollTo("side-chat-bottom") }
+            .onChange(of: session.messages.last?.id, initial: true) { _, _ in
+                if !transcriptSelection.holdsScrollPosition { reader.scrollTo("side-chat-bottom") }
+            }
+            .onChange(of: session.partial) { _, _ in
+                if !transcriptSelection.holdsScrollPosition { reader.scrollTo("side-chat-bottom") }
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("side-chat-transcript")
@@ -82,16 +98,16 @@ struct SideChatPane: View {
 
     /// The main transcript's look: the user's words in a right-aligned bubble, replies as plain Markdown.
     @ViewBuilder
-    private func messageRow(_ text: String, role: ChatMessage.Role, attachments: [SentAttachment] = []) -> some View {
+    private func messageRow(_ source: String, role: ChatMessage.Role, attachments: [SentAttachment] = []) -> some View {
+        let text = TranscriptText.displaySource(source, role: role, forMarkdown: true)
         let body = VStack(alignment: .leading, spacing: 6) {
             if !text.isEmpty {
                 if role == .assistant {
                     ChatMarkdownView(text: text)
                 } else {
-                    Text(verbatim: text)
-                        .t3BodyText()
-                        .foregroundStyle(palette.foreground)
-                        .textSelection(.enabled)
+                    let spacing = T3Type.bodyLineSpacing * typography.scale
+                    SelectableTranscriptText(AttributedString(text), color: palette.foreground, spacing: spacing)
+                        .padding(.vertical, spacing / 2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
