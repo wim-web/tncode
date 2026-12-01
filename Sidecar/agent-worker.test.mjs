@@ -269,7 +269,8 @@ test("agent-status reports each agent's program and leaves out what the app does
   await new Promise((resolve) => child.once("exit", resolve));
   assert.deepEqual(lines, [
     { type: "agentStatus", provider: "codex", installed: true, version: "1.2.3", auth: "authenticated",
-      authLabel: "ChatGPT Pro", models: [{ id: "m1", name: "Model 1", efforts: ["low", "high"], isDefault: true }] },
+      authLabel: "ChatGPT Pro", models: [{ id: "m1", name: "Model 1", efforts: ["low", "high"], isDefault: true,
+        options: [{ id: "fastMode", label: "Fast Mode", type: "boolean", currentValue: false }] }] },
     { type: "agentStatus", provider: "claude", installed: true, auth: "unknown", models: [], error: "The probe crashed." },
     { type: "done" },
   ]);

@@ -2,14 +2,43 @@ import Foundation
 
 /// SidebarDraftBlock freezes the open draft: it is listed, and titled, as it was when it opened, so typing
 /// in it doesn't move the sidebar.
-struct OpenDraftListing: Equatable {
-    let threadID: UUID
+struct OpenDraftListing {
+    private let threadID: UUID
     let listed: Bool
     let title: String
+    let isFirstDraftOfAddedProject: Bool
+
+    init?(_ thread: Conversation?, newlyAttached: Bool = false) {
+        guard let thread, thread.canDiscardDraft else { return nil }
+        threadID = thread.id
+        listed = thread.hasSidebarContent
+        title = thread.sidebarDraftTitle
+        isFirstDraftOfAddedProject = newlyAttached
+    }
 
     func applies(to thread: Conversation) -> Bool {
         thread.id == threadID && thread.canDiscardDraft
     }
+}
+
+extension Conversation {
+    fileprivate var hasSidebarContent: Bool {
+        isDraft != true || hasDraftContent || worktreeLaunch != nil
+    }
+
+    var sidebarDraftTitle: String {
+        let text = composerText ?? ""
+        if let line = text.split(whereSeparator: \.isNewline).lazy
+            .map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty }) {
+            return line
+        }
+        let count = composerAttachments?.count ?? 0
+        return count > 0 ? String(localized: "\(count) attachments") : displayTitle
+    }
+}
+
+extension SidebarThread {
+    var isListedByDefault: Bool { project.isScratch || thread.hasSidebarContent }
 }
 
 struct SnoozedRow: Identifiable {
@@ -32,16 +61,13 @@ struct SidebarShelves {
     let settled: [SidebarThread]
 
     @MainActor
-    init(model: WorkspaceModel, grouped: Bool, openDraftListing: OpenDraftListing?) {
+    init(model: WorkspaceModel, grouped: Bool) {
         let orderedProjects = model.sidebarProjectGroups
         let filteredProjects = model.sidebarProjectFilter.projects(in: orderedProjects)
-        let allThreads = model.sidebarThreads.filter { link in
-            if let openDraftListing, openDraftListing.applies(to: link.thread) { return openDraftListing.listed }
-            return true
-        }
+        let allThreads = model.sidebarThreads
         let emptyDraftProjectID: UUID?
         if !model.showArchive, let project = model.project, !project.isScratch, let draft = model.conversation,
-           draft.id == model.newlyAddedProjectThreadID, draft.canDiscardDraft,
+           model.openDraftListing(for: draft)?.isFirstDraftOfAddedProject == true,
            !allThreads.contains(where: { $0.project.id == project.id }) {
             emptyDraftProjectID = project.id
         } else {

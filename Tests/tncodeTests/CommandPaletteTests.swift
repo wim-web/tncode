@@ -309,7 +309,7 @@ final class CommandPaletteTests: XCTestCase {
     private func contents(in model: WorkspaceModel, projectID: UUID, archived: Bool = false) -> CommandPaletteContents {
         let projects = model.projects.filter { $0.id == projectID }
         let threads = SidebarThread.matching(in: projects, archived: archived)
-            .filter { model.showsInSidebar($0.thread) }
+            .filter(\.isListedByDefault)
         return CommandPaletteContents(projects: projects, availableProjects: projects, preferredProject: projectID,
                                       threads: threads, activeThread: model.conversation?.id, canStartScratchThread: true)
     }
@@ -345,6 +345,8 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertTrue(model.openNewScratchDraft())
         let first = try XCTUnwrap(model.project)
         let firstDraft = try XCTUnwrap(model.conversation)
+        XCTAssertTrue(model.sidebarThreads.isEmpty)
+        XCTAssertEqual(model.paletteThreads.map(\.id), [firstDraft.id])
         XCTAssertEqual(fixture.contents.newThreadProject(inCurrentProject: false)?.id, first.id)
         XCTAssertTrue(model.openNewScratchDraft())
         XCTAssertEqual(model.conversation?.id, firstDraft.id)

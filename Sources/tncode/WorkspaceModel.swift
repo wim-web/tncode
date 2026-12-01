@@ -205,8 +205,7 @@ final class WorkspaceModel: ObservableObject {
     private var composerDraftGenerations: [UUID: UUID] = [:]
     private var pendingAttachmentImports: [ComposerAttachmentTarget: Int] = [:]
     private(set) var threadSelectionRevision = 0
-    /// The first thread opened when attaching a project, until the selection changes.
-    private(set) var newlyAddedProjectThreadID: UUID?
+    private var selectedDraftListing: OpenDraftListing?
     lazy var gitHubIssueSessions = GitHubIssueSessions { [weak self] in
         guard let store = self?.store else { throw WorkspaceError("Could not open the workspace.") }
         return store
@@ -685,10 +684,6 @@ final class WorkspaceModel: ObservableObject {
     private var promptText: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var hasPrompt: Bool { !promptText.isEmpty || !composerAttachments.isEmpty }
 
-    func showsInSidebar(_ thread: Conversation) -> Bool {
-        thread.isDraft != true || thread.hasDraftContent || thread.worktreeLaunch != nil
-    }
-
     func searchMessages(_ search: SidebarMessageSearch) async throws -> [UUID: SidebarMessageSearch.Match] {
         guard let root = store?.root else { return [:] }
         return try await search.matches(in: root)
@@ -835,6 +830,7 @@ final class WorkspaceModel: ObservableObject {
         do {
             let store = try WorkspaceStore(root: root)
             workspace = try store.load(restoringPrevious: restoringPrevious, initialModel: .chatGPT)
+            selectedDraftListing = OpenDraftListing(conversation)
             workspace.model = withSavedLogin(workspace.model)
             try? store.recoverHistory(in: workspace)
             self.store = store
@@ -1308,7 +1304,8 @@ final class WorkspaceModel: ObservableObject {
         let nextThreadID = updated.activeProject?.selectedConversation
         if updated.selectedProject != workspace.selectedProject || nextThreadID != previousThreadID {
             let alreadyAttached = workspace.projects.contains { $0.id == updated.selectedProject && $0.detached != true }
-            newlyAddedProjectThreadID = alreadyAttached ? nil : nextThreadID
+            let nextThread = updated.activeProject?.conversations.first { $0.id == nextThreadID }
+            selectedDraftListing = OpenDraftListing(nextThread, newlyAttached: !alreadyAttached)
         }
         recordNavigation(to: updated, change: navigation)
         if let target = failedStartupDraftProject,
@@ -1777,14 +1774,31 @@ final class WorkspaceModel: ObservableObject {
         SidebarProjectFilter(selection: Set(sidebarProjectGroups.filter { $0.inSidebarScope == true }.map(\.id)))
     }
 
-    var sidebarThreads: [SidebarThread] {
+    func openDraftListing(for thread: Conversation) -> OpenDraftListing? {
+        guard let selectedDraftListing, selectedDraftListing.applies(to: thread) else { return nil }
+        return selectedDraftListing
+    }
+
+    private func isListedInSidebar(_ row: SidebarThread) -> Bool {
+        openDraftListing(for: row.thread)?.listed ?? row.isListedByDefault
+    }
+
+    var selectedSidebarThreadID: UUID? {
+        guard let project, let conversation, isListedInSidebar(SidebarThread(project: project, thread: conversation))
+        else { return nil }
+        return conversation.id
+    }
+
+    var sidebarThreads: [SidebarThread] { scopedThreads.filter(isListedInSidebar) }
+    var paletteThreads: [SidebarThread] { scopedThreads.filter(\.isListedByDefault) }
+
+    private var scopedThreads: [SidebarThread] {
         let filter = sidebarProjectFilter
         let includesScratch = scratchSidebarProject.map { filter.selection.contains($0.id) } ?? false
         let scope = filter.selection.isEmpty ? threadProjects : threadProjects.filter {
             $0.isScratch ? includesScratch : filter.selection.contains($0.id)
         }
         return SidebarThread.matching(in: scope, archived: showArchive)
-            .filter { $0.project.isScratch || showsInSidebar($0.thread) }
     }
 
     func updateSidebarScope(_ edit: (inout SidebarProjectFilter) -> Void) {
@@ -2914,7 +2928,7 @@ final class WorkspaceModel: ObservableObject {
         guard let project = threadProjects.first(where: { $0.id == projectID }),
               selection.isEmpty || selection.contains(sidebarGroupID(for: project)),
               let thread = project.conversations.first(where: { $0.id == threadID }),
-              !thread.archived, project.isScratch || showsInSidebar(thread) else { return nil }
+              !thread.archived else { return nil }
         return sidebarDragOrigin(for: SidebarThread(project: project, thread: thread))
     }
 

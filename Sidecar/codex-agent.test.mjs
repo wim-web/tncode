@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 import {
   codexSkillMentionText, codexSkills, elicitationAcceptance, open, readLimits, status, turnPermissions,
 } from "./codex-agent.mjs";
@@ -338,7 +339,8 @@ test("a failed turn reports Codex's error with the reply so far", async (t) => {
 
 test("status reports the version, account and models without starting a turn", async (t) => {
   const f = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt" });
-  assert.deepEqual(await status({ runtime: f.runtime, cwd: f.cwd }), {
+  const reading = await status({ runtime: f.runtime, cwd: f.cwd });
+  assert.deepEqual(reading, {
     installed: true,
     version: "9.9.9",
     auth: "authenticated",
@@ -367,6 +369,7 @@ test("status reports the version, account and models without starting a turn", a
   assert.deepEqual(f.requests("account/read")[0].params, { refreshToken: false });
   // The app-server is gone by the time status returns.
   assert.throws(() => process.kill(f.log()[0].pid, 0), { code: "ESRCH" });
+  assertPublishedStatus("codex", f.runtime, reading);
 
   const slow = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt", CODEX_FIXTURE_MODELS: "fail" });
   assert.deepEqual(await status({ runtime: slow.runtime, cwd: slow.cwd }), {

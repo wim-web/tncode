@@ -17,7 +17,7 @@ final class SidebarFilterTests: XCTestCase {
         let model = WorkspaceModel(root: root, keychainService: UUID().uuidString)
         defer { model.terminate() }
         func shelves(grouped: Bool) -> SidebarShelves {
-            SidebarShelves(model: model, grouped: grouped, openDraftListing: nil)
+            SidebarShelves(model: model, grouped: grouped)
         }
 
         XCTAssertTrue(shelves(grouped: false).emptyProjects.isEmpty)

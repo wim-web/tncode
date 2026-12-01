@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { open, permissionDisposition, readLimits, signInMessage, status } from "./copilot-agent.mjs";
+import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
 const mcp = { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } };
@@ -342,6 +343,7 @@ test("status lists Copilot's models and each model's efforts without sending a p
   assert.deepEqual(fake.params("session/delete"), []);
   assert.equal(fake.pids().filter(alive).length, 0);
 
+  assertPublishedStatus("copilot", fake.runtime, result);
   const deleting = fakeCopilot(t, { FAKE_ACP_DELETE: "1" });
   assert.equal((await status({ runtime: deleting.runtime, cwd: deleting.cwd })).auth, "authenticated");
   assert.deepEqual(deleting.params("session/delete"), [{ sessionId: "fake-session-1" }]);
