@@ -9,10 +9,22 @@ enum LoginShellEnvironment {
 
     static func current() async -> [String: String] { await loaded.value }
 
-    private static func read() async -> [String: String] {
+    /// The environment once it has been read, for helpers that start synchronously (agents' programs); until then
+    /// the app's own with the usual install folders on PATH. The app reads it at launch with `load()`.
+    @MainActor private(set) static var available: [String: String] = fallback
+    @MainActor static func load() async {
+        available = await current()
+    }
+
+    private static var fallback: [String: String] {
         var fallback = ProcessInfo.processInfo.environment
         let standardPaths = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         fallback["PATH"] = [fallback["PATH"], standardPaths].compactMap { $0 }.joined(separator: ":")
+        return fallback
+    }
+
+    private static func read() async -> [String: String] {
+        let fallback = fallback
         let configured = ProcessInfo.processInfo.environment["SHELL"]
             ?? getpwuid(getuid()).flatMap { String(validatingCString: $0.pointee.pw_shell) }
         guard let shell = configured, shell.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: shell) else {

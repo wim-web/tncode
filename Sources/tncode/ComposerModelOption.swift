@@ -10,7 +10,7 @@ struct ComposerModelOption: Identifiable {
     var id: ModelSettings.Identity { settings.identity }
     var accessibilityID: String { "composer-model-\(settings.provider.rawValue)-\(settings.model)" }
     var detail: String {
-        let label = providerName ?? settings.provider.label
+        let label = settings.provider.instanceTitle(displayName: providerName)
         return settings.provider == .local ? "\(label) · \(settings.endpoint)" : label
     }
 
@@ -35,7 +35,7 @@ struct ComposerModelProvider: Identifiable {
     var id: String { account }
     /// The instance's display name from Settings → Providers, else the provider's own name.
     var title: String {
-        let label = options.first?.providerName ?? provider.label
+        let label = provider.instanceTitle(displayName: options.first?.providerName)
         return provider == .local ? "\(label) · \(endpoint)" : label
     }
 }

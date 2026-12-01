@@ -4,6 +4,8 @@ import SwiftUI
 /// row of icons, with the shown mode's name and description below. Hovering a segment previews its mode.
 struct ComposerPermissionsPopover: View {
     let selection: ToolPermission
+    /// The modes the thread's provider offers (T3 Code's `supportedRuntimeModes`).
+    var modes: [ToolPermission] = ToolPermission.allCases
     let choose: (ToolPermission) -> Void
     @State private var preview: ToolPermission?
     @Environment(\.colorScheme) private var colorScheme
@@ -17,8 +19,8 @@ struct ComposerPermissionsPopover: View {
                 .t3Font(size: 12, weight: .medium)
                 .foregroundStyle(palette.mutedForeground)
             HStack(spacing: 0) {
-                ForEach(Array(ToolPermission.allCases.enumerated()), id: \.element) { index, permission in
-                    segment(permission, first: index == 0, last: index == ToolPermission.allCases.count - 1,
+                ForEach(Array(modes.enumerated()), id: \.element) { index, permission in
+                    segment(permission, first: index == 0, last: index == modes.count - 1,
                             palette: palette)
                 }
             }
@@ -101,6 +103,7 @@ extension ToolPermission {
         switch self {
         case .supervised: .lock
         case .autoAcceptEdits: .penLine
+        case .auto: .shieldCheck
         case .fullAccess: .shieldOff
         }
     }

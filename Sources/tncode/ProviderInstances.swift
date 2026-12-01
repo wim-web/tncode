@@ -1,15 +1,27 @@
 import Foundation
 
-/// How an instance proves who it is, which decides its Setup section. Every instance runs on Pi.
+/// How an instance proves who it is, which decides its Setup section.
 enum ProviderAuthKind: Equatable {
     case piSignIn
     case apiKey
     case customEndpoint
+    /// Codex, Claude and GitHub Copilot sign in with their own CLI, as in T3 Code.
+    case agentCLI
 }
 
 extension Provider {
-    /// Settings → Providers lists one instance per account kind Pi can use, in this order.
-    static let instanceOrder: [Provider] = [.piCodex, .piAnthropic, .piCopilot, .openai, .anthropic, .local]
+    /// Settings → Providers lists, under their own headings, the agents that run on their own program, then one
+    /// instance per account kind Pi can use. The model picker's rail keeps the same two groups.
+    static let agentInstances: [Provider] = [.codex, .claude, .copilot]
+    static let piInstances: [Provider] = [.piCodex, .piAnthropic, .piCopilot, .openai, .anthropic, .local]
+    static let instanceOrder: [Provider] = agentInstances + piInstances
+
+    /// The instance's name outside the Providers list, where Pi's sign-ins sit beside the agents of the same name:
+    /// Pi's ChatGPT, Claude and GitHub Copilot say they run on Pi. A display name from Settings stays as typed.
+    func instanceTitle(displayName: String? = nil) -> String {
+        if let displayName { return displayName }
+        return [.piCodex, .piAnthropic, .piCopilot, .piOpenAI].contains(self) ? String(localized: "\(label) (Pi)") : label
+    }
 
     /// Pi's second ChatGPT sign-in, which reaches OpenAI's API instead of ChatGPT's Codex backend. ChatGPT
     /// has one entry, so Settings and the model pickers no longer offer it. A thread or default already saved
@@ -18,6 +30,7 @@ extension Provider {
 
     var authKind: ProviderAuthKind {
         switch self {
+        case .codex, .claude, .copilot: .agentCLI
         case .openai, .anthropic: .apiKey
         case .local: .customEndpoint
         default: .piSignIn
@@ -60,6 +73,10 @@ struct ProviderPreferences: Codable, Equatable {
     var localImages: Bool?
     /// Pi CLI arguments for this instance's sessions (`PiLaunchArguments`), as T3 Code's Pi "Launch arguments".
     var launchArgs: String?
+    /// Runtime of an agent's own program, as T3 Code's provider settings: its Binary path and home folder
+    /// (CODEX_HOME or CLAUDE_CONFIG_DIR). Its Launch arguments are `launchArgs`.
+    var binaryPath: String?
+    var homePath: String?
 
     var isEnabled: Bool { enabled ?? true }
     var hidden: Set<String> { Set(hiddenModels ?? []) }
@@ -84,6 +101,8 @@ struct ProviderPreferences: Codable, Equatable {
         next.customModels = list(customModels)
         next.endpoint = text(endpoint)
         next.launchArgs = text(launchArgs)
+        next.binaryPath = text(binaryPath)
+        next.homePath = text(homePath)
         return next
     }
 }
@@ -97,4 +116,55 @@ struct ProviderInstanceStatus: Equatable {
     let detail: String?
 
     var needsAttention: Bool { key == .warning || key == .error }
+}
+
+/// How an agent's own program starts, sent with `open`: Settings › Providers › Runtime.
+struct AgentRuntime: Encodable, Equatable {
+    var binaryPath: String?
+    var launchArgs: String?
+    var home: String?
+}
+
+extension ProviderPreferences {
+    var agentRuntime: AgentRuntime { AgentRuntime(binaryPath: binaryPath, launchArgs: launchArgs, home: homePath) }
+}
+
+/// What agent-status.mjs found for an agent's program: T3 Code's provider status check.
+struct AgentStatus: Decodable, Equatable {
+    enum Auth: String, Decodable { case authenticated, unauthenticated, unknown }
+    struct Model: Decodable, Equatable {
+        let id: String
+        let name: String
+        var efforts: [String]? = nil
+        var defaultEffort: String? = nil
+        var isDefault: Bool? = nil
+    }
+
+    let provider: Provider
+    let installed: Bool
+    var version: String? = nil
+    let auth: Auth
+    var authLabel: String? = nil
+    let models: [Model]
+    var error: String? = nil
+
+    /// The model's effort levels in tncode's names, in the order the agent listed them.
+    func levels(for model: String) -> [ModelSettings.ThinkingLevel]? {
+        guard let efforts = models.first(where: { $0.id == model })?.efforts else { return nil }
+        let levels = efforts.compactMap(ModelSettings.ThinkingLevel.init(rawValue:))
+        return levels.isEmpty ? nil : levels
+    }
+}
+
+/// agent-status.mjs's request: the agents to check, with their Runtime settings.
+struct AgentStatusRequest: Encodable {
+    struct Agent: Encodable {
+        let provider: Provider
+        var binaryPath: String?
+        var launchArgs: String?
+        var home: String?
+    }
+
+    var type = "status"
+    let agents: [Agent]
 }

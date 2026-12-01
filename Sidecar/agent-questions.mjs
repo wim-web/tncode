@@ -64,6 +64,39 @@ export function createAgentQuestions({ threadID, currentTurn, emit, redact, stop
     if (currentTurn() === scope.turnID) stopTurn();
   }
 
+  /**
+   * Shows the question card in the current turn and waits for the answer: { status, answers? }, where status is
+   * answered, declined, expired or cancelled. Agents other than Pi ask through this too.
+   */
+  async function ask(rawQuestions, signal) {
+    const turnID = currentTurn();
+    let result = { status: "cancelled" };
+    if (turnID && !signal?.aborted && !pending) {
+      const questions = rawQuestions.map((question, index) => ({
+        id: String(index + 1),
+        header: redact(question.header),
+        prompt: redact(question.prompt),
+        options: (question.options ?? []).map(({ label, description }) => ({
+          label: redact(label), description: redact(description),
+        })),
+        multiSelect: question.multiSelect === true,
+      }));
+      const scope = { threadID, turnID, requestID: randomUUID().toUpperCase() };
+      const abort = () => {
+        if (pending?.scope === scope) settle("cancelled");
+      };
+      result = await new Promise((resolve) => {
+        const deadline = performance.now() + timeout;
+        const timer = setTimeout(() => expire(scope), timeout);
+        pending = { scope, questions, resolve, deadline, timer };
+        signal?.addEventListener("abort", abort, { once: true });
+        emit({ type: "agentQuestion", scope, questions });
+      }).finally(() => signal?.removeEventListener("abort", abort));
+    }
+    if (currentTurn() !== turnID || signal?.aborted) result = { status: "cancelled" };
+    return result;
+  }
+
   return {
     tool: {
       name: "ask_user_questions",
@@ -79,34 +112,12 @@ export function createAgentQuestions({ threadID, currentTurn, emit, redact, stop
       },
       executionMode: "sequential",
       async execute(_toolCallID, args, signal) {
-        const turnID = currentTurn();
-        let result = { status: "cancelled" };
-        if (turnID && !signal?.aborted && !pending) {
-          const questions = args.questions.map((question, index) => ({
-            id: String(index + 1),
-            header: redact(question.header),
-            prompt: redact(question.prompt),
-            options: (question.options ?? []).map(({ label, description }) => ({
-              label: redact(label), description: redact(description),
-            })),
-            multiSelect: question.multiSelect === true,
-          }));
-          const scope = { threadID, turnID, requestID: randomUUID().toUpperCase() };
-          const abort = () => {
-            if (pending?.scope === scope) settle("cancelled");
-          };
-          result = await new Promise((resolve) => {
-            const deadline = performance.now() + timeout;
-            const timer = setTimeout(() => expire(scope), timeout);
-            pending = { scope, questions, resolve, deadline, timer };
-            signal?.addEventListener("abort", abort, { once: true });
-            emit({ type: "agentQuestion", scope, questions });
-          }).finally(() => signal?.removeEventListener("abort", abort));
-        }
-        if (currentTurn() !== turnID || signal?.aborted) result = { status: "cancelled" };
+        const result = await ask(args.questions, signal);
         return { content: [{ type: "text", text: JSON.stringify(result) }] };
       },
     },
+
+    ask,
 
     respond({ scope, decision, answers }) {
       const request = pending;

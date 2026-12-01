@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readAgentMessages, readAgentThread } from "./agent-transcript.mjs";
 import { toolJSON } from "./mcp-server.mjs";
 
 export const readThreadTool = "read_thread";
@@ -15,6 +16,10 @@ function messageText(content) {
 /** The visible messages of a saved thread, oldest first, as the app shows them. */
 export function savedThreadMessages(sessionDir, { parseSessionEntries, SessionManager }) {
   if (!existsSync(sessionDir)) return [];
+  // A thread on Codex, Claude or GitHub Copilot keeps tncode's own history.
+  if (readAgentThread(sessionDir)) {
+    return readAgentMessages(sessionDir).flatMap(({ role, text }) => text.trim() ? [{ role, text }] : []);
+  }
   const files = readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl"));
   if (files.length !== 1) return [];
   const entries = parseSessionEntries(readFileSync(join(sessionDir, files[0]), "utf8"));

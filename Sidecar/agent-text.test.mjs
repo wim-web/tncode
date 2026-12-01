@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { generateText } from "./agent-text.mjs";
+import { commitMessageSchema } from "./commit-message.mjs";
+
+// Fake CLIs that record how they were called: argv and stdin go to calls.json beside them.
+function fakeCLI(folder, name, script) {
+  const path = join(folder, name);
+  writeFileSync(path, `#!${process.execPath}
+const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+const input = readFileSync(0, "utf8");
+appendFileSync(${JSON.stringify(join(folder, "calls.json"))}, JSON.stringify({ name: ${JSON.stringify(name)}, args, input, env: { CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR } }) + "\\n");
+${script}
+`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+function setup(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "tncode-text-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  mkdirSync(bin);
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  // The project folder: a program inside it never runs, so the fake CLIs live beside it.
+  const project = join(root, "project");
+  mkdirSync(project);
+  const calls = () => readFileSync(join(bin, "calls.json"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  return { root: project, bin, home, calls, env: { HOME: home, PATH: "/usr/bin:/bin" } };
+}
+
+test("Codex writes the answer with codex exec: ephemeral, read-only, no plugins and none of the user's MCP servers", async (t) => {
+  const { root, bin, home, calls, env } = setup(t);
+  mkdirSync(join(home, "codex-home"));
+  writeFileSync(join(home, "codex-home", "config.toml"),
+    "[mcp_servers.docs]\nurl = \"https://example.com\"\n[mcp_servers.docs.env]\n");
+  const codex = fakeCLI(bin, "codex", `
+if (args[0] === "mcp") { process.stdout.write(JSON.stringify([{ name: "docs", enabled: true }, { name: "from_plugin", enabled: true }])); process.exit(0); }
+writeFileSync(args[args.indexOf("--output-last-message") + 1], JSON.stringify({ subject: "Fix greeting", body: "" }));
+`);
+  const text = await generateText({
+    provider: "codex", model: "gpt-test", effort: "off", cwd: root,
+    runtime: { binaryPath: codex, home: join(home, "codex-home"), env },
+    systemPrompt: "SYSTEM", prompt: "PATCH", schema: commitMessageSchema,
+  });
+  assert.deepEqual(JSON.parse(text), { subject: "Fix greeting", body: "" });
+  const [list, run] = calls();
+  assert.deepEqual(list.args, ["mcp", "list", "--json"]);
+  assert.equal(run.env.CODEX_HOME, join(home, "codex-home"));
+  assert.equal(run.input, "SYSTEM\n\nPATCH");
+  const args = run.args;
+  assert.equal(args[0], "exec");
+  // Only servers its config.toml defines are named; plugin servers go with the plugins feature.
+  assert.ok(args.includes('mcp_servers={"docs"={enabled=false}}'));
+  assert.ok(!args.join(" ").includes("from_plugin"));
+  for (const flag of ["--ephemeral", "--skip-git-repo-check", "features.plugins=false", "features.apps=false",
+    "features.hooks=false", 'model_reasoning_effort="none"', "-"]) assert.ok(args.includes(flag), flag);
+  assert.deepEqual(args.slice(args.indexOf("-s"), args.indexOf("-s") + 4), ["-s", "read-only", "--model", "gpt-test"]);
+});
+
+test("Codex's config.toml servers in CODEX_HOME are turned off by name", async (t) => {
+  const { root, bin, home, calls, env } = setup(t);
+  mkdirSync(join(home, "alt"));
+  writeFileSync(join(home, "alt", "config.toml"), "[mcp_servers.\"docs.v2\"]\ncommand = \"x\"\n");
+  const codex = fakeCLI(bin, "codex", `
+if (args[0] === "mcp") { process.stdout.write(JSON.stringify([{ name: "docs.v2", enabled: true }])); process.exit(0); }
+writeFileSync(args[args.indexOf("--output-last-message") + 1], "{}");
+`);
+  await generateText({ provider: "codex", model: "m", cwd: root, runtime: { binaryPath: codex, home: join(home, "alt"), env },
+    systemPrompt: "S", prompt: "P", schema: commitMessageSchema });
+  assert.ok(calls()[1].args.includes('mcp_servers={"docs.v2"={enabled=false}}'));
+});
+
+test("Claude writes the answer with claude -p, without tools or a saved session", async (t) => {
+  const { root, bin, home, calls, env } = setup(t);
+  const claude = fakeCLI(bin, "claude", `
+process.stdout.write(JSON.stringify({ type: "result", is_error: false, structured_output: { subject: "Add tests", body: "- more" } }));
+`);
+  const text = await generateText({
+    provider: "claude", model: "claude-test", effort: "low", cwd: root,
+    runtime: { binaryPath: claude, home: join(home, "claude-home"), env },
+    systemPrompt: "SYSTEM", prompt: "PATCH", schema: commitMessageSchema,
+  });
+  assert.deepEqual(JSON.parse(text), { subject: "Add tests", body: "- more" });
+  const [run] = calls();
+  assert.equal(run.input, "PATCH");
+  assert.equal(run.env.CLAUDE_CONFIG_DIR, join(home, "claude-home"));
+  const args = run.args;
+  for (const flag of ["-p", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"]) {
+    assert.ok(args.includes(flag), flag);
+  }
+  assert.equal(args[args.indexOf("--tools") + 1], "");
+  assert.equal(args[args.indexOf("--permission-mode") + 1], "dontAsk");
+  assert.equal(args[args.indexOf("--system-prompt") + 1], "SYSTEM");
+  assert.equal(args[args.indexOf("--effort") + 1], "low");
+  assert.deepEqual(JSON.parse(args[args.indexOf("--json-schema") + 1]), commitMessageSchema);
+});
+
+test("errors name the CLI's reason, and Copilot has no text generator", async (t) => {
+  const { root, bin, env } = setup(t);
+  const claude = fakeCLI(bin, "claude", `
+process.stdout.write(JSON.stringify({ type: "result", is_error: true, result: "Not logged in" }));
+`);
+  await assert.rejects(generateText({ provider: "claude", model: "m", cwd: root, runtime: { binaryPath: claude, env },
+    systemPrompt: "S", prompt: "P", schema: commitMessageSchema }), /Claude Code failed: Not logged in/);
+  const codex = fakeCLI(bin, "codex", `
+if (args[0] === "mcp") process.exit(0);
+process.stderr.write("Error loading config.toml\\nmodel not found\\n"); process.exit(1);
+`);
+  await assert.rejects(generateText({ provider: "codex", model: "m", cwd: root, runtime: { binaryPath: codex, env },
+    systemPrompt: "S", prompt: "P", schema: commitMessageSchema }), /Codex failed: model not found/);
+  await assert.rejects(generateText({ provider: "copilot", model: "m", cwd: root, runtime: { env } }),
+    /GitHub Copilot can’t write commit messages/);
+});

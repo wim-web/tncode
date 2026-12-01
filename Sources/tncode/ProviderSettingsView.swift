@@ -98,13 +98,26 @@ struct ProviderSettingsView: View {
         .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
     }
 
+    /// The agents that run on their own program, then Pi's accounts, each under its heading.
     @ViewBuilder
     private var instanceList: some View {
-        let rows = VStack(spacing: 0) {
-            ForEach(Array(Provider.instanceOrder.enumerated()), id: \.element) { index, provider in
-                if index > 0 { Rectangle().fill(palette.border.opacity(0.5)).frame(height: 1) }
-                ProviderInstanceListRow(model: model, provider: provider, selected: provider == selected) {
-                    selected = provider
+        let groups: [(title: String, providers: [Provider])] = [
+            (String(localized: "Agents"), Provider.agentInstances), ("Pi", Provider.piInstances),
+        ]
+        let rows = VStack(alignment: .leading, spacing: 0) {
+            ForEach(groups, id: \.title) { group in
+                Text(verbatim: group.title)
+                    .t3Font(size: 12, weight: .medium)
+                    .foregroundStyle(palette.mutedForeground)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 4)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(Array(group.providers.enumerated()), id: \.element) { index, provider in
+                    if index > 0 { Rectangle().fill(palette.border.opacity(0.5)).frame(height: 1) }
+                    ProviderInstanceListRow(model: model, provider: provider, selected: provider == selected) {
+                        selected = provider
+                    }
                 }
             }
         }
@@ -169,10 +182,19 @@ private struct ProviderInstanceListRow: View {
             HStack(alignment: .top, spacing: 12) {
                 ProviderInstanceIcon(provider: provider, accent: preferences.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: name)
-                        .t3Font(size: 14, weight: .medium)
-                        .foregroundStyle(palette.foreground)
-                        .lineLimit(1)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(verbatim: name)
+                            .t3Font(size: 14, weight: .medium)
+                            .foregroundStyle(palette.foreground)
+                            .lineLimit(1)
+                        // An agent's CLI version, as T3 Code shows it; Pi's rows leave out the bundled Pi's.
+                        if let version = model.agentStatuses[provider]?.version {
+                            Text(verbatim: "v" + version)
+                                .t3Font(size: 12, design: .monospaced)
+                                .foregroundStyle(palette.mutedForeground)
+                                .lineLimit(1)
+                        }
+                    }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if status.needsAttention { ProviderStatusDot(key: status.key) }
                         Text(verbatim: status.needsAttention && status.detail != nil
@@ -276,7 +298,7 @@ private struct ProviderInstanceEditor: View {
     var body: some View {
         let status = model.providerStatus(provider)
         VStack(alignment: .leading, spacing: 24) {
-            SettingsSection(name) {
+            SettingsSection(provider.instanceTitle(displayName: preferences.displayName)) {
                 SettingsStatusRow(status: status)
                 SettingsDivider()
                 SettingsRow("Display name") {
@@ -317,7 +339,8 @@ private struct ProviderInstanceEditor: View {
             SettingsSection("Setup") {
                 ProviderAPIKeyRow(model: model, provider: provider, settingsFocus: settingsFocus)
             }
-        case .customEndpoint:
+        case .customEndpoint, .agentCLI:
+            // Codex, Claude and GitHub Copilot sign in with their own CLI, as in T3 Code.
             EmptyView()
         }
     }
@@ -360,6 +383,8 @@ private struct ProviderInstanceEditor: View {
                 SettingsDivider()
                 launchArgumentsRow
             }
+        case .agentCLI:
+            AgentRuntimeSection(provider: provider, preferences: preferences, update: update)
         default:
             SettingsSection("Runtime") {
                 launchArgumentsRow
@@ -379,6 +404,69 @@ private struct ProviderInstanceEditor: View {
                 }
             }
             .accessibilityIdentifier("provider-launch-arguments")
+        }
+    }
+}
+
+/// Runtime of an agent's own program, as T3 Code's provider settings form: Binary path, its home folder (Codex
+/// and Claude) and Launch arguments. Changes apply to threads opened afterwards and to the next status check.
+private struct AgentRuntimeSection: View {
+    let provider: Provider
+    let preferences: ProviderPreferences
+    let update: ((inout ProviderPreferences) -> Void) -> Void
+
+    private var binaryDescription: String {
+        switch provider {
+        case .codex: String(localized: "Path to the Codex binary used by this instance.")
+        case .claude: String(localized: "Path to the Claude binary used by this instance.")
+        default: String(localized: "Path to the GitHub Copilot binary used by this instance.")
+        }
+    }
+
+    private var argumentsDescription: String {
+        switch provider {
+        case .codex: String(localized: "Additional CLI arguments passed to codex app-server on session start.")
+        case .copilot: String(localized: "Additional CLI arguments passed to copilot --acp on session start.")
+        default: String(localized: "Additional CLI arguments passed on session start.")
+        }
+    }
+
+    private var binaryPlaceholder: String {
+        switch provider {
+        case .codex: "codex"
+        case .claude: "claude"
+        default: "copilot"
+        }
+    }
+
+    var body: some View {
+        SettingsSection("Runtime") {
+            SettingsRow("Binary path", description: binaryDescription) {
+                SettingsDraftField("Binary path", value: preferences.binaryPath ?? "", placeholder: binaryPlaceholder,
+                                   width: 224) { value in update { $0.binaryPath = value } }
+                    .accessibilityIdentifier("provider-binary-path")
+            }
+            if provider == .codex || provider == .claude {
+                SettingsDivider()
+                SettingsRow(provider == .codex ? "CODEX_HOME path" : "CLAUDE_CONFIG_DIR path",
+                            description: provider == .codex
+                                ? String(localized: "Custom Codex home and config directory.")
+                                : String(localized: "Custom Claude home and config directory. Keeps .claude.json and .claude separate.")) {
+                    SettingsDraftField(provider == .codex ? "CODEX_HOME path" : "CLAUDE_CONFIG_DIR path",
+                                       value: preferences.homePath ?? "",
+                                       placeholder: provider == .codex ? "~/.codex" : "~/.claude", width: 224) { value in
+                        update { $0.homePath = value }
+                    }
+                    .accessibilityIdentifier("provider-home-path")
+                }
+            }
+            SettingsDivider()
+            SettingsRow("Launch arguments", description: argumentsDescription) {
+                SettingsDraftField("Launch arguments", value: preferences.launchArgs ?? "",
+                                   placeholder: provider == .claude ? String(localized: "e.g. --chrome") : "",
+                                   width: 224) { value in update { $0.launchArgs = value } }
+                    .accessibilityIdentifier("provider-launch-arguments")
+            }
         }
     }
 }

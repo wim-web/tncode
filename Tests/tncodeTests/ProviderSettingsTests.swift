@@ -81,9 +81,12 @@ final class ProviderSettingsTests: XCTestCase {
         XCTAssertEqual(model.modelSettings(for: started, in: project), saved)
         XCTAssertEqual(model.workspace.model, saved)
 
-        // Without a ready provider, the first one turned on, on a model not hidden in Settings.
+        // Without a ready provider, the first one turned on: Codex, as in T3 Code, while its CLI is unchecked.
         try model.updateProviderPreferences(.anthropic) { $0.enabled = false }
         try model.updateProviderPreferences(.local) { $0.enabled = false }
+        XCTAssertEqual(model.effectiveModel, ModelSettings(provider: .codex, model: Provider.codex.defaultModel))
+        // On a model not hidden in Settings.
+        for agent in [Provider.codex, .claude, .copilot] { try model.updateProviderPreferences(agent) { $0.enabled = false } }
         try model.updateProviderPreferences(.piCodex) {
             $0.hiddenModels = [Provider.piCodex.defaultModel]
             $0.modelOrder = [Provider.piCodex.defaultModel, "gpt-visible"]
@@ -202,7 +205,8 @@ final class ProviderSettingsTests: XCTestCase {
     func testChatGPTHasOneEntry() throws {
         let (model, root) = try makeModel(Workspace(model: .chatGPT, welcomeCompleted: true))
         defer { try? FileManager.default.removeItem(at: root) }
-        XCTAssertEqual(Provider.instanceOrder, [.piCodex, .piAnthropic, .piCopilot, .openai, .anthropic, .local])
+        XCTAssertEqual(Provider.instanceOrder, [.codex, .claude, .copilot, .piCodex, .piAnthropic, .piCopilot, .openai,
+                                                .anthropic, .local])
         let agent = root.appendingPathComponent("pi")
         try FileManager.default.createDirectory(at: agent, withIntermediateDirectories: true)
         let login = #"{"type":"oauth","access":"a","refresh":"r","expires":1}"#

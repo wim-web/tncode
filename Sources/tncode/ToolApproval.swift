@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// T3 Code's permission modes for Pi, in its order. Full access is the default.
+/// T3 Code's permission modes, in its order. Full access is the default.
 enum ToolPermission: String, CaseIterable, Codable {
-    case supervised, autoAcceptEdits, fullAccess
+    case supervised, autoAcceptEdits, auto, fullAccess
 
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer().decode(String.self)
@@ -21,8 +21,22 @@ enum ToolPermission: String, CaseIterable, Codable {
         switch self {
         case .supervised: String(localized: "Supervised")
         case .autoAcceptEdits: String(localized: "Auto-accept edits")
+        case .auto: String(localized: "Auto")
         case .fullAccess: String(localized: "Full access")
         }
+    }
+
+    /// The modes a provider offers, as T3 Code's `supportedRuntimeModes`: Pi has no automatic review, so it offers
+    /// no Auto. Codex, Claude and GitHub Copilot offer every mode.
+    static func offered(by provider: Provider) -> [ToolPermission] {
+        provider.isAgent ? allCases : [.supervised, .autoAcceptEdits, .fullAccess]
+    }
+
+    /// The mode a thread really runs in on `provider`, as T3 Code's `resolveCompatibleRuntimeMode`: a mode the
+    /// provider lacks runs, and shows, as its first mode (Supervised).
+    func compatible(with provider: Provider) -> ToolPermission {
+        let modes = Self.offered(by: provider)
+        return modes.contains(self) ? self : modes[0]
     }
 }
 

@@ -67,7 +67,9 @@ if (major < 22 || (major === 22 && minor < 19)) {
 if [[ ! -f Sidecar/node_modules/@earendil-works/pi-coding-agent/package.json ]] ||
    [[ ! -f .build/sidecar-lock ]] ||
    ! cmp -s Sidecar/package-lock.json .build/sidecar-lock; then
-  npm --prefix Sidecar ci --ignore-scripts --no-audit --no-fund
+  # Claude runs the user's own `claude`, so the Agent SDK's optional packages (its bundled Claude Code, about 320 MB)
+  # stay out, as T3 Code leaves them out. So do its peers, which only its typings and in-process MCP helpers use.
+  npm --prefix Sidecar ci --ignore-scripts --no-audit --no-fund --omit=optional --omit=peer
   mkdir -p .build
   cp Sidecar/package-lock.json .build/sidecar-lock
 fi
@@ -98,6 +100,8 @@ for localization in Localization/*.lproj; do
   [[ -d "$localization" ]] && ditto "$localization" "$app/Contents/Resources/$(basename "$localization")"
 done
 ditto Sidecar/node_modules "$app/Contents/Resources/Sidecar/node_modules"
+# Also when Sidecar/node_modules came from a plain `npm ci`.
+rm -rf "$app/Contents/Resources/Sidecar/node_modules/@anthropic-ai/claude-agent-sdk-"*
 "$app/Contents/Helpers/node" scripts/bundle-notices.mjs "$app/Contents/Resources" "$node_binary"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
