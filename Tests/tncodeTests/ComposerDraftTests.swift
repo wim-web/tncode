@@ -97,6 +97,113 @@ final class ComposerDraftTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.commands.path))
     }
 
+    func testTypingTellsTheViewsOnlyWhenWhatTheyShowChanges() async throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        try model.openProject(fixture.project)
+        await wait(for: .ready, in: model)
+        let threadID = try XCTUnwrap(model.conversation?.id)
+        var announced = 0
+        let observation = model.objectWillChange.sink { announced += 1 }
+        defer { observation.cancel() }
+        func announcements(typing text: String) throws -> Int {
+            let before = announced
+            try type(text, into: model)
+            return announced - before
+        }
+
+        XCTAssertFalse(model.canSend)
+        // Whitespace gives the draft content (it lists in the sidebar) but nothing to send.
+        XCTAssertEqual(try announcements(typing: " "), 1)
+        XCTAssertTrue(try XCTUnwrap(model.conversation).hasDraftContent)
+        XCTAssertFalse(model.canSend)
+        XCTAssertEqual(try announcements(typing: "R"), 1)
+        XCTAssertTrue(model.canSend)
+        XCTAssertEqual(try announcements(typing: "ename the helper"), 0)
+        XCTAssertEqual(model.draft, " Rename the helper")
+        XCTAssertEqual(model.conversation?.composerText, " Rename the helper")
+
+        // `/side` turns Send into starting a side chat, which this thread can't do before its first message.
+        XCTAssertTrue(model.editDraft("/sid", in: threadID))
+        XCTAssertEqual(try announcements(typing: "e"), 1)
+        XCTAssertFalse(model.canSend)
+        XCTAssertEqual(try announcements(typing: " why"), 0)
+        XCTAssertEqual(model.sideChatCommand, "why")
+        let before = announced
+        XCTAssertTrue(model.editDraft("Rename the helper", in: threadID))
+        XCTAssertEqual(announced, before + 1)
+        XCTAssertTrue(model.canSend)
+
+        // The quiet edits reach the file on the save delay, and the save tells the views once.
+        let typed = announced
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(try fixture.saved().activeProject?.conversations.first { $0.id == threadID }?.composerText,
+                       "Rename the helper")
+        XCTAssertGreaterThan(announced, typed)
+        XCTAssertTrue(model.editDraft("", in: threadID))
+        XCTAssertFalse(model.canSend)
+        XCTAssertFalse(try XCTUnwrap(model.conversation).hasDraftContent)
+    }
+
+    func testATypedDraftIsSavedWhenTheThreadChangesOrTheAppQuitsBeforeTheSaveDelay() async throws {
+        let fixture = try Fixture()
+        let projectID: UUID
+        let firstID: UUID
+        let secondID: UUID
+        do {
+            let model = fixture.open()
+            try model.openProject(fixture.project)
+            projectID = try XCTUnwrap(model.project?.id)
+            firstID = try XCTUnwrap(model.conversation?.id)
+            try type("First draft", into: model)
+            model.addConversation()
+            secondID = try XCTUnwrap(model.conversation?.id)
+            XCTAssertNotEqual(firstID, secondID)
+            // The sidebar reads the draft it left from the workspace, and the file has it before any delay.
+            let left = try XCTUnwrap(model.project?.conversations.first { $0.id == firstID })
+            XCTAssertEqual(left.composerText, "First draft")
+            XCTAssertTrue(model.showsInSidebar(left))
+            XCTAssertEqual(try fixture.saved().activeProject?.conversations.first { $0.id == firstID }?.composerText,
+                           "First draft")
+
+            try type("Second draft", into: model)
+            model.selectConversation(firstID, in: projectID)
+            XCTAssertEqual(model.draft, "First draft")
+            XCTAssertEqual(try fixture.saved().activeProject?.conversations.first { $0.id == secondID }?.composerText,
+                           "Second draft")
+            model.selectConversation(secondID, in: projectID)
+            try type(" and a last edit", into: model)
+            XCTAssertTrue(model.terminate())
+        }
+
+        let reopened = fixture.open()
+        defer { reopened.terminate() }
+        reopened.start()
+        XCTAssertEqual(reopened.conversation?.id, secondID)
+        XCTAssertEqual(reopened.draft, "Second draft and a last edit")
+        reopened.selectConversation(firstID, in: projectID)
+        XCTAssertEqual(reopened.draft, "First draft")
+    }
+
+    func testSendRightAfterTypingSendsEveryCharacter() async throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        try model.openProject(fixture.project)
+        await wait(for: .ready, in: model)
+        try type("Send this message", into: model)
+        XCTAssertTrue(model.canSend)
+        model.send()
+        await wait(for: .ready, in: model)
+        let command = try String(contentsOf: fixture.commands, encoding: .utf8)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(command.utf8)) as? [String: String])
+        XCTAssertEqual(json["text"], "Send this message")
+        XCTAssertEqual(model.messages.map(\.text), ["Send this message"])
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(try fixture.saved().activeProject?.conversations.first?.composerText, nil)
+    }
+
     func testRetargetAndDiscardPreserveTheOtherDraftAndScratchFiles() async throws {
         let fixture = try Fixture()
         let model = fixture.open()
@@ -561,6 +668,14 @@ final class ComposerDraftTests: XCTestCase {
         try reopened.archiveConversation(threadID, in: projectID, archived: false)
         XCTAssertEqual(reopened.conversation?.id, threadID)
         XCTAssertEqual(reopened.draft, "Unsent follow-up")
+    }
+
+    /// Types `text` a character at a time, as the composer field reports each key.
+    private func type(_ text: String, into model: WorkspaceModel) throws {
+        let threadID = try XCTUnwrap(model.conversation?.id)
+        for character in text {
+            XCTAssertTrue(model.editDraft(model.draft + String(character), in: threadID))
+        }
     }
 
     private func wait(for phase: WorkspaceModel.Phase, in model: WorkspaceModel) async {

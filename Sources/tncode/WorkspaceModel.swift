@@ -61,6 +61,20 @@ final class WorkspaceModel: ObservableObject {
         var attachments: [ComposerAttachment]?
     }
 
+    /// What views read from the composer's text while it is open: whether it is empty (`hasDraftContent`) or blank
+    /// (the send, queue and steer buttons) and whether it is a `/side` command (`sideChatCommand`).
+    private struct ComposerTextFacts: Equatable {
+        let isEmpty: Bool
+        let isBlank: Bool
+        let startsSideChat: Bool
+
+        init(_ text: String) {
+            isEmpty = text.isEmpty
+            isBlank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            startsSideChat = SideChat.command(in: text) != nil
+        }
+    }
+
     private struct QueueDelivery {
         var paused = true
         var mode = PiInputMode.waiting
@@ -133,7 +147,9 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    @Published private(set) var workspace = Workspace()
+    /// Every change tells the views, except a character typed into the open thread's composer: `editDraft` writes
+    /// it quietly and tells them only when something they derive from the text changes.
+    @SelectivelyPublished private(set) var workspace = Workspace()
     @Published private(set) var phase: Phase = .closed
     @Published private(set) var messages: [ChatMessage] = [] {
         // Anything else put here is the worker's history or a reset.
@@ -200,7 +216,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private(set) var composerRevision = 0
-    @Published private var queueEdit: QueueEdit? {
+    /// Quiet for a typed character, as `workspace` is.
+    @SelectivelyPublished private var queueEdit: QueueEdit? = nil {
         didSet {
             if oldValue?.sessionID != queueEdit?.sessionID {
                 fileMentionDrag = nil
@@ -242,11 +259,13 @@ final class WorkspaceModel: ObservableObject {
             }
         }
         composerRevision += 1
+        // The field already shows what was typed, so the views hear of it only when a fact they show changes.
+        if ComposerTextFacts(text) != ComposerTextFacts(draft) { objectWillChange.send() }
         if queueEdit != nil {
-            queueEdit?.text = text
+            _queueEdit.quiet?.text = text
             return true
         }
-        workspace.projects[p].conversations[t].composerText = text.isEmpty ? nil : text
+        _workspace.quiet.projects[p].conversations[t].composerText = text.isEmpty ? nil : text
         for session in sideChatSessions.values where session.scope.parentID == threadID {
             session.emptySlash = nil
         }

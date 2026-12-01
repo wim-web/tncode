@@ -124,6 +124,35 @@ final class QueuedMessageTests: XCTestCase {
     }
 
     @MainActor
+    func testTypingAQueueEditTellsTheViewsOnlyWhenItsButtonChanges() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        let active = try fixture.worker.start("Active", in: model)
+        fixture.append(["First"], in: model)
+        let item = try XCTUnwrap(model.queuedMessages.first)
+        model.draft = "Unfinished draft"
+        model.editQueuedMessage(item.id)
+        var announced = 0
+        let observation = model.objectWillChange.sink { announced += 1 }
+        defer { observation.cancel() }
+
+        model.draft = ""
+        XCTAssertEqual(announced, 1)
+        XCTAssertFalse(model.canUpdateQueuedMessage)
+        for character in "Edited text" { model.draft += String(character) }
+        XCTAssertEqual(announced, 2)
+        XCTAssertTrue(model.canUpdateQueuedMessage)
+        XCTAssertEqual(model.draft, "Edited text")
+        model.updateQueuedMessage()
+        XCTAssertNil(model.editingQueuedMessageID)
+        XCTAssertEqual(model.queuedMessages.map(\.text), ["Edited text"])
+        XCTAssertEqual(model.draft, "Unfinished draft")
+        fixture.worker.finish(active)
+        XCTAssertEqual(fixture.worker.prompts.map(\.text), ["Active", "Edited text"])
+    }
+
+    @MainActor
     func testPromotingAnItemUsesTheActiveTurnAndStopPausesTheRest() async throws {
         let fixture = try QueueFixture()
         defer { fixture.cleanUp() }
