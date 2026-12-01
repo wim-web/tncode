@@ -4078,7 +4078,7 @@ struct WorkspaceView: View {
                     let notices = model.threadNotices[thread.id] ?? []
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                         let isMatch = message.id == target?.messageID
-                        let endsTurn = index == messages.count - 1 ? model.partial.isEmpty
+                        let endsTurn = index == messages.count - 1 ? !model.isStreamingReply
                             : messages[index + 1].role == .user
                         VStack(alignment: .leading, spacing: 0) {
                             messageRow(message.text, role: message.role, attachments: message.attachments ?? [],
@@ -4116,11 +4116,13 @@ struct WorkspaceView: View {
                        !model.messages.contains(where: { $0.id == origin.messageID }) {
                         forkHistoryLink("Open source conversation", threadID: origin.threadID, source: true)
                     }
-                    if !model.partial.isEmpty {
-                        messageRow(model.partial, role: .assistant, laneWidth: layout.composerWidth)
-                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: messages.count))
-                            .accessibilityIdentifier("streaming-reply")
-                            .padding(.bottom, 8)
+                    if model.isStreamingReply {
+                        TranscriptStreamReader(stream: model.stream) { stream in
+                            messageRow(stream.partial, role: .assistant, laneWidth: layout.composerWidth)
+                                .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: messages.count))
+                                .accessibilityIdentifier("streaming-reply")
+                                .padding(.bottom, 8)
+                        }
                     }
                     // T3 Code shows a secret card in the timeline; the composer stays below it.
                     if let question = model.pendingAgentQuestion, let secret = question.request.secret {
@@ -4146,10 +4148,18 @@ struct WorkspaceView: View {
                 .padding(.leading, layout.composerLeading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background {
-                    TranscriptSelectionSurface(owner: transcriptSelection, thread: thread.id,
-                                               bottomInset: composerOverlayHeight, pasteboard: workspacePasteboard,
-                                               document: .init(messages: model.messages, partial: model.partial,
-                                                               expandedProgress: expandedProgress, foundMessageID: target?.messageID))
+                    TranscriptStreamReader(stream: model.stream) { stream in
+                        TranscriptSelectionSurface(owner: transcriptSelection, thread: thread.id,
+                                                   bottomInset: composerOverlayHeight, pasteboard: workspacePasteboard,
+                                                   document: .init(messages: model.messages, partial: stream.partial,
+                                                                   expandedProgress: expandedProgress, foundMessageID: target?.messageID))
+                            // The stack's background stays while the streaming row scrolls out of the lazy stack.
+                            .onChange(of: stream.partial) { _, _ in
+                                if target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
+                                    reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
+                                }
+                            }
+                    }
                 }
             }
             .mask {
@@ -4167,11 +4177,6 @@ struct WorkspaceView: View {
                 if target == nil, imagePreview == nil { reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom) }
             }
             .onChange(of: model.messages.count) { _, _ in
-                if target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
-                    reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
-                }
-            }
-            .onChange(of: model.partial) { _, _ in
                 if target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
                     reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
                 }
@@ -4435,11 +4440,11 @@ struct WorkspaceView: View {
         let thread: Conversation
     }
 
-    private var workingLabel: String {
+    private func workingLabel(activity: String) -> String {
         if model.pendingToolApproval != nil { return String(localized: "Waiting for approval…") }
         if model.pendingAgentQuestion != nil { return String(localized: "Waiting for answers…") }
         if model.canSkipCompaction { return String(localized: "Compacting conversation…") }
-        if !model.activity.isEmpty { return String(localized: "Running \(model.activity)…") }
+        if !activity.isEmpty { return String(localized: "Running \(activity)…") }
         let provider = model.effectiveModel.provider
         return provider.isAgent ? String(localized: "\(provider.label) is responding…") : String(localized: "Pi is responding…")
     }
@@ -4447,32 +4452,36 @@ struct WorkspaceView: View {
     /// WorkingTimelineRow: "Working for 12s" (or "Compacting for …") over a hairline, without a spinner.
     private var workingRow: some View {
         let since = model.conversation.flatMap { model.workingSince($0.id) }
-        return TimelineView(.periodic(from: .now, by: 1)) { context in
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Group {
-                    if model.pendingToolApproval != nil || model.pendingAgentQuestion != nil {
-                        Text(workingLabel)
-                    } else if let since {
-                        let elapsed = Self.elapsedLabel(context.date.timeIntervalSince(since))
-                        model.canSkipCompaction ? Text("Compacting for \(elapsed)") : Text("Working for \(elapsed)")
-                    } else {
-                        model.canSkipCompaction ? Text("Compacting conversation…") : Text("Working...")
+        return TranscriptStreamReader(stream: model.stream) { stream in
+            // Read here, in the reader's body, so a new activity updates the row.
+            let activity = stream.activity
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Group {
+                        if model.pendingToolApproval != nil || model.pendingAgentQuestion != nil {
+                            Text(workingLabel(activity: activity))
+                        } else if let since {
+                            let elapsed = Self.elapsedLabel(context.date.timeIntervalSince(since))
+                            model.canSkipCompaction ? Text("Compacting for \(elapsed)") : Text("Working for \(elapsed)")
+                        } else {
+                            model.canSkipCompaction ? Text("Compacting conversation…") : Text("Working...")
+                        }
+                    }
+                    .fixedSize()
+                    if !activity.isEmpty && model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
+                        Text(verbatim: activity).foregroundStyle(palette.mutedForeground.opacity(0.7)).lineLimit(1)
                     }
                 }
-                .fixedSize()
-                if !model.activity.isEmpty && model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
-                    Text(verbatim: model.activity).foregroundStyle(palette.mutedForeground.opacity(0.7)).lineLimit(1)
-                }
+                .t3Font(size: 14)
+                .monospacedDigit()
+                .foregroundStyle(palette.mutedForeground)
+                .padding(.horizontal, 4)
+                .frame(height: 24, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 4)
+                .padding(.bottom, 8)
+                .overlay(alignment: .bottom) { Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1) }
             }
-            .t3Font(size: 14)
-            .monospacedDigit()
-            .foregroundStyle(palette.mutedForeground)
-            .padding(.horizontal, 4)
-            .frame(height: 24, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
-            .overlay(alignment: .bottom) { Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1) }
         }
         .accessibilityIdentifier("transcript-working")
     }
