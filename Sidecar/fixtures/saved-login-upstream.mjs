@@ -61,8 +61,11 @@ function install() {
   function record(name) {
     if (log) appendFileSync(log, name + "\n");
   }
+  const loopback = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
+    // The worker's own tncode MCP server.
+    if (url.hostname === "127.0.0.1") return loopback(input, init);
     const headers = new Headers(init?.headers);
     const route = otherLoginRoutes.find(entry => entry.endpoint === url.origin + url.pathname);
     if (route) {

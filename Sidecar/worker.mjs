@@ -4,6 +4,8 @@ import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { createAgentQuestions } from "./agent-questions.mjs";
 import { createExtensionUI } from "./extension-ui.mjs";
+import { connectMcpTools } from "./mcp-bridge.mjs";
+import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
 import { createThreadReader, freshContextPrevious, freshContextType, threadContextNote } from "./thread-reader.mjs";
 import { createTncodeExtension, parseCompactCommand, sessionCommands } from "./tncode-extension.mjs";
@@ -72,6 +74,8 @@ let questions;
 let secrets;
 let extensionUI;
 let threadReader;
+let mcpServer;
+let mcpTools;
 let commitRequest;
 const steeredMessages = new WeakMap();
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
@@ -682,11 +686,22 @@ async function open(command) {
     questions = createAgentQuestions({ threadID, currentTurn, emit, redact, stopTurn: stopActive });
   }
   const noTools = config.provider === "local" && !config.localTools;
-  threadReader = noTools ? undefined : createThreadReader({ pi: { parseSessionEntries, SessionManager }, redact });
-  threadReader?.remember(command.readableThreads);
-  // A secret card hands the agent a file for its commands.
-  secrets = noTools ? undefined : createSecretRequests({ threadID, currentTurn, emit, redact });
-  const customTools = [questions?.tool, threadReader?.tool, secrets?.tool].filter(Boolean);
+  if (!noTools) {
+    threadReader = createThreadReader({ pi: { parseSessionEntries, SessionManager }, redact });
+    threadReader.remember(command.readableThreads);
+    // A secret card hands the agent a file for its commands.
+    secrets = createSecretRequests({ threadID, currentTurn, emit, redact });
+    // tncode's own tools live on its MCP server, which any agent can connect to; Pi reaches them through the bridge.
+    try {
+      mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool] });
+      mcpTools = await connectMcpTools({ server: mcpServerName, config: mcpServer.config });
+    } catch {
+      closeMcp();
+      throw new Error("tncode's tools could not start.");
+    }
+    if (!connected) return closeMcp();
+  }
+  const customTools = [questions?.tool, ...(mcpTools?.tools ?? [])].filter(Boolean);
   // Pi chooses its tools as it does on its own: its built-in tools, extension tools and MCP tools.
   const tools = noTools ? [] : undefined;
   extensionUI = createExtensionUI({ threadID, currentTurn, emit, redact });
@@ -854,7 +869,7 @@ async function prompt(command) {
         prepared.prompt = redact(sideChatContext) + "\n\n" + prepared.prompt;
         prepared.input ??= { text: redact(text) };
       }
-      // Threads mentioned with `@` go along as T3 Code's thread context: a note the agent follows with read_thread.
+      // Threads mentioned with `@` go along as T3 Code's thread context: a note the agent follows with tncode's read_thread.
       const threads = Array.isArray(command.threadContexts) ? command.threadContexts.slice(0, 20) : [];
       if (threadReader && threads.length) {
         threadReader.remember(threads);
@@ -939,6 +954,13 @@ function handleQueuedInput({ type, turnID, queuedID, text, attachments }) {
   run.steering = pending;
 }
 
+function closeMcp() {
+  void mcpTools?.close().catch(() => {});
+  mcpServer?.close();
+  mcpTools = undefined;
+  mcpServer = undefined;
+}
+
 function currentTurn() {
   return active?.cancelled ? undefined : active?.id;
 }
@@ -1004,6 +1026,7 @@ input.on("close", () => {
   connected = false;
   commitRequest?.abort();
   cancelActive();
+  closeMcp();
   for (const pending of pendingCredentials.values()) {
     clearTimeout(pending.timeout);
     pending.reject(new Error("Host disconnected"));

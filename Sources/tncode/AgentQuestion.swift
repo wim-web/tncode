@@ -22,7 +22,7 @@ struct AgentQuestionRequest: Decodable {
 
     let scope: AgentQuestionScope
     let questions: [Question]
-    /// Set for Pi's request_secret, whose card has inputs instead of questions.
+    /// Set for request_secret (tncode's MCP server), whose card has inputs instead of questions.
     let secret: SecretRequest?
 
     private enum Field: String, CodingKey { case scope, questions, source, secret }

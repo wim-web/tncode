@@ -1061,7 +1061,8 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    /// Every thread Pi's read_thread may open, so a mention from an earlier message still reads after a reopen.
+    /// Every thread read_thread (tncode's MCP server) may open, so a mention from an earlier message still reads after
+    /// a reopen.
     private func readableThreads(excluding threadID: UUID) -> [PiThreadContext] {
         threadProjects.flatMap { project in
             project.conversations.compactMap { thread in
