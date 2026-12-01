@@ -158,7 +158,7 @@ final class ProviderSettingsTests: XCTestCase {
         XCTAssertNil(model.startupFailure)
         // Every level until Pi reports the model's own, at Pi's default.
         XCTAssertEqual(model.effort(for: sonnet),
-                       ModelEffort(levels: ModelSettings.ThinkingLevel.allCases, selected: .medium, defaultLevel: .medium))
+                       ModelEffort(levels: ModelSettings.ThinkingLevel.piLevels, selected: .medium, defaultLevel: .medium))
         model.connect()
 
         XCTAssertEqual(model.effort(for: sonnet),

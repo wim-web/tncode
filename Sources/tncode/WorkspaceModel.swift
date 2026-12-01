@@ -3170,15 +3170,42 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    /// A model's effort levels and the one it runs at. Without a chosen level it runs at `defaultLevel`, as the
-    /// sidecar does. Before Pi reports its catalog, every level is listed.
-    func effort(for settings: ModelSettings,
-                defaultLevel: ModelSettings.ThinkingLevel = .conversationDefault) -> ModelEffort {
+    /// A model's effort levels and the one it runs at. Without a chosen level it runs at `defaultLevel`, else at
+    /// the agent's own default for the model (as T3 Code marks it), else at Pi's, as the sidecar does. Before Pi
+    /// reports its catalog, every level is listed.
+    func effort(for settings: ModelSettings, defaultLevel: ModelSettings.ThinkingLevel? = nil) -> ModelEffort {
         // Pi registers a local model without reasoning.
         let levels = settings.provider == .local ? [.off]
-            : modelThinkingLevels[settings.provider]?[settings.model] ?? ModelSettings.ThinkingLevel.allCases
-        return ModelEffort(levels: levels, selected: (settings.thinkingLevel ?? defaultLevel).clamped(to: levels),
-                           defaultLevel: defaultLevel.clamped(to: levels))
+            : modelThinkingLevels[settings.provider]?[settings.model] ?? ModelSettings.ThinkingLevel.piLevels
+        let fallback = defaultLevel ?? agentDefaultEffort(settings) ?? .conversationDefault
+        return ModelEffort(levels: levels, selected: (settings.thinkingLevel ?? fallback).clamped(to: levels),
+                           defaultLevel: fallback.clamped(to: levels))
+    }
+
+    private func agentDefaultEffort(_ settings: ModelSettings) -> ModelSettings.ThinkingLevel? {
+        guard settings.provider.isAgent else { return nil }
+        return agentStatuses[settings.provider]?.models.first { $0.id == settings.model }?.defaultEffort
+            .flatMap(ModelSettings.ThinkingLevel.init(rawValue:))
+    }
+
+    /// An agent model's options besides its effort and the values it runs at, once the agent's status check lists
+    /// them.
+    func modelOptions(for settings: ModelSettings) -> ModelOptions {
+        guard settings.provider.isAgent,
+              let listed = agentStatuses[settings.provider]?.models.first(where: { $0.id == settings.model }),
+              let descriptors = listed.options, !descriptors.isEmpty else { return .none }
+        return ModelOptions(descriptors: descriptors, chosen: settings.options,
+                            hasEffortLevels: effort(for: settings).isChoosable)
+    }
+
+    /// The settings with one model option chosen, or nil when the model does not offer that value or already
+    /// runs at it.
+    func choosingModelOption(_ id: String, _ value: ModelOptionValue, in settings: ModelSettings) -> ModelSettings? {
+        guard let option = modelOptions(for: settings).all.first(where: { $0.id == id }), option.accepts(value),
+              option.value != value else { return nil }
+        var next = settings
+        next.options = (settings.options ?? [:]).merging([id: value]) { $1 }
+        return next
     }
 
     /// The catalog name of a model setting, as the pickers list it.
@@ -3324,8 +3351,9 @@ final class WorkspaceModel: ObservableObject {
         if hadLimits != hasAgentLimits(status.provider) { refreshLimitsIfRequested() }
         guard !status.models.isEmpty else { return }
         modelCatalog[status.provider] = Dictionary(status.models.map { ($0.id, $0.name) }) { first, _ in first }
-        modelThinkingLevels[status.provider] = Dictionary(status.models.compactMap { model in
-            status.levels(for: model.id).map { (model.id, $0) }
+        // A model the agent lists without efforts has none to choose.
+        modelThinkingLevels[status.provider] = Dictionary(status.models.map { model in
+            (model.id, status.levels(for: model.id) ?? [])
         }) { first, _ in first }
     }
 
@@ -3632,6 +3660,18 @@ final class WorkspaceModel: ObservableObject {
         return selectComposerModel(settings)
     }
 
+    /// Changes one of the options of the thread's current agent model, such as its speed or context window.
+    @discardableResult
+    func chooseComposerModelOption(_ id: String, _ value: ModelOptionValue, in scope: DraftProjectScope) -> Bool {
+        guard canChooseComposerModel, scope == draftProjectScope, conversation != nil,
+              let settings = try? effectiveModel.validated(),
+              let option = modelOptions(for: settings).all.first(where: { $0.id == id }), option.accepts(value) else {
+            return false
+        }
+        guard let next = choosingModelOption(id, value, in: settings) else { return true }
+        return selectComposerModel(next)
+    }
+
     private func selectComposerModel(_ settings: ModelSettings) -> Bool {
         guard let conversation else { return false }
         do {
@@ -3919,6 +3959,7 @@ final class WorkspaceModel: ObservableObject {
         // The thread's model writes without the thread's effort; commit messages have their own default.
         var inherited = inheritedModel
         inherited.thinkingLevel = nil
+        inherited.options = nil
         let config = try (writing.writerModel.map(selectableModel) ?? inherited).validated()
         try Task.checkCancellation()
         // Codex and Claude write it with their own CLI, as T3 Code's text generators do; T3 Code has none for Copilot.

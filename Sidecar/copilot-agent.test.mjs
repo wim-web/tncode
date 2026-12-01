@@ -286,6 +286,34 @@ test("a signed-out Copilot opens, and each turn asks the user to sign in", async
   assert.equal(fake.pids().filter(alive).length, 0);
 });
 
+const modeURL = (name) => `https://agentclientprotocol.com/protocol/session-modes#${name}`;
+// Copilot's session options besides the model and its effort, as T3 Code lists them for each model; the empty agent
+// value takes T3's id for it.
+const sessionOptionsShown = [
+  { id: "mode", label: "Mode", type: "select", currentValue: modeURL("agent"),
+    options: ["agent", "plan", "autopilot"].map((name) => ({ id: modeURL(name), label: name })) },
+  { id: "agent", label: "Agent", type: "select", currentValue: "_t3/empty", options: [
+    { id: "_t3/empty", label: "Default" }, { id: "reviewer", label: "Reviewer", description: "Reviews diffs" },
+  ] },
+  { id: "allow_all", label: "Allow all", type: "select", currentValue: "off",
+    options: ["off", "auto", "on"].map((value) => ({ id: value, label: value })) },
+];
+
+test("the chosen session options are set after the model and its effort, the empty value as empty", async (t) => {
+  const fake = fakeCopilot(t);
+  const agent = await openCopilot(t, fake, {
+    effort: "high", modelOptions: { mode: modeURL("plan"), agent: "reviewer", allow_all: "off", unknown: "x" },
+  });
+  // A value that is already current is not sent again, and an option Copilot does not offer is left out.
+  assert.deepEqual(fake.params("session/set_config_option").map(({ configId, value }) => [configId, value]),
+    [["model", "gpt-5.3-codex"], ["reasoning_effort", "high"], ["mode", modeURL("plan")], ["agent", "reviewer"]]);
+  await agent.close();
+
+  const back = fakeCopilot(t);
+  await openCopilot(t, back, { modelOptions: { agent: "_t3/empty" } });
+  assert.deepEqual(back.params("session/set_config_option").map(({ configId }) => configId), ["model"]);
+});
+
 test("status lists Copilot's models and each model's efforts without sending a prompt", async (t) => {
   const fake = fakeCopilot(t);
   const result = await status({ runtime: fake.runtime, cwd: fake.cwd });
@@ -295,9 +323,11 @@ test("status lists Copilot's models and each model's efforts without sending a p
     auth: "authenticated",
     supportsLimits: true,
     models: [
-      { id: "auto", name: "Auto" },
-      { id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5", isDefault: true, efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "max" },
-      { id: "gpt-5.3-codex", name: "GPT-5.3-Codex", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+      { id: "auto", name: "Auto", options: sessionOptionsShown },
+      { id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5", isDefault: true, efforts: ["low", "medium", "high", "xhigh", "max"],
+        defaultEffort: "max", options: sessionOptionsShown },
+      { id: "gpt-5.3-codex", name: "GPT-5.3-Codex", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium",
+        options: sessionOptionsShown },
     ],
   });
   const [created] = fake.params("session/new");

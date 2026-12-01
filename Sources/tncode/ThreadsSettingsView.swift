@@ -76,9 +76,8 @@ struct DefaultModelRow: View {
                     status: status,
                     reset: project?.modelOverride == nil ? nil :
                         SettingsResetButton("Reset default model to default", id: "reset-model-override") { reset() }) {
-            SettingsModelPickerButton(model: model, title: "Default model", current: current, choose: choose) { level in
-                chooseLevel(level, effort: effort)
-            }
+            SettingsModelPickerButton(model: model, title: "Default model", current: current, choose: choose,
+                                      chooseLevel: { level in chooseLevel(level, effort: effort) }, chooseOption: apply)
                 .modifier(OptionalSettingsTarget(target: settingsFocus.map { (SettingsAnchor.defaultModel, $0) }))
                 .accessibilityIdentifier(SettingsAnchor.defaultModel.rawValue)
             if effort.isChoosable && status == nil {
@@ -105,7 +104,10 @@ struct DefaultModelRow: View {
 
     private func choose(_ option: ComposerModelOption) {
         var next = option.settings
-        if next.provider != .local { next.thinkingLevel = current.thinkingLevel }
+        if next.provider != .local {
+            next.thinkingLevel = current.thinkingLevel
+            next.options = current.options
+        }
         apply(next)
     }
 
@@ -371,10 +373,12 @@ struct SettingsModelPickerButton: View {
     @ObservedObject var model: WorkspaceModel
     let title: String
     let current: ModelSettings
-    /// The level the model runs at when none is chosen.
-    var defaultLevel = ModelSettings.ThinkingLevel.conversationDefault
+    /// The level the model runs at when none is chosen; nil is the model's own default.
+    var defaultLevel: ModelSettings.ThinkingLevel?
     let choose: (ComposerModelOption) -> Void
     var chooseLevel: ((ModelSettings.ThinkingLevel) -> Void)?
+    /// Saves the settings with one of the model's options chosen.
+    var chooseOption: ((ModelSettings) -> Void)?
     @State private var picking = false
     @Environment(\.closeSettings) private var closeSettings
 
@@ -395,12 +399,16 @@ struct SettingsModelPickerButton: View {
             ComposerModelPicker(
                 providers: model.defaultModelProviders(current: current),
                 favorites: model.favoriteModels, current: current, currentName: name,
-                effort: model.effort(for: current, defaultLevel: defaultLevel), disabled: false,
+                effort: model.effort(for: current, defaultLevel: defaultLevel),
+                options: model.modelOptions(for: current), disabled: false,
                 permission: nil, permissionDisabled: true,
                 choose: { option in
                     picking = false
                     choose(option)
                 }, chooseLevel: { level in chooseLevel?(level) },
+                chooseOption: { id, value in
+                    if let next = model.choosingModelOption(id, value, in: current) { chooseOption?(next) }
+                },
                 toggleFavorite: { model.toggleFavoriteModel($0) },
                 setPermission: { _ in },
                 openSetup: { picking = false }, close: { picking = false })

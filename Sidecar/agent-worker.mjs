@@ -18,7 +18,9 @@ import { toolPermissions } from "./tool-approval.mjs";
 // An adapter module exports `open(options)` returning an AgentSession:
 //   options.cwd         the thread's folder
 //   options.model       the agent's model id; options.effort is a reasoning effort it listed, in tncode's names
-//                       (off, minimal, low, medium, high, xhigh, max), or undefined for the model's default
+//                       (off, minimal, low, medium, high, xhigh, max, ultra), or undefined for the model's default;
+//                       options.modelOptions holds the model options the user chose by id, such as Codex's
+//                       { serviceTier: "priority" } or Claude's { fastMode: true }: the ids the status check listed
 //   options.permission  "supervised" | "autoAcceptEdits" | "auto" | "fullAccess" (T3 Code's runtime modes)
 //   options.session     the agent's own session id saved for this thread, or undefined for a new thread
 //   options.mcp         tncode's MCP server entry: { name: "tncode", type: "http", url, headers: { Authorization } }
@@ -171,6 +173,7 @@ async function open(command) {
     cwd,
     model: config.model.trim(),
     effort: typeof config.thinkingLevel === "string" ? config.thinkingLevel : undefined,
+    modelOptions: chosenModelOptions(config),
     permission: toolPermission,
     session: transcript.session,
     mcp: { name: mcpServerName, ...mcpServer.config },
@@ -222,6 +225,13 @@ function skillCommands(skills) {
   });
 }
 
+/** The model options in the thread's settings: string and boolean values by option id. */
+function chosenModelOptions(config) {
+  const options = config?.options;
+  if (!options || typeof options !== "object" || Array.isArray(options)) return {};
+  return Object.fromEntries(Object.entries(options).filter(([, value]) => ["string", "boolean"].includes(typeof value)));
+}
+
 // T3 Code's `DEFAULT_TEXT_GENERATION_REASONING_EFFORT`: commit messages run cheaper than conversations.
 const defaultCommitEffort = "low";
 
@@ -236,6 +246,7 @@ async function generateCommitMessage({ config, patch, style, instructions, relat
     provider: config.provider,
     model: config.model.trim(),
     effort: typeof config.thinkingLevel === "string" ? config.thinkingLevel : defaultCommitEffort,
+    modelOptions: chosenModelOptions(config),
     runtime: {
       binaryPath: typeof runtime?.binaryPath === "string" && runtime.binaryPath.trim() ? runtime.binaryPath.trim() : undefined,
       home: typeof runtime?.home === "string" && runtime.home.trim() ? runtime.home.trim() : undefined,

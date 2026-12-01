@@ -113,7 +113,9 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case trash2 = "trash-2"
     case triangleAlert = "triangle-alert"
     case userRound = "user-round"
+    case workflow = "workflow"
     case x = "x"
+    case zap = "zap"
 
     var elements: [LucideElement] {
         switch self {
@@ -226,7 +228,9 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .trash2: [.path("M10 11v6"), .path("M14 11v6"), .path("M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"), .path("M3 6h18"), .path("M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2")]
         case .triangleAlert: [.path("m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"), .path("M12 9v4"), .path("M12 17h.01")]
         case .userRound: [.circle(cx: 12, cy: 8, r: 5), .path("M20 21a8 8 0 0 0-16 0")]
+        case .workflow: [.rect(x: 3, y: 3, width: 8, height: 8, rx: 2, ry: 2), .path("M7 11v4a2 2 0 0 0 2 2h4"), .rect(x: 13, y: 13, width: 8, height: 8, rx: 2, ry: 2)]
         case .x: [.path("M18 6 6 18"), .path("m6 6 12 12")]
+        case .zap: [.path("M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z")]
         }
     }
 }

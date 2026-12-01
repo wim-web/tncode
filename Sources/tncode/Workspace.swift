@@ -66,6 +66,8 @@ struct ModelSettings: Codable, Equatable {
     static let chatGPT = ModelSettings(provider: .piCodex, model: Provider.piCodex.defaultModel)
     enum ThinkingLevel: String, Codable, CaseIterable, Identifiable {
         case off, minimal, low, medium, high, xhigh, max
+        /// Codex's level above Max.
+        case ultra
 
         var id: Self { self }
         var label: String {
@@ -77,6 +79,7 @@ struct ModelSettings: Codable, Equatable {
             case .high: String(localized: "High")
             case .xhigh: String(localized: "Extra high")
             case .max: String(localized: "Maximum")
+            case .ultra: String(localized: "Ultra")
             }
         }
     }
@@ -88,10 +91,13 @@ struct ModelSettings: Codable, Equatable {
     var localTools: Bool?
     var localImages: Bool?
     var thinkingLevel: ThinkingLevel?
+    /// The agent's model options chosen for the thread by option id, such as Codex's `serviceTier` or Claude's
+    /// `fastMode`; an option left out runs at the model's default.
+    var options: [String: ModelOptionValue]?
     var piLoginProfile: String?
 
     enum CodingKeys: String, CodingKey {
-        case provider, model, endpoint, contextWindow, localTools, localImages, thinkingLevel, piLoginProfile
+        case provider, model, endpoint, contextWindow, localTools, localImages, thinkingLevel, options, piLoginProfile
     }
 
     var supportsTools: Bool { provider != .local || localTools == true }
@@ -114,6 +120,8 @@ struct ModelSettings: Codable, Equatable {
         var settings = self
         settings.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if provider.piProviderID == nil { settings.piLoginProfile = nil }
+        // Only agents list model options.
+        if !provider.isAgent || options?.isEmpty == true { settings.options = nil }
         guard !settings.model.isEmpty else { throw WorkspaceError("Enter a model ID.") }
         guard provider == .local else { return settings }
 
@@ -141,6 +149,8 @@ extension ModelSettings.ThinkingLevel {
     static let conversationDefault: Self = .medium
     /// T3 Code's `DEFAULT_TEXT_GENERATION_REASONING_EFFORT`, for commit messages without a chosen effort.
     static let commitMessageDefault: Self = .low
+    /// Pi's `PI_THINKING_LEVELS`, listed until a model's own levels are known. Ultra is Codex's alone.
+    static let piLevels = allCases.filter { $0 != .ultra }
 
     /// Pi's `clampThinkingLevel`: the nearest level the model offers, looking up before down.
     func clamped(to levels: [Self]) -> Self {
@@ -179,6 +189,7 @@ extension ModelSettings {
         localTools = try values.decodeIfPresent(Bool.self, forKey: .localTools)
         localImages = try values.decodeIfPresent(Bool.self, forKey: .localImages)
         thinkingLevel = try values.decodeIfPresent(ThinkingLevel.self, forKey: .thinkingLevel)
+        options = try values.decodeIfPresent([String: ModelOptionValue].self, forKey: .options)
         piLoginProfile = try values.decodeIfPresent(String.self, forKey: .piLoginProfile)
     }
 }

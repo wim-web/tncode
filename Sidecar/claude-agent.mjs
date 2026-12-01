@@ -6,8 +6,11 @@ import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { query as sdkQuery, resolveSettings as sdkResolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import { AgentError, agentEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
+import { compileClaudeSelection, modelList } from "./claude-models.mjs";
 import { discoverClaudeSkills, planClaudeSkillDispatch, userInvocableSkills } from "./claude-skills.mjs";
 import { claudeWindows } from "./limit-windows.mjs";
+
+export { modelList };
 
 // Claude through the user's own Claude Code, driven with the Claude Agent SDK the way T3 Code's Claude provider is
 // (ClaudeAdapterV2.ts for threads, ClaudeProvider.ts for status). The SDK always gets the user's `claude`; the copy of
@@ -19,7 +22,6 @@ const missingConversation = "No conversation found with session ID:";
 const permissionModes = {
   supervised: "default", autoAcceptEdits: "acceptEdits", auto: "auto", fullAccess: "bypassPermissions",
 };
-const claudeEfforts = ["low", "medium", "high", "xhigh", "max"];
 // The SDK leaves start-up unbounded; on a loaded machine it takes about a minute.
 const bootTimeout = 5 * 60_000;
 const mcpTimeout = 90_000;
@@ -30,41 +32,14 @@ const probeTimeout = 25_000;
 // request_secret waits up to an hour for the user; Claude's own MCP tool timeout is 60 s.
 const mcpToolTimeout = 65 * 60_000;
 
-// T3 Code's Claude models (model-manifest.json, providers.claudeAgent) in its order, with the Claude Code version each
-// needs. Efforts drop T3's ultracode and ultrathink, which are not efforts here.
-const fullEfforts = claudeEfforts;
-const noXhigh = ["low", "medium", "high", "max"];
-const catalog = [
-  ["claude-opus-5-5", "Claude Opus 5.5", "2.1.280", fullEfforts, "medium", ["opus", "opus-5.5", "claude-opus-5.5"]],
-  ["claude-sonnet-5-5", "Claude Sonnet 5.5", "2.1.284", fullEfforts, "high",
-    ["sonnet", "sonnet-5.5", "claude-sonnet-5.5"]],
-  ["claude-fable-5-2", "Claude Fable 5.2", "2.1.321", fullEfforts, "medium", ["fable", "fable-5.2", "claude-fable-5.2"]],
-  ["claude-fable-5-1", "Claude Fable 5.1", "2.1.257", fullEfforts, "medium", ["fable-5.1", "claude-fable-5.1"], true],
-  ["claude-fable-5", "Claude Fable 5", "2.1.169", fullEfforts, "medium", [], true],
-  ["claude-opus-5", "Claude Opus 5", "2.1.219", fullEfforts, "high",
-    ["opus-5", "claude-opus-5.0", "claude-opus-5-0"], true],
-  ["claude-opus-4-8", "Claude Opus 4.8", "2.1.154", fullEfforts, "high", ["opus-4.8", "claude-opus-4.8"], true],
-  ["claude-opus-4-7", "Claude Opus 4.7", "2.1.111", fullEfforts, "xhigh", ["opus-4.7", "claude-opus-4.7"], true],
-  ["claude-opus-4-6", "Claude Opus 4.6", undefined, noXhigh, "high",
-    ["opus-4.6", "claude-opus-4.6", "claude-opus-4-6-20251117"], true],
-  ["claude-opus-4-5", "Claude Opus 4.5", undefined, noXhigh, "high", [], true],
-  ["claude-sonnet-5", "Claude Sonnet 5", undefined, fullEfforts, "high",
-    ["sonnet-5", "claude-sonnet-5.0", "claude-sonnet-5-0"], true],
-  ["claude-sonnet-4-6", "Claude Sonnet 4.6", undefined, noXhigh, "high",
-    ["sonnet-4.6", "claude-sonnet-4.6", "claude-sonnet-4-6-20251117"], true],
-  ["claude-haiku-5-5", "Claude Haiku 5.5", "2.1.293", fullEfforts, "medium", ["haiku", "haiku-5.5", "claude-haiku-5.5"]],
-  ["claude-haiku-4-5", "Claude Haiku 4.5", undefined, undefined, undefined,
-    ["haiku-4.5", "claude-haiku-4.5", "claude-haiku-4-5-20251001"], true],
-].map(([id, name, minVersion, efforts, defaultEffort, aliases, legacy]) =>
-  ({ id, name, minVersion, efforts, defaultEffort, aliases, legacy: legacy === true }));
-const defaultModel = "claude-opus-5-5";
 
 /**
  * Opens a thread on Claude Code (see agent-worker.mjs for the AgentSession contract). `overrides` replaces the SDK's
  * `query` and `resolveSettings`, `findAgent` and `programVersion` in tests; the app never passes it.
  */
 export async function open(options, overrides = {}) {
-  const { cwd, model, effort, permission, mcp, host } = options;
+  const { cwd, model, effort, modelOptions, permission, mcp, host } = options;
+  const selection = compileClaudeSelection({ model, effort, modelOptions });
   const runtime = options.runtime ?? {};
   const sdk = { query: sdkQuery, resolveSettings: sdkResolveSettings, ...overrides };
   const program = locate(runtime, cwd, overrides);
@@ -189,13 +164,15 @@ export async function open(options, overrides = {}) {
   }
 
   function startQuery({ resume }) {
-    const { settings, append, extraArgs, directories, plugins } = launchSetup();
+    const { settings: launchSettings, append, extraArgs, directories, plugins } = launchSetup();
+    // The chosen Fast Mode, Ultracode and Thinking go over the --settings launch argument, as in T3 Code.
+    const settings = Object.keys(selection.settings).length ? { ...launchSettings, ...selection.settings } : launchSettings;
     const input = inputQueue();
     const handle = { input, ended: false, answered: false, missing: false, stderr: "", exited: Promise.resolve() };
     const queryOptions = {
       cwd,
-      model,
-      ...(claudeEfforts.includes(effort) && { effort }),
+      model: selection.model,
+      ...(selection.effort && { effort: selection.effort }),
       permissionMode: policy.mode,
       ...(policy.mode === "bypassPermissions" && { allowDangerouslySkipPermissions: true }),
       // Always installed, as T3 Code does: AskUserQuestion and Claude's own ask rules come through it in every mode.
@@ -947,40 +924,6 @@ function settingsEnv(path) {
   }
 }
 
-function compareVersions(left, right) {
-  const a = left.split(/[.-]/).map(Number);
-  const b = right.split(/[.-]/).map(Number);
-  for (let index = 0; index < 3; index += 1) {
-    if ((a[index] || 0) !== (b[index] || 0)) return (a[index] || 0) - (b[index] || 0);
-  }
-  return 0;
-}
-
-const modelKey = (id) => id.replace(/\[[^\]]*\]$/, "").trim().toLowerCase();
-
-/** T3 Code's Claude models this Claude Code can run, then any other model it reports. */
-export function modelList(version, reported = []) {
-  const listed = catalog.filter(({ minVersion }) => !minVersion || !version || compareVersions(version, minVersion) >= 0);
-  const known = new Set(catalog.flatMap(({ id, aliases }) => [id, ...aliases]).map(modelKey));
-  const models = listed.map(({ id, name, efforts, defaultEffort, legacy }) => ({
-    id, name, ...(efforts && { efforts: [...efforts], defaultEffort }), ...(legacy && { isLegacy: true }),
-  }));
-  for (const info of Array.isArray(reported) ? reported : []) {
-    const id = typeof info?.value === "string" ? info.value.trim() : "";
-    // `default` points at Claude Code's own default model; it is not a model.
-    if (!id || id === "default") continue;
-    const keys = [id, typeof info.resolvedModel === "string" ? info.resolvedModel : ""].filter(Boolean).map(modelKey);
-    if (keys.some((key) => known.has(key))) continue;
-    for (const key of keys) known.add(key);
-    const efforts = info.supportsEffort && Array.isArray(info.supportedEffortLevels)
-      ? info.supportedEffortLevels.filter((level) => claudeEfforts.includes(level)) : [];
-    const name = (typeof info.displayName === "string" && info.displayName.trim()) || id;
-    models.push({ id, name, ...(efforts.length && { efforts }) });
-  }
-  const preferred = models.find(({ id }) => id === defaultModel) ?? models[0];
-  if (preferred) preferred.isDefault = true;
-  return models;
-}
 
 function isDirectory(path) {
   try { return statSync(path).isDirectory(); } catch { return false; }

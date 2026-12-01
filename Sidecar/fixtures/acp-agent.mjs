@@ -72,7 +72,7 @@ function configOptions(state) {
   const efforts = models[state.model].efforts;
   return [
     {
-      type: "select", id: "mode", name: "Mode", category: "mode", currentValue: modeURL("agent"),
+      type: "select", id: "mode", name: "Mode", category: "mode", currentValue: state.mode ?? modeURL("agent"),
       options: ["agent", "plan", "autopilot"].map((name) => ({ value: modeURL(name), name })),
     },
     {
@@ -88,7 +88,11 @@ function configOptions(state) {
       currentValue: state.effort, options: efforts.map((value) => ({ value, name: value })),
     }] : []),
     {
-      type: "select", id: "allow_all", name: "Allow all", category: "permissions", currentValue: "off",
+      type: "select", id: "agent", name: "Agent", category: "_agent", currentValue: state.agent ?? "",
+      options: [{ value: "", name: "Default" }, { value: "reviewer", name: "Reviewer", description: "Reviews diffs" }],
+    },
+    {
+      type: "select", id: "allow_all", name: "Allow all", category: "permissions", currentValue: state.allowAll ?? "off",
       options: ["off", "auto", "on"].map((value) => ({ value, name: value })),
     },
   ];
@@ -249,6 +253,10 @@ function handle(message) {
       } else if (params.configId === "reasoning_effort") {
         if (!models[state.model].efforts?.includes(params.value)) return send({ id, error: { code: -32602, message: "Unknown effort" } });
         state.effort = params.value;
+      } else if (params.configId === "mode" || params.configId === "agent") {
+        state[params.configId] = params.value;
+      } else if (params.configId === "allow_all") {
+        state.allowAll = params.value;
       }
       update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(state) });
       return send({ id, result: { configOptions: configOptions(state) } });

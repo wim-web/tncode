@@ -329,13 +329,25 @@ test("status reports the version, account and models without starting a turn", a
     authLabel: "ChatGPT Pro 200 Subscription",
     supportsLimits: true,
     models: [
-      { id: "gpt-test", name: "GPT-Test-Codex", efforts: ["off", "low", "medium", "high", "xhigh", "max"],
-        defaultEffort: "medium", isDefault: true },
-      { id: "text-only", name: "Text Only" },
+      { id: "gpt-test", name: "GPT-Test-Codex", efforts: ["off", "low", "medium", "high", "xhigh", "max", "ultra"],
+        defaultEffort: "medium", isDefault: true, options: [
+          { id: "serviceTier", label: "Service Tier", type: "select", currentValue: "default", options: [
+            { id: "default", label: "Standard" },
+            { id: "priority", label: "Fast", description: "2x speed, increased usage" },
+            { id: "ultrafast", label: "Ultrafast", description: "Even faster, more expensive" },
+          ] },
+          { id: "cyberAccessProgram", label: "Cyber Access", type: "select", currentValue: "standard", options: [
+            { id: "standard", label: "Standard" }, { id: "daybreakBlue", label: "Daybreak Blue" },
+          ] },
+        ] },
+      { id: "text-only", name: "Text Only", efforts: ["ultra"], defaultEffort: "ultra", options: [
+        { id: "serviceTier", label: "Service Tier", type: "select", currentValue: "default",
+          options: [{ id: "default", label: "Standard" }, { id: "fast", label: "Fast" }] },
+      ] },
     ],
   });
   assert.deepEqual(f.log().filter(({ method }) => method).map(({ method }) => method),
-    ["initialize", "initialized", "account/read", "model/list", "model/list"]);
+    ["initialize", "initialized", "account/read", "model/list", "config/read", "model/list"]);
   assert.deepEqual(f.requests("account/read")[0].params, { refreshToken: false });
   // The app-server is gone by the time status returns.
   assert.throws(() => process.kill(f.log()[0].pid, 0), { code: "ESRCH" });
@@ -404,6 +416,41 @@ test("readLimits stops on sign-out, API key accounts and failed usage reads", as
   const f = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt" });
   await assert.rejects(readLimits({ runtime: f.runtime, cwd: f.cwd }), { code: "rpc_error" });
   assert.throws(() => process.kill(f.log()[0].pid, 0), { code: "ESRCH" });
+});
+
+test("a speed or Daybreak set in the user's Codex config is the models' default when they offer it", async (t) => {
+  const defaults = (models, id) => models.map(({ options }) => options.find((option) => option.id === id)?.currentValue);
+  const f = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt", CODEX_FIXTURE_SERVICE_TIER: "fast", CODEX_FIXTURE_DAYBREAK: "1" });
+  const { models } = await status({ runtime: f.runtime, cwd: f.cwd });
+  // "fast" in the config also names Codex's "priority" tier.
+  assert.deepEqual(defaults(models, "serviceTier"), ["priority", "fast"]);
+  assert.deepEqual(defaults(models, "cyberAccessProgram"), ["daybreakBlue", undefined]);
+
+  const ultra = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt", CODEX_FIXTURE_SERVICE_TIER: "ultrafast" });
+  assert.deepEqual(defaults((await status({ runtime: ultra.runtime, cwd: ultra.cwd })).models, "serviceTier"),
+    ["ultrafast", "default"]);
+});
+
+test("the chosen speed and cyber access program go with every turn when the model offers them", async (t) => {
+  const f = fixture(t);
+  for (const [model, modelOptions] of [
+    ["gpt-test", { serviceTier: "priority", cyberAccessProgram: "daybreakBlue" }],
+    ["gpt-test", { serviceTier: "default" }],
+    ["text-only", { serviceTier: "priority", cyberAccessProgram: "daybreakBlue" }],
+    ["gpt-test", undefined],
+  ]) {
+    const { agent } = await session(t, f, { model, modelOptions, effort: "ultra" });
+    await agent.turn({ text: "ping" });
+    await agent.turn({ text: "again" });
+    await agent.close();
+  }
+  // Standard switches a faster tier off; a value the model does not list, or no choice, sends none.
+  assert.deepEqual(f.requests("turn/start").map(({ params }) => [params.serviceTier, params.cyberAccessProgram, params.effort]), [
+    ["priority", "daybreakBlue", "ultra"], ["priority", "daybreakBlue", "ultra"],
+    ["default", undefined, "ultra"], ["default", undefined, "ultra"],
+    [undefined, undefined, "ultra"], [undefined, undefined, "ultra"],
+    [undefined, undefined, "ultra"], [undefined, undefined, "ultra"],
+  ]);
 });
 
 test("status says how to sign in when Codex needs an OpenAI login", async (t) => {

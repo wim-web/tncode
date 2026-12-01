@@ -310,6 +310,21 @@
 "Model picker is disabled" = "モデルの選択は無効になっています";
 "Effort" = "推論レベル";
 "No effort levels" = "推論レベルはありません";
+"Speed" = "速度";
+"Standard" = "標準";
+"Fast" = "高速";
+"Ultrafast" = "超高速";
+"Fast mode on" = "高速モード オン";
+"Ultrafast mode on" = "超高速モード オン";
+"Options" = "オプション";
+
+/* ModelOptions.swift */
+"Fast Mode" = "高速モード";
+"Ultracode" = "Ultracode";
+"Thinking" = "思考";
+"Cyber Access" = "Cyber Access";
+"%@ On" = "%@ オン";
+"%@ Off" = "%@ オフ";
 "%@ (default)" = "%@（デフォルト）";
 "Permissions: %@" = "権限: %@";
 "%@ is unavailable in this thread. Start a new thread to switch providers." = "このスレッドでは %@ を利用できません。プロバイダーを切り替えるには新しいスレッドを開始してください。";
@@ -1000,6 +1015,7 @@
 "Local OpenAI-compatible" = "ローカル (OpenAI 互換)";
 "Extra high" = "超高";
 "Maximum" = "最大";
+"Ultra" = "ウルトラ";
 "Minimal" = "最小";
 "Low" = "低";
 "Medium" = "中";
