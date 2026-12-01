@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { toolJSON } from "./mcp-server.mjs";
 
 // T3 Code's request_secret with `delivery: "file"`: the user types the value into a card, the app writes it to an
 // owner-only file, and the agent gets only the path. The value never reaches this process, the session file or the
@@ -54,15 +55,16 @@ export function createSecretRequests({ threadID, currentTurn, emit, redact, time
   }
 
   return {
+    /** An MCP tool of tncode's server (mcp-server.mjs). */
     tool: {
       name: "request_secret",
-      label: "Request secret",
+      title: "Request secret",
       description: "Ask for secrets in a private card, one value per single-line input; never combine values in one. " +
         "Use it for a login, token, PIN, pairing code or sudo password only the user can give, never a chat ask. " +
         "Open it, don't offer it. Returns `file`, or `files` by field name: owner-only files holding the values. " +
         "Read a file only inside the command that needs it, e.g. `adb pair <ip:port> \"$(cat <file>)\"` or " +
         "`sudo -S -p '' <cmd> < <file>`; never print it or copy the value elsewhere. Sign-in link: `url`.",
-      parameters: {
+      inputSchema: {
         type: "object",
         properties: {
           label: { ...text(120), description: "What the value is, e.g. \"sudo password\"." },
@@ -75,11 +77,11 @@ export function createSecretRequests({ threadID, currentTurn, emit, redact, time
         required: ["label", "reason"],
         additionalProperties: false,
       },
-      executionMode: "sequential",
-      async execute(_toolCallID, args, signal) {
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      async call(args, { signal } = {}) {
         const turnID = currentTurn();
-        if (!turnID || signal?.aborted) return reply({ status: "cancelled", note: unsavedNotes.cancelled });
-        if (pending) return reply({ status: "cancelled", note: unsavedNotes.busy });
+        if (!turnID || signal?.aborted) return toolJSON({ status: "cancelled", note: unsavedNotes.cancelled });
+        if (pending) return toolJSON({ status: "cancelled", note: unsavedNotes.busy });
         const names = new Set();
         const fields = args.fields?.map(({ name, label, placeholder, secret }) => {
           if (names.has(name)) throw new Error(`Field names must differ: ${name} appears twice.`);
@@ -105,7 +107,7 @@ export function createSecretRequests({ threadID, currentTurn, emit, redact, time
           signal?.addEventListener("abort", abort, { once: true });
           emit({ type: "agentQuestion", scope, secret: card });
         }).finally(() => signal?.removeEventListener("abort", abort));
-        return reply(currentTurn() === turnID && !signal?.aborted ? result
+        return toolJSON(currentTurn() === turnID && !signal?.aborted ? result
           : { status: "cancelled", note: unsavedNotes.cancelled });
       },
     },
@@ -133,8 +135,4 @@ export function createSecretRequests({ threadID, currentTurn, emit, redact, time
 
     cancel() { settle("cancelled"); },
   };
-}
-
-function reply(result) {
-  return { content: [{ type: "text", text: JSON.stringify(result) }] };
 }

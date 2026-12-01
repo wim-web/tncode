@@ -68,7 +68,7 @@ struct ExtensionStatus: Equatable {
     let text: String
 }
 
-/// A thread a message mentions with `@`. Pi reads it with its read_thread tool.
+/// A thread a message mentions with `@`. The agent reads it with read_thread from tncode's MCP server.
 struct PiThreadContext: Encodable, Equatable {
     let threadID: UUID
     let title: String
@@ -192,7 +192,7 @@ struct OpenConversation: Encodable, Equatable {
     var forkMessageID: String?
     var requireHistory = false
     var sideChatSource: SideChatSource?
-    /// The threads Pi's read_thread may open when a message mentions them.
+    /// The threads read_thread (tncode's MCP server) may open when a message mentions them.
     var readableThreads: [PiThreadContext]?
 }
 

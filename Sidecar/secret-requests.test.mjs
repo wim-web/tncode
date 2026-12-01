@@ -17,7 +17,7 @@ function fixture({ timeout } = {}) {
     redact: (text) => text.replaceAll("sk-live", "[API key removed]"),
     timeout,
   });
-  const ask = (args, signal) => requests.tool.execute("call", args, signal)
+  const ask = (args, signal) => requests.tool.call(args, { signal })
     .then((result) => JSON.parse(result.content[0].text));
   return { events, state, requests, ask };
 }

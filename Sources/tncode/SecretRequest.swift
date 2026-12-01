@@ -2,8 +2,9 @@ import AppKit
 import Darwin
 import SwiftUI
 
-/// What Pi's request_secret asks for: T3 Code's secret card with `delivery: "file"`. It arrives as an agent question
-/// so it waits, parks and ends like one, but the card writes its values to files instead of sending them to Pi.
+/// What request_secret on tncode's MCP server asks for: T3 Code's secret card with `delivery: "file"`. It arrives as an
+/// agent question so it waits, parks and ends like one, but the card writes its values to files instead of sending
+/// them to the agent.
 struct SecretRequest: Decodable, Equatable {
     struct Field: Decodable, Equatable {
         let name: String
