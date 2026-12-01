@@ -135,7 +135,12 @@ final class WorkspaceModel: ObservableObject {
 
     @Published private(set) var workspace = Workspace()
     @Published private(set) var phase: Phase = .closed
-    @Published private(set) var messages: [ChatMessage] = []
+    @Published private(set) var messages: [ChatMessage] = [] {
+        // Anything else put here is the worker's history or a reset.
+        didSet { showsTranscriptSnapshot = false }
+    }
+    /// `messages` is the thread's saved `TranscriptSnapshot`, shown while its worker opens the thread.
+    private var showsTranscriptSnapshot = false
     @Published private(set) var partial = ""
     @Published private(set) var activity = ""
     @Published private(set) var pendingToolApproval: ToolApproval?
@@ -343,6 +348,18 @@ final class WorkspaceModel: ObservableObject {
         return payload?.text == nil ? nil : payload
     }
 
+    private func sendSentAttachmentReads(to worker: any PiConnection) {
+        let reads = sentAttachmentReadsAfterOpening
+        sentAttachmentReadsAfterOpening.removeAll()
+        for read in reads where sentAttachmentRequests[read.requestID] != nil {
+            do {
+                try worker.send(read)
+            } catch {
+                sentAttachmentRequests.removeValue(forKey: read.requestID)?.resume(returning: nil)
+            }
+        }
+    }
+
     func sentTextFile(threadID: UUID, messageID: String, attachmentID: UUID) -> SentAttachment? {
         guard conversation?.id == threadID else { return nil }
         return messages.first { $0.id == messageID && $0.role == .user }?
@@ -357,6 +374,11 @@ final class WorkspaceModel: ObservableObject {
         let payload: ComposerAttachment.Payload? = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 sentAttachmentRequests[request.requestID] = continuation
+                // A worker answers once it has opened the thread; a snapshot shows the transcript before that.
+                if phase == .connecting {
+                    sentAttachmentReadsAfterOpening.append(request)
+                    return
+                }
                 do {
                     try process.send(request)
                 } catch {
@@ -706,6 +728,8 @@ final class WorkspaceModel: ObservableObject {
     private var modelThinkingLevels: [Provider: [String: [ModelSettings.ThinkingLevel]]] = [:]
     private var pendingThreadLink: (worker: any PiConnection, result: CheckedContinuation<Bool, Error>)?
     private var sentAttachmentRequests: [UUID: CheckedContinuation<ComposerAttachment.Payload?, Never>] = [:]
+    /// Reads of sent attachments asked for while the worker opens the thread, sent once it is ready.
+    private var sentAttachmentReadsAfterOpening: [ReadSentAttachment] = []
     private var activeTurnID: UUID?
     private var stopTimeout: Task<Void, Never>?
     /// What Codex, Claude and GitHub Copilot's programs reported (agent-status.mjs), for Settings › Providers and
@@ -1178,6 +1202,7 @@ final class WorkspaceModel: ObservableObject {
         connectedThread = nil
         let requests = sentAttachmentRequests
         sentAttachmentRequests.removeAll()
+        sentAttachmentReadsAfterOpening.removeAll()
         for continuation in requests.values { continuation.resume(returning: nil) }
         if forkRequest != nil {
             forkRequest = nil
@@ -4572,6 +4597,12 @@ final class WorkspaceModel: ObservableObject {
             }
             let worker = try conversationWorker(store, command: command)
             attach(worker, config: command.config)
+            if !keepingThread, let snapshot = TranscriptSnapshot.load(
+                threadID: conversation.id, from: store.history(project: project.id, conversation: conversation.id)
+            ) {
+                messages = snapshot
+                showsTranscriptSnapshot = true
+            }
             reopeningForSettings = reopening
             sendsAfterReopening = sendsAfter
             try worker.send(command)
@@ -4641,6 +4672,13 @@ final class WorkspaceModel: ObservableObject {
         return ThreadKey(projectID: project.id, threadID: conversation.id)
     }
 
+    /// Keeps the history a worker reported for `thread`, shown the next time the thread opens.
+    private func saveTranscriptSnapshot(_ history: [ChatMessage], of thread: ThreadKey?) {
+        guard let store, let thread else { return }
+        TranscriptSnapshot.save(history, threadID: thread.threadID,
+                                in: store.history(project: thread.projectID, conversation: thread.threadID))
+    }
+
     /// Leaving a thread mid-turn hands the turn to the background instead of stopping it.
     private func parkRunningTurn() {
         guard phase.isRunning, let worker = process, let turnID = activeTurnID, let thread = connectedThread,
@@ -4706,6 +4744,7 @@ final class WorkspaceModel: ObservableObject {
         case let .history(history):
             turn.messages = history
             turn.partial = ""
+            saveTranscriptSnapshot(history, of: turn.thread)
         case let .partial(text):
             turn.partial = text
             turn.activity = ""
@@ -4749,8 +4788,9 @@ final class WorkspaceModel: ObservableObject {
         case let .queueRejected(turnID, queuedID, _):
             guard turnID == turn.turnID, turn.queueDelivery.inFlight.remove(queuedID) != nil else { return }
             turn.queueDelivery.paused = true
-        case let .finished(turnID, _, error, _):
+        case let .finished(turnID, history, error, _):
             guard turnID == turn.turnID else { return }
+            saveTranscriptSnapshot(history, of: turn.thread)
             endParkedTurn(id, error: error)
         case let .fatal(error):
             endParkedTurn(id, error: error)
@@ -4826,6 +4866,8 @@ final class WorkspaceModel: ObservableObject {
         let interruptedTurn = phase.isRunning ? connectedThread : nil
         shutdown()
         if let interruptedTurn, !workspaceViewed { recordUnseenTurnEnd(interruptedTurn, failed: true) }
+        // A snapshot stands in only while the worker opens the thread; a thread that did not open shows none.
+        if showsTranscriptSnapshot { messages = [] }
         if preparingWorktree {
             failWorktreeLaunch(at: .openThread, message: message)
         } else {
@@ -4961,9 +5003,11 @@ final class WorkspaceModel: ObservableObject {
             sendsAfterReopening = false
             reopeningForSettings = false
             messages = history
+            saveTranscriptSnapshot(history, of: connectedThread)
             supportsImageInput = supportsImages
             reconcileQueue(history)
             phase = .ready
+            sendSentAttachmentReads(to: worker)
             if let pending = pendingThreadLink, pending.worker === worker {
                 pendingThreadLink = nil
                 finishOpeningThreadLink()
@@ -4986,6 +5030,7 @@ final class WorkspaceModel: ObservableObject {
         case let .history(history):
             messages = history
             partial = ""
+            saveTranscriptSnapshot(history, of: connectedThread)
             reconcileComposerSubmission(in: history)
             confirmWorktreePrompt(in: history)
         case let .partial(text):
@@ -5070,6 +5115,7 @@ final class WorkspaceModel: ObservableObject {
             activeTurnID = nil
             if let thread = connectedThread?.threadID { turnStartTimes[thread] = nil }
             messages = history
+            saveTranscriptSnapshot(history, of: connectedThread)
             partial = ""
             activity = ""
             repositoryRevision += 1
@@ -5102,7 +5148,9 @@ extension WorkspaceModel {
     var canStartSideChat: Bool {
         guard !gitMutationInProgress, !preparingWorktree, let parent = conversation, !parent.archived,
               parent.importedPiSessionID == nil,
-              parent.worktreeLaunch == nil, !parent.workingLocation.needsWorktree else { return false }
+              parent.worktreeLaunch == nil, !parent.workingLocation.needsWorktree,
+              // A side chat starts from the parent's history once its worker has reported it.
+              !showsTranscriptSnapshot else { return false }
         return messages.contains { $0.role == .user }
     }
 

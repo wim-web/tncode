@@ -4159,6 +4159,10 @@ struct WorkspaceView: View {
             .onChange(of: target?.messageID, initial: true) { _, id in
                 if let id { reader.scrollTo(TranscriptAnchor.message(id), anchor: .center) }
             }
+            // A thread can open on its saved transcript, which may have as many messages as the one before it.
+            .onChange(of: thread.id, initial: true) { _, _ in
+                if target == nil, imagePreview == nil { reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom) }
+            }
             .onChange(of: model.messages.count) { _, _ in
                 if target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
                     reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
