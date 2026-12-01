@@ -11,10 +11,10 @@ export async function verifySidebarPersistence(driver, { root, git, launch, quit
     const id = uuid(), thread = uuid(), path = join(root, title);
     mkdirSync(path, { recursive: true });
     return { id, title, path, allowEdits: false, selectedConversation: thread,
-      conversations: [{ id: thread, title: title + " draft", isDraft: true, archived: false, composerText: title + " unsent" }] };
+      conversations: [{ id: thread, title: title + " thread", archived: false }] };
   });
   const [alpha, beta, gamma] = projects;
-  beta.conversations[0] = { id: beta.selectedConversation, title: "Beta thread", archived: false };
+  Object.assign(gamma.conversations[0], { title: "Gamma draft", isDraft: true, composerText: "Gamma unsent" });
   const empty = { id: uuid(), title: "Empty", path: join(root, "Empty"), allowEdits: false, conversations: [] };
   mkdirSync(empty.path, { recursive: true });
   projects.push(empty);

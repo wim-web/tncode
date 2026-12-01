@@ -421,6 +421,7 @@ final class ComposerDraftTests: XCTestCase {
 
         await wait(for: .ready, in: model)
         model.draft = "Send this message"
+        XCTAssertEqual(shelves(grouped: false).emptyProjects.map(\.id), [project.id])
         XCTAssertTrue(shelves(grouped: false).drafts.isEmpty)
         model.send()
         XCTAssertEqual(shelves(grouped: false).drafts.map(\.id), [draft.id])
@@ -433,6 +434,41 @@ final class ComposerDraftTests: XCTestCase {
         XCTAssertTrue(flat.emptyProjects.isEmpty)
         XCTAssertEqual(shelves(grouped: true).folderRows.map(\.id), [draft.id])
         XCTAssertEqual(model.conversation?.id, draft.id)
+
+        try model.archiveConversation(draft.id, in: project.id, archived: true)
+        XCTAssertEqual(model.conversation?.isDraft, true)
+        XCTAssertTrue(shelves(grouped: false).emptyProjects.isEmpty)
+        XCTAssertTrue(shelves(grouped: true).groups.isEmpty)
+    }
+
+    func testEmptyProjectPlaceholderEndsWhenLeavingOrDiscardingItsFirstDraft() throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        func expectProjects(_ ids: [UUID], line: UInt = #line) {
+            let flat = SidebarShelves(model: model, grouped: false, openDraftListing: nil)
+            let grouped = SidebarShelves(model: model, grouped: true, openDraftListing: nil)
+            XCTAssertEqual(flat.emptyProjects.map(\.id), ids, line: line)
+            XCTAssertEqual(grouped.groups.map(\.id), ids, line: line)
+        }
+
+        try model.openProject(fixture.project)
+        let first = try XCTUnwrap(model.draftProjectScope)
+        expectProjects([first.projectID])
+        let other = fixture.root.appending(path: "Other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        try model.openProject(other)
+        let second = try XCTUnwrap(model.draftProjectScope)
+        expectProjects([second.projectID])
+
+        model.draft = "Discard this draft"
+        model.discardDraft(second.threadID, in: second.projectID)
+        XCTAssertNotEqual(model.conversation?.id, second.threadID)
+        expectProjects([])
+        model.selectConversation(first.threadID, in: first.projectID)
+        XCTAssertEqual(model.conversation?.id, first.threadID)
+        expectProjects([])
+        XCTAssertEqual(Set(model.sidebarProjectGroups.map(\.id)), [first.projectID, second.projectID])
     }
 
     func testSendRetainsUnrecordedTextAndClearsRecordedText() async throws {

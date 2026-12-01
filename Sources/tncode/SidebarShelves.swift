@@ -39,6 +39,14 @@ struct SidebarShelves {
             if let openDraftListing, openDraftListing.applies(to: link.thread) { return openDraftListing.listed }
             return true
         }
+        let emptyDraftProjectID: UUID?
+        if !model.showArchive, let project = model.project, !project.isScratch, let draft = model.conversation,
+           draft.id == model.newlyAddedProjectThreadID, draft.canDiscardDraft,
+           !allThreads.contains(where: { $0.project.id == project.id }) {
+            emptyDraftProjectID = project.id
+        } else {
+            emptyDraftProjectID = nil
+        }
         hasThreads = !allThreads.isEmpty
         drafts = model.showArchive ? [] : allThreads.filter { $0.thread.isDraft == true }
         let draftIDs = Set(drafts.map(\.id))
@@ -60,7 +68,8 @@ struct SidebarShelves {
             }
             groups = filteredProjects.compactMap { project in
                 let items = threadsByProject[project.id, default: []]
-                let showEmpty = !model.showArchive && (!project.isScratch || project.pinned == true || project.inSidebarScope == true)
+                let showEmpty = project.id == emptyDraftProjectID ||
+                    (!model.showArchive && (project.pinned == true || project.inSidebarScope == true))
                 guard !items.isEmpty || showEmpty else { return nil }
                 let collapsed = project.sidebarFolderCollapsed == true
                 return SidebarProjectGroup(project: project, rows: collapsed ? [] : items, hidden: collapsed ? items : [])
@@ -72,10 +81,7 @@ struct SidebarShelves {
             groups = []
             sections = []
             active = model.showArchive ? activeRows : SidebarThreadOrder.arrange(activeRows, on: .active)
-            let projectsWithThreads = Set(allThreads.map { $0.project.id })
-            emptyProjects = model.showArchive ? [] : filteredProjects.filter {
-                !$0.isScratch && !projectsWithThreads.contains($0.id)
-            }
+            emptyProjects = filteredProjects.filter { $0.id == emptyDraftProjectID }
         }
     }
 

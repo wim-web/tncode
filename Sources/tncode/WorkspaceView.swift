@@ -1120,7 +1120,7 @@ struct WorkspaceView: View {
     private func sidebarNoThreads(_ shelves: SidebarShelves) -> some View {
         let shown = shelves.drafts.count + shelves.pinned.count + shelves.active.count + shelves.snoozed.count
         let scoped = orderedProjects.filter { projectFilter.selection.contains($0.id) }
-        if !model.showArchive, !grouped, shown == 0, shelves.settled.isEmpty || !scoped.isEmpty {
+        if !model.showArchive, shelves.groups.isEmpty, shown == 0, shelves.settled.isEmpty || !scoped.isEmpty {
             VStack(spacing: 8) {
                 if scoped.isEmpty {
                     Text("No threads yet")

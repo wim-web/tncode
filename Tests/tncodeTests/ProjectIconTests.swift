@@ -23,7 +23,8 @@ final class ProjectIconTests: XCTestCase {
             let path = root.appending(path: name)
             try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
             let draft = Conversation(id: UUID(), title: "Draft", isDraft: true, composerText: "Keep the \(name) draft")
-            return Project(id: UUID(), path: path.path, title: "Same name", conversations: [draft],
+            let active = Conversation(id: UUID(), title: "Work on \(name)")
+            return Project(id: UUID(), path: path.path, title: "Same name", conversations: [draft, active],
                            selectedConversation: draft.id, modelOverride: ModelSettings(provider: .local, model: name))
         }
         let first = projects[0]

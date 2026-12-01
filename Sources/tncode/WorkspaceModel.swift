@@ -205,6 +205,8 @@ final class WorkspaceModel: ObservableObject {
     private var composerDraftGenerations: [UUID: UUID] = [:]
     private var pendingAttachmentImports: [ComposerAttachmentTarget: Int] = [:]
     private(set) var threadSelectionRevision = 0
+    /// The first thread opened when attaching a project, until the selection changes.
+    private(set) var newlyAddedProjectThreadID: UUID?
     lazy var gitHubIssueSessions = GitHubIssueSessions { [weak self] in
         guard let store = self?.store else { throw WorkspaceError("Could not open the workspace.") }
         return store
@@ -1303,6 +1305,11 @@ final class WorkspaceModel: ObservableObject {
         let previousScope = gitHubScope
         let previousDraft = draft
         let previousThreadID = conversation?.id
+        let nextThreadID = updated.activeProject?.selectedConversation
+        if updated.selectedProject != workspace.selectedProject || nextThreadID != previousThreadID {
+            let alreadyAttached = workspace.projects.contains { $0.id == updated.selectedProject && $0.detached != true }
+            newlyAddedProjectThreadID = alreadyAttached ? nil : nextThreadID
+        }
         recordNavigation(to: updated, change: navigation)
         if let target = failedStartupDraftProject,
            updated.selectedProject != workspace.selectedProject ||
