@@ -91,42 +91,56 @@ enum ComposerSlashCommand: String, CaseIterable {
     case model, side, btw, clear
 }
 
-/// A Pi skill in the `$` and `/` menus. Its source decides the badge T3 Code shows beside it.
+/// A skill of Pi, Claude or Codex in the `$` and `/` menus. Its source decides the badge T3 Code shows beside it.
 struct ComposerSkill: Equatable {
-    enum Source { case project, personal, other }
+    enum Source { case app, repo, project, personal, system, other }
 
     let name: String
     let description: String?
     let scope: String?
+    /// The skill's SKILL.md, when the agent says where it is.
+    let path: String?
 
     init?(_ command: PiCommand) {
         guard let name = command.skillName, !name.isEmpty else { return nil }
         self.name = name
         description = command.description
         scope = command.scope
+        path = command.path
     }
 
-    /// providerSkills.ts `resolveProviderSkillSourceKind` with Pi's scopes.
+    /// providerSkills.ts `resolveProviderSkillSourceKind`, with Pi's scopes: a Codex plugin's skill is an app's, and
+    /// the scope tells the rest.
     var source: Source {
-        switch scope?.trimmingCharacters(in: .whitespaces).lowercased() {
+        if let path, path.contains("/.codex/plugins/") || path.contains("/.agents/plugins/") {
+            return .app
+        }
+        return switch scope?.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "repo", "repository": .repo
         case "project", "workspace", "local": .project
         case "user", "personal", "global": .personal
+        case "system": .system
         default: .other
         }
     }
 
     func badge(withSkillSuffix suffix: Bool) -> String {
         switch source {
+        case .app: suffix ? String(localized: "App Skill") : String(localized: "App")
+        case .repo: suffix ? String(localized: "Repo Skill") : String(localized: "Repo")
         case .project: suffix ? String(localized: "Project Skill") : String(localized: "skill.source.project", defaultValue: "Project")
         case .personal: suffix ? String(localized: "Personal Skill") : String(localized: "Personal")
+        case .system: suffix ? String(localized: "System Skill") : String(localized: "System")
         case .other: suffix ? String(localized: "Provider Skill") : String(localized: "Provider")
         }
     }
 
     var badgeIcon: LucideGlyph {
         switch source {
-        case .project: .folder
+        case .app: .blocks
+        case .repo, .project: .folder
         case .personal: .userRound
+        case .system: .settings
         case .other: .package
         }
     }

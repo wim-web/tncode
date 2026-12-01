@@ -27,10 +27,13 @@ import { toolPermissions } from "./tool-approval.mjs";
 //                         ask(questions, signal) → Promise<{ status, answers? }>, notice(level, text) }
 // AgentSession:
 //   supportsImages      whether turns accept PNG and JPEG images
-//   turn({ text, images, onText, onActivity, signal }) → Promise<{ text, error? }>
-//                       images are [{ mimeType, data (base64) }]; onText(reply so far); onActivity(short label).
+//   skills?             the agent's skills for the folder: [{ name, path?, description?, shortDescription?, scope?,
+//                       enabled?, userInvocable? }], for the composer's `$` and `/` menus
+//   turn({ text, images, mentions, onText, onActivity, signal }) → Promise<{ text, error? }>
+//                       images are [{ mimeType, data (base64) }]; mentions is { from, to }, the part of `text` the
+//                       user typed, where `$name` names a skill; onText(reply so far); onActivity(short label).
 //                       Resolves when the turn ends, also after `signal` aborts; `text` is the reply to save.
-//   steer?({ text, images }) → Promise<boolean>   adds input to the running turn; false when the agent refused it
+//   steer?({ text, images, mentions }) → Promise<boolean>   adds input to the running turn; false when the agent refused it
 //   close() → Promise<void>
 const adapters = {
   codex: "./codex-agent.mjs",
@@ -193,7 +196,30 @@ async function open(command) {
     return;
   }
   agent = session;
-  emit({ type: "ready", messages: transcript.history(), supportsImages: agent.supportsImages === true, commands: [] });
+  emit({
+    type: "ready", messages: transcript.history(), supportsImages: agent.supportsImages === true,
+    commands: skillCommands(agent.skills),
+  });
+}
+
+/**
+ * The agent's skills as the composer's commands, as T3 Code lists them: the ones that are on and that the user may
+ * call, once per name, described by their short description.
+ */
+function skillCommands(skills) {
+  const text = (value) => typeof value === "string" && value.trim() ? value.trim() : undefined;
+  const seen = new Set();
+  return (Array.isArray(skills) ? skills : []).flatMap((skill) => {
+    const name = text(skill?.name);
+    if (!name || skill.enabled === false || skill.userInvocable === false || seen.has(name.toLowerCase())) return [];
+    seen.add(name.toLowerCase());
+    const description = text(skill.shortDescription) ?? text(skill.description);
+    return [{
+      name: `skill:${name}`, source: "skill",
+      ...(description && { description }), ...(text(skill.scope) && { scope: text(skill.scope) }),
+      ...(text(skill.path) && { path: skill.path }),
+    }];
+  });
 }
 
 // T3 Code's `DEFAULT_TEXT_GENERATION_REASONING_EFFORT`: commit messages run cheaper than conversations.
@@ -247,8 +273,12 @@ async function prompt(command) {
       error = inputError.message;
       return;
     }
+    // prepareInput puts the user's text first; skills count only there.
+    const mentions = { from: 0, to: text.length };
     if (typeof sideChatContext === "string" && sideChatContext.length <= 8000) {
       prepared.prompt = sideChatContext + "\n\n" + prepared.prompt;
+      mentions.from += sideChatContext.length + 2;
+      mentions.to += sideChatContext.length + 2;
     }
     // Threads mentioned with `@` go along as T3 Code's thread context, read with tncode's read_thread.
     const threads = Array.isArray(command.threadContexts) ? command.threadContexts.slice(0, 20) : [];
@@ -265,6 +295,7 @@ async function prompt(command) {
     const result = await agent.turn({
       text: prepared.prompt,
       images: prepared.images,
+      mentions,
       signal: controller.signal,
       onText: (value) => {
         if (active !== run || typeof value !== "string") return;
@@ -300,7 +331,8 @@ function steer({ turnID, queuedID, text, attachments }) {
   let prepared;
   try { prepared = prepareInput(text, attachments); }
   catch (error) { return reject(error.message); }
-  void agent.steer({ text: prepared.prompt, images: prepared.images }).then((accepted) => {
+  const mentions = { from: 0, to: text.length };
+  void agent.steer({ text: prepared.prompt, images: prepared.images, mentions }).then((accepted) => {
     if (!accepted || active !== run || run.cancelled) return reject();
     transcript.append({ role: "user", text, queuedID, attachments: prepared.attachments });
     emit({ type: "history", messages: transcript.history() });

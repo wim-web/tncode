@@ -3,7 +3,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { elicitationAcceptance, open, status, turnPermissions } from "./codex-agent.mjs";
+import {
+  codexSkillMentionText, codexSkills, elicitationAcceptance, open, status, turnPermissions,
+} from "./codex-agent.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
 
@@ -132,6 +134,33 @@ test("a new thread starts on its first turn with tncode's MCP server, live searc
   assert.deepEqual(await agent.turn({ text: "again" }), { text: "echo again" });
   assert.equal(f.requests("thread/start").length, 1);
   assert.deepEqual(fake.calls.sessions, ["thread-new"]);
+});
+
+test("the folder's skills come from skills/list, and a skill typed after another currency sign reaches Codex as $",
+  async (t) => {
+    const f = fixture(t);
+    const { agent } = await session(t, f);
+    assert.deepEqual(f.requests("skills/list").map(({ params }) => params), [{ cwds: [f.cwd] }]);
+    assert.deepEqual(agent.skills, [
+      { name: "review", path: `${f.cwd}/.agents/skills/review/SKILL.md`, enabled: true,
+        description: "Reviews every change.", scope: "repo", displayName: "Review", shortDescription: "Review the diff" },
+      { name: "notes", path: "/home/.codex/skills/notes/SKILL.md", enabled: false, description: "Takes notes.",
+        scope: "user" },
+    ]);
+    // Only the user's words change; a side chat's context and attached text stay as they are.
+    await agent.turn({ text: "Context €notes\n\nhello €review\n\n€notes", mentions: { from: 16, to: 29 } });
+    assert.equal(f.requests("turn/start")[0].params.input[0].text, "Context €notes\n\nhello $review\n\n€notes");
+  });
+
+test("skills/list answers for the asked folder, or for every folder it lists", () => {
+  const response = { data: [
+    { cwd: "/a", skills: [{ name: "one", path: "/a/one", enabled: true }, { path: "/a/nameless" }] },
+    { cwd: "/b", skills: [{ name: "two", path: "/b/two", enabled: true }] },
+  ] };
+  assert.deepEqual(codexSkills(response, "/b").map(({ name }) => name), ["two"]);
+  assert.deepEqual(codexSkills(response, "/c").map(({ name }) => name), ["one", "two"]);
+  assert.deepEqual(codexSkills(undefined, "/a"), []);
+  assert.equal(codexSkillMentionText("Pay $5, run £review and ¥x9"), "Pay $5, run $review and $x9");
 });
 
 test("every turn carries its permission mode, and the user's search and summary settings are kept", async (t) => {

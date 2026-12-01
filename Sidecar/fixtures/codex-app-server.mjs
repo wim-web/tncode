@@ -182,6 +182,13 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
       if (process.env.CODEX_FIXTURE_MODELS === "fail") return fail(-32603, "catalog unavailable");
       return params?.cursor === "page-2" ? reply({ data: [models[1]], nextCursor: null })
         : reply({ data: [models[0]], nextCursor: "page-2" });
+    case "skills/list":
+      return reply({ data: params.cwds.map((cwd) => ({ cwd, errors: [], skills: [
+        { name: "review", description: "Reviews every change.", path: `${cwd}/.agents/skills/review/SKILL.md`,
+          interface: { displayName: "Review", shortDescription: "Review the diff" }, scope: "repo", enabled: true },
+        { name: "notes", description: "Takes notes.", path: "/home/.codex/skills/notes/SKILL.md", scope: "user",
+          enabled: false },
+      ] })) });
     case "thread/start":
       return reply({ thread: { id: "thread-new" }, model: params.model });
     case "thread/unarchive":

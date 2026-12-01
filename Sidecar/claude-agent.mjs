@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { query as sdkQuery, resolveSettings as sdkResolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import { AgentError, agentEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
+import { discoverClaudeSkills, planClaudeSkillDispatch, userInvocableSkills } from "./claude-skills.mjs";
 
 // Claude through the user's own Claude Code, driven with the Claude Agent SDK the way T3 Code's Claude provider is
 // (ClaudeAdapterV2.ts for threads, ClaudeProvider.ts for status). The SDK always gets the user's `claude`; the copy of
@@ -87,6 +88,23 @@ export async function open(options, overrides = {}) {
   function launchSetup() {
     setup ??= readLaunchSetup(launch, { cwd, userHome });
     return setup;
+  }
+
+  // The skills Claude Code loads here, read again for each message as T3 Code does, so a new one works at once.
+  function skills() {
+    try {
+      return discoverClaudeSkills({
+        cwd, home: runtime.home, env: runtime.env ?? process.env, userHome,
+        addDirectories: launch.directories.map((path) => launchPath(path, { cwd, userHome })),
+        pluginDirectories: launch.plugins.map((path) => launchPath(path, { cwd, userHome })),
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  function skillsByName() {
+    return new Map(userInvocableSkills(skills()).map((skill) => [skill.name, skill]));
   }
 
   async function permissionPolicy() {
@@ -376,7 +394,7 @@ export async function open(options, overrides = {}) {
     turn.finish?.({});
   }
 
-  async function turn({ text, images = [], onText, onActivity, signal }) {
+  async function turn({ text, images = [], mentions, onText, onActivity, signal }) {
     if (closed) return { text: "", error: "This conversation is closed." };
     const run = {
       uuid: randomUUID(), prompts: new Set(), steers: new Map(), segments: [], blocks: new Map(), streamed: new Set(),
@@ -421,7 +439,7 @@ export async function open(options, overrides = {}) {
         };
         run.live = handle;
         signal?.addEventListener("abort", abort, { once: true });
-        handle.input.push(userMessage(text, images, { uuid: run.uuid }));
+        handle.input.push(userMessage(text, images, { uuid: run.uuid, skills: skillsByName(), mentions }));
         if (handle.ended) run.finish({ error: endedError(handle) });
       });
     } finally {
@@ -431,8 +449,9 @@ export async function open(options, overrides = {}) {
 
   return {
     supportsImages: true,
+    skills: skills(),
     turn,
-    async steer({ text, images = [] }) {
+    async steer({ text, images = [], mentions }) {
       const run = current;
       const handle = run?.live;
       if (!run || run.done || run.stopping || !handle || handle.ended || live !== handle) return false;
@@ -440,7 +459,7 @@ export async function open(options, overrides = {}) {
       run.prompts.add(uuid);
       run.steers.set(uuid, text);
       // "now" would cancel the tool calls in flight; "next" waits for them, as T3 Code steers.
-      handle.input.push(userMessage(text, images, { uuid, priority: "next" }));
+      handle.input.push(userMessage(text, images, { uuid, priority: "next", skills: skillsByName(), mentions }));
       return true;
     },
     async close() {
@@ -625,16 +644,19 @@ export function parseLaunchArguments(text) {
   return { flags, directories, plugins };
 }
 
+/** A folder or file named in the Launch arguments: `~` is the home folder, and a relative path is the thread's folder's. */
+function launchPath(path, { cwd, userHome }) {
+  const value = path.trim();
+  return value === "~" || value.startsWith("~/") ? expandHome(value, userHome) : resolve(cwd ?? userHome, value);
+}
+
 // The launch arguments that become SDK options: Claude Code would otherwise lose them to the SDK's own.
 function readLaunchSetup(launch, { cwd, userHome }) {
   const {
     "permission-mode": _mode, "dangerously-skip-permissions": _skip, "append-system-prompt": appendText,
     "append-system-prompt-file": appendFile, settings: settingsArg, ...extraArgs
   } = launch.flags;
-  const filePath = (path) => {
-    const value = path.trim();
-    return value === "~" || value.startsWith("~/") ? expandHome(value, userHome) : resolve(cwd ?? userHome, value);
-  };
+  const filePath = (path) => launchPath(path, { cwd, userHome });
   let settings;
   if (typeof settingsArg === "string") {
     const inline = settingsArg.trim().startsWith("{");
@@ -693,12 +715,17 @@ async function bypassAvailability({ cwd, home, customHome, launchSettings, sdk }
   };
 }
 
-/** A user message for Claude Code: images first, then the text, as T3 Code sends them. */
-export function userMessage(text, images = [], { uuid, priority } = {}) {
-  const content = images.length
+/**
+ * A user message for Claude Code: images first, then the text, as T3 Code sends them. With `skills` (by name), a `$name`
+ * the user typed in `mentions` runs that skill as `/name` (planClaudeSkillDispatch).
+ */
+export function userMessage(text, images = [], { uuid, priority, skills, mentions } = {}) {
+  const dispatch = skills ? planClaudeSkillDispatch(text, skills, mentions) : undefined;
+  const texts = dispatch ? [dispatch.leadingText, dispatch.commandText].filter(Boolean) : text ? [text] : [];
+  const content = images.length || dispatch
     ? [
       ...images.map(({ mimeType, data }) => ({ type: "image", source: { type: "base64", media_type: mimeType, data } })),
-      ...(text ? [{ type: "text", text }] : []),
+      ...texts.map((value) => ({ type: "text", text: value })),
     ]
     : text;
   return {

@@ -165,6 +165,30 @@ test("approvals, questions, steering and Stop go through tncode's cards and inpu
   assert.deepEqual([stopped.messages.at(-1).text, stopped.messages.at(-1).incompleteReply], ["partial reply", "interrupted"]);
 });
 
+test("an agent's skills reach the composer, and only the user's own words name them", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID().toUpperCase(), { config: { provider: "codex", model: "gpt-skills" } }));
+  const ready = await worker.next((event) => event.type === "ready");
+  assert.deepEqual(ready.commands, [
+    { name: "skill:review", source: "skill", description: "Review the diff", scope: "repo",
+      path: "/repo/.codex/skills/review/SKILL.md" },
+    { name: "skill:deploy", source: "skill", description: "Ships it.", scope: "user",
+      path: "/home/.claude/skills/deploy/SKILL.md" },
+  ]);
+
+  // A side chat's context comes before the user's words, attached text after them.
+  const turnID = randomUUID().toUpperCase();
+  const attachmentID = randomUUID().toUpperCase();
+  worker.send({
+    type: "prompt", turnID, text: "mentions $review", sideChatContext: "Earlier: $deploy",
+    attachments: [{ id: attachmentID, name: "notes.txt",
+      payload: { mimeType: "text/plain", data: Buffer.from("$deploy").toString("base64") } }],
+  });
+  assert.equal((await worker.next((event) => event.type === "finished")).messages.at(-1).text, "typed=mentions $review");
+});
+
 test("a folder with Pi's history does not open on an agent", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
