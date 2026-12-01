@@ -557,7 +557,7 @@ final class QueuedMessageTests: XCTestCase {
         XCTAssertNil(model.turnStatus(of: fixture.thread))
         XCTAssertNil(model.workingSince(fixture.thread))
         // It ended while open, so the sidebar has nothing unread to show.
-        XCTAssertTrue(model.backgroundTurnResults.isEmpty)
+        XCTAssertNil(model.unseenTurnEnd(of: fixture.thread))
     }
 
     /// A turn that finishes while another thread is open shows Done until its thread is opened.
@@ -571,14 +571,85 @@ final class QueuedMessageTests: XCTestCase {
         let active = try first.start("Background turn", in: model)
         model.selectConversation(fixture.other, in: fixture.project)
         fixture.worker.emit(.ready([]))
-        XCTAssertNil(model.backgroundTurnResults[fixture.thread])
+        XCTAssertNil(model.unseenTurnEnd(of: fixture.thread))
         first.finish(active)
-        XCTAssertEqual(model.backgroundTurnResults[fixture.thread], .done)
+        XCTAssertEqual(model.unseenTurnEnd(of: fixture.thread), .done)
         XCTAssertNil(model.workingSince(fixture.thread))
         XCTAssertNil(model.error)
 
         model.selectConversation(fixture.thread, in: fixture.project)
-        XCTAssertNil(model.backgroundTurnResults[fixture.thread])
+        XCTAssertNil(model.unseenTurnEnd(of: fixture.thread))
+    }
+
+    /// T3 Code counts a visit only while its window is visible and focused: the open thread's turn that ends while
+    /// the user is in another app shows Done until they come back.
+    @MainActor
+    func testTheOpenThreadIsDoneWhenItsTurnEndsOutOfSight() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let active = try fixture.worker.start("Long turn", in: model)
+        model.setWorkspaceViewed(false)
+        fixture.worker.finish(active)
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.unseenTurnEnd(of: fixture.thread), .done)
+        XCTAssertNil(model.error)
+
+        model.setWorkspaceViewed(true)
+        XCTAssertNil(model.unseenTurnEnd(of: fixture.thread))
+
+        // An error ends it as Failed.
+        let failing = try fixture.worker.start("Failing turn", in: model)
+        model.setWorkspaceViewed(false)
+        fixture.worker.finish(failing, error: "The model request failed.")
+        XCTAssertEqual(model.unseenTurnEnd(of: fixture.thread), .failed)
+    }
+
+    @MainActor
+    func testTheOpenThreadFailsWhenItsAgentDisconnectsOutOfSight() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        _ = try fixture.worker.start("Long turn", in: model)
+        model.setWorkspaceViewed(false)
+        fixture.worker.emit(.fatal("The agent crashed."))
+        XCTAssertEqual(model.unseenTurnEnd(of: fixture.thread), .failed)
+    }
+
+    /// Done is saved with the thread, as T3 Code keeps its last visit, so it outlasts a restart until it's opened.
+    @MainActor
+    func testDoneOutlastsARestartUntilTheThreadIsOpened() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        var model: WorkspaceModel? = fixture.open()
+        let first = fixture.worker
+        let active = try first.start("Background turn", in: XCTUnwrap(model))
+        model?.selectConversation(fixture.other, in: fixture.project)
+        fixture.worker.emit(.ready([]))
+        first.finish(active)
+        model?.shutdown()
+        model = nil
+
+        var restarted: WorkspaceModel? = fixture.open(restart: true)
+        let reopened = try XCTUnwrap(restarted)
+        XCTAssertNil(reopened.startupFailure.map { "\($0)" })
+        XCTAssertNotEqual(reopened.conversation?.id, fixture.thread)
+        XCTAssertEqual(reopened.unseenTurnEnd(of: fixture.thread), .done)
+        // Opening it while the window is out of sight doesn't count as seeing it.
+        reopened.setWorkspaceViewed(false)
+        reopened.selectConversation(fixture.thread, in: fixture.project)
+        XCTAssertEqual(reopened.conversation?.id, fixture.thread)
+        XCTAssertEqual(reopened.unseenTurnEnd(of: fixture.thread), .done)
+        reopened.setWorkspaceViewed(true)
+        XCTAssertNil(reopened.unseenTurnEnd(of: fixture.thread))
+        reopened.shutdown()
+        restarted = nil
+
+        let again = fixture.open(restart: true)
+        defer { again.shutdown() }
+        XCTAssertNil(again.unseenTurnEnd(of: fixture.thread))
     }
 
     @MainActor
@@ -595,7 +666,7 @@ final class QueuedMessageTests: XCTestCase {
         first.finish(active, error: "The model request failed.")
         XCTAssertTrue(first.closed)
         XCTAssertTrue(model.backgroundTurns.isEmpty)
-        XCTAssertEqual(model.backgroundTurnResults[fixture.thread], .failed)
+        XCTAssertEqual(model.unseenTurnEnd(of: fixture.thread), .failed)
         XCTAssertEqual(model.repositoryRevision, revision + 1)
         XCTAssertNil(model.error)
 
@@ -604,7 +675,7 @@ final class QueuedMessageTests: XCTestCase {
         XCTAssertFalse(reopened === first)
         XCTAssertEqual(model.phase, .connecting)
         XCTAssertEqual(model.error, "The model request failed.")
-        XCTAssertNil(model.backgroundTurnResults[fixture.thread])
+        XCTAssertNil(model.unseenTurnEnd(of: fixture.thread))
         reopened.emit(.ready([ChatMessage(id: active.turnID.uuidString, role: .user, text: "Background turn")]))
         XCTAssertEqual(model.phase, .ready)
         XCTAssertEqual(model.messages.map(\.text), ["Background turn"])

@@ -51,12 +51,12 @@ struct SidebarRowState: Equatable {
     }
 
     let status: Status
-    /// A background turn ended with an answer the user hasn't opened yet.
+    /// A turn ended with an answer the user hasn't seen yet.
     let isUnread: Bool
     /// The thread's snooze ran out and it hasn't been opened since.
     let isWoke: Bool
 
-    init(turn: WorkspaceModel.BackgroundTurnStatus?, result: WorkspaceModel.BackgroundTurnResult?,
+    init(turn: WorkspaceModel.BackgroundTurnStatus?, result: UnseenTurnEnd?,
          worktreeLaunch: WorktreeLaunch?, woke: Bool) {
         if turn == .pendingApproval {
             status = .approval

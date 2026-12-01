@@ -330,6 +330,12 @@ struct WorktreeLaunch: Codable {
     var canInterrupt: Bool { interruption == nil && !awaitingHistory }
 }
 
+/// How a thread's last turn ended, kept until the user views the thread: T3 Code's unseen completion (the sidebar's
+/// Done) and its Failed.
+enum UnseenTurnEnd: String, Codable {
+    case done, failed
+}
+
 struct Conversation: Codable, Identifiable {
     struct ComposerSubmission: Codable {
         let previousUserMessageID: String?
@@ -366,6 +372,9 @@ struct Conversation: Codable, Identifiable {
     var sidebarAnchorAt: Date?
     var sidebarPinOrder: String?
     var sidebarActiveOrder: String?
+    /// A turn that ended while the user wasn't viewing the thread. Saved, as T3 Code keeps a thread's last visit, so
+    /// Done and Failed outlast a restart.
+    var unseenTurnEnd: UnseenTurnEnd?
 
     var workingLocation: ThreadLocation { location ?? .project }
     /// Untitled drafts store the English placeholder title; show it in the interface language.
