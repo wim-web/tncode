@@ -296,6 +296,38 @@ final class ComposerDraftTests: XCTestCase {
         }
     }
 
+    func testAddedProjectAndFirstSendAppearInTheSidebarWithoutSwitchingThreads() async throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        try model.openProject(fixture.project)
+        let project = try XCTUnwrap(model.project)
+        let draft = try XCTUnwrap(model.conversation)
+        let listing = OpenDraftListing(threadID: draft.id, listed: model.showsInSidebar(draft), title: draft.displayTitle)
+        func shelves(grouped: Bool) -> SidebarShelves {
+            SidebarShelves(model: model, grouped: grouped, openDraftListing: listing)
+        }
+
+        XCTAssertEqual(shelves(grouped: false).emptyProjects.map(\.id), [project.id])
+        XCTAssertEqual(shelves(grouped: true).groups.map(\.id), [project.id])
+        XCTAssertTrue(shelves(grouped: false).drafts.isEmpty)
+
+        await wait(for: .ready, in: model)
+        model.draft = "Send this message"
+        XCTAssertTrue(shelves(grouped: false).drafts.isEmpty)
+        model.send()
+        XCTAssertEqual(shelves(grouped: false).drafts.map(\.id), [draft.id])
+        await wait(for: .ready, in: model)
+
+        let flat = shelves(grouped: false)
+        XCTAssertEqual(flat.active.map(\.id), [draft.id])
+        XCTAssertEqual(flat.active.first?.thread.title, "Send this message")
+        XCTAssertTrue(flat.drafts.isEmpty)
+        XCTAssertTrue(flat.emptyProjects.isEmpty)
+        XCTAssertEqual(shelves(grouped: true).folderRows.map(\.id), [draft.id])
+        XCTAssertEqual(model.conversation?.id, draft.id)
+    }
+
     func testSendRetainsUnrecordedTextAndClearsRecordedText() async throws {
         let fixture = try Fixture()
         let model = fixture.open()

@@ -4,6 +4,36 @@ import XCTest
 
 final class SidebarFilterTests: XCTestCase {
     @MainActor
+    func testEmptyProjectRowsRespectTheProjectFilterAndArchive() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let empty = project("Empty", in: root, threads: [])
+        let archived = thread("Archived", at: 1, archived: true)
+        let pinned = thread("Pinned", at: 2, shelf: .pinned)
+        let other = project("Other", in: root, threads: [pinned, archived])
+        let scratch = Project(id: UUID(), path: root.path, title: "No project", kind: .scratch)
+        try WorkspaceStore(root: root).save(Workspace(projects: [empty, other, scratch]))
+        let model = WorkspaceModel(root: root, keychainService: UUID().uuidString)
+        defer { model.terminate() }
+        func shelves(grouped: Bool) -> SidebarShelves {
+            SidebarShelves(model: model, grouped: grouped, openDraftListing: nil)
+        }
+
+        XCTAssertEqual(shelves(grouped: false).emptyProjects.map(\.id), [empty.id])
+        XCTAssertEqual(shelves(grouped: false).pinned.map(\.id), [pinned.id])
+        model.updateSidebarScope { $0.selectOnly(other.id) }
+        XCTAssertTrue(shelves(grouped: false).emptyProjects.isEmpty)
+        XCTAssertEqual(shelves(grouped: true).groups.map(\.id), [other.id])
+
+        model.updateSidebarScope { $0.clear() }
+        model.showArchive = true
+        XCTAssertTrue(shelves(grouped: false).emptyProjects.isEmpty)
+        let archive = shelves(grouped: true)
+        XCTAssertEqual(archive.groups.map(\.id), [other.id])
+        XCTAssertEqual(archive.folderRows.map(\.id), [archived.id])
+    }
+
+    @MainActor
     func testProjectScopeArchiveAndPins() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let alphaThread = thread("Alpha build", at: 3)
