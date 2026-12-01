@@ -295,7 +295,10 @@ struct WorkspaceView: View {
     private var accent: Color { palette.primary }
 
     var body: some View {
-        workspaceBody
+        // Each AnyView here, in workspaceBody and in workspaceContent ends one modifier chain's type. Left as one
+        // type nested through all three, Swift resolved its metadata layer by layer at launch, about 0.3 s of the
+        // 1.2 s until the window showed.
+        AnyView(workspaceBody)
             // The window hides its title bar; the sidebar strip and header share its 52pt band.
             .ignoresSafeArea(.container, edges: .top)
             .overlayPreferenceValue(ComposerModelAnchor.self) { anchor in
@@ -615,7 +618,7 @@ struct WorkspaceView: View {
         let images = imagePreview.map { previewImages(for: $0.opener.owner) } ?? []
         let imageIndex = imagePreview?.index(in: images)
         let fileContent = filePreview.flatMap { filePreviewContent(for: $0) }
-        return workspaceSurface(images: images, imageIndex: imageIndex, fileContent: fileContent)
+        return AnyView(workspaceSurface(images: images, imageIndex: imageIndex, fileContent: fileContent))
         .onReceive(model.sidebarCommand) { command in
             if imageIndex == nil && fileContent == nil && deletingSideChat == nil { handleSidebarCommand(command) }
         }
@@ -703,7 +706,7 @@ struct WorkspaceView: View {
 
     private var workspaceBody: some View {
         let branchRequest = copyBranchReadRequest
-        return workspaceContent
+        return AnyView(workspaceContent)
         .task(id: branchRequest) {
             var branches: [String: String] = [:]
             for path in branchRequest.paths {
