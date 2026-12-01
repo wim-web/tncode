@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { AgentError } from "./agent-exec.mjs";
+import { compileClaudeSelection } from "./claude-models.mjs";
 import {
   activityLabel, modelList, open, parseLaunchArguments, readLimits, resultError, spawnClaudeCode, status,
 } from "./claude-agent.mjs";
@@ -149,14 +150,16 @@ test("efforts, Claude's home and launch arguments become SDK options", async (t)
   });
   await turnOf(session, "hi");
   const { options } = sdk.queries[0];
-  assert.equal("effort" in options, false);
+  // An effort the model does not list runs at the model's default, as in T3 Code.
+  assert.equal(options.effort, "medium");
   assert.equal(options.env.CLAUDE_CONFIG_DIR, join(home, ".claude_personal"));
   assert.equal(options.permissionMode, "acceptEdits");
   assert.deepEqual(options.extraArgs, { chrome: null, "max-budget-usd": "3" });
   assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: "Be brief.\n\n--also this" });
   assert.deepEqual(options.additionalDirectories, [resolve(home, "../a"), resolve(home, "../b")]);
   assert.deepEqual(options.plugins, [{ type: "local", path: join(home, "plugin") }]);
-  assert.deepEqual(options.settings, { model: "x" });
+  // The model's options join the --settings launch argument; Fast Mode stays off unless chosen.
+  assert.deepEqual(options.settings, { model: "x", fastMode: false });
   await session.close();
 
   const broken = fakeClaudeSdk({ onPrompt: echoWords });
@@ -537,9 +540,18 @@ test("status reads the account and models from a Claude Code that is never given
   assert.equal(ready.error, undefined);
   assert.deepEqual(ready.models[0],
     { id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"],
-      defaultEffort: "medium", isDefault: true });
-  assert.deepEqual(ready.models.find(({ id }) => id === "claude-haiku-4-5"),
-    { id: "claude-haiku-4-5", name: "Claude Haiku 4.5", isLegacy: true });
+      defaultEffort: "medium", isDefault: true, options: [
+        { id: "ultracode", label: "Ultracode", type: "boolean" },
+        { id: "fastMode", label: "Fast Mode", type: "boolean" },
+      ] });
+  assert.deepEqual(ready.models.find(({ id }) => id === "claude-sonnet-4-6").options, [{
+    id: "contextWindow", label: "Context Window", type: "select",
+    options: [{ id: "200k", label: "200k" }, { id: "1m", label: "1M" }], currentValue: "200k",
+  }]);
+  assert.deepEqual(ready.models.find(({ id }) => id === "claude-haiku-4-5"), {
+    id: "claude-haiku-4-5", name: "Claude Haiku 4.5", isLegacy: true,
+    options: [{ id: "thinking", label: "Thinking", type: "boolean", currentValue: true }],
+  });
   assert.deepEqual(ready.models.at(-1), { id: "claude-next-1", name: "Next 1", efforts: ["low", "max"] });
   assert.equal(ready.models.filter(({ isDefault }) => isDefault).length, 1);
 
@@ -673,6 +685,30 @@ test("result errors, activity labels and models read like T3 Code's", () => {
   assert.equal(activityLabel("Bash", { command: "x".repeat(300) }).length, 200);
   assert.equal(modelList().filter(({ isLegacy }) => !isLegacy).map(({ id }) => id).join(),
     "claude-opus-5-5,claude-sonnet-5-5,claude-fable-5-2,claude-haiku-5-5");
+});
+
+test("the chosen options become the model id, effort and settings Claude Code takes, as in T3 Code", async (t) => {
+  assert.deepEqual(compileClaudeSelection({ model: "claude-opus-5-5", effort: "xhigh",
+    modelOptions: { fastMode: true, ultracode: true, contextWindow: "1m", thinking: false } }),
+  { model: "claude-opus-5-5", effort: "xhigh", settings: { fastMode: true, ultracode: true } });
+  // The 1M context window is a model suffix; efforts some models take as another level are sent as that level.
+  assert.deepEqual(compileClaudeSelection({ model: "claude-opus-4-6", effort: "max", modelOptions: {} }),
+    { model: "claude-opus-4-6[1m]", effort: "max", settings: { fastMode: false } });
+  assert.deepEqual(compileClaudeSelection({ model: "sonnet-4.6", effort: "max", modelOptions: { contextWindow: "1m" } }),
+    { model: "claude-sonnet-4-6[1m]", effort: "high", settings: {} });
+  assert.equal(compileClaudeSelection({ model: "claude-opus-4-7", effort: "xhigh" }).effort, "max");
+  assert.deepEqual(compileClaudeSelection({ model: "claude-haiku-4-5", effort: "high", modelOptions: { thinking: false } }),
+    { model: "claude-haiku-4-5", settings: { alwaysThinkingEnabled: false } });
+  // A model outside the catalog keeps its own effort and gets no settings.
+  assert.deepEqual(compileClaudeSelection({ model: "claude-next-1", effort: "low", modelOptions: { fastMode: true } }),
+    { model: "claude-next-1", effort: "low", settings: {} });
+
+  const sdk = fakeClaudeSdk({ onPrompt: echoWords });
+  const { session } = await openClaude(t, sdk, { model: "claude-opus-4-6", modelOptions: { fastMode: true, contextWindow: "200k" } });
+  await turnOf(session, "hi");
+  assert.equal(sdk.queries[0].options.model, "claude-opus-4-6");
+  assert.deepEqual(sdk.queries[0].options.settings, { fastMode: true });
+  await session.close();
 });
 
 test("Claude Code runs in its own process group, which ends with it", async (t) => {

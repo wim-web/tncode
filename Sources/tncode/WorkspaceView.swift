@@ -5074,10 +5074,20 @@ struct WorkspaceView: View {
     private var composerModelButton: some View {
         let settings = model.effectiveModel
         let name = model.effectiveModelName
-        // The level it runs at, as T3 Code's trigger shows it, for models with an effort to choose.
-        let effort = model.effort(for: (try? settings.validated()) ?? settings)
-        let level = effort.isChoosable ? effort.selected : nil
-        let title = level.map { "\(name) \($0.label)" } ?? name
+        let current = (try? settings.validated()) ?? settings
+        // As T3 Code's trigger: the level it runs at (or Thinking on or off), a lightning bolt for a faster speed,
+        // Ultracode's icon while it is on, and the context window.
+        let effort = model.effort(for: current)
+        let options = model.modelOptions(for: current)
+        let level = effort.isChoosable ? effort.selected.label : options.thinking.map { thinking in
+            thinking.isOn ? String(localized: "\(thinking.label) On") : String(localized: "\(thinking.label) Off")
+        }
+        let mark = options.speed?.selected.mark
+        let speedNote = mark.map { $0 == .ultrafast ? String(localized: "Ultrafast mode on") : String(localized: "Fast mode on") }
+        let ultracode = options.ultracode?.isOn == true
+        let contextWindow = options.all.first { $0.id == "contextWindow" }?.valueLabel
+        let title = ([name, level, speedNote, ultracode ? String(localized: "Ultracode") : nil, contextWindow] as [String?])
+            .compactMap { $0 }.joined(separator: " ")
         return Button {
             if composerModelPicker != nil { return closeComposerModelPicker() }
             openComposerModelPicker()
@@ -5091,7 +5101,12 @@ struct WorkspaceView: View {
                     Text(name)
                         .foregroundStyle(palette.foreground.opacity(0.8))
                     if let level {
-                        Text(level.label)
+                        Text(verbatim: level)
+                    }
+                    if let mark { SpeedMark(mark: mark) }
+                    if ultracode { LucideIcon(.workflow, size: 12) }
+                    if let contextWindow {
+                        Text(verbatim: contextWindow).t3Font(size: 12, weight: .medium)
                     }
                 }
                 .lineLimit(1)
@@ -5123,7 +5138,7 @@ struct WorkspaceView: View {
             ComposerModelPicker(
                 providers: picker.providers, favorites: model.favoriteModels, current: current,
                 currentName: model.effectiveModelName, effort: model.effort(for: current),
-                disabled: !model.canChooseComposerModel,
+                options: model.modelOptions(for: current), disabled: !model.canChooseComposerModel,
                 permission: current.supportsTools ? model.project?.toolPermission.compatible(with: current.provider) : nil,
                 permissionModes: ToolPermission.offered(by: current.provider),
                 permissionDisabled: model.operationsInProgress,
@@ -5131,6 +5146,8 @@ struct WorkspaceView: View {
                     if model.chooseComposerModel(option, in: picker.scope) { refreshComposerModelPicker() }
                 }, chooseLevel: { level in
                     if model.chooseComposerThinkingLevel(level, in: picker.scope) { refreshComposerModelPicker() }
+                }, chooseOption: { id, value in
+                    if model.chooseComposerModelOption(id, value, in: picker.scope) { refreshComposerModelPicker() }
                 }, toggleFavorite: { model.toggleFavoriteModel($0) },
                 setPermission: { model.setToolPermission($0) },
                 openSetup: {

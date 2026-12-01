@@ -31,11 +31,19 @@ const models = [
     defaultReasoningEffort: "medium", inputModalities: ["text", "image"],
     supportedReasoningEfforts: ["none", "low", "medium", "high", "xhigh", "max", "ultra"]
       .map((reasoningEffort) => ({ reasoningEffort, description: reasoningEffort })),
+    additionalSpeedTiers: ["fast", "ultrafast"], defaultServiceTier: null,
+    serviceTiers: [
+      { id: "priority", name: "Fast", description: "2x speed, increased usage" },
+      { id: "ultrafast", name: "Ultrafast", description: "The fastest available responses." },
+    ],
+    availableAccessPrograms: { cyber: ["standard", "daybreakBlue"], daybreakAvailability: "available" },
   },
   {
+    // Codex before `serviceTiers` lists speeds by id only.
     id: "text-only", model: "text-only", displayName: "Text Only", hidden: false, isDefault: false,
     defaultReasoningEffort: "ultra", inputModalities: ["text"],
     supportedReasoningEfforts: [{ reasoningEffort: "ultra", description: "ultra" }],
+    additionalSpeedTiers: ["fast"],
   },
 ];
 
@@ -169,6 +177,8 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
       return reply({ config: {
         web_search: process.env.CODEX_FIXTURE_WEB_SEARCH || null,
         model_reasoning_summary: process.env.CODEX_FIXTURE_SUMMARY || null,
+        service_tier: process.env.CODEX_FIXTURE_SERVICE_TIER || null,
+        daybreak: process.env.CODEX_FIXTURE_DAYBREAK === "1" ? true : null,
       } });
     case "configRequirements/read":
       return reply({ requirements: null });

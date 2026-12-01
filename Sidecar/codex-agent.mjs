@@ -22,7 +22,7 @@ const limitWindowKinds = new Map([[5 * 60, "session"], [7 * 24 * 60, "weekly"], 
 
 // tncode's effort names and Codex's. Codex calls "off" none; efforts tncode has no name for are left out.
 const toCodexEffort = {
-  off: "none", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max",
+  off: "none", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max", ultra: "ultra",
 };
 const fromCodexEffort = Object.fromEntries(Object.entries(toCodexEffort).map(([ours, theirs]) => [theirs, ours]));
 
@@ -197,17 +197,89 @@ export async function readLimits({ runtime = {}, cwd } = {}) {
   }
 }
 
-function statusModel(model) {
+// Codex's id for its standard speed, which turn/start takes to switch a faster tier off.
+const standardTier = "default";
+// T3 Code's SERVICE_TIER_DESCRIPTIONS: its wording replaces Codex's for these tiers.
+const tierDescriptions = { ultrafast: "Even faster, more expensive" };
+// T3 Code's CYBER_ACCESS_PROGRAM_LABELS.
+const cyberAccessLabels = { standard: "Standard", daybreakBlue: "Daybreak Blue", daybreakRed: "Daybreak Red" };
+
+/** The faster speeds Codex lists for a model, as T3 Code's mapCodexModelCapabilities reads them. */
+function serviceTiers(model) {
+  const tiers = list(model.serviceTiers).filter((tier) => object(tier) && text(tier.id));
+  const listed = tiers.length
+    ? tiers.map((tier) => ({ id: text(tier.id), name: text(tier.name) ?? text(tier.id), description: text(tier.description) }))
+    // Codex before `serviceTiers` named only the ids.
+    : list(model.additionalSpeedTiers).map(text).filter(Boolean).map((id) => ({ id, name: id === "fast" ? "Fast" : id }));
+  return listed.filter(({ id }) => id !== standardTier).map(({ id, name, description }) => {
+    const shown = tierDescriptions[id] ?? description;
+    return { id, label: name, ...(shown && { description: shown }) };
+  });
+}
+
+/**
+ * The speed a model runs at without a choice, as T3 Code's applyConfiguredCodexServiceTier picks it: `service_tier`
+ * in the user's Codex config when the model offers it ("fast" also names Codex's "priority" tier), else the
+ * catalog's default for the model, else the standard speed.
+ */
+function defaultServiceTier(model, tiers, configured) {
+  const ids = [standardTier, ...tiers.map(({ id }) => id)];
+  const fromConfig = text(configured) && ids.find((id) => id === configured || (configured === "fast" && id === "priority"));
+  return fromConfig ?? (ids.includes(model.defaultServiceTier) ? model.defaultServiceTier : standardTier);
+}
+
+/**
+ * The options Codex offers for a model besides its effort, as T3 Code's mapCodexModelCapabilities,
+ * applyConfiguredCodexServiceTier and applyConfiguredCodexCyberAccess describe them: its speeds, and the cyber access
+ * programs it lists unless an API key account has them turned off. `config` is the user's Codex config, when read.
+ */
+export function codexModelOptions(model, { config, account } = {}) {
+  const options = [];
+  const tiers = serviceTiers(model ?? {});
+  if (tiers.length) {
+    options.push({
+      id: "serviceTier", label: "Service Tier", type: "select",
+      options: [{ id: standardTier, label: "Standard" }, ...tiers],
+      currentValue: defaultServiceTier(model, tiers, config?.service_tier),
+    });
+  }
+  const programs = [...new Set(list(model?.availableAccessPrograms?.cyber).map(text).filter(Boolean))];
+  const turnedOff = account?.type === "apiKey" && (!config || config.features?.api_key_cyber_access_programs === false);
+  if (programs.length && !turnedOff) {
+    const ids = programs.includes("standard") ? programs : ["standard", ...programs];
+    // `daybreak = true` prefers a Daybreak program, Blue before Red, as Codex does.
+    const daybreak = config?.daybreak === true ? ["daybreakBlue", "daybreakRed"].find((id) => ids.includes(id)) : undefined;
+    options.push({
+      id: "cyberAccessProgram", label: "Cyber Access", type: "select",
+      options: ids.map((id) => ({ id, label: cyberAccessLabels[id] ?? id })),
+      // Without the config the default is unknown, so none is marked.
+      ...(config && { currentValue: daybreak ?? (programs.includes("standard") ? "standard" : programs[0]) }),
+    });
+  }
+  return options;
+}
+
+/** The chosen value of an option the model offers, or undefined when it offers no such option or value. */
+function offeredValue(options, chosen, id) {
+  const value = chosen?.[id];
+  const option = options.find((entry) => entry.id === id);
+  if (option?.type === "select") return option.options.some((entry) => entry.id === value) ? value : undefined;
+  return option?.type === "boolean" && typeof value === "boolean" ? value : undefined;
+}
+
+function statusModel(model, context) {
   const id = modelID(model);
   if (!id) return;
   const efforts = [...new Set(list(model.supportedReasoningEfforts)
     .map((option) => fromCodexEffort[option?.reasoningEffort]).filter(Boolean))];
   const defaultEffort = fromCodexEffort[model.defaultReasoningEffort];
+  const options = codexModelOptions(model, context);
   return {
     id,
     name: modelName(text(model.displayName) ?? id),
     ...(efforts.length && { efforts }),
     ...(defaultEffort && efforts.includes(defaultEffort) && { defaultEffort }),
+    ...(options.length && { options }),
     ...(model.isDefault === true && { isDefault: true }),
   };
 }
@@ -250,7 +322,12 @@ export async function status({ runtime = {}, cwd } = {}) {
       supportsLimits: supportsLimits(account?.account),
     };
     try {
-      return { ...signedIn, models: (await listModels(rpc, remaining())).map(statusModel).filter(Boolean) };
+      const [models, config] = await Promise.all([
+        listModels(rpc, remaining()),
+        rpc.call("config/read", { cwd: folder, includeLayers: false }, { timeoutMs: remaining() }).catch(() => undefined),
+      ]);
+      const context = { config: object(config?.config) ? config.config : undefined, account: account?.account };
+      return { ...signedIn, models: models.map((model) => statusModel(model, context)).filter(Boolean) };
     } catch {
       return { ...signedIn, models: [], error: "Codex did not return its model catalog in time." };
     }
@@ -480,9 +557,11 @@ function mcpEntry(mcp) {
 
 /** Opens a tncode thread on Codex. A saved thread resumes now; a new one starts with its first turn. */
 export async function open(options) {
-  const { cwd, model, effort, permission, mcp, runtime, host } = options;
+  const { cwd, model, effort, modelOptions, permission, mcp, runtime, host } = options;
   const policy = turnPermissions(permission);
   const codexEffort = effort === undefined ? undefined : toCodexEffort[effort];
+  // The chosen speed and cyber access program, sent with every turn once the catalog shows the model offers them.
+  const chosenOptions = {};
   const fullAccess = permission === "fullAccess";
   let threadId = typeof options.session === "string" && options.session ? options.session : undefined;
   let starting;
@@ -689,6 +768,11 @@ export async function open(options) {
     if (text(userConfig?.model_reasoning_summary)) summary = userConfig.model_reasoning_summary;
     const listed = models.find((entry) => modelID(entry) === model || entry.id === model);
     if (Array.isArray(listed?.inputModalities) && !listed.inputModalities.includes("image")) supportsImages = false;
+    const offered = codexModelOptions(listed, { config: userConfig });
+    for (const id of ["serviceTier", "cyberAccessProgram"]) {
+      const value = offeredValue(offered, modelOptions, id);
+      if (value !== undefined) chosenOptions[id] = value;
+    }
 
     const threadConfig = Object.fromEntries(typeof mcp?.url === "string" && mcp.url ? [mcpEntry(mcp)] : []);
     // Live web search, unless the user's Codex config chose a mode or an administrator rules live search out.
@@ -751,6 +835,7 @@ export async function open(options) {
           cwd,
           model,
           ...(codexEffort && { effort: codexEffort }),
+          ...chosenOptions,
           summary,
           ...policy,
         }, { timeoutMs: requestTimeout });

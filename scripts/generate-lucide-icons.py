@@ -124,7 +124,9 @@ ICONS = [
     "trash-2",
     "triangle-alert",
     "user-round",
+    "workflow",
     "x",
+    "zap",
 ]
 
 

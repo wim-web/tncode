@@ -46,7 +46,7 @@ final class AgentProviderTests: XCTestCase {
 
         fixture.worker.emit(.agentStatus(AgentStatus(
             provider: .codex, installed: true, version: "0.172.0", auth: .authenticated, authLabel: "ChatGPT Pro",
-            models: [.init(id: "gpt-6.2-sol", name: "GPT-6.2 Sol", efforts: ["low", "high", "ultra"], isDefault: true),
+            models: [.init(id: "gpt-6.2-sol", name: "GPT-6.2 Sol", efforts: ["low", "high", "ultra", "brutal"], isDefault: true),
                      .init(id: "gpt-6-luna", name: "GPT-6 Luna")])))
         fixture.worker.emit(.agentStatus(AgentStatus(provider: .claude, installed: false, auth: .unknown, models: [],
                                                      error: "Claude Agent CLI (`claude`) was not found on PATH.")))
@@ -62,8 +62,9 @@ final class AgentProviderTests: XCTestCase {
         XCTAssertEqual(codex.map(\.settings.model), ["gpt-6.2-sol", "gpt-6-luna"])
         XCTAssertEqual(codex.map(\.name), ["GPT-6.2 Sol", "GPT-6 Luna"])
         XCTAssertTrue(codex.allSatisfy { $0.unavailableReason == nil })
-        // Efforts tncode has no name for are left out.
-        XCTAssertEqual(model.effort(for: ModelSettings(provider: .codex, model: "gpt-6.2-sol")).levels, [.low, .high])
+        // Efforts tncode has no name for are left out, and a model listed without efforts has none.
+        XCTAssertEqual(model.effort(for: ModelSettings(provider: .codex, model: "gpt-6.2-sol")).levels, [.low, .high, .ultra])
+        XCTAssertFalse(model.effort(for: ModelSettings(provider: .codex, model: "gpt-6-luna")).isChoosable)
         // Claude was not found, so the pickers do not offer it.
         XCTAssertFalse(model.composerModelOptions().contains { $0.settings.provider == .claude })
         XCTAssertNotNil(model.agentUnavailableReason(.claude))
@@ -91,6 +92,104 @@ final class AgentProviderTests: XCTestCase {
         model.refreshProviderLimits(automatic: false)
         XCTAssertEqual(fixture.started.count, 3)
         _ = model.terminate()
+    }
+
+    func testAgentModelOptionsComeFromTheStatusCheckAndAChosenOneReopensTheThread() throws {
+        let fixture = try AgentFixture(model: #"{"provider": "codex", "model": "gpt-6.2-sol"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        let sol = ModelSettings(provider: .codex, model: "gpt-6.2-sol")
+        // Until the agent's status check lists the model's options, it offers none.
+        XCTAssertEqual(model.modelOptions(for: sol), .none)
+
+        model.checkAgents()
+        for json in [#"""
+        {"provider": "codex", "installed": true, "auth": "authenticated", "models": [
+          {"id": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "efforts": ["low", "high", "ultra"], "defaultEffort": "high", "options": [
+            {"id": "serviceTier", "label": "Service Tier", "type": "select", "currentValue": "default", "options": [
+              {"id": "default", "label": "Standard"},
+              {"id": "priority", "label": "Fast", "description": "2x speed, increased usage"},
+              {"id": "ultrafast", "label": "Ultrafast"}]},
+            {"id": "cyberAccessProgram", "label": "Cyber Access", "type": "select", "currentValue": "standard",
+             "options": [{"id": "standard", "label": "Standard"}, {"id": "daybreakBlue", "label": "Daybreak Blue"}]}]},
+          {"id": "gpt-6-luna", "name": "GPT-6 Luna"}]}
+        """#, #"""
+        {"provider": "claude", "installed": true, "auth": "authenticated", "models": [
+          {"id": "claude-opus-4-6", "name": "Claude Opus 4.6", "efforts": ["low", "high"], "options": [
+            {"id": "fastMode", "label": "Fast Mode", "type": "boolean"},
+            {"id": "contextWindow", "label": "Context Window", "type": "select", "currentValue": "1m",
+             "options": [{"id": "200k", "label": "200k"}, {"id": "1m", "label": "1M"}]}]},
+          {"id": "claude-opus-5-5", "name": "Claude Opus 5.5", "efforts": ["low", "high"], "options": [
+            {"id": "ultracode", "label": "Ultracode", "type": "boolean"}]},
+          {"id": "claude-haiku-4-5", "name": "Claude Haiku 4.5", "options": [
+            {"id": "thinking", "label": "Thinking", "type": "boolean", "currentValue": true}]}]}
+        """#] {
+            fixture.worker.emit(.agentStatus(try JSONDecoder().decode(AgentStatus.self, from: Data(json.utf8))))
+        }
+        fixture.worker.emit(.statusDone)
+
+        // Codex: its speeds go to the footer and its cyber access programs under the effort levels.
+        XCTAssertEqual(model.effort(for: sol).levels, [.low, .high, .ultra])
+        // Without a choice it runs at Codex's own default for the model.
+        XCTAssertEqual(model.effort(for: sol).selected, .high)
+        XCTAssertEqual(model.effort(for: sol).defaultLevel, .high)
+        // Commit messages keep their own default.
+        XCTAssertEqual(model.effort(for: sol, defaultLevel: .commitMessageDefault).selected, .low)
+        let codex = model.modelOptions(for: sol)
+        let speed = try XCTUnwrap(codex.speed)
+        XCTAssertEqual(speed.optionID, "serviceTier")
+        XCTAssertEqual(speed.tiers.map(\.id), ["default", "priority", "ultrafast"])
+        XCTAssertEqual(speed.tiers.map(\.label), [String(localized: "Standard"), String(localized: "Fast"),
+                                                  String(localized: "Ultrafast")])
+        XCTAssertEqual(speed.tiers.map(\.mark), [nil, .fast, .ultrafast])
+        XCTAssertEqual(speed.tiers.map(\.detail), [nil, "2x speed, increased usage", nil])
+        XCTAssertEqual(speed.selected.id, "default")
+        XCTAssertEqual(codex.others.map(\.id), ["cyberAccessProgram"])
+        XCTAssertEqual(codex.others.first?.valueLabel, String(localized: "Standard"))
+        XCTAssertNil(model.modelOptions(for: ModelSettings(provider: .codex, model: "gpt-6-luna")).speed)
+        // A value the model does not list runs at its default.
+        var chosen = sol
+        chosen.options = ["serviceTier": .choice("flex"), "cyberAccessProgram": .flag(true)]
+        XCTAssertEqual(model.modelOptions(for: chosen).speed?.selected.id, "default")
+        XCTAssertEqual(model.modelOptions(for: chosen).others.first?.value, .choice("standard"))
+
+        // Claude: Fast Mode is Standard or Fast, Ultracode a switch beside it, the context window under the effort
+        // levels, and Thinking takes the effort's place on a model with no effort levels.
+        let opus46 = model.modelOptions(for: ModelSettings(provider: .claude, model: "claude-opus-4-6"))
+        XCTAssertEqual(opus46.speed?.optionID, "fastMode")
+        XCTAssertEqual(opus46.speed?.tiers.map(\.value), [.flag(false), .flag(true)])
+        XCTAssertEqual(opus46.speed?.selected.value, .flag(false))
+        XCTAssertEqual(opus46.others.map(\.valueLabel), ["1M"])
+        XCTAssertEqual(opus46.others.first?.choices.map(\.isDefault), [false, true])
+        let opus55 = model.modelOptions(for: ModelSettings(provider: .claude, model: "claude-opus-5-5"))
+        XCTAssertEqual(opus55.ultracode?.isOn, false)
+        XCTAssertNil(opus55.speed)
+        let haiku = model.modelOptions(for: ModelSettings(provider: .claude, model: "claude-haiku-4-5"))
+        XCTAssertEqual(haiku.thinking?.isOn, true)
+        XCTAssertTrue(haiku.others.isEmpty)
+        // Only agents keep options.
+        var pi = ModelSettings(provider: .piCodex, model: "gpt-6.2-sol")
+        pi.options = ["serviceTier": .choice("priority")]
+        XCTAssertNil(try pi.validated().options)
+
+        model.connect()
+        fixture.worker.emit(.ready([]))
+        let scope = try XCTUnwrap(model.draftProjectScope)
+        // Choosing the value it already runs at saves nothing; one the model lacks is refused.
+        XCTAssertTrue(model.chooseComposerModelOption("serviceTier", .choice("default"), in: scope))
+        XCTAssertNil(model.conversation?.modelSelection)
+        XCTAssertFalse(model.chooseComposerModelOption("serviceTier", .choice("flex"), in: scope))
+        XCTAssertFalse(model.chooseComposerModelOption("fastMode", .flag(true), in: scope))
+        XCTAssertTrue(model.chooseComposerModelOption("serviceTier", .choice("priority"), in: scope))
+        XCTAssertTrue(model.chooseComposerModelOption("cyberAccessProgram", .choice("daybreakBlue"), in: scope))
+        XCTAssertEqual(model.conversation?.modelSelection?.options,
+                       ["serviceTier": .choice("priority"), "cyberAccessProgram": .choice("daybreakBlue")])
+        XCTAssertEqual(model.modelOptions(for: model.effectiveModel).speed?.selected.mark, .fast)
+        let reopened = try XCTUnwrap(fixture.worker.commands.compactMap { $0 as? OpenConversation }.last)
+        XCTAssertEqual(reopened.config?.options?["serviceTier"], .choice("priority"))
+        // The worker gets the options as plain JSON values.
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reopened.config)) as? [String: Any]
+        XCTAssertEqual(sent?["options"] as? [String: String], ["serviceTier": "priority", "cyberAccessProgram": "daybreakBlue"])
     }
 
     func testSidebarSearchFindsMessagesInAnAgentThreadsOwnHistory() async throws {

@@ -72,8 +72,10 @@ if (args[0] === "mcp") { process.stdout.write(JSON.stringify([{ name: "docs.v2",
 writeFileSync(args[args.indexOf("--output-last-message") + 1], "{}");
 `);
   await generateText({ provider: "codex", model: "m", cwd: root, runtime: { binaryPath: codex, home: join(home, "alt"), env },
-    systemPrompt: "S", prompt: "P", schema: commitMessageSchema });
+    systemPrompt: "S", prompt: "P", schema: commitMessageSchema, modelOptions: { serviceTier: "priority" } });
   assert.ok(calls()[1].args.includes('mcp_servers={"docs.v2"={enabled=false}}'));
+  // The chosen speed goes along, as T3 Code's text generator sends it.
+  assert.ok(calls()[1].args.includes('service_tier="priority"'));
 });
 
 test("Claude writes the answer with claude -p, without tools or a saved session", async (t) => {
@@ -99,6 +101,26 @@ process.stdout.write(JSON.stringify({ type: "result", is_error: false, structure
   assert.equal(args[args.indexOf("--system-prompt") + 1], "SYSTEM");
   assert.equal(args[args.indexOf("--effort") + 1], "low");
   assert.deepEqual(JSON.parse(args[args.indexOf("--json-schema") + 1]), commitMessageSchema);
+  assert.equal(args.includes("--settings"), false);
+});
+
+test("Claude's chosen model options become its model id, effort and settings, Fast Mode only when on", async (t) => {
+  const { root, bin, calls, env } = setup(t);
+  const claude = fakeCLI(bin, "claude", `
+process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: "{}" }));
+`);
+  const write = (model, effort, modelOptions) => generateText({
+    provider: "claude", model, effort, modelOptions, cwd: root, runtime: { binaryPath: claude, env },
+    systemPrompt: "S", prompt: "P", schema: commitMessageSchema,
+  });
+  await write("claude-opus-4-6", "low", { fastMode: true, contextWindow: "1m" });
+  await write("claude-opus-5-5", "off", { fastMode: false, ultracode: true });
+  const [fast, plain] = calls().map(({ args }) => args);
+  assert.equal(fast[fast.indexOf("--model") + 1], "claude-opus-4-6[1m]");
+  assert.deepEqual(JSON.parse(fast[fast.indexOf("--settings") + 1]), { fastMode: true });
+  // An effort the model does not list runs at its default.
+  assert.equal(plain[plain.indexOf("--effort") + 1], "medium");
+  assert.deepEqual(JSON.parse(plain[plain.indexOf("--settings") + 1]), { ultracode: true });
 });
 
 test("errors name the CLI's reason, and Copilot has no text generator", async (t) => {

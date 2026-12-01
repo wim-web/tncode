@@ -3,7 +3,8 @@ import Carbon
 import SwiftUI
 
 /// The composer's model picker, laid out as T3 Code's docked picker (ProviderModelPicker with an effort
-/// column): a provider rail, the searchable model list, the current model's effort levels and a footer.
+/// column): a provider rail, the searchable model list, the current model's effort levels and other options, and a
+/// footer with its speeds, Ultracode and the permission mode.
 struct ComposerModelPicker: View {
     static let width: CGFloat = 552
     static let height: CGFloat = 346 + footerHeight
@@ -16,6 +17,8 @@ struct ComposerModelPicker: View {
     let current: ModelSettings
     let currentName: String
     let effort: ModelEffort
+    /// The current model's options besides its effort.
+    let options: ModelOptions
     let disabled: Bool
     let permission: ToolPermission?
     /// The modes the provider offers; Pi has no Auto.
@@ -23,6 +26,7 @@ struct ComposerModelPicker: View {
     let permissionDisabled: Bool
     let choose: (ComposerModelOption) -> Void
     let chooseLevel: (ModelSettings.ThinkingLevel) -> Void
+    let chooseOption: (String, ModelOptionValue) -> Void
     let toggleFavorite: (ModelSettings.Identity) -> Void
     let setPermission: (ToolPermission) -> Void
     let openSetup: () -> Void
@@ -45,10 +49,12 @@ struct ComposerModelPicker: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     init(providers: [ComposerModelProvider], favorites: Set<ModelSettings.Identity>, current: ModelSettings,
-         currentName: String, effort: ModelEffort, disabled: Bool, permission: ToolPermission?,
-         permissionModes: [ToolPermission] = ToolPermission.allCases, permissionDisabled: Bool,
+         currentName: String, effort: ModelEffort, options: ModelOptions = .none, disabled: Bool,
+         permission: ToolPermission?, permissionModes: [ToolPermission] = ToolPermission.allCases,
+         permissionDisabled: Bool,
          choose: @escaping (ComposerModelOption) -> Void,
          chooseLevel: @escaping (ModelSettings.ThinkingLevel) -> Void,
+         chooseOption: @escaping (String, ModelOptionValue) -> Void = { _, _ in },
          toggleFavorite: @escaping (ModelSettings.Identity) -> Void,
          setPermission: @escaping (ToolPermission) -> Void,
          openSetup: @escaping () -> Void, close: @escaping () -> Void) {
@@ -57,12 +63,14 @@ struct ComposerModelPicker: View {
         self.current = current
         self.currentName = currentName
         self.effort = effort
+        self.options = options
         self.disabled = disabled
         self.permission = permission
         self.permissionModes = permissionModes
         self.permissionDisabled = permissionDisabled
         self.choose = choose
         self.chooseLevel = chooseLevel
+        self.chooseOption = chooseOption
         self.toggleFavorite = toggleFavorite
         self.setPermission = setPermission
         self.openSetup = openSetup
@@ -376,10 +384,17 @@ struct ComposerModelPicker: View {
 
     // MARK: Effort column
 
+    /// T3 Code's heading: the effort's own name, Options when the model has only other options.
+    private var effortTitle: String {
+        if !effort.isChoosable, let thinking = options.thinking { return thinking.label }
+        return !effort.isChoosable && !options.others.isEmpty ? String(localized: "Options") : String(localized: "Effort")
+    }
+
     private var effortColumn: some View {
-        VStack(spacing: 0) {
+        let hasEffort = effort.isChoosable || options.thinking != nil
+        return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("Effort").foregroundStyle(palette.mutedForeground)
+                Text(verbatim: effortTitle).foregroundStyle(palette.mutedForeground)
                 Spacer(minLength: 0)
                 Text(currentName)
                     .t3Font(size: 12)
@@ -396,16 +411,35 @@ struct ComposerModelPicker: View {
             .padding(.top, 10)
             ScrollView {
                 VStack(spacing: 2) {
-                    if !effort.isChoosable {
+                    if effort.isChoosable {
+                        ForEach(effort.levels) { level in
+                            columnRow(level.label, selected: effort.selected == level, isDefault: effort.defaultLevel == level,
+                                      identifier: "composer-model-effort-\(level.rawValue)") { chooseLevel(level) }
+                        }
+                    } else if let thinking = options.thinking {
+                        // A model whose effort is Thinking on or off, as T3 Code lists it.
+                        ForEach([true, false], id: \.self) { on in
+                            columnRow(on ? String(localized: "On") : String(localized: "Off"), selected: thinking.isOn == on,
+                                      isDefault: false, identifier: "composer-model-option-\(thinking.id)-\(on)") {
+                                chooseOption(thinking.id, .flag(on))
+                            }
+                        }
+                    } else if options.others.isEmpty {
                         Text("No effort levels")
                             .t3Font(size: 14)
                             .foregroundStyle(palette.mutedForeground)
                             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                             .padding(.horizontal, 8)
-                    } else {
-                        ForEach(effort.levels) { level in
-                            effortRow(level, selected: effort.selected == level, isDefault: effort.defaultLevel == level)
+                    }
+                    if !options.others.isEmpty {
+                        VStack(spacing: 2) {
+                            ForEach(options.others) { option in
+                                if option.isSwitch { switchRow(option) } else { selectRow(option) }
+                            }
                         }
+                        .padding(.top, hasEffort ? 4 : 0)
+                        .overlay(alignment: .top) { if hasEffort { divider(vertical: false) } }
+                        .padding(.top, hasEffort ? 4 : 0)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -422,10 +456,11 @@ struct ComposerModelPicker: View {
         .overlay(alignment: .leading) { divider(vertical: true) }
     }
 
-    private func effortRow(_ level: ModelSettings.ThinkingLevel, selected: Bool, isDefault: Bool) -> some View {
-        Button { chooseLevel(level) } label: {
+    private func columnRow(_ label: String, selected: Bool, isDefault: Bool, identifier: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 8) {
-                Text(level.label)
+                Text(verbatim: label)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if selected {
@@ -450,13 +485,85 @@ struct ComposerModelPicker: View {
         .buttonStyle(ColumnRowStyle(palette: palette))
         .disabled(disabled)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("composer-model-effort-\(level.rawValue)")
+        .accessibilityIdentifier(identifier)
+    }
+
+    /// T3 Code's option label: the option's name over its value.
+    private func optionLabel(_ option: ModelOptions.Option) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: option.label)
+                .t3Font(size: 12)
+                .foregroundStyle(palette.mutedForeground)
+            Text(verbatim: option.valueLabel)
+                .t3Font(size: 14)
+                .foregroundStyle(palette.foreground)
+        }
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// An option turned on or off with a switch, under the effort levels. The whole row flips it, as T3 Code's label
+    /// around the switch does.
+    private func switchRow(_ option: ModelOptions.Option) -> some View {
+        Button { chooseOption(option.id, .flag(!option.isOn)) } label: {
+            HStack(spacing: 8) {
+                optionLabel(option)
+                Toggle("", isOn: .constant(option.isOn))
+                    .toggleStyle(T3SwitchStyle(small: true))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ColumnRowStyle(palette: palette))
+        .disabled(disabled)
+        .help(option.descriptor.description.map { Text(verbatim: $0) } ?? Text(verbatim: ""))
+        .accessibilityLabel(Text(verbatim: "\(option.label): \(option.valueLabel)"))
+        .accessibilityAddTraits(option.isOn ? [.isToggle, .isSelected] : .isToggle)
+        .accessibilityIdentifier("composer-model-option-\(option.id)")
+    }
+
+    /// An option with several values, under the effort levels; its values open beside the picker.
+    private func selectRow(_ option: ModelOptions.Option) -> some View {
+        T3MenuButton(placement: T3PopupPlacement(side: .trailing, align: .start, sideOffset: 6), items: {
+            option.choices.map { choice in
+                .radio(choice.label, verbatim: true, subtitle: choice.detail,
+                       badge: choice.isDefault ? String(localized: "Default") : nil,
+                       selected: option.value == .choice(choice.id), check: true,
+                       identifier: "composer-model-option-\(option.id)-\(choice.id)") {
+                    chooseOption(option.id, .choice(choice.id))
+                }
+            }
+        }) { open in
+            HStack(spacing: 8) {
+                optionLabel(option)
+                LucideIcon(.chevronRight, size: 14)
+                    .foregroundStyle(palette.mutedForeground)
+                    .padding(.trailing, -4)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(minHeight: 32)
+            .background(open ? palette.itemHighlight : .clear, in: RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ColumnRowStyle(palette: palette))
+        .disabled(disabled)
+        .help(option.descriptor.description.map { Text(verbatim: $0) } ?? Text(verbatim: ""))
+        .accessibilityLabel(Text(verbatim: "\(option.label): \(option.valueLabel)"))
+        .accessibilityIdentifier("composer-model-option-\(option.id)")
     }
 
     // MARK: Footer
 
     private var footer: some View {
         HStack(spacing: 8) {
+            if let speed = options.speed { speedControl(speed) }
+            if let ultracode = options.ultracode { ultracodeToggle(ultracode) }
             Spacer(minLength: 0)
             if let permission {
                 T3MenuButton(placement: T3PopupPlacement(side: .top, align: .end), items: {
@@ -490,6 +597,60 @@ struct ComposerModelPicker: View {
         .frame(height: Self.footerHeight)
         .background(palette.muted.opacity(0.4))
         .overlay(alignment: .top) { divider(vertical: false) }
+    }
+
+    /// T3 Code's speed radio group: Standard and the model's faster tiers, each described in its tooltip.
+    private func speedControl(_ speed: ModelSpeed) -> some View {
+        HStack(spacing: 0) {
+            ForEach(speed.tiers) { tier in
+                let checked = tier.id == speed.selected.id
+                Button { chooseOption(speed.optionID, tier.value) } label: {
+                    HStack(spacing: 4) {
+                        if let mark = tier.mark { SpeedMark(mark: mark) }
+                        Text(verbatim: tier.label).lineLimit(1)
+                    }
+                    .t3Font(size: 12)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(FooterSegmentStyle(palette: palette, checked: checked,
+                                                first: tier.id == speed.tiers.first?.id,
+                                                last: tier.id == speed.tiers.last?.id))
+                .disabled(disabled)
+                .help(tier.detail.map { Text(verbatim: $0) } ?? Text(verbatim: ""))
+                .accessibilityLabel(Text(verbatim: tier.label))
+                .accessibilityAddTraits(checked ? .isSelected : [])
+                .accessibilityIdentifier("composer-model-speed-\(tier.id)")
+            }
+        }
+        .padding(2)
+        .background(palette.input.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Speed")
+        .accessibilityIdentifier("composer-model-speed")
+    }
+
+    /// T3 Code's Ultracode button beside the speeds: pressed while it is on.
+    private func ultracodeToggle(_ option: ModelOptions.Option) -> some View {
+        Button { chooseOption(option.id, .flag(!option.isOn)) } label: {
+            HStack(spacing: 4) {
+                LucideIcon(.workflow, size: 12)
+                Text(verbatim: option.label).lineLimit(1)
+            }
+            .t3Font(size: 12)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(FooterSegmentStyle(palette: palette, checked: option.isOn, first: true, last: true))
+        .padding(2)
+        .background(palette.input.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .fixedSize()
+        .disabled(disabled)
+        .accessibilityAddTraits(option.isOn ? .isSelected : [])
+        .accessibilityIdentifier("composer-model-option-\(option.id)")
     }
 
     private func divider(vertical: Bool) -> some View {
@@ -559,6 +720,60 @@ private struct ProviderGlyph: View {
             .frame(width: size * 0.8, height: size * 0.8)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
+    }
+}
+
+/// T3 Code's speed mark: a filled lightning bolt for Fast, and a second one behind it for Ultrafast.
+struct SpeedMark: View {
+    let mark: ModelSpeed.Tier.Mark
+    var size: CGFloat = 12
+
+    var body: some View {
+        switch mark {
+        case .fast:
+            bolt(outlined: true)
+        case .ultrafast:
+            ZStack(alignment: .leading) {
+                LucideIcon(.zap, size: size).offset(x: size / 4)
+                // The front bolt cuts a gap into the one behind it.
+                LucideShape(glyph: .zap)
+                    .stroke(style: StrokeStyle(lineWidth: size / 6, lineCap: .round, lineJoin: .round))
+                    .frame(width: size, height: size)
+                    .blendMode(.destinationOut)
+                bolt(outlined: false)
+            }
+            .frame(width: size * 1.25, height: size, alignment: .leading)
+            .compositingGroup()
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func bolt(outlined: Bool) -> some View {
+        ZStack {
+            LucideShape(glyph: .zap).fill()
+            if outlined { LucideIcon(.zap, size: size) }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct FooterSegmentStyle: ButtonStyle {
+    let palette: T3Palette
+    let checked: Bool
+    let first: Bool
+    let last: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: first ? 6 : 0, bottomLeadingRadius: first ? 6 : 0,
+                                           bottomTrailingRadius: last ? 6 : 0, topTrailingRadius: last ? 6 : 0)
+        configuration.label
+            .foregroundStyle(checked || hovering && isEnabled ? palette.foreground : palette.mutedForeground)
+            .background(checked ? palette.input.opacity(0.72) : .clear, in: shape)
+            .opacity(isEnabled ? 1 : 0.64)
+            .onHover { hovering = $0 }
     }
 }
 

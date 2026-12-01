@@ -85,8 +85,9 @@ struct CommitWritingSettingsView: View {
                                           defaultLevel: .commitMessageDefault, choose: { option in
                     var next = option.settings
                     next.thinkingLevel = writer.thinkingLevel
+                    next.options = writer.options
                     save { $0.writerModel = next }
-                }, chooseLevel: chooseLevel)
+                }, chooseLevel: chooseLevel, chooseOption: { next in save { $0.writerModel = next } })
                 .accessibilityIdentifier("commit-writer-model")
                 if effort.isChoosable {
                     ThinkingLevelPicker(effort: effort, choose: chooseLevel)

@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentEnvironment, AgentError, findAgent } from "./agent-exec.mjs";
+import { compileClaudeSelection } from "./claude-models.mjs";
 
 // One-off text from an agent's own CLI, such as a commit message, as T3 Code's text generators run them:
 // `codex exec --ephemeral` in a read-only sandbox and `claude -p` without tools, neither keeping a session.
@@ -85,7 +86,7 @@ function codexMcpServers(path, { cwd, env }) {
   }
 }
 
-async function codexText({ model, effort, runtime, cwd, systemPrompt, prompt, schema, signal }) {
+async function codexText({ model, effort, modelOptions = {}, runtime, cwd, systemPrompt, prompt, schema, signal }) {
   const { path, folders } = findAgent("codex", { binaryPath: runtime.binaryPath, cwd, env: runtime.env, label: "Codex CLI" });
   const env = agentEnvironment({ env: runtime.env, folders,
     extra: runtime.home ? { CODEX_HOME: expandHome(runtime.home) } : {} });
@@ -103,6 +104,9 @@ async function codexText({ model, effort, runtime, cwd, systemPrompt, prompt, sc
       "--config", "features.codex_hooks=false", "--config", "features.hooks=false",
       "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "--model", model,
       ...(effort ? ["--config", `model_reasoning_effort="${effort === "off" ? "none" : effort}"`] : []),
+      // The chosen speed, as T3 Code's CodexTextGeneration sends it.
+      ...(typeof modelOptions.serviceTier === "string" && /^[A-Za-z0-9_-]+$/.test(modelOptions.serviceTier)
+        ? ["--config", `service_tier="${modelOptions.serviceTier}"`] : []),
       "--output-schema", schemaPath, "--output-last-message", outputPath, "-",
     ];
     const result = await run(path, args, { cwd, env, input: systemPrompt + "\n\n" + prompt, signal, label: "Codex" });
@@ -113,13 +117,19 @@ async function codexText({ model, effort, runtime, cwd, systemPrompt, prompt, sc
   }
 }
 
-async function claudeText({ model, effort, runtime, cwd, systemPrompt, prompt, schema, signal }) {
+async function claudeText({ model, effort, modelOptions, runtime, cwd, systemPrompt, prompt, schema, signal }) {
   const { path, folders } = findAgent("claude", { binaryPath: runtime.binaryPath, cwd, env: runtime.env, label: "Claude Code" });
   const env = agentEnvironment({ env: runtime.env, folders,
     extra: runtime.home ? { CLAUDE_CONFIG_DIR: expandHome(runtime.home) } : {} });
+  // The model with its context window, the effort Claude Code takes for it, and the chosen options as settings, as
+  // T3 Code's ClaudeTextGeneration sends them; Fast Mode only when it is on.
+  const selection = compileClaudeSelection({ model, effort, modelOptions });
+  const { fastMode, ...settings } = selection.settings;
+  if (fastMode) settings.fastMode = true;
   const args = [
-    "-p", "--output-format", "json", "--json-schema", JSON.stringify(schema), "--model", model,
-    ...(effort && effort !== "off" && effort !== "minimal" ? ["--effort", effort] : []),
+    "-p", "--output-format", "json", "--json-schema", JSON.stringify(schema), "--model", selection.model,
+    ...(selection.effort ? ["--effort", selection.effort] : []),
+    ...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : []),
     "--system-prompt", systemPrompt, "--tools", "", "--disable-slash-commands", "--no-session-persistence",
     "--strict-mcp-config", "--permission-mode", "dontAsk",
   ];

@@ -142,6 +142,40 @@ const modelOption = (options) => (Array.isArray(options) ? options : []).find((o
 const effortOption = (options) => (Array.isArray(options) ? options : []).find((option) =>
   option?.type === "select" && (option.category === "thought_level" || option.category === "thinking"));
 
+// T3 Code's ACP_EMPTY_OPTION_VALUE: the id an option's empty value takes, mapped back before it is set.
+const emptyChoice = "_t3/empty";
+const choiceID = (value) => value === "" ? emptyChoice : value;
+const trimmed = (value, fallback) => typeof value === "string" && value.trim() ? value.trim() : fallback;
+
+/**
+ * The options Copilot offers besides the model and its effort, such as its mode, agent and permissions, as T3 Code's
+ * acpProviderOptionDescriptors describes a session's config options.
+ */
+export function sessionOptions(configOptions) {
+  const seen = new Set();
+  return (Array.isArray(configOptions) ? configOptions : []).flatMap((option) => {
+    const id = typeof option?.id === "string" && option.id === option.id.trim() ? option.id : "";
+    if (!id || seen.has(id) || ["model", "collaboration_mode"].includes(option.category) || effortOption([option])) return [];
+    const description = trimmed(option.description);
+    const base = { id, label: trimmed(option.name, id), ...(description && { description }) };
+    if (option.type === "boolean") {
+      seen.add(id);
+      return [{ ...base, type: "boolean", ...(typeof option.currentValue === "boolean" && { currentValue: option.currentValue }) }];
+    }
+    if (option.type !== "select") return [];
+    const listed = [];
+    for (const { value, name, description: detail } of choices(option)) {
+      const choice = choiceID(value);
+      if (listed.some((entry) => entry.id === choice)) continue;
+      listed.push({ id: choice, label: trimmed(name, choice), ...(trimmed(detail) && { description: trimmed(detail) }) });
+    }
+    if (!listed.length) return [];
+    seen.add(id);
+    const current = typeof option.currentValue === "string" ? choiceID(option.currentValue) : undefined;
+    return [{ ...base, type: "select", options: listed, ...(listed.some((entry) => entry.id === current) && { currentValue: current }) }];
+  });
+}
+
 function describeEfforts(option) {
   const offered = choices(option).map(({ value }) => value);
   const list = efforts.filter((effort) => offered.includes(effort));
@@ -190,7 +224,7 @@ async function initialize(rpc, timeoutMs) {
 
 /** Runs one thread on GitHub Copilot. */
 export async function open(options) {
-  const { cwd, model, effort, permission, mcp, runtime = {}, host } = options;
+  const { cwd, model, effort, modelOptions = {}, permission, mcp, runtime = {}, host } = options;
   let sessionId = typeof options.session === "string" && options.session ? options.session : undefined;
   let conn;
   let restart = false;
@@ -288,11 +322,24 @@ export async function open(options) {
     }
     // Efforts differ by model; one the model does not list keeps Copilot's default.
     const level = effortOption(next.configOptions);
-    if (!effort || !choices(level).some(({ value }) => value === effort)) return;
-    try {
-      await setOption(next, level.id, effort);
-    } catch (error) {
-      if (error?.rpcCode !== -32602) throw error;
+    if (effort && choices(level).some(({ value }) => value === effort)) {
+      try {
+        await setOption(next, level.id, effort);
+      } catch (error) {
+        if (error?.rpcCode !== -32602) throw error;
+      }
+    }
+    // The other options chosen in the picker; one the session no longer offers keeps Copilot's value.
+    for (const offered of sessionOptions(next.configOptions)) {
+      const value = modelOptions[offered.id];
+      const known = offered.type === "boolean" ? typeof value === "boolean"
+        : offered.options.some((entry) => entry.id === value);
+      if (!known || value === offered.currentValue) continue;
+      try {
+        await setOption(next, offered.id, value === emptyChoice ? "" : value);
+      } catch (error) {
+        if (error?.rpcCode !== -32602) throw error;
+      }
     }
   }
 
@@ -570,12 +617,14 @@ async function probeModels(rpc, probe, models, deadline) {
     : (Array.isArray(models?.availableModels) ? models.availableModels : [])
       .map((entry) => ({ id: entry?.modelId, name: entry?.name }));
   const current = option ? option.currentValue : models?.currentModelId;
+  // Every model offers the session's options, as T3 Code lists them for each of an ACP agent's models.
+  const shared = sessionOptions(probe.configOptions);
   const result = [];
   for (const { id, name } of listed) {
     // Copilot lists Auto twice.
     if (typeof id !== "string" || !id || result.some((entry) => entry.id === id)) continue;
     const shown = typeof name === "string" && name.trim() ? name.trim() : id;
-    result.push({ id, name: shown, ...(id === current && { isDefault: true }) });
+    result.push({ id, name: shown, ...(id === current && { isDefault: true }), ...(shared.length && { options: shared }) });
   }
   if (!option) {
     const level = describeEfforts(effortOption(probe.configOptions));
@@ -598,6 +647,8 @@ async function probeModels(rpc, probe, models, deadline) {
         const options = Array.isArray(answer?.configOptions) ? answer.configOptions : probe.configOptions;
         const level = describeEfforts(effortOption(options));
         if (level) Object.assign(entry, level);
+        const own = sessionOptions(options);
+        if (own.length) entry.options = own;
       } catch (error) {
         // A model Copilot refuses keeps no efforts; a Copilot that stopped answering ends the probe.
         if (rpc.stopped || error?.code === "timeout") break;

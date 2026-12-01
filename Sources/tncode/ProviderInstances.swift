@@ -137,6 +137,8 @@ struct AgentStatus: Decodable, Equatable {
         let name: String
         var efforts: [String]? = nil
         var defaultEffort: String? = nil
+        /// The options the agent offers for the model besides its effort.
+        var options: [ModelOptionDescriptor]? = nil
         var isDefault: Bool? = nil
     }
 

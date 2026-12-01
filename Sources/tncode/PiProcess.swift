@@ -133,7 +133,10 @@ enum PiEvent: Decodable {
                 models[provider.rawValue].map { (provider, $0) }
             }), thinkingLevels: Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { provider in
                 levels[provider.rawValue].map { models in
-                    (provider, models.mapValues { $0.compactMap(ModelSettings.ThinkingLevel.init(rawValue:)) })
+                    (provider, models.mapValues { levels in
+                        levels.compactMap(ModelSettings.ThinkingLevel.init(rawValue:))
+                            .filter(ModelSettings.ThinkingLevel.piLevels.contains)
+                    })
                 }
             }))
         case .ready:
