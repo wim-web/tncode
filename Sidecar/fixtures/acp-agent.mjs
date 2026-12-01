@@ -10,10 +10,43 @@ if (process.argv.includes("--version")) {
   process.stdout.write("GitHub Copilot CLI 1.0.117.\nRun 'copilot update' to check for updates.\n");
   process.exit(0);
 }
-if (!process.argv.includes("--acp")) process.exit(2);
-
 const log = (entry) => process.env.FAKE_ACP_LOG && appendFileSync(process.env.FAKE_ACP_LOG, JSON.stringify(entry) + "\n");
-log({ argv: process.argv.slice(2), pid: process.pid, cwd: process.cwd() });
+log({ argv: process.argv.slice(2), pid: process.pid, cwd: process.cwd(), home: process.env.COPILOT_HOME });
+
+if (process.argv.includes("--headless") && process.argv.includes("--stdio")) {
+  // The SDK client sends one Content-Length frame at a time and waits for the matching reply.
+  let input = Buffer.alloc(0);
+  for await (const chunk of process.stdin) {
+    input = Buffer.concat([input, chunk]);
+    const end = input.indexOf("\r\n\r\n");
+    if (end === -1) continue;
+    const length = Number(/^Content-Length: (\d+)$/.exec(input.toString("ascii", 0, end))?.[1]);
+    if (input.length < end + 4 + length) continue;
+    const request = JSON.parse(input.subarray(end + 4).toString());
+    log(request);
+    input = Buffer.alloc(0);
+    let reply;
+    if (request.method === "connect") {
+      reply = { result: { ok: true, protocolVersion: 4, version: "1.0.117" } };
+    } else if (request.method === "account.getQuota") {
+      if (process.env.FAKE_SDK_HANG) continue;
+      reply = process.env.FAKE_SDK_QUOTA ? JSON.parse(process.env.FAKE_SDK_QUOTA) : {
+        result: { quotaSnapshots: {
+          premium_interactions: { entitlementRequests: 100, isUnlimitedEntitlement: false, remainingPercentage: 75.5,
+            resetDate: "2099-01-01T00:00:00Z" },
+          chat: { entitlementRequests: -1, isUnlimitedEntitlement: true, remainingPercentage: 100 },
+        } },
+      };
+    } else {
+      reply = { error: { code: -32601, message: "Method not found" } };
+    }
+    const json = JSON.stringify({ jsonrpc: "2.0", id: request.id, ...reply });
+    process.stdout.write(`Content-Length: ${Buffer.byteLength(json)}\r\n\r\n`);
+    process.stdout.write(json);
+  }
+  process.exit(0);
+}
+if (!process.argv.includes("--acp")) process.exit(2);
 
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const notify = (method, params) => send({ method, params });

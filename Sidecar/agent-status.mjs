@@ -4,8 +4,7 @@ import { pathToFileURL } from "node:url";
 
 // Checks the agents' own programs for Settings › Providers and the model pickers, as T3 Code's provider status
 // checks do: whether each is installed, its version, whether it is signed in, and its models. Never sends a prompt.
-// Reads one line {type:"status", agents:[{provider, binaryPath?, launchArgs?, home?}]}, writes one agentStatus line
-// per agent as each finishes, then {type:"done"}.
+// A status or limits request takes the same configured agents. Each reports as it finishes, followed by done.
 
 const modules = {
   codex: "./codex-agent.mjs",
@@ -38,43 +37,54 @@ function cleaned(result) {
     version: text(result?.version),
     auth: ["authenticated", "unauthenticated"].includes(result?.auth) ? result.auth : "unknown",
     authLabel: text(result?.authLabel),
+    ...(result?.supportsLimits === true && { supportsLimits: true }),
     models,
     error: text(result?.error),
   };
 }
 
-async function check({ provider, binaryPath, launchArgs, home }) {
+async function check({ provider, binaryPath, launchArgs, home }, limits) {
   const override = process.env.TNCODE_TEST_AGENT_STATUS;
   const module = await import(override ? pathToFileURL(override).href : modules[provider]);
   const runtime = { binaryPath: text(binaryPath), launchArgs: text(launchArgs), home: text(home), env: process.env };
+  const options = { runtime, cwd: process.env.HOME || homedir(), provider };
+  if (limits) return module.readLimits(options);
   let timer;
   const timedOut = new Promise((resolve) => {
     timer = setTimeout(() => resolve({ installed: true, auth: "unknown", models: [],
       error: "The provider did not answer in time." }), timeoutMs);
   });
   try {
-    return await Promise.race([module.status({ runtime, cwd: process.env.HOME || homedir(), provider }), timedOut]);
+    return await Promise.race([module.status(options), timedOut]);
   } finally {
     clearTimeout(timer);
   }
 }
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+// Exiting runs the adapters' process-group cleanup, including when the app quits during a probe.
+const stop = () => process.exit(0);
+process.once("SIGTERM", stop);
+process.once("SIGINT", stop);
 input.once("line", async (line) => {
   let command;
   try { command = JSON.parse(line); } catch { /* handled below */ }
-  const agents = command?.type === "status" && Array.isArray(command.agents)
+  if (command?.cancelOnDisconnect) input.once("close", stop);
+  const limits = command?.type === "limits";
+  const agents = (limits || command?.type === "status") && Array.isArray(command.agents)
     ? command.agents.filter((agent) => Object.hasOwn(modules, agent?.provider)) : [];
   await Promise.all(agents.map(async (agent) => {
     let result;
     try {
-      result = cleaned(await check(agent));
+      const reading = await check(agent, limits);
+      result = limits ? reading : cleaned(reading);
     } catch (error) {
-      result = cleaned({ installed: true, error: error?.message || "Could not check the provider." });
+      result = limits ? { error: "unavailable" }
+        : cleaned({ installed: true, error: error?.message || "Could not check the provider." });
     }
-    emit({ type: "agentStatus", provider: agent.provider, ...result });
+    emit({ type: limits ? "limits" : "agentStatus", provider: agent.provider, ...result });
   }));
-  emit({ type: "done" });
+  input.off("close", stop);
   input.close();
-  process.exit(0);
+  write(JSON.stringify({ type: "done" }) + "\n", stop);
 });

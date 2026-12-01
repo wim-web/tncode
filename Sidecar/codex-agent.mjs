@@ -18,6 +18,7 @@ const mcpToolTimeout = 65 * 60;
 const statusTimeout = 28_000;
 const interruptGrace = 5_000;
 const maxDiff = 60_000;
+const limitWindowKinds = new Map([[5 * 60, "session"], [7 * 24 * 60, "weekly"], [30 * 24 * 60, "monthly"]]);
 
 // tncode's effort names and Codex's. Codex calls "off" none; efforts tncode has no name for are left out.
 const toCodexEffort = {
@@ -153,6 +154,49 @@ function accountLabel(account) {
   if (account?.type === "chatgpt") return planLabel(account.planType);
 }
 
+function supportsLimits(account) {
+  return account?.type === "chatgpt";
+}
+
+function probeFolder(cwd, env) {
+  return cwd && isAbsolute(cwd) && existsSync(cwd) ? cwd : env.HOME || homedir();
+}
+
+function subscriptionLimits(response) {
+  // rateLimits is the legacy single-bucket view. The newer map distinguishes Codex usage from other allowances.
+  const snapshot = response?.rateLimitsByLimitId?.codex ?? response?.rateLimits;
+  if (!object(snapshot)) return { error: "unavailable" };
+  const windows = [];
+  for (const id of ["primary", "secondary"]) {
+    const entry = snapshot[id];
+    if (!Number.isFinite(entry?.usedPercent)) continue;
+    const windowMinutes = entry.windowDurationMins;
+    const kind = limitWindowKinds.get(windowMinutes) ?? "other";
+    const resetsAt = Number.isSafeInteger(entry.resetsAt) && new Date(entry.resetsAt * 1000).toJSON();
+    windows.push({
+      id, kind, usedPercent: Math.min(100, Math.max(0, entry.usedPercent)),
+      ...(Number.isSafeInteger(windowMinutes) && windowMinutes > 0 && { windowMinutes }),
+      ...(resetsAt && { resetsAt }),
+    });
+  }
+  const plan = text(snapshot.planType);
+  return { ...(plan && { plan }), windows };
+}
+
+export async function readLimits({ runtime = {}, cwd } = {}) {
+  const deadline = Date.now() + statusTimeout;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  const { rpc } = await connect({ runtime, cwd: probeFolder(cwd, runtime.env ?? process.env), timeoutMs: remaining() });
+  try {
+    const account = await rpc.call("account/read", { refreshToken: false }, { timeoutMs: remaining() });
+    if (!account?.account && account?.requiresOpenaiAuth) return { error: "signed_out" };
+    if (!supportsLimits(account?.account)) return { error: "unavailable" };
+    return subscriptionLimits(await rpc.call("account/rateLimits/read", undefined, { timeoutMs: remaining() }));
+  } finally {
+    await rpc.close();
+  }
+}
+
 function statusModel(model) {
   const id = modelID(model);
   if (!id) return;
@@ -174,7 +218,7 @@ function statusModel(model) {
  */
 export async function status({ runtime = {}, cwd } = {}) {
   const env = runtime.env ?? process.env;
-  const folder = cwd && isAbsolute(cwd) && existsSync(cwd) ? cwd : env.HOME || homedir();
+  const folder = probeFolder(cwd, env);
   const deadline = Date.now() + statusTimeout;
   const remaining = () => Math.max(1, deadline - Date.now());
   let found;
@@ -203,6 +247,7 @@ export async function status({ runtime = {}, cwd } = {}) {
     const authLabel = accountLabel(account?.account);
     const signedIn = {
       ...installed, auth: account?.account ? "authenticated" : "unknown", ...(authLabel && { authLabel }),
+      supportsLimits: supportsLimits(account?.account),
     };
     try {
       return { ...signedIn, models: (await listModels(rpc, remaining())).map(statusModel).filter(Boolean) };

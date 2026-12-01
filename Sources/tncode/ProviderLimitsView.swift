@@ -12,7 +12,7 @@ struct ProviderLimitsSection: View {
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 32) {
             if providers.isEmpty {
-                Text("No signed-in account reports subscription limits. Sign in to Claude, ChatGPT or GitHub Copilot in Settings › Providers.")
+                Text("No signed-in account reports subscription limits. Sign in with your agent’s CLI or connect a Pi account in Settings › Providers.")
                     .t3Font(size: 13)
                     .foregroundStyle(palette.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
@@ -30,13 +30,13 @@ struct ProviderLimitsSection: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 ProviderLogoMark(provider: provider).frame(width: 16, height: 16)
-                Text(verbatim: reading?.title ?? provider.label)
+                Text(verbatim: reading?.title ?? provider.instanceTitle())
                     .t3Font(size: 13, weight: .medium)
                     .accessibilityAddTraits(.isHeader)
             }
             if let reading {
                 if let failure = reading.failure {
-                    Text(failure.message)
+                    Text(failure.message(for: provider))
                         .t3Font(size: 13)
                         .foregroundStyle(palette.mutedForeground)
                         .accessibilityIdentifier("usage-limits-failure-\(provider.rawValue)")
@@ -249,7 +249,7 @@ struct ComposerLimitsPanel: View {
                 ComposerShoulderIcon(glyph: .gauge)
                 Text("Usage limits")
                     .accessibilityAddTraits(.isHeader)
-                Text(verbatim: reading?.title ?? provider.label)
+                Text(verbatim: reading?.title ?? provider.instanceTitle())
                     .foregroundStyle(palette.mutedForeground)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -318,9 +318,9 @@ struct ComposerLimitsPanel: View {
     }
 
     private func message(_ reading: ProviderLimits?) -> String {
-        if let failure = reading?.failure { return failure.message }
+        if let failure = reading?.failure { return failure.message(for: provider) }
         if reading != nil { return String(localized: "This account reports no limits.") }
         if store.refreshing || store.checkedAt == nil { return String(localized: "Reading limits…") }
-        return ProviderLimits.Failure.signedOut.message
+        return ProviderLimits.Failure.signedOut.message(for: provider)
     }
 }

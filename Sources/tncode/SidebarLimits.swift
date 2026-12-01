@@ -38,7 +38,7 @@ struct SidebarLimitsSelection: Equatable {
     static func menuItems(_ stored: Binding<String>, readings: [ProviderLimits]) -> [T3MenuItem] {
         let selection = SidebarLimitsSelection(stored: stored.wrappedValue)
         let rows: [T3MenuItem] = readings.map { reading in
-            .checkbox(reading.provider.label, verbatim: true, checked: selection.shows(reading.provider, in: readings),
+            .checkbox(reading.provider.instanceTitle(), verbatim: true, checked: selection.shows(reading.provider, in: readings),
                       identifier: "sidebar-limit-\(reading.provider.rawValue)") {
                 var next = SidebarLimitsSelection(stored: stored.wrappedValue)
                 next.set(reading.provider, visible: !next.shows(reading.provider, in: readings), in: readings)
@@ -71,7 +71,7 @@ extension ProviderLimits {
     /// "Claude: 5h 72% · Week 41%", for the row's tooltip.
     var ringSummary: String {
         let parts = windows.map { "\($0.shortTitle) \($0.remainingPercent)%" }
-        return provider.label + ": " + (failure?.message ?? parts.joined(separator: " · "))
+        return provider.instanceTitle() + ": " + (failure?.message(for: provider) ?? parts.joined(separator: " · "))
     }
 }
 
@@ -88,8 +88,6 @@ struct SidebarLimitsRow: View {
     @State private var showingDetails = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
-
-    static let interval: Duration = .seconds(300)
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
@@ -132,7 +130,7 @@ struct SidebarLimitsRow: View {
             guard !selection.showsNothing else { return }
             while !Task.isCancelled {
                 refresh()
-                try? await Task.sleep(for: Self.interval)
+                try? await Task.sleep(for: .seconds(ProviderLimitsStore.pollInterval))
             }
         }
         .onChange(of: running) { _, running in
@@ -162,7 +160,7 @@ struct SidebarLimitsDetails: View {
                                 .fontWeight(.semibold)
                         }
                         if let failure = reading.failure {
-                            Text(failure.message)
+                            Text(failure.message(for: reading.provider))
                                 .foregroundStyle(palette.mutedForeground)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -185,7 +183,7 @@ struct SidebarLimitsDetails: View {
                             }
                             .opacity(reading.failure == nil ? 1 : 0.5)
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(Text(verbatim: reading.provider.label + " · " + window.title))
+                            .accessibilityLabel(Text(verbatim: reading.provider.instanceTitle() + " · " + window.title))
                             .accessibilityValue(Text(verbatim: window.summary(at: context.date)))
                             .accessibilityIdentifier("sidebar-limit-\(reading.provider.rawValue)-\(window.id)")
                         }

@@ -174,10 +174,14 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
       return reply({ requirements: null });
     case "account/read": {
       const kind = process.env.CODEX_FIXTURE_ACCOUNT;
-      const account = kind === "chatgpt" ? { type: "chatgpt", email: "user@example.test", planType: "pro" }
+      const account = kind === "chatgpt" ? { type: "chatgpt", email: "user@example.test", planType: process.env.CODEX_FIXTURE_PLAN || "pro" }
         : kind === "apiKey" ? { type: "apiKey" } : null;
       return reply({ account, requiresOpenaiAuth: true });
     }
+    case "account/rateLimits/read":
+      return process.env.CODEX_FIXTURE_RATE_LIMITS
+        ? reply(JSON.parse(process.env.CODEX_FIXTURE_RATE_LIMITS))
+        : fail(-32603, "usage unavailable");
     case "model/list":
       if (process.env.CODEX_FIXTURE_MODELS === "fail") return fail(-32603, "catalog unavailable");
       return params?.cursor === "page-2" ? reply({ data: [models[1]], nextCursor: null })

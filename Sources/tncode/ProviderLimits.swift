@@ -127,8 +127,9 @@ struct ProviderLimits: Equatable {
         case signInAgain = "sign_in_again"
         case unavailable
 
-        var message: String {
-            switch self {
+        func message(for provider: Provider) -> String {
+            if provider.isAgent, self != .unavailable { return provider.missingCredentialMessage }
+            return switch self {
             case .signedOut: String(localized: "Sign in to this account in Settings › Providers to see its limits.")
             case .signInAgain: String(localized: "The saved sign-in was rejected. Sign in again in Settings › Providers.")
             case .unavailable: String(localized: "Couldn’t read limits. Refresh to try again.")
@@ -144,8 +145,9 @@ struct ProviderLimits: Equatable {
 
     /// "ChatGPT · Pro". Plans come from the provider in lower case.
     var title: String {
-        guard let plan, !plan.isEmpty else { return provider.label }
-        return provider.label + " · " + plan.prefix(1).uppercased() + plan.dropFirst()
+        let name = provider.instanceTitle()
+        guard let plan, !plan.isEmpty else { return name }
+        return name + " · " + plan.prefix(1).uppercased() + plan.dropFirst()
     }
 
     /// The window that runs out first: the 5-hour window while it has a reading, else the tightest one.
@@ -176,112 +178,145 @@ enum ProviderLimitsEvent: Decodable {
 }
 
 extension Provider {
-    /// The saved Pi sign-in whose subscription windows the limits helper reads. API keys and the
-    /// local endpoint have no subscription windows.
+    /// The provider ID on a limits event from either sidecar.
     var limitsSource: String? {
         switch self {
-        case .piAnthropic: "anthropic"
-        case .piCodex: "openai-codex"
-        case .piCopilot: "github-copilot"
+        case .codex, .claude, .copilot: rawValue
+        case .piCodex, .piAnthropic, .piCopilot: piProviderID
         default: nil
         }
     }
 }
 
-/// Reads subscription limits for saved Pi sign-ins through `Sidecar/limits.mjs` and keeps the last reading,
-/// shared by Usage › Limits and the composer's limits panel.
+/// The sidebar, composer and Usage settings share the latest reading for each provider instance.
 @MainActor
 final class ProviderLimitsStore: ObservableObject {
     typealias Helper = PiJSONProcess<ProviderLimitsEvent>
-
-    /// Automatic checks (opening a view, a finished reply) wait this long after the last check.
     static let automaticInterval: TimeInterval = 60
+    static let pollInterval: TimeInterval = 300
 
     @Published private(set) var limits: [Provider: ProviderLimits] = [:]
-    @Published private(set) var refreshing = false
-    @Published private(set) var checkedAt: Date?
+    @Published private var helpers: [Source: Helper] = [:]
+    @Published private var lastChecks: [Source: Date] = [:]
+    var refreshing: Bool { !helpers.isEmpty }
+    var checkedAt: Date? { lastChecks.values.max() }
 
-    private let loginDirectory: URL
-    private let makeHelper: @MainActor (URL) throws -> Helper
+    private enum Source: Hashable { case pi, agent(Provider) }
+    private enum Accounts: Equatable {
+        case pi([Provider])
+        case agent(AgentProbeRequest.Agent)
+
+        var providers: [Provider] {
+            switch self {
+            case let .pi(providers): providers
+            case let .agent(agent): [agent.provider]
+            }
+        }
+    }
+
+    private let makePiHelper: @MainActor () throws -> Helper
+    private let makeAgentHelper: @MainActor () throws -> Helper
     private let now: () -> Date
-    private var helper: Helper?
-    private var pending: Set<Provider> = []
-    private var requested: Set<Provider> = []
+    private var requested: [Source: Accounts] = [:]
 
     init(loginDirectory: URL, now: @escaping () -> Date = Date.init,
+         makeAgentHelper: @escaping @MainActor () throws -> Helper = {
+             try Helper(agentScript: "agent-status.mjs", cwd: FileManager.default.homeDirectoryForCurrentUser.path)
+         },
          makeHelper: @escaping @MainActor (URL) throws -> Helper = { directory in
              try Helper(config: directory, cwd: directory.path, loginDirectory: directory, script: "limits.mjs")
          }) {
-        self.loginDirectory = loginDirectory
+        self.makePiHelper = { try makeHelper(loginDirectory) }
+        self.makeAgentHelper = makeAgentHelper
         self.now = now
-        self.makeHelper = makeHelper
     }
 
-    /// Reads `providers`' limits. An automatic check is skipped while the last one is recent and covered them.
-    func refresh(_ providers: [Provider], automatic: Bool) {
-        let providers = providers.filter { $0.limitsSource != nil }
-        guard helper == nil else { return }
-        if automatic, let checkedAt, now().timeIntervalSince(checkedAt) < Self.automaticInterval,
-           Set(providers) == requested {
-            return
+    func refresh(_ piProviders: [Provider], agents: [AgentProbeRequest.Agent] = [], automatic: Bool) {
+        let pi = Provider.piInstances.filter { $0.limitsSource != nil && piProviders.contains($0) }
+        let previous = requested
+        requested = [.pi: .pi(pi)]
+        for agent in agents { requested[.agent(agent.provider)] = .agent(agent) }
+
+        for (source, accounts) in previous where accounts != requested[source] {
+            let kept = source == .pi ? Set(pi) : []
+            for provider in accounts.providers where !kept.contains(provider) { limits[provider] = nil }
+            lastChecks[source] = nil
         }
-        requested = Set(providers)
+        for (source, accounts) in requested where helpers[source] == nil {
+            if automatic, let checked = lastChecks[source], now().timeIntervalSince(checked) < Self.automaticInterval {
+                continue
+            }
+            read(accounts, from: source)
+        }
+    }
+
+    private func read(_ accounts: Accounts, from source: Source) {
+        let providers = accounts.providers
         guard !providers.isEmpty else {
-            limits = [:]
-            checkedAt = now()
+            lastChecks[source] = now()
             return
         }
-        pending = requested
-        refreshing = true
+        var pending = Set(providers)
         do {
-            let helper = try makeHelper(loginDirectory)
-            self.helper = helper
+            let helper: Helper
+            let command: any Encodable
+            switch accounts {
+            case .pi:
+                helper = try makePiHelper()
+                command = PiRequest(providers: providers.compactMap(\.limitsSource))
+            case let .agent(agent):
+                helper = try makeAgentHelper()
+                command = AgentProbeRequest(type: .limits, agents: [agent])
+            }
+            helpers[source] = helper
+            helper.onClose = { [weak self, weak helper] in
+                guard let self, let helper, helpers[source] === helper else { return }
+                finish(accounts, from: source, missing: pending)
+            }
             helper.onEvent = { [weak self, weak helper] event in
-                guard let self, let helper, self.helper === helper else { return }
+                guard let self, let helper, helpers[source] === helper else { return }
                 switch event {
-                case let .limits(source, plan, windows, failure):
-                    guard let provider = providers.first(where: { $0.limitsSource == source }) else { return }
+                case let .limits(id, plan, windows, failure):
+                    guard requested[source] == accounts,
+                          let provider = providers.first(where: { $0.limitsSource == id }) else { return }
                     pending.remove(provider)
                     limits[provider] = ProviderLimits(provider: provider, plan: plan, windows: windows, failure: failure,
                                                       checkedAt: now())
                 case .done:
-                    finish()
+                    finish(accounts, from: source, missing: pending)
                 }
             }
-            helper.onClose = { [weak self, weak helper] in
-                guard let self, let helper, self.helper === helper else { return }
-                finish()
-            }
-            try helper.send(Request(providers: providers.compactMap(\.limitsSource)))
+            try helper.send(command)
         } catch {
-            finish()
+            finish(accounts, from: source, missing: pending)
         }
     }
 
-    private struct Request: Encodable {
+    private struct PiRequest: Encodable {
         let type = "limits"
         let providers: [String]
     }
 
-    private func finish() {
-        helper?.close()
-        helper = nil
+    private func finish(_ accounts: Accounts, from source: Source, missing: Set<Provider>) {
+        helpers.removeValue(forKey: source)?.close()
+        guard let wanted = requested[source] else { return }
+        guard wanted == accounts else {
+            // The configuration changed during the read. Only publish results for the current account.
+            read(wanted, from: source)
+            return
+        }
         let time = now()
-        // A provider the helper did not answer keeps its last windows, marked unreadable.
-        for provider in pending {
+        for provider in missing {
             var reading = limits[provider] ?? ProviderLimits(provider: provider, windows: [], checkedAt: time)
             reading.failure = .unavailable
             limits[provider] = reading
         }
-        pending = []
-        limits = limits.filter { requested.contains($0.key) }
-        checkedAt = time
-        refreshing = false
+        lastChecks[source] = time
     }
 
     func cancel() {
-        guard helper != nil else { return }
-        pending = []
-        finish()
+        for helper in helpers.values { helper.close() }
+        helpers.removeAll()
+        lastChecks.removeAll()
     }
 }

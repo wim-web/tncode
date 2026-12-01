@@ -40,7 +40,7 @@ final class AgentProviderTests: XCTestCase {
 
         model.checkAgents()
         XCTAssertEqual(fixture.started.map(\.script), ["agent-status.mjs"])
-        let request = try XCTUnwrap(fixture.worker.commands.first as? AgentStatusRequest)
+        let request = try XCTUnwrap(fixture.worker.commands.first as? AgentProbeRequest)
         // A provider turned off in Settings is not checked.
         XCTAssertEqual(request.agents.map(\.provider), [.codex, .claude])
 
@@ -67,6 +67,30 @@ final class AgentProviderTests: XCTestCase {
         // Claude was not found, so the pickers do not offer it.
         XCTAssertFalse(model.composerModelOptions().contains { $0.settings.provider == .claude })
         XCTAssertNotNil(model.agentUnavailableReason(.claude))
+    }
+
+    func testNativeSubscriptionIsEligibleForSidebarLimitsWithPiTurnedOff() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"codex","model":"gpt-6.2-sol"}"#,
+                                       providers: #"{"pi:openai-codex":{"enabled":false},"pi:anthropic":{"enabled":false},"pi:github-copilot":{"enabled":false}}"#)
+        defer { fixture.cleanUp() }
+        var clock = Date()
+        let model = fixture.open(now: { clock })
+        model.checkAgents()
+        fixture.worker.emit(.agentStatus(.init(provider: .codex, installed: true, auth: .unauthenticated, models: [])))
+        fixture.worker.emit(.statusDone)
+        model.refreshProviderLimits(automatic: true)
+        XCTAssertEqual(fixture.started.count, 1)
+        XCTAssertTrue(model.limitsProviders.isEmpty)
+        clock = clock.addingTimeInterval(ProviderLimitsStore.pollInterval)
+        model.refreshProviderLimits(automatic: true)
+        XCTAssertEqual(fixture.started.count, 2)
+        let status = #"{"type":"agentStatus","provider":"codex","installed":true,"auth":"authenticated","supportsLimits":true,"models":[]}"#
+        fixture.worker.emit(try JSONDecoder().decode(PiEvent.self, from: Data(status.utf8)))
+        fixture.worker.emit(.statusDone)
+        XCTAssertEqual(model.limitsProviders, [.codex])
+        model.refreshProviderLimits(automatic: false)
+        XCTAssertEqual(fixture.started.count, 3)
+        _ = model.terminate()
     }
 
     func testSidebarSearchFindsMessagesInAnAgentThreadsOwnHistory() async throws {
@@ -143,8 +167,9 @@ private final class AgentFixture {
         try? FileManager.default.removeItem(at: root)
     }
 
-    func open() -> WorkspaceModel {
-        WorkspaceModel(root: root, keychainService: "dev.tncode.agent.fixture",
+    func open(now: @escaping () -> Date = Date.init) -> WorkspaceModel {
+        WorkspaceModel(root: root, keychainService: "dev.tncode.agent.fixture", now: now,
+                       piAgentDirectory: root.appending(path: "pi"),
                        credentialExists: { _ in false },
                        readCredential: { _ in
             self.keyReads += 1

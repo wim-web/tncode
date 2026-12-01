@@ -7,6 +7,7 @@ import { stripVTControlCharacters } from "node:util";
 import { query as sdkQuery, resolveSettings as sdkResolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import { AgentError, agentEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
 import { discoverClaudeSkills, planClaudeSkillDispatch, userInvocableSkills } from "./claude-skills.mjs";
+import { claudeWindows } from "./limit-windows.mjs";
 
 // Claude through the user's own Claude Code, driven with the Claude Agent SDK the way T3 Code's Claude provider is
 // (ClaudeAdapterV2.ts for threads, ClaudeProvider.ts for status). The SDK always gets the user's `claude`; the copy of
@@ -492,11 +493,10 @@ export async function status({ runtime = {}, cwd } = {}, overrides = {}) {
     };
   }
   const userHome = runtime.env?.HOME || homedir();
-  const directory = cwd && isDirectory(cwd) ? cwd : userHome;
-  let init;
+  let info;
   try {
     const timeout = Math.max(5_000, Math.min(probeTimeout, deadline - Date.now()));
-    init = await probe(sdk, { path: program.path, env, cwd: directory }, timeout);
+    info = await probe(sdk, { path: program.path, runtime, env, cwd }, timeout);
   } catch (error) {
     return {
       installed: true, version, auth: "unknown", models: modelList(version),
@@ -505,11 +505,10 @@ export async function status({ runtime = {}, cwd } = {}, overrides = {}) {
         : "Claude Agent CLI failed while checking account status.",
     };
   }
+  const { init, customEndpoint } = info;
   const models = modelList(version, init.models);
   const account = init.account ?? {};
   const configHome = claudeHome(runtime, userHome);
-  const baseURL = env.ANTHROPIC_BASE_URL ?? settingsEnv(join(configHome, "settings.json")).ANTHROPIC_BASE_URL;
-  const customEndpoint = customEndpointHost(baseURL) !== undefined;
   if (!customEndpoint && authStatus(account) === "unauthenticated") {
     return {
       installed: true, version, auth: "unauthenticated", models,
@@ -524,13 +523,50 @@ export async function status({ runtime = {}, cwd } = {}, overrides = {}) {
   const authLabel = account.apiProvider === "bedrock" ? "Amazon Bedrock"
     : customEndpoint ? "Custom API endpoint" : accountLabel(account);
   return {
-    installed: true, version, auth: "authenticated", ...(authLabel && { authLabel }),
+    installed: true, version, auth: "authenticated", supportsLimits: supportsLimits(account, customEndpoint),
+    ...(authLabel && { authLabel }),
     ...(typeof account.email === "string" && account.email && { email: account.email }), models,
   };
 }
 
-// Starts Claude Code with a prompt that never comes, reads what it reports on start-up and closes it again.
-async function probe(sdk, { path, env, cwd }, timeout) {
+/** Reads the configured Claude Code account's /usage windows without submitting a turn. */
+export async function readLimits({ runtime = {}, cwd } = {}, overrides = {}) {
+  try {
+    const program = locate(runtime, cwd, overrides);
+    const env = claudeEnvironment(runtime, program.folders);
+    return await probe({ query: overrides.query ?? sdkQuery }, { path: program.path, runtime, env, cwd }, probeTimeout,
+      async (query, { init, customEndpoint }) => {
+        const account = init.account ?? {};
+        if (!customEndpoint && authStatus(account) === "unauthenticated") return { error: "signed_out" };
+        if (!supportsLimits(account, customEndpoint)) return { error: "unavailable" };
+        const usage = await query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+        if (!usage?.rate_limits_available) return { error: "unavailable" };
+        const windows = claudeWindows(usage.rate_limits);
+        if (!windows.length) return { error: "unavailable" };
+        const plan = usage.subscription_type;
+        return { ...(typeof plan === "string" && /^[\w .+-]{1,40}$/.test(plan) && { plan }), windows };
+      });
+  } catch {
+    return { error: "unavailable" };
+  }
+}
+
+// Starts Claude Code with a prompt that never comes, reads its account or usage and closes it again.
+async function probe(sdk, { path, runtime, env, cwd }, timeout, read = (_query, info) => info) {
+  const userHome = env.HOME || homedir();
+  const directory = cwd && isDirectory(cwd) ? cwd : userHome;
+  const { flags } = parseLaunchArguments(runtime.launchArgs);
+  // Account selection follows the instance's settings. Thread-only flags such as --resume or --mcp-config
+  // would change the lifecycle of this prompt-free query.
+  const settings = readLaunchSettings(flags.settings, { cwd: directory, userHome });
+  const settingSources = typeof flags["setting-sources"] === "string"
+    ? flags["setting-sources"].split(",").map((source) => source.trim()).filter(Boolean) : ["user", "project", "local"];
+  const configHome = claudeHome(runtime, userHome);
+  const baseURL = settings?.env?.ANTHROPIC_BASE_URL ?? env.ANTHROPIC_BASE_URL ??
+    (settingSources.includes("local") ? settingsEnv(join(directory, ".claude/settings.local.json")).ANTHROPIC_BASE_URL : undefined) ??
+    (settingSources.includes("project") ? settingsEnv(join(directory, ".claude/settings.json")).ANTHROPIC_BASE_URL : undefined) ??
+    (settingSources.includes("user") ? settingsEnv(join(configHome, "settings.json")).ANTHROPIC_BASE_URL : undefined);
+  const customEndpoint = customEndpointHost(baseURL) !== undefined;
   const abort = new AbortController();
   let exited = Promise.resolve();
   const q = withoutShadowedWarning(() => sdk.query({
@@ -541,9 +577,10 @@ async function probe(sdk, { path, env, cwd }, timeout) {
       persistSession: false,
       pathToClaudeCodeExecutable: path,
       abortController: abort,
-      settingSources: ["user", "project", "local"],
+      settingSources,
+      ...(Object.hasOwn(flags, "bare") && { extraArgs: { bare: flags.bare } }),
       // No SessionStart hooks on every check; no MCP servers from settings or claude.ai.
-      settings: { disableAllHooks: true },
+      settings: { ...settings, disableAllHooks: true },
       allowedTools: [],
       mcpServers: {},
       // managed-mcp.json forbids --strict-mcp-config and already leaves the other servers out.
@@ -554,7 +591,7 @@ async function probe(sdk, { path, env, cwd }, timeout) {
         CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
         CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: "1",
       },
-      cwd,
+      cwd: directory,
       stderr: () => {},
       spawnClaudeCodeProcess: (spawnOptions) => {
         const child = spawnClaudeCode(spawnOptions);
@@ -564,7 +601,7 @@ async function probe(sdk, { path, env, cwd }, timeout) {
     },
   }));
   try {
-    return await within(q.initializationResult(), timeout);
+    return await within(q.initializationResult().then((init) => read(q, { init, customEndpoint })), timeout);
   } finally {
     abort.abort();
     try { q.close(); } catch { /* already closed */ }
@@ -593,7 +630,7 @@ export function claudeEnvironment(runtime, folders) {
 
 function claudeHome(runtime, userHome) {
   if (runtime.home) return expandHome(runtime.home, userHome);
-  const inherited = runtime.env?.CLAUDE_CONFIG_DIR?.trim();
+  const inherited = (runtime.env ?? process.env).CLAUDE_CONFIG_DIR?.trim();
   return inherited ? resolve(inherited) : join(userHome, ".claude");
 }
 
@@ -650,17 +687,11 @@ function launchPath(path, { cwd, userHome }) {
   return value === "~" || value.startsWith("~/") ? expandHome(value, userHome) : resolve(cwd ?? userHome, value);
 }
 
-// The launch arguments that become SDK options: Claude Code would otherwise lose them to the SDK's own.
-function readLaunchSetup(launch, { cwd, userHome }) {
-  const {
-    "permission-mode": _mode, "dangerously-skip-permissions": _skip, "append-system-prompt": appendText,
-    "append-system-prompt-file": appendFile, settings: settingsArg, ...extraArgs
-  } = launch.flags;
-  const filePath = (path) => launchPath(path, { cwd, userHome });
+function readLaunchSettings(settingsArg, { cwd, userHome }) {
   let settings;
   if (typeof settingsArg === "string") {
     const inline = settingsArg.trim().startsWith("{");
-    const path = inline ? undefined : filePath(settingsArg);
+    const path = inline ? undefined : launchPath(settingsArg, { cwd, userHome });
     try {
       settings = JSON.parse(inline ? settingsArg : readFileSync(path, "utf8"));
     } catch {
@@ -672,6 +703,17 @@ function readLaunchSetup(launch, { cwd, userHome }) {
         "again.");
     }
   }
+  return settings;
+}
+
+// The launch arguments that become SDK options: Claude Code would otherwise lose them to the SDK's own.
+function readLaunchSetup(launch, { cwd, userHome }) {
+  const {
+    "permission-mode": _mode, "dangerously-skip-permissions": _skip, "append-system-prompt": appendText,
+    "append-system-prompt-file": appendFile, settings: settingsArg, ...extraArgs
+  } = launch.flags;
+  const filePath = (path) => launchPath(path, { cwd, userHome });
+  const settings = readLaunchSettings(settingsArg, { cwd, userHome });
   const append = [];
   if (typeof appendFile === "string") {
     const path = filePath(appendFile);
@@ -851,6 +893,14 @@ function authStatus(account) {
 
 function hasApiKey(source) {
   return Boolean(source) && source !== "none";
+}
+
+function supportsLimits(account, customEndpoint) {
+  if (customEndpoint || hasApiKey(account.apiKeySource) ||
+      (account.apiProvider !== undefined && account.apiProvider !== "firstParty")) return false;
+  if (account.tokenSource === "claude.ai") return true;
+  return typeof account.subscriptionType === "string" && Boolean(account.subscriptionType.trim()) &&
+    [undefined, "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"].includes(account.tokenSource);
 }
 
 function titleCase(value) {

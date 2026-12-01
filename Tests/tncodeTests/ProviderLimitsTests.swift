@@ -79,14 +79,14 @@ final class ProviderLimitsTests: XCTestCase {
 
         var clock = now
         var started = 0
-        let store = ProviderLimitsStore(loginDirectory: login, now: { clock }) { directory in
+        let store = ProviderLimitsStore(loginDirectory: login, now: { clock }, makeHelper: { directory in
             started += 1
             return try ProviderLimitsStore.Helper(
                 config: directory, cwd: directory.path, executable: sidecar.node,
                 arguments: ["--import", sidecar.root.appending(path: "fixtures/limits-upstream.mjs").path,
                             sidecar.root.appending(path: "limits.mjs").path],
                 loginDirectory: directory)
-        }
+        })
         store.refresh([.piCodex, .piAnthropic, .openai], automatic: true)
         XCTAssertTrue(store.refreshing)
         try await until("the first reading") { !store.refreshing }
@@ -94,7 +94,7 @@ final class ProviderLimitsTests: XCTestCase {
         XCTAssertEqual(store.checkedAt, now)
         let codex = try XCTUnwrap(store.limits[.piCodex])
         XCTAssertNil(codex.failure)
-        XCTAssertEqual(codex.title, "ChatGPT · Pro")
+        XCTAssertEqual(codex.title, "ChatGPT (Pi) · Pro")
         XCTAssertEqual(codex.windows.map(\.id), ["primary", "secondary"])
         XCTAssertEqual(codex.headline?.id, "primary")
         XCTAssertEqual(store.limits[.piAnthropic]?.failure, .signedOut)
@@ -115,14 +115,14 @@ final class ProviderLimitsTests: XCTestCase {
 
     func testStoreKeepsTheLastWindowsWhenTheHelperEndsEarly() async throws {
         var run = 0
-        let store = ProviderLimitsStore(loginDirectory: FileManager.default.temporaryDirectory, now: { self.now }) { directory in
+        let store = ProviderLimitsStore(loginDirectory: FileManager.default.temporaryDirectory, now: { self.now }, makeHelper: { directory in
             run += 1
             let reply = run == 1
                 ? #"{"type":"limits","provider":"anthropic","windows":[{"id":"five_hour","kind":"session","usedPercent":10}]}"# + "\n" + #"{"type":"done"}"#
                 : ""
             return try ProviderLimitsStore.Helper(config: directory, cwd: directory.path, executable: URL(filePath: "/bin/echo"),
                                                   arguments: [reply], loginDirectory: directory)
-        }
+        })
         store.refresh([.piAnthropic], automatic: false)
         try await until("the reading") { !store.refreshing }
         XCTAssertEqual(store.limits[.piAnthropic]?.windows.map(\.remainingPercent), [90])
@@ -152,6 +152,49 @@ final class ProviderLimitsTests: XCTestCase {
         XCTAssertEqual(model.limitsProviders, [.piCodex, .piAnthropic])
     }
 
+    func testSidebarPicksUpNativeCodexLimitsAfterItsFirstEmptyRefresh() async throws {
+        let sidecar = try Self.sidecar()
+        let root = FileManager.default.temporaryDirectory.appending(path: "sidebar-codex-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let binary = root.appending(path: "codex")
+        try Data("#!/bin/sh\nexec \"$FIXTURE_NODE\" \"$FIXTURE_SERVER\" \"$@\"\n".utf8).write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        var workspace = Workspace(model: .init(provider: .codex), welcomeCompleted: true)
+        workspace.providers = ["codex": .init(binaryPath: binary.path), "claude": .init(enabled: false),
+                               "copilot": .init(enabled: false)]
+        try JSONEncoder().encode(workspace).write(to: root.appending(path: WorkspaceStore.indexName))
+        let pi = root.appending(path: "no-pi-sign-in")
+        let env = ["HOME": root.path, "PATH": "/usr/bin:/bin", "FIXTURE_NODE": sidecar.node.path,
+                   "FIXTURE_SERVER": sidecar.root.appending(path: "fixtures/codex-app-server.mjs").path,
+                   "CODEX_FIXTURE_LOG": root.appending(path: "requests").path, "CODEX_FIXTURE_ACCOUNT": "chatgpt",
+                   "CODEX_FIXTURE_RATE_LIMITS": #"{"rateLimits":{"primary":{"usedPercent":28,"windowDurationMins":300},"secondary":{"usedPercent":59,"windowDurationMins":10080}}}"#]
+        let script = sidecar.root.appending(path: "agent-status.mjs").path
+        let store = ProviderLimitsStore(loginDirectory: pi, makeAgentHelper: {
+            try ProviderLimitsStore.Helper(config: nil, cwd: root.path, executable: sidecar.node,
+                                           arguments: [script], environment: env)
+        })
+        let model = WorkspaceModel(root: root, keychainService: "dev.tncode.sidebar-limits-test", piAgentDirectory: pi,
+                                   makeAgentProcess: { name, _ in
+            XCTAssertEqual(name, "agent-status.mjs")
+            return try PiProcess(config: nil, cwd: root.path, executable: sidecar.node, arguments: [script], environment: env)
+        }, providerLimits: store)
+        defer { _ = model.terminate() }
+
+        model.refreshProviderLimits(automatic: true)
+        XCTAssertTrue(store.readings.isEmpty)
+        model.checkAgents()
+        try await until("the sidebar to receive the CLI reading") { !store.readings.isEmpty && !store.refreshing }
+        let shown = SidebarLimitsSelection(stored: "").shown(in: store.readings)
+        XCTAssertEqual(shown.map(\.provider), [.codex])
+        XCTAssertEqual(shown.first?.ringWindows.outer?.remainingPercent, 72)
+        XCTAssertEqual(shown.first?.ringWindows.inner?.remainingPercent, 41)
+        XCTAssertTrue(SidebarLimitsSelection(stored: "-").shown(in: store.readings).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pi.path))
+        try model.updateProviderPreferences(.codex) { $0.enabled = false }
+        XCTAssertTrue(store.readings.isEmpty)
+    }
+
     func testSidebarShowsChosenAccountsAsDoubleRings() throws {
         let readings = Self.sampleReadings(at: now)
         let claude = readings[0]
@@ -159,7 +202,7 @@ final class ProviderLimitsTests: XCTestCase {
         XCTAssertEqual(claude.ringWindows.inner?.id, "seven_day", "The Opus allowance stays out of the rings")
         XCTAssertNil(readings[1].ringWindows.outer, "ChatGPT reports no 5-hour window here")
         XCTAssertEqual(readings[1].ringWindows.inner?.id, "primary")
-        XCTAssertEqual(claude.ringSummary, "Claude: 5h 72% · Week 41% · Week · Opus 88%")
+        XCTAssertEqual(claude.ringSummary, "Claude (Pi): 5h 72% · Week 41% · Week · Opus 88%")
 
         var selection = SidebarLimitsSelection(stored: "")
         XCTAssertEqual(selection.shown(in: readings).map(\.provider), [.piAnthropic, .piCodex], "Every account by default")
@@ -208,16 +251,16 @@ final class ProviderLimitsTests: XCTestCase {
 
     /// Renders the limits views without a window. Set TNCODE_LIMITS_SNAPSHOTS to a directory to keep the PNGs.
     func testLimitsViewsRenderOffscreen() async throws {
-        let unreadable = ProviderLimitsStore(loginDirectory: FileManager.default.temporaryDirectory, now: { self.now }) { _ in
+        let unreadable = ProviderLimitsStore(loginDirectory: FileManager.default.temporaryDirectory, now: { self.now }, makeHelper: { _ in
             throw WorkspaceError("No helper in this test.")
-        }
+        })
         unreadable.refresh([.piAnthropic, .piCodex], automatic: false)
         XCTAssertEqual(unreadable.limits[.piAnthropic]?.failure, .unavailable)
         // The panel counts down from the clock, so the samples reset from now.
         let current = Date.now
         let readings = Self.sampleReadings(at: current)
         let filled = try await filledStore(readings, now: current)
-        XCTAssertEqual(filled.limits[.piAnthropic]?.title, "Claude · Max")
+        XCTAssertEqual(filled.limits[.piAnthropic]?.title, "Claude (Pi) · Max")
         XCTAssertEqual(filled.limits[.piAnthropic]?.windows.map(\.remainingPercent), [72, 41, 88])
 
         let environment = ProcessInfo.processInfo.environment
@@ -297,11 +340,11 @@ final class ProviderLimitsTests: XCTestCase {
                                         "plan": reading.plan ?? "", "windows": windows]
             return String(decoding: try JSONSerialization.data(withJSONObject: event), as: UTF8.self)
         }
-        let store = ProviderLimitsStore(loginDirectory: FileManager.default.temporaryDirectory, now: { now }) { directory in
+        let store = ProviderLimitsStore(loginDirectory: FileManager.default.temporaryDirectory, now: { now }, makeHelper: { directory in
             try ProviderLimitsStore.Helper(config: directory, cwd: directory.path, executable: URL(filePath: "/bin/echo"),
                                            arguments: [(lines + [#"{"type":"done"}"#]).joined(separator: "\n")],
                                            loginDirectory: directory)
-        }
+        })
         store.refresh(readings.map(\.provider), automatic: false)
         try await until("the sample readings") { !store.refreshing }
         return store

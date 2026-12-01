@@ -4722,7 +4722,7 @@ struct WorkspaceView: View {
                         // open. The limits panel stays in the layout above the card; the stash menu opens over it all.
                         let showsStash = model.draftProjectScope != nil && !model.stashedPrompts.isEmpty
                         let limitsProvider = model.modelSettings(for: thread, in: project).provider
-                        let showsLimits = limitsProvider.limitsSource != nil
+                        let showsLimits = limitsProvider.isAgent ? model.hasAgentLimits(limitsProvider) : limitsProvider.limitsSource != nil
                         let limitsOpen = showsLimits && showingComposerLimits
                         VStack(spacing: -ComposerShoulder.overlap) {
                             if showsStash || showsLimits {

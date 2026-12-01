@@ -33,6 +33,7 @@ const loadTimeoutMs = 120_000;
 const configTimeoutMs = 30_000;
 const cancelWaitMs = 15_000;
 const statusBudgetMs = 25_000;
+const quotaTimeoutMs = 10_000;
 
 export const signInMessage = "Sign in to GitHub Copilot: run `copilot` in a terminal and use /login.";
 const lostSessionMessage = "GitHub Copilot lost this session. Send the message again to restart it.";
@@ -161,11 +162,11 @@ function locate(runtime, project) {
   const { binaryPath } = runtime;
   const { path, folders } = findAgent("copilot", { binaryPath, cwd: project, env, label: programLabel });
   const extra = runtime.home ? { COPILOT_HOME: runtime.home } : {};
-  return { path, env: agentEnvironment({ env, folders, extra }), args: ["--acp", ...launchArguments(runtime.launchArgs)] };
+  return { path, env: agentEnvironment({ env, folders, extra }), args: launchArguments(runtime.launchArgs) };
 }
 
 function startCopilot({ path, env, args }, cwd, { onNotification, onRequest }) {
-  const rpc = new JsonRpcProcess({ path, args, cwd, env, label, jsonrpc: true, onNotification, onRequest });
+  const rpc = new JsonRpcProcess({ path, args: ["--acp", ...args], cwd, env, label, jsonrpc: true, onNotification, onRequest });
   rpc.start();
   return rpc;
 }
@@ -441,6 +442,61 @@ export async function open(options) {
   return session;
 }
 
+function quotaWindows(result) {
+  if (!record(result?.quotaSnapshots)) return { error: "unavailable" };
+  const windows = [];
+  for (const [key, id] of [["premium_interactions", "premium"], ["chat", "chat"]]) {
+    const snapshot = result?.quotaSnapshots?.[key];
+    const remaining = snapshot?.remainingPercentage;
+    if (!snapshot || snapshot.isUnlimitedEntitlement === true || snapshot.entitlementRequests === -1 ||
+        !Number.isFinite(remaining) || remaining < 0 || remaining > 100) continue;
+    const reset = typeof snapshot.resetDate === "string" && Date.parse(snapshot.resetDate);
+    windows.push({
+      id, kind: "monthly", usedPercent: 100 - remaining,
+      ...(reset > Date.now() && { resetsAt: new Date(reset).toISOString() }),
+    });
+  }
+  return { windows };
+}
+
+function canReadQuota({ env, args }) {
+  const customProvider = env.COPILOT_PROVIDER_BASE_URL && !env.COPILOT_PROVIDERS_CONFIG;
+  return !customProvider && !args.some((arg) => /^(?:--(?:prompt|interactive)(?:=|$)|-[pi])/.test(arg));
+}
+
+async function probeQuota({ path, env, args }, cwd, timeoutMs) {
+  const rpc = new JsonRpcProcess({
+    path, args: [...args, "--headless", "--no-auto-update", "--stdio"], env, cwd: cwd || env.HOME || tmpdir(),
+    label: programLabel, jsonrpc: true, contentLength: true,
+  });
+  const deadline = Date.now() + timeoutMs;
+  const options = () => ({ timeoutMs: Math.max(1, deadline - Date.now()) });
+  rpc.start();
+  try {
+    const connected = await rpc.call("connect", {}, options());
+    if (connected?.ok !== true) return { error: "unavailable" };
+    return quotaWindows(await rpc.call("account.getQuota", {}, options()));
+  } catch (error) {
+    if (/\bnot authenticated\b/i.test(error.message)) return { error: "signed_out" };
+    if (/\bbad credentials\b|\b(?:token|credentials?) (?:has |have )?expired\b/i.test(error.message)) {
+      return { error: "sign_in_again" };
+    }
+    return { error: "unavailable" };
+  } finally {
+    await rpc.close();
+  }
+}
+
+export async function readLimits({ runtime = {}, cwd } = {}) {
+  try {
+    const located = locate(runtime, cwd);
+    if (!canReadQuota(located)) return { error: "unavailable" };
+    return await probeQuota(located, cwd, quotaTimeoutMs);
+  } catch {
+    return { error: "unavailable" };
+  }
+}
+
 /**
  * Whether Copilot is installed and signed in, and the models it offers with each model's efforts. Starts a session in
  * a fresh folder without sending a prompt, so it uses no quota.
@@ -486,7 +542,10 @@ export async function status({ runtime = {}, cwd } = {}) {
     probe.sessionId = created.sessionId;
     if (Array.isArray(created.configOptions)) probe.configOptions = created.configOptions;
     const models = await probeModels(rpc, probe, record(created.models), deadline);
-    return { installed: true, version: version ?? init.agentInfo?.version, auth: "authenticated", models };
+    return {
+      installed: true, version: version ?? init.agentInfo?.version, auth: "authenticated",
+      supportsLimits: canReadQuota(located), models,
+    };
   } catch (error) {
     return { installed: true, version, auth: "unknown", models: [], error: statusError(error) };
   } finally {

@@ -1,6 +1,6 @@
 // A stand-in for the Claude Agent SDK in claude-agent.test.mjs. Each query() records its options and the user messages
 // it reads; the test's `onPrompt` answers them with SDK messages through `emit`.
-export function fakeClaudeSdk({ init = {}, settings = {}, onPrompt } = {}) {
+export function fakeClaudeSdk({ init = {}, settings = {}, usage, onPrompt } = {}) {
   const queries = [];
 
   function query({ prompt, options }) {
@@ -52,6 +52,10 @@ export function fakeClaudeSdk({ init = {}, settings = {}, onPrompt } = {}) {
     })();
     return Object.assign(messages, {
       initializationResult: async () => (typeof init === "function" ? init(record) : init),
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (options) => {
+        record.usageOptions = options;
+        return typeof usage === "function" ? usage() : usage;
+      },
       setMcpServers: async (servers) => {
         record.mcp = servers;
         return { added: Object.keys(servers), removed: [], errors: {} };

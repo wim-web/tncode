@@ -1,8 +1,7 @@
 import { createInterface } from "node:readline";
 import { AgentError, spawnAgent } from "./agent-exec.mjs";
 
-// Newline-delimited JSON-RPC with an agent's program over stdio: Codex app-server (which leaves out the "jsonrpc"
-// field) and ACP agents such as GitHub Copilot (which send it).
+// JSON-RPC over stdio: Codex and ACP use lines. The Copilot SDK uses Content-Length headers.
 
 function responseError(error, label) {
   const message = typeof error?.message === "string" && error.message ? error.message : `${label} rejected the request.`;
@@ -10,6 +9,25 @@ function responseError(error, label) {
     rpcCode: Number.isSafeInteger(error?.code) ? error.code : undefined,
     data: error?.data,
   });
+}
+
+async function readFrames(stdout, onMessage) {
+  let buffer = Buffer.alloc(0);
+  for await (const chunk of stdout) {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length) {
+      const end = buffer.indexOf("\r\n\r\n");
+      if (end < 0 && buffer.length <= 8192) break;
+      if (end < 0 || end > 8192) throw new Error("Invalid JSON-RPC header");
+      const length = buffer.toString("ascii", 0, end).match(/^Content-Length: *(\d+)\r?$/im);
+      const bytes = Number(length?.[1]);
+      if (!Number.isSafeInteger(bytes) || bytes > 256 * 1024) throw new Error("Invalid JSON-RPC frame length");
+      const start = end + 4;
+      if (buffer.length < start + bytes) break;
+      onMessage(buffer.toString("utf8", start, start + bytes));
+      buffer = buffer.subarray(start + bytes);
+    }
+  }
 }
 
 export class JsonRpcProcess {
@@ -24,19 +42,24 @@ export class JsonRpcProcess {
    * `onNotification(method, params)` and `onRequest(method, params)` handle what the agent sends; `onRequest` returns
    * the result, or undefined for "method not found". `onClose(error)` runs once when the connection ends.
    */
-  constructor({ path, args, cwd, env, label, jsonrpc = false, onNotification, onRequest, onClose }) {
-    this.#options = { path, args, cwd, env, label, jsonrpc, onNotification, onRequest, onClose };
+  constructor({ path, args, cwd, env, label, jsonrpc = false, contentLength = false, onNotification, onRequest, onClose }) {
+    this.#options = { path, args, cwd, env, label, jsonrpc, contentLength, onNotification, onRequest, onClose };
   }
 
   start() {
     const { path, args, cwd, env, label } = this.#options;
     this.#process = spawnAgent(path, args, { cwd, env });
     const { child } = this.#process;
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    lines.on("line", (line) => this.#read(line));
     const disconnected = () => this.#stop(new AgentError("unavailable", `${label} disconnected.`));
-    for (const stream of [child, child.stdin, child.stdout, lines]) stream.on("error", disconnected);
-    lines.on("close", disconnected);
+    for (const stream of [child, child.stdin, child.stdout]) stream.on("error", disconnected);
+    if (this.#options.contentLength) {
+      void readFrames(child.stdout, (text) => this.#read(text)).then(disconnected, disconnected);
+    } else {
+      const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      lines.on("line", (line) => this.#read(line));
+      lines.on("error", disconnected);
+      lines.on("close", disconnected);
+    }
     void this.#process.exited.then(disconnected);
   }
 
@@ -80,7 +103,10 @@ export class JsonRpcProcess {
     if (this.#stopped) throw this.#stopped;
     const { label, jsonrpc } = this.#options;
     let line;
-    try { line = JSON.stringify(jsonrpc ? { jsonrpc: "2.0", ...message } : message) + "\n"; }
+    try {
+      const body = JSON.stringify(jsonrpc ? { jsonrpc: "2.0", ...message } : message);
+      line = this.#options.contentLength ? `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}` : body + "\n";
+    }
     catch { throw new AgentError("protocol_error", `Could not encode the ${label} request.`); }
     await new Promise((resolve, reject) => this.#process.child.stdin.write(line, (error) => {
       if (error) reject(new AgentError("unavailable", `Could not write to ${label}.`));
