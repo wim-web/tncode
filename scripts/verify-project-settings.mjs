@@ -12,7 +12,7 @@ export async function verifyProjectSettings(driver, { root, git, launch, quit, r
     mkdirSync(path, { recursive: true });
     const draft = { id: uuid(), title: name, isDraft: true, archived: false, composerText };
     return { id: uuid(), title: "Project", path, allowEdits: false, modelOverride: model(name),
-      selectedConversation: draft.id, conversations: [draft] };
+      selectedConversation: draft.id, conversations: [draft, { id: uuid(), title: name + " thread", archived: false }] };
   };
   const alpha = makeProject("first", "first-model", "Other unsent draft");
   const beta = makeProject("second", "second-model", "Keep the linked draft");

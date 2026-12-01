@@ -539,9 +539,11 @@ final class SidebarPersistenceTests: XCTestCase {
         let firstDraft = Conversation(id: UUID(), title: "Other draft", isDraft: true, composerText: "Keep the other draft")
         let linked = Conversation(id: UUID(), title: "Linked draft", location: .worktree(path: checkout.path, base: "main"),
                                   isDraft: true, composerText: "Keep this unsent")
-        let alpha = Project(id: UUID(), path: first.path, title: "Project", conversations: [firstDraft],
+        let alpha = Project(id: UUID(), path: first.path, title: "Project",
+                            conversations: [firstDraft, Conversation(id: UUID(), title: "First thread")],
                             selectedConversation: firstDraft.id, modelOverride: ModelSettings(provider: .local, model: "first-model"))
-        let beta = Project(id: UUID(), path: second.path, title: "Project", conversations: [linked],
+        let beta = Project(id: UUID(), path: second.path, title: "Project",
+                           conversations: [linked, Conversation(id: UUID(), title: "Second thread")],
                            selectedConversation: linked.id, modelOverride: ModelSettings(provider: .local, model: "second-model"))
         try WorkspaceStore(root: root).save(Workspace(projects: [alpha, beta], selectedProject: beta.id, welcomeCompleted: true))
         let suite = "ProjectOverviewTests.\(UUID())"

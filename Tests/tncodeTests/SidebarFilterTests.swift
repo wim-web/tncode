@@ -4,33 +4,50 @@ import XCTest
 
 final class SidebarFilterTests: XCTestCase {
     @MainActor
-    func testEmptyProjectRowsRespectTheProjectFilterAndArchive() throws {
+    func testSidebarFoldersFollowTheirRowsWhenFilteredOrArchived() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let empty = project("Empty", in: root, threads: [])
-        let archived = thread("Archived", at: 1, archived: true)
+        let active = thread("Active", at: 1)
         let pinned = thread("Pinned", at: 2, shelf: .pinned)
-        let other = project("Other", in: root, threads: [pinned, archived])
+        let other = project("Other", in: root, threads: [pinned, active])
         let scratch = Project(id: UUID(), path: root.path, title: "No project", kind: .scratch)
-        try WorkspaceStore(root: root).save(Workspace(projects: [empty, other, scratch]))
+        let group = ProjectGroup(id: UUID(), name: "Empty folders", projectIDs: [empty.id])
+        try WorkspaceStore(root: root).save(Workspace(projects: [empty, other, scratch], projectGroups: [group]))
         let model = WorkspaceModel(root: root, keychainService: UUID().uuidString)
         defer { model.terminate() }
         func shelves(grouped: Bool) -> SidebarShelves {
             SidebarShelves(model: model, grouped: grouped, openDraftListing: nil)
         }
 
-        XCTAssertEqual(shelves(grouped: false).emptyProjects.map(\.id), [empty.id])
-        XCTAssertEqual(shelves(grouped: false).pinned.map(\.id), [pinned.id])
-        model.updateSidebarScope { $0.selectOnly(other.id) }
         XCTAssertTrue(shelves(grouped: false).emptyProjects.isEmpty)
-        XCTAssertEqual(shelves(grouped: true).groups.map(\.id), [other.id])
+        XCTAssertEqual(shelves(grouped: true).groups.map(\.project.title), ["Other"])
+        XCTAssertEqual(shelves(grouped: true).sections.map(\.kind), [.ungrouped])
+        XCTAssertEqual(shelves(grouped: false).active.map(\.id), [active.id])
+        XCTAssertTrue(model.sidebarProjectGroups.contains { $0.id == empty.id })
+
+        model.setSidebarFolderCollapsed(true, for: other.id)
+        XCTAssertEqual(shelves(grouped: true).groups.first?.hidden.map(\.id), [active.id])
+        model.setSidebarFolderCollapsed(false, for: other.id)
+        try model.archiveConversation(active.id, in: other.id, archived: true)
+        XCTAssertTrue(shelves(grouped: true).groups.isEmpty)
+        XCTAssertTrue(shelves(grouped: true).sections.isEmpty)
+        XCTAssertEqual(shelves(grouped: true).pinned.map(\.id), [pinned.id])
+        XCTAssertEqual(shelves(grouped: false).pinned.map(\.id), [pinned.id])
+
+        model.setProjectPinned(empty.id, pinned: true)
+        XCTAssertEqual(shelves(grouped: true).groups.map(\.id), [empty.id])
+        model.setProjectPinned(empty.id, pinned: false)
+        model.updateSidebarScope { $0.selectOnly(empty.id) }
+        XCTAssertEqual(shelves(grouped: true).groups.map(\.id), [empty.id])
+        XCTAssertFalse(shelves(grouped: false).hasThreads)
 
         model.updateSidebarScope { $0.clear() }
         model.showArchive = true
-        XCTAssertTrue(shelves(grouped: false).emptyProjects.isEmpty)
+        XCTAssertEqual(shelves(grouped: false).active.map(\.id), [active.id])
         let archive = shelves(grouped: true)
         XCTAssertEqual(archive.groups.map(\.id), [other.id])
-        XCTAssertEqual(archive.folderRows.map(\.id), [archived.id])
+        XCTAssertEqual(archive.folderRows.map(\.id), [active.id])
     }
 
     @MainActor

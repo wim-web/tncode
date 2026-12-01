@@ -13,7 +13,7 @@ export async function verifyProjectIcons(driver, { root, git, launch, quit, reco
     mkdirSync(path, { recursive: true });
     const draft = { id: uuid(), isDraft: true, title: name, archived: false, composerText: "Keep " + name };
     return { id: uuid(), title: "Same name", path, allowEdits: false, modelOverride: model(name),
-      selectedConversation: draft.id, conversations: [draft] };
+      selectedConversation: draft.id, conversations: [draft, { id: uuid(), title: name + " thread", archived: false }] };
   };
   const [first, second] = ["First", "Second"].map(project);
   const checkout = join(root, "Linked checkout");
