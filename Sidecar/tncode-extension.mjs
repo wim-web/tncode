@@ -68,15 +68,16 @@ export async function expandSkillChips(text, skills) {
 
 /**
  * The extension tncode loads with the user's own: it expands skill chips and, like T3 Code, says on a session's
- * first turn when Pi skipped the folder's project resources because the folder is not trusted.
+ * first turn when Pi skipped the folder's project resources because the folder is not trusted. `--no-approve` in the
+ * Launch arguments turns them off on purpose, so it stays quiet then.
  */
-export function createTncodeExtension({ emit, skills }) {
+export function createTncodeExtension({ emit, skills, quietUntrusted = false }) {
   return (pi) => {
     let trustChecked = false;
     pi.on("before_agent_start", (_event, ctx) => {
       if (trustChecked) return;
       trustChecked = true;
-      if (!ctx.isProjectTrusted()) emit({ type: "notice", level: "warning", code: "projectUntrusted", text: ctx.cwd });
+      if (!ctx.isProjectTrusted() && !quietUntrusted) emit({ type: "notice", level: "warning", code: "projectUntrusted", text: ctx.cwd });
     });
     pi.on("input", async (event) => {
       const { text, failed } = await expandSkillChips(event.text, skills());

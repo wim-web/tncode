@@ -2207,7 +2207,7 @@
 "Empty value" = "空の値";
 "Submit empty value" = "空の値を送信";
 "Send an empty string to the extension." = "拡張機能に空の文字列を送ります。";
-"Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for %@ because the folder is not trusted. To load them, run pi in that folder, trust it or its parent with /trust, then start a new thread in the same folder." = "%@ のフォルダーが信頼されていないため、Pi はプロジェクトの設定、拡張機能、スキル、プロンプト、MCP サーバー、システムプロンプトのファイルを読み込みませんでした。読み込むには、そのフォルダーで pi を実行し、/trust でフォルダーかその親フォルダーを信頼してから、同じフォルダーで新しいスレッドを始めてください。";
+"Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for %@ because the folder is not trusted. To load them, run pi in that folder, trust it or its parent with /trust, then start a new thread in the same folder. To trust every project, add --approve to the provider's Launch arguments in Settings; to keep them off without this notice, add --no-approve." = "%@ のフォルダーが信頼されていないため、Pi はプロジェクトの設定、拡張機能、スキル、プロンプト、MCP サーバー、システムプロンプトのファイルを読み込みませんでした。読み込むには、そのフォルダーで pi を実行し、/trust でフォルダーかその親フォルダーを信頼してから、同じフォルダーで新しいスレッドを始めてください。すべてのプロジェクトを信頼するには、設定でプロバイダーの起動引数に --approve を追加してください。読み込まずにこの通知だけを止めるには --no-approve を追加してください。";
 "Could not load the skill at %@." = "%@ のスキルを読み込めませんでした。";
 
 "Environment identification" = "環境の識別";
@@ -2375,3 +2375,13 @@
 "Prompt font preview" = "プロンプトのフォントのプレビュー";
 "Code font preview" = "コードのフォントのプレビュー";
 "Terminal font preview" = "ターミナルのフォントのプレビュー";
+
+/* Settings › Providers › Runtime › Launch arguments */
+"Launch arguments" = "起動引数";
+"Additional CLI arguments passed to Pi on session start." = "セッション開始時に Pi に渡す追加の CLI 引数です。";
+"Pi launch argument '%@' is controlled by tncode and cannot be overridden." = "Pi の起動引数 '%@' は tncode が決めるため、変更できません。";
+"Pi launch argument '%@' requires a value." = "Pi の起動引数 '%@' には値が必要です。";
+"Pi launch argument '%@' is not supported by tncode." = "Pi の起動引数 '%@' は tncode では使えません。";
+"Pi launch arguments cannot include positional prompt '%@'." = "Pi の起動引数にプロンプト '%@' は含められません。";
+"Pi launch arguments cannot include positional prompts." = "Pi の起動引数にプロンプトは含められません。";
+"e.g. --approve" = "例: --approve";

@@ -245,6 +245,20 @@ final class ComposerPiMenusTests: XCTestCase {
                       || contexts[0].sessionDir.contains(fixture.other.uuidString))
     }
 
+    func testTheInstanceLaunchArgumentsGoWithEachOpen() throws {
+        let fixture = try PiMenusFixture(providers: #"{"local": {"launchArgs": "--approve --skill 'team skills'"}}"#)
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let open = try XCTUnwrap(fixture.worker.commands.first as? OpenConversation)
+        XCTAssertEqual(open.launchArgs, ["--approve", "--skill", "team skills"])
+
+        // A value saved before a check refused it stops the thread from opening, with the reason.
+        try model.updateProviderPreferences(.local) { $0.launchArgs = "--model other" }
+        model.connect()
+        XCTAssertEqual(model.error, PiLaunchArguments.Problem.controlled("--model").message)
+    }
+
     @discardableResult
     private func open(_ menu: ComposerCommandMenu, _ text: String) -> ComposerCommandMenu {
         menu.update(text: text, selection: NSRange(location: text.utf16.count, length: 0))
@@ -265,10 +279,11 @@ private final class PiMenusFixture {
     let project = UUID()
     private(set) var worker = PiMenusWorker()
 
-    init() throws {
+    init(providers: String = "{}") throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         try Data("""
         {
+          "providers": \(providers),
           "projects": [{
             "id": "\(project)", "path": "\(root.path)", "title": "Fixture", "allowEdits": false,
             "selectedConversation": "\(thread)", "conversations": [

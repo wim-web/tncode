@@ -378,7 +378,7 @@ struct SettingsSearch {
               keywords: "diff ignore spaces edits default"),
         .init(page: .keybindings, title: "Keybindings", keywords: "keyboard shortcuts hotkeys commands bindings json"),
         .init(page: .model, title: "Providers",
-              keywords: "provider pi claude chatgpt copilot openai anthropic local endpoint models favorites"),
+              keywords: "provider pi claude chatgpt copilot openai anthropic local endpoint models favorites launch arguments cli approve trust"),
         .init(page: .model, anchor: .apiKey, title: "API key", keywords: "provider credentials authentication keychain"),
         .init(page: .threads, title: "Threads", keywords: "new projects new threads snooze"),
         .init(page: .threads, anchor: .addProjectStartsIn, title: "Add project starts in",

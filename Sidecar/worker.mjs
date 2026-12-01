@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { createAgentQuestions } from "./agent-questions.mjs";
+import { hasOtherAgentProjectSkills, withOtherAgentSkills } from "./agent-skills.mjs";
 import { createExtensionUI } from "./extension-ui.mjs";
+import { applyExtensionFlags, piLaunchOptions } from "./launch-args.mjs";
 import { connectMcpTools } from "./mcp-bridge.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
@@ -23,7 +25,9 @@ const {
   DefaultResourceLoader,
   formatDimensionNote,
   hasTrustRequiringProjectResources,
+  loadSkillsFromDir,
   ModelRuntime,
+  parseArgs,
   parseSessionEntries,
   ProjectTrustStore,
   resizeImage,
@@ -590,6 +594,7 @@ async function open(command) {
   const { cwd, sessionDir, threadID, config, toolPermission, forkMessageID, sideChatSource } = command;
   if (!validID(threadID)) throw new Error("This conversation has an invalid ID.");
   if (!toolPermissions.includes(toolPermission)) throw new Error("This thread has unknown permissions.");
+  const launch = piLaunchOptions(command.launchArgs, cwd, parseArgs);
   const requireHistory = command.requireHistory || forkMessageID || !config;
   const missingHistory = !config ? "The imported Pi transcript is missing."
     : sideChatSource ? "The side chat history is missing."
@@ -702,17 +707,18 @@ async function open(command) {
     if (!connected) return closeMcp();
   }
   const customTools = [questions?.tool, ...(mcpTools?.tools ?? [])].filter(Boolean);
-  // Pi chooses its tools as it does on its own: its built-in tools, extension tools and MCP tools.
-  const tools = noTools ? [] : undefined;
+  // Pi chooses its tools as it does on its own: its built-in tools, extension tools and MCP tools, narrowed by the
+  // Launch arguments. A local model without tools gets none whatever they say.
+  const toolOptions = noTools ? { tools: [] } : launch.tools;
   extensionUI = createExtensionUI({ threadID, currentTurn, emit, redact });
-  const { settingsManager, resourceLoader } = await piResources(cwd);
+  const { settingsManager, resourceLoader } = await piResources(cwd, launch);
   const result = await createAgentSession({
     cwd,
     agentDir: piHome(),
     model,
     thinkingLevel: config.thinkingLevel ?? defaultThinkingLevel,
     modelRuntime: runtime,
-    tools,
+    ...toolOptions,
     customTools,
     settingsManager,
     sessionManager: manager,
@@ -769,16 +775,18 @@ function piHome() {
   return process.env.TNCODE_PI_HOME || undefined;
 }
 
-// Like the pi command: a folder without project resources is trusted, and one with them needs a decision saved
-// by Pi's /trust. Without a terminal to ask, an undecided folder stays untrusted, as in T3 Code.
-function projectTrusted(cwd, home) {
+// Like the pi command: --approve or --no-approve decides first, a folder without project resources is trusted, and
+// one with them needs a decision saved by Pi's /trust. Without a terminal to ask, an undecided folder stays
+// untrusted, as in T3 Code. Claude Code's and Codex's project skill folders count as project resources too.
+function projectTrusted(cwd, home, override) {
+  if (override !== undefined) return override;
   const saved = new ProjectTrustStore(home).get(cwd);
   if (saved !== null) return saved;
-  if (!hasTrustRequiringProjectResources(cwd)) return true;
+  if (!hasTrustRequiringProjectResources(cwd) && !hasOtherAgentProjectSkills(cwd)) return true;
   return SettingsManager.create(cwd, home, { projectTrusted: false }).getDefaultProjectTrust() === "always";
 }
 
-async function piResources(cwd) {
+async function piResources(cwd, launch) {
   // The app retries failed turns itself and sends images at the size the user chose.
   const overrides = {
     retry: { enabled: false, provider: { maxRetries: 0 } },
@@ -804,16 +812,26 @@ async function piResources(cwd) {
       },
     };
   }
-  const settingsManager = SettingsManager.create(cwd, home, { projectTrusted: projectTrusted(cwd, home) });
+  const settingsManager = SettingsManager.create(cwd, home, {
+    projectTrusted: projectTrusted(cwd, home, launch.projectTrustOverride),
+  });
   settingsManager.applyOverrides(overrides);
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir: home,
     settingsManager,
     packageCommandOutput: "capture",
-    extensionFactories: [createTncodeExtension({ emit, skills: () => resourceLoader.getSkills().skills })],
+    ...launch.resources,
+    // The skills the user made for Claude Code and Codex, beside Pi's own, unless --no-skills turns discovery off.
+    skillsOverride: (result) => launch.resources.noSkills ? result : withOtherAgentSkills(result, {
+      cwd, projectTrusted: settingsManager.isProjectTrusted(), loadSkillsFromDir,
+    }),
+    extensionFactories: [createTncodeExtension({
+      emit, skills: () => resourceLoader.getSkills().skills, quietUntrusted: launch.projectTrustOverride === false,
+    })],
   });
   await resourceLoader.reload();
+  applyExtensionFlags(resourceLoader.getExtensions(), launch.extensionFlags);
   return { settingsManager, resourceLoader };
 }
 
