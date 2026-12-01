@@ -60,6 +60,22 @@ const mcpConfig = {
   web_search: "live",
 };
 
+test("Codex streams progress, then keeps it separate from the final answer", async (t) => {
+  const { agent } = await session(t, fixture(t));
+  const updates = [];
+  const result = await agent.turn({ text: "phases", onText: (value) => updates.push(value) });
+  const progress = 'Checking the history.\n\n::browser-complete{title="Verified import"}';
+  assert.deepEqual(updates, ["Checking the history.", progress, "Import restored."]);
+  assert.deepEqual(result, { text: "Import restored.", progress });
+  const partials = [];
+  assert.deepEqual(await agent.turn({ text: "partial-answer", onText: (text) => partials.push(text) }), {
+    text: "First result.\n\nSecond result.", progress: "Checking.\n\nChecking again.",
+  });
+  assert.ok(partials.includes("Checking.\n\nFirst result.\n\nChecking again."));
+  assert.deepEqual(await agent.turn({ text: "no-final-phase" }), { text: "First result.", progress: "Checking." });
+  assert.deepEqual(await agent.turn({ text: "commentary-only" }), { text: "I need the file to continue." });
+});
+
 async function session(t, f, options = {}) {
   const fake = options.host ?? host();
   const agent = await open({

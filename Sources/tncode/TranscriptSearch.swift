@@ -91,10 +91,49 @@ struct TranscriptOccurrence: Hashable, Sendable {
 }
 
 enum TranscriptText {
+    /// Codex can store browser activity headlines as standalone directives in the reply's Markdown.
+    static func displaySource(_ text: String, role: ChatMessage.Role, forMarkdown: Bool = false) -> String {
+        let prefix = "::browser-complete{title="
+        guard role == .assistant, text.contains(prefix),
+              let markdown = try? AttributedString(markdown: text, options: .init(appliesSourcePositionAttributes: true))
+        else { return text }
+
+        let lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
+        var output = ""
+        var start = text.startIndex
+        for run in markdown.runs {
+            // Only an ordinary top-level paragraph can contain a directive. A quoted or fenced example is literal.
+            guard let components = run.presentationIntent?.components, components.count == 1,
+                  case .paragraph = components[0].kind, run.inlinePresentationIntent == nil,
+                  let position = run.markdownSourcePosition, position.startColumn == 1,
+                  lines.indices.contains(position.startLine - 1) else { continue }
+            let line = lines[position.startLine - 1]
+            guard line.startIndex >= start, line.hasPrefix(prefix), line.last == "}",
+                  let title = try? JSONDecoder().decode(String.self, from: Data(line.dropFirst(prefix.count).dropLast().utf8)),
+                  !title.isEmpty, !title.contains(where: \.isNewline) else { continue }
+            output += text[start..<line.startIndex]
+            output += forMarkdown ? escapeMarkdown(title) : title
+            start = line.endIndex
+        }
+        return output + text[start...]
+    }
+
+    private static func escapeMarkdown(_ title: String) -> String {
+        // CommonMark permits escaping every ASCII punctuation character.
+        title.unicodeScalars.reduce(into: "") { escaped, scalar in
+            switch scalar.value {
+            case 33...47, 58...64, 91...96, 123...126: escaped.append("\\")
+            default: break
+            }
+            escaped.unicodeScalars.append(scalar)
+        }
+    }
+
     static func rendered(_ text: String, role: ChatMessage.Role) -> AttributedString {
+        let source = displaySource(text, role: role, forMarkdown: true)
         if role == .assistant, let markdown = try? AttributedString(
-            markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) { return markdown }
-        return AttributedString(text)
+        return AttributedString(source)
     }
 }

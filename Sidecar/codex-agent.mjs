@@ -508,8 +508,19 @@ export async function open(options) {
     run.resolve();
   }
 
-  function notifyText(run) {
-    const reply = [...run.messages.values()].filter((value) => value.trim()).join("\n\n");
+  function notifyText(run, ended = false) {
+    const messages = [...run.messages].filter(([, value]) => value.trim());
+    const hasAnswer = messages.some(([id]) => {
+      const phase = run.items.get(id)?.phase;
+      return phase === "final_answer" || (ended && phase === "partial_answer");
+    });
+    const answer = [], progress = [];
+    for (const [id, value] of messages) {
+      if (hasAnswer && run.items.get(id)?.phase === "commentary") progress.push(value);
+      else answer.push(value);
+    }
+    run.progress = progress.join("\n\n");
+    const reply = answer.join("\n\n");
     if (reply === run.text) return;
     run.text = reply;
     run.onText?.(reply);
@@ -533,6 +544,9 @@ export async function open(options) {
 
   function trackItem(run, item, completed) {
     if (!object(item) || typeof item.id !== "string") return;
+    if (item.type === "agentMessage" && item.phase == null && run.items.get(item.id)?.phase) {
+      item = { ...item, phase: run.items.get(item.id).phase };
+    }
     run.items.set(item.id, item);
     if (item.type === "agentMessage") {
       if (completed && typeof item.text === "string") run.messages.set(item.id, item.text);
@@ -737,6 +751,10 @@ export async function open(options) {
       if (closed) throw new AgentError("closed", "The Codex connection was closed.");
       if (running()) throw new AgentError("busy", "Codex is still working on the previous message.");
       const run = { signal, onText, onActivity, text: "", messages: new Map(), items: new Map(), activities: new Map() };
+      const result = (error) => {
+        notifyText(run, true);
+        return { text: run.text, ...(run.progress && { progress: run.progress }), ...(error && { error }) };
+      };
       run.done = new Promise((resolve) => { run.resolve = resolve; });
       run.started = new Promise((resolve) => { run.bound = resolve; });
       active = run;
@@ -758,10 +776,10 @@ export async function open(options) {
         if (typeof turn?.id === "string" && !run.turnId && !run.ended) bind(run, turn.id);
         if (["completed", "failed", "interrupted"].includes(turn?.status)) endTurn(run, turn);
         await run.done;
-        return { text: run.text, ...(run.error && { error: run.error }) };
+        return result(run.error);
       } catch (error) {
-        if (signal?.aborted) return { text: run.text };
-        if (run.text) return { text: run.text, error: error.message };
+        if (signal?.aborted) return result();
+        if (run.text) return result(error.message);
         throw error;
       } finally {
         finish(run);

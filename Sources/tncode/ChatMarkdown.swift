@@ -37,7 +37,9 @@ enum ChatMarkdownBlock: Equatable {
                 let language = String(trimmed.dropFirst(fence.count)).trimmingCharacters(in: .whitespaces)
                 var code: [String] = []
                 index += 1
-                while index < lines.count, !lines[index].trimmingCharacters(in: .whitespaces).hasPrefix(fence) {
+                while index < lines.count {
+                    let closing = lines[index].trimmingCharacters(in: .whitespaces)
+                    if closing.hasPrefix(fence), closing.dropFirst(fence.count).allSatisfy({ $0 == fence.first }) { break }
                     code.append(lines[index])
                     index += 1
                 }
@@ -121,9 +123,9 @@ enum ChatMarkdownBlock: Equatable {
     }
 
     private static func fence(_ line: String) -> String? {
-        if line.hasPrefix("```") { return "```" }
-        if line.hasPrefix("~~~") { return "~~~" }
-        return nil
+        guard let marker = line.first, marker == "`" || marker == "~" else { return nil }
+        let fence = line.prefix { $0 == marker }
+        return fence.count >= 3 ? String(fence) : nil
     }
 
     private static func heading(_ line: String) -> ChatMarkdownBlock? {
@@ -172,6 +174,55 @@ enum ChatMarkdownBlock: Equatable {
     }
 }
 
+extension ChatMarkdownBlock {
+    static func inline(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(text)
+    }
+
+    static func bullet(depth: Int) -> String { ["•", "◦", "▪"][min(depth, 2)] }
+
+    static func orderedMarker(_ number: Int, depth: Int) -> String {
+        switch depth {
+        case 0: return "\(number)."
+        case 1:
+            let scalar = UnicodeScalar(UInt8(96 + min(max(number, 1), 26)))
+            return "\(Character(scalar))."
+        default:
+            let numerals = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
+            return (number >= 1 && number <= numerals.count ? numerals[number - 1] : "\(number)") + "."
+        }
+    }
+
+    func selectionParts(row: Int, block: Int) -> [TranscriptSelectionPart] {
+        func part(_ text: String, line: Int = 0, cell: Int = 0, separator: String = "\n\n") -> TranscriptSelectionPart {
+            .init(start: .init(row: row, block: block, line: line, cell: cell), separator: separator, text: text)
+        }
+        func rendered(_ text: String) -> String { String(Self.inline(text).characters) }
+        switch self {
+        case .paragraph(let text), .heading(_, let text), .quote(let text):
+            return [part(rendered(text))]
+        case .code(_, let text):
+            return [part(text)]
+        case .rule:
+            return []
+        case .list(let ordered, let start, let items):
+            return items.enumerated().flatMap { line, item in
+                let marker = item.task.map { $0 ? "☑" : "☐" } ??
+                    (ordered ? Self.orderedMarker(start + line, depth: item.depth) : Self.bullet(depth: item.depth))
+                return [part(marker, line: line, separator: line == 0 ? "\n\n" : "\n"),
+                        part(rendered(item.text), line: line, cell: 1, separator: " ")]
+            }
+        case .table(let header, let rows):
+            return ([header] + rows).enumerated().flatMap { line, cells in
+                cells.enumerated().map { cell, text in
+                    part(rendered(text), line: line, cell: cell, separator: cell > 0 ? "\t" : line > 0 ? "\n" : "\n\n")
+                }
+            }
+        }
+    }
+}
+
 struct ChatMarkdownView: View {
     let text: String
     /// Assistant prose is foreground at 90%; user text uses the full foreground.
@@ -187,6 +238,7 @@ struct ChatMarkdownView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 view(for: block)
+                    .environment(\.transcriptBlock, index)
                     .padding(.top, index == 0 ? 0 : Self.gap(blocks[index - 1], block))
             }
         }
@@ -219,10 +271,9 @@ struct ChatMarkdownView: View {
         case .paragraph(let text):
             inline(text)
         case .heading(let level, let text):
-            Text(inlineText(text, size: Self.headingSize(level)))
-                .t3Font(size: Self.headingSize(level), weight: .semibold)
-                .lineSpacing(Self.headingSize(level) * 0.1 * typography.scale)
-                .foregroundStyle(level == 6 ? palette.mutedForeground : palette.foreground)
+            SelectableTranscriptText(ChatMarkdownBlock.inline(text), color: level == 6 ? palette.mutedForeground : palette.foreground,
+                                     size: Self.headingSize(level), weight: .semibold,
+                                     spacing: Self.headingSize(level) * 0.1 * typography.scale)
                 .fixedSize(horizontal: false, vertical: true)
         case .list(let ordered, let start, let items):
             VStack(alignment: .leading, spacing: 4) {
@@ -233,16 +284,18 @@ struct ChatMarkdownView: View {
                                 Image(systemName: task ? "checkmark.square.fill" : "square")
                                     .t3Font(size: 12)
                             } else if ordered {
-                                Text(Self.orderedMarker(start + offset, depth: item.depth)).monospacedDigit()
+                                SelectableTranscriptText(AttributedString(ChatMarkdownBlock.orderedMarker(start + offset, depth: item.depth)),
+                                                             color: palette.foreground.opacity(emphasis), line: offset)
                             } else {
-                                Text(["•", "◦", "▪"][min(item.depth, 2)])
+                                SelectableTranscriptText(AttributedString(ChatMarkdownBlock.bullet(depth: item.depth)),
+                                                             color: palette.foreground.opacity(emphasis), line: offset)
                             }
                         }
                         .t3Font(size: T3Type.body)
                         .foregroundStyle(palette.foreground.opacity(emphasis))
                         .frame(width: 20, alignment: ordered ? .trailing : .center)
                         .padding(.trailing, ordered ? 4 : 2)
-                        inline(item.text)
+                        inline(item.text, line: offset, cell: 1)
                     }
                     .padding(.leading, CGFloat(item.depth) * 20)
                 }
@@ -258,20 +311,7 @@ struct ChatMarkdownView: View {
         case .rule:
             Rectangle().fill(palette.isDark ? palette.mutedForeground : palette.foreground).frame(height: 1)
         case .table(let header, let rows):
-            ChatMarkdownTable(header: header, rows: rows, palette: palette, emphasis: emphasis,
-                              render: { inlineText($0) })
-        }
-    }
-
-    private static func orderedMarker(_ number: Int, depth: Int) -> String {
-        switch depth {
-        case 0: return "\(number)."
-        case 1:
-            let scalar = UnicodeScalar(UInt8(96 + min(max(number, 1), 26)))
-            return "\(Character(scalar))."
-        default:
-            let numerals = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
-            return (number >= 1 && number <= numerals.count ? numerals[number - 1] : "\(number)") + "."
+            ChatMarkdownTable(header: header, rows: rows, palette: palette, emphasis: emphasis)
         }
     }
 
@@ -285,36 +325,12 @@ struct ChatMarkdownView: View {
     }
 
     /// 14/22.75: CSS half-leading appears above the first and below the last line.
-    private func inline(_ text: String) -> some View {
-        Text(inlineText(text))
-            .t3BodyText()
-            .foregroundStyle(palette.foreground.opacity(emphasis))
+    private func inline(_ text: String, line: Int = 0, cell: Int = 0) -> some View {
+        let spacing = T3Type.bodyLineSpacing * typography.scale
+        return SelectableTranscriptText(ChatMarkdownBlock.inline(text), color: palette.foreground.opacity(emphasis),
+                                        spacing: spacing, line: line, cell: cell)
+            .padding(.vertical, spacing / 2)
             .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func inlineText(_ text: String, size: CGFloat = T3Type.body) -> AttributedString {
-        Self.inlineAttributed(text, size: size, palette: palette, typography: typography)
-    }
-
-    static func inlineAttributed(_ text: String, size: CGFloat, palette: T3Palette,
-                                 typography: T3Typography) -> AttributedString {
-        var attributed = (try? AttributedString(markdown: text, options: .init(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
-        for run in attributed.runs {
-            if run.link != nil {
-                attributed[run.range].foregroundColor = palette.link
-                attributed[run.range].underlineStyle = Text.LineStyle?.none
-            }
-            guard let intent = run.inlinePresentationIntent else { continue }
-            if intent.contains(.code) {
-                attributed[run.range].font = typography.font(size: (size * 0.85).rounded(.toNearestOrEven), design: .monospaced)
-                attributed[run.range].backgroundColor = palette.inlineCodeBackground
-            }
-            if intent.contains(.stronglyEmphasized) {
-                attributed[run.range].font = typography.font(size: size, weight: .bold)
-            }
-        }
-        return attributed
     }
 }
 
@@ -379,10 +395,8 @@ private struct ChatCodeBlock: View {
 
     /// The code size in a `leading-snug` (1.375) line box; SF Mono's own line is 15.5 at 13pt.
     private var codeText: some View {
-        Text(verbatim: code)
-            .t3CodeFont()
-            .lineSpacing(CGFloat(typography.codeSize) * (1.375 - 15.5 / 13))
-            .foregroundStyle(palette.foreground)
+        SelectableTranscriptText(AttributedString(code), color: palette.foreground,
+                                 spacing: CGFloat(typography.codeSize) * (1.375 - 15.5 / 13), code: true)
             .padding(.horizontal, 14.4)
             .padding(.top, 6)
             .padding(.bottom, 12.8)
@@ -395,24 +409,25 @@ private struct ChatMarkdownTable: View {
     let rows: [[String]]
     let palette: T3Palette
     let emphasis: Double
-    let render: (String) -> AttributedString
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(header.enumerated()), id: \.offset) { index, cell in
-                        Text(render(cell)).t3Font(size: 14, weight: .semibold)
+                        SelectableTranscriptText(ChatMarkdownBlock.inline(cell), color: palette.foreground.opacity(emphasis),
+                                                 weight: .semibold, cell: index)
                             .padding(.leading, index == 0 ? 0 : 12)
                             .padding(.trailing, index == header.count - 1 ? 0 : 12)
                             .padding(.vertical, 8.8)
                     }
                 }
                 separator
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
-                            Text(render(cell)).t3Font(size: 14)
+                            SelectableTranscriptText(ChatMarkdownBlock.inline(cell), color: palette.foreground.opacity(emphasis),
+                                                     line: rowIndex + 1, cell: index)
                                 .padding(.leading, index == 0 ? 0 : 12)
                                 .padding(.trailing, index == row.count - 1 ? 0 : 12)
                                 .padding(.vertical, 7.2)

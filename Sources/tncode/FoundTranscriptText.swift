@@ -6,7 +6,7 @@ struct FoundTranscriptText: NSViewRepresentable {
     let rendered: AttributedString
     let selection: ThreadFindSession.Selection
 
-    final class View: NSTextView {
+    final class View: TranscriptRunView {
         var rendered: AttributedString?
         var typography: T3Typography?
         var findSelection: ThreadFindSession.Selection?
@@ -32,6 +32,7 @@ struct FoundTranscriptText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: View, context: Context) {
+        view.configure(row: context.environment.transcriptSelectionRow, block: 0)
         let typography = context.environment.t3Typography
         let changed = view.rendered != rendered || view.typography != typography
         guard changed || view.findSelection != selection else { return }
@@ -45,6 +46,7 @@ struct FoundTranscriptText: NSViewRepresentable {
         let range = selection.occurrence.range
         guard NSMaxRange(range) <= full.length else { return }
         view.layoutManager?.addTemporaryAttribute(.backgroundColor, value: NSColor.findHighlightColor, forCharacterRange: range)
+        view.findHighlight = range
         view.setSelectedRange(range)
         view.findSelection = selection
         view.needsReveal = true
@@ -72,11 +74,6 @@ struct FoundTranscriptText: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: View, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, let container = nsView.textContainer,
-              let layout = nsView.layoutManager else { return nil }
-        container.containerSize = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        let size = layout.usedRect(for: container).size
-        return CGSize(width: min(width, ceil(size.width)), height: ceil(size.height))
+        nsView.measuredSize(for: proposal)
     }
 }

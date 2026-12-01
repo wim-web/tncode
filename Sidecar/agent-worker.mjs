@@ -29,7 +29,7 @@ import { toolPermissions } from "./tool-approval.mjs";
 //   supportsImages      whether turns accept PNG and JPEG images
 //   skills?             the agent's skills for the folder: [{ name, path?, description?, shortDescription?, scope?,
 //                       enabled?, userInvocable? }], for the composer's `$` and `/` menus
-//   turn({ text, images, mentions, onText, onActivity, signal }) → Promise<{ text, error? }>
+//   turn({ text, images, mentions, onText, onActivity, signal }) → Promise<{ text, progress?, error? }>
 //                       images are [{ mimeType, data (base64) }]; mentions is { from, to }, the part of `text` the
 //                       user typed, where `$name` names a skill; onText(reply so far); onActivity(short label).
 //                       Resolves when the turn ends, also after `signal` aborts; `text` is the reply to save.
@@ -307,6 +307,9 @@ async function prompt(command) {
       },
     });
     if (typeof result?.text === "string") reply = result.text;
+    if (typeof result?.progress === "string" && result.progress.trim()) {
+      transcript.append({ role: "assistant", text: result.progress, isProgress: true });
+    }
     if (!run.cancelled && typeof result?.error === "string" && result.error) error = result.error;
   } catch (turnError) {
     if (!run.cancelled) error = turnError?.message || "The agent could not complete the request.";

@@ -41,16 +41,35 @@ const models = [
 
 async function playTurn(threadId, turnId, prompt, cwd) {
   const at = { threadId, turnId };
-  const say = (itemId, text) => {
-    notify("item/started", { ...at, item: { type: "agentMessage", id: itemId, text: "" } });
+  const say = (itemId, text, phase) => {
+    notify("item/started", { ...at, item: { type: "agentMessage", id: itemId, text: "", phase } });
     notify("item/agentMessage/delta", { ...at, itemId, delta: text });
-    notify("item/completed", { ...at, item: { type: "agentMessage", id: itemId, text } });
+    notify("item/completed", { ...at, item: { type: "agentMessage", id: itemId, text, phase } });
   };
   const complete = (status = "completed", error) => notify("turn/completed", { threadId, turn: {
     id: turnId, status, items: [], ...(error && { error }),
   } });
   notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
   switch (prompt.split(/\s/, 1)[0]) {
+    case "phases":
+      say("p1", "Checking the history.", "commentary");
+      say("p2", '::browser-complete{title="Verified import"}', "commentary");
+      say("answer", "Import restored.", "final_answer");
+      return complete();
+    case "partial-answer":
+      say("p1", "Checking.", "commentary");
+      say("a1", "First result.", "partial_answer");
+      say("p2", "Checking again.", "commentary");
+      say("a2", "Second result.", "final_answer");
+      notify("item/completed", { ...at, item: { type: "agentMessage", id: "a2", text: "Second result." } });
+      return complete();
+    case "no-final-phase":
+      say("p1", "Checking.", "commentary");
+      say("a1", "First result.", "partial_answer");
+      return complete();
+    case "commentary-only":
+      say("p1", "I need the file to continue.", "commentary");
+      return complete();
     case "hello": {
       const command = { type: "commandExecution", id: "cmd-1", command: "/bin/zsh -lc 'ls -la'", cwd };
       notify("item/started", { ...at, item: command });

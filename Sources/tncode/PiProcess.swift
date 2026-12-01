@@ -10,6 +10,7 @@ struct ChatMessage: Decodable, Identifiable {
     var queuedID: UUID? = nil
     var canFork: Bool? = nil
     var incompleteReply: IncompleteReply? = nil
+    var isProgress: Bool? = nil
     var submissionID: UUID? = nil
     var attachments: [SentAttachment]? = nil
 }
