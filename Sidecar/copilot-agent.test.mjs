@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { open, permissionDisposition, signInMessage, status } from "./copilot-agent.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { open, permissionDisposition, readLimits, signInMessage, status } from "./copilot-agent.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
 const mcp = { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } };
@@ -290,6 +293,7 @@ test("status lists Copilot's models and each model's efforts without sending a p
     installed: true,
     version: "1.0.117",
     auth: "authenticated",
+    supportsLimits: true,
     models: [
       { id: "auto", name: "Auto" },
       { id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5", isDefault: true, efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "max" },
@@ -297,6 +301,7 @@ test("status lists Copilot's models and each model's efforts without sending a p
     ],
   });
   const [created] = fake.params("session/new");
+  assert.equal(fake.params("account.getQuota").length, 0);
   assert.deepEqual(created.mcpServers, []);
   assert.notEqual(created.cwd, fake.cwd);
   assert.equal(existsSync(created.cwd), false);
@@ -321,6 +326,78 @@ test("status tells a signed-out Copilot and a missing one apart", async (t) => {
   const missing = fakeCopilot(t);
   assert.deepEqual(await status({ runtime: { ...missing.runtime, binaryPath: join(missing.root, "nowhere", "copilot") }, cwd: missing.cwd }),
     { installed: false, auth: "unknown", models: [], error: "The configured GitHub Copilot CLI executable is unavailable." });
+});
+
+test("limits read the configured CLI account over SDK stdio without starting a session", async (t) => {
+  const fake = fakeCopilot(t);
+  const runtime = { ...fake.runtime, home: join(fake.root, "instance"), launchArgs: "--log-dir 'custom logs'" };
+  assert.deepEqual(await readLimits({ runtime, cwd: fake.cwd }), {
+    windows: [{ id: "premium", kind: "monthly", usedPercent: 24.5, resetsAt: "2099-01-01T00:00:00.000Z" }],
+  });
+  const [launch, ...requests] = fake.messages();
+  assert.equal(launch.home, runtime.home);
+  assert.equal(launch.cwd, realpathSync(fake.cwd));
+  assert.deepEqual(launch.argv, ["--log-dir", "custom logs", "--headless", "--no-auto-update", "--stdio"]);
+  assert.deepEqual(requests.map(({ method, params }) => [method, params]), [["connect", {}], ["account.getQuota", {}]]);
+  assert.equal(alive(launch.pid), false);
+});
+
+test("Copilot reports only finite chat or premium quotas and distinguishes CLI errors", async (t) => {
+  const quotaSnapshots = {
+    chat: { entitlementRequests: 50, remainingPercentage: 0 },
+    premium_interactions: { isUnlimitedEntitlement: false, remainingPercentage: null },
+  };
+  const cases = [
+    [{ result: { quotaSnapshots } }, { windows: [{ id: "chat", kind: "monthly", usedPercent: 100 }] }],
+    [{ result: { quotaSnapshots: {} } }, { windows: [] }],
+    [{ error: { code: -32603, message: "Request account.getQuota failed with message: Not authenticated. Please authenticate first." } },
+      { error: "signed_out" }],
+    [{ error: { code: -32603, message: "Bad credentials" } }, { error: "sign_in_again" }],
+    [{ error: { code: -32601, message: "Method not found" } }, { error: "unavailable" }],
+  ];
+  for (const [reply, expected] of cases) {
+    const fake = fakeCopilot(t, { FAKE_SDK_QUOTA: JSON.stringify(reply) });
+    assert.deepEqual(await readLimits(fake), expected);
+    assert.equal(fake.pids().filter(alive).length, 0);
+  }
+  const custom = fakeCopilot(t, { COPILOT_PROVIDER_BASE_URL: "https://example.invalid/v1" });
+  assert.deepEqual(await readLimits(custom), { error: "unavailable" });
+  assert.deepEqual(custom.messages(), []);
+  assert.equal((await status(custom)).supportsLimits, false);
+  const configured = fakeCopilot(t);
+  for (const settings of [{ binaryPath: join(configured.root, "missing") }, { launchArgs: "--prompt=hello" }]) {
+    assert.deepEqual(await readLimits({ cwd: configured.cwd, runtime: { ...configured.runtime, ...settings } }),
+      { error: "unavailable" });
+  }
+  assert.deepEqual(configured.messages(), []);
+});
+
+test("a Copilot quota request times out and releases its CLI", { timeout: 15_000 }, async (t) => {
+  const fake = fakeCopilot(t, { FAKE_SDK_HANG: "1" });
+  assert.deepEqual(await readLimits(fake), { error: "unavailable" });
+  assert.equal(fake.params("account.getQuota").length, 1);
+  assert.equal(fake.pids().filter(alive).length, 0);
+});
+
+test("closing a workspace limits probe stops its CLI", { timeout: 10_000 }, async (t) => {
+  for (const stop of ["disconnect", "terminate"]) {
+    const fake = fakeCopilot(t, { FAKE_SDK_HANG: "1" });
+    const helper = spawn(process.execPath, [join(import.meta.dirname, "agent-status.mjs")], {
+      cwd: fake.cwd, env: fake.runtime.env, stdio: ["pipe", "ignore", "ignore"],
+    });
+    t.after(() => helper.kill());
+    const closed = once(helper, "close");
+    helper.stdin.write(JSON.stringify({ type: "limits", cancelOnDisconnect: true,
+      agents: [{ provider: "copilot", binaryPath: fake.runtime.binaryPath }] }) + "\n");
+    for (let tries = 0; tries < 200 && !fake.params("account.getQuota").length; tries++) await delay(10);
+    assert.equal(fake.params("account.getQuota").length, 1);
+    if (stop === "disconnect") helper.stdin.end();
+    else helper.kill("SIGTERM");
+    assert.deepEqual(await closed, [0, null]);
+    const [pid] = fake.pids();
+    for (let tries = 0; tries < 100 && alive(pid); tries++) await delay(10);
+    assert.equal(alive(pid), false);
+  }
 });
 
 test("the permission policy matches T3 Code's ACP client policy", () => {

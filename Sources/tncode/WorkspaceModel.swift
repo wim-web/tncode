@@ -716,6 +716,7 @@ final class WorkspaceModel: ObservableObject {
     /// the model pickers, as T3 Code's provider status checks.
     @Published private(set) var agentStatuses: [Provider: AgentStatus] = [:]
     private var agentStatusCheck: (any PiConnection)?
+    private var lastAgentCheckAt: Date?
 
     init(root: URL, keychainService: String, now: @escaping () -> Date = Date.init,
          piAgentDirectory: URL = PiHistoryDiscovery.localAgentDirectory,
@@ -723,7 +724,7 @@ final class WorkspaceModel: ObservableObject {
          readCredential: ((String) throws -> String?)? = nil,
          makeProcess: ((URL, String) throws -> any PiConnection)? = nil,
          makeAgentProcess: ((String, String) throws -> any PiConnection)? = nil,
-         makeLimitsHelper: (@MainActor (URL) throws -> ProviderLimitsStore.Helper)? = nil,
+         providerLimits: ProviderLimitsStore? = nil,
          makeGitHubReader: @escaping (String) -> GitHubReader = { GitHubReader(directory: $0) },
          makeGhq: @escaping () async -> GhqClient? = { await GhqClient.standard() }) {
         self.root = root
@@ -733,8 +734,7 @@ final class WorkspaceModel: ObservableObject {
         self.vault = vault
         let logins = PiSavedLogins(directory: piAgentDirectory)
         self.piLogins = logins
-        providerLimits = makeLimitsHelper.map { ProviderLimitsStore(loginDirectory: logins.directory, now: now, makeHelper: $0) }
-            ?? ProviderLimitsStore(loginDirectory: logins.directory, now: now)
+        self.providerLimits = providerLimits ?? ProviderLimitsStore(loginDirectory: logins.directory, now: now)
         let readKey = readCredential ?? vault.read
         let keyExists = credentialExists ?? vault.exists
         self.readCredential = { account in
@@ -821,16 +821,33 @@ final class WorkspaceModel: ObservableObject {
 
     var project: Project? { workspace.activeProject }
 
-    /// Pi sign-ins that report subscription limits and are turned on, in Settings › Providers order.
-    var limitsProviders: [Provider] {
+    private var piLimitsProviders: [Provider] {
         let signedIn = Set(piLogins.profiles().map(\.provider))
-        return Provider.instanceOrder.filter {
+        return Provider.piInstances.filter {
             $0.limitsSource != nil && signedIn.contains($0) && workspace.preferences(for: $0).isEnabled
         }
     }
 
+    func hasAgentLimits(_ provider: Provider) -> Bool {
+        guard let status = agentStatuses[provider] else { return false }
+        return workspace.preferences(for: provider).isEnabled && status.installed &&
+            status.auth == .authenticated && status.supportsLimits == true
+    }
+
+    var limitsProviders: [Provider] { Provider.agentInstances.filter(hasAgentLimits) + piLimitsProviders }
+
     func refreshProviderLimits(automatic: Bool) {
-        providerLimits.refresh(limitsProviders, automatic: automatic)
+        if !automatic {
+            checkAgents()
+        } else if let lastAgentCheckAt, now().timeIntervalSince(lastAgentCheckAt) >= ProviderLimitsStore.pollInterval {
+            checkAgents(onlyMissingLimits: true)
+        }
+        let agents = Provider.agentInstances.filter(hasAgentLimits).map(agentProbe)
+        providerLimits.refresh(piLimitsProviders, agents: agents, automatic: automatic)
+    }
+
+    private func refreshLimitsIfRequested() {
+        if providerLimits.refreshing || providerLimits.checkedAt != nil { refreshProviderLimits(automatic: true) }
     }
 
     var effectiveModel: ModelSettings { workspace.effectiveModel(selectable: selectableModel) }
@@ -1198,6 +1215,8 @@ final class WorkspaceModel: ObservableObject {
         backgroundTurns.removeAll()
         for session in sideChatSessions.values { session.disconnect() }
         sideChatSessions.removeAll()
+        agentStatusCheck?.close()
+        agentStatusCheck = nil
         providerLimits.cancel()
         return true
     }
@@ -3198,6 +3217,13 @@ final class WorkspaceModel: ObservableObject {
         all[provider.rawValue] = next == ProviderPreferences() ? nil : next
         updated.providers = all.isEmpty ? nil : all
         try persist(updated)
+        if next.isEnabled != previous.isEnabled || next.agentRuntime != previous.agentRuntime {
+            if provider.isAgent {
+                agentStatuses[provider] = nil
+                if next.isEnabled { checkAgents() }
+            }
+            refreshLimitsIfRequested()
+        }
         // Turning a provider off or on can move a thread that has not started to another model.
         if next.isEnabled != previous.isEnabled, conversation != nil, !phase.isRunning,
            connectedModel != (try? effectiveModel.validated()) {
@@ -3232,6 +3258,7 @@ final class WorkspaceModel: ObservableObject {
         providersCheckedAt = now()
         objectWillChange.send()
         checkAgents()
+        refreshLimitsIfRequested()
     }
 
     /// Pi's bundled catalog replaces Pi's own instances and leaves the agents' models as their programs reported.
@@ -3242,15 +3269,24 @@ final class WorkspaceModel: ObservableObject {
             .merging(levels.filter { !$0.key.isAgent }) { $1 }
     }
 
+    private func agentProbe(_ provider: Provider) -> AgentProbeRequest.Agent {
+        .init(provider, runtime: workspace.preferences(for: provider).agentRuntime)
+    }
+
+    private var enabledAgentProbes: [AgentProbeRequest.Agent] {
+        Provider.agentInstances.filter { workspace.preferences(for: $0).isEnabled }.map(agentProbe)
+    }
+
     /// Checks Codex, Claude and GitHub Copilot's programs: installed, version, sign-in and models.
-    func checkAgents() {
-        let providers = Provider.allCases.filter { $0.isAgent && workspace.preferences(for: $0).isEnabled }
-        guard agentStatusCheck == nil, !providers.isEmpty else { return }
-        let request = AgentStatusRequest(agents: providers.map { provider in
-            let runtime = workspace.preferences(for: provider).agentRuntime
-            return .init(provider: provider, binaryPath: runtime.binaryPath, launchArgs: runtime.launchArgs,
-                         home: runtime.home)
-        })
+    func checkAgents(onlyMissingLimits: Bool = false) {
+        guard agentStatusCheck == nil else { return }
+        let configured = enabledAgentProbes
+        let probes = onlyMissingLimits ? configured.filter {
+            !hasAgentLimits($0.provider) || providerLimits.limits[$0.provider]?.failure != nil
+        } : configured
+        lastAgentCheckAt = now()
+        guard !probes.isEmpty else { return }
+        let request = AgentProbeRequest(type: .status, agents: probes)
         let worker: any PiConnection
         do {
             worker = try makeAgentProcess("agent-status.mjs", FileManager.default.homeDirectoryForCurrentUser.path)
@@ -3258,29 +3294,34 @@ final class WorkspaceModel: ObservableObject {
             return
         }
         agentStatusCheck = worker
+        worker.onClose = { [weak self, weak worker] in
+            guard let self, let worker, self.agentStatusCheck === worker else { return }
+            self.agentStatusCheck = nil
+            worker.close()
+            if configured != self.enabledAgentProbes { self.checkAgents() }
+        }
         worker.onEvent = { [weak self, weak worker] event in
             guard let self, let worker, self.agentStatusCheck === worker else { return }
             switch event {
-            case let .agentStatus(status): self.receiveAgentStatus(status)
+            case let .agentStatus(status):
+                if self.workspace.preferences(for: status.provider).isEnabled,
+                   request.agents.contains(self.agentProbe(status.provider)) { self.receiveAgentStatus(status) }
             case .statusDone:
-                self.agentStatusCheck = nil
-                worker.close()
+                worker.onClose?()
             default: break
             }
-        }
-        worker.onClose = { [weak self, weak worker] in
-            if let self, let worker, self.agentStatusCheck === worker { self.agentStatusCheck = nil }
         }
         do {
             try worker.send(request)
         } catch {
-            agentStatusCheck = nil
-            worker.close()
+            worker.onClose?()
         }
     }
 
     private func receiveAgentStatus(_ status: AgentStatus) {
+        let hadLimits = hasAgentLimits(status.provider)
         agentStatuses[status.provider] = status
+        if hadLimits != hasAgentLimits(status.provider) { refreshLimitsIfRequested() }
         guard !status.models.isEmpty else { return }
         modelCatalog[status.provider] = Dictionary(status.models.map { ($0.id, $0.name) }) { first, _ in first }
         modelThinkingLevels[status.provider] = Dictionary(status.models.compactMap { model in

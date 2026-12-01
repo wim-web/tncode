@@ -145,6 +145,7 @@ struct AgentStatus: Decodable, Equatable {
     var version: String? = nil
     let auth: Auth
     var authLabel: String? = nil
+    var supportsLimits: Bool? = nil
     let models: [Model]
     var error: String? = nil
 
@@ -156,15 +157,25 @@ struct AgentStatus: Decodable, Equatable {
     }
 }
 
-/// agent-status.mjs's request: the agents to check, with their Runtime settings.
-struct AgentStatusRequest: Encodable {
-    struct Agent: Encodable {
+/// agent-status.mjs uses the same configured programs for status and subscription limits.
+struct AgentProbeRequest: Encodable {
+    enum Kind: String, Encodable { case status, limits }
+
+    struct Agent: Encodable, Equatable {
         let provider: Provider
         var binaryPath: String?
         var launchArgs: String?
         var home: String?
+
+        init(_ provider: Provider, runtime: AgentRuntime) {
+            self.provider = provider
+            binaryPath = runtime.binaryPath
+            launchArgs = runtime.launchArgs
+            home = runtime.home
+        }
     }
 
-    var type = "status"
+    let type: Kind
     let agents: [Agent]
+    let cancelOnDisconnect = true
 }

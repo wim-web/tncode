@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  codexSkillMentionText, codexSkills, elicitationAcceptance, open, status, turnPermissions,
+  codexSkillMentionText, codexSkills, elicitationAcceptance, open, readLimits, status, turnPermissions,
 } from "./codex-agent.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
@@ -327,6 +327,7 @@ test("status reports the version, account and models without starting a turn", a
     version: "9.9.9",
     auth: "authenticated",
     authLabel: "ChatGPT Pro 200 Subscription",
+    supportsLimits: true,
     models: [
       { id: "gpt-test", name: "GPT-Test-Codex", efforts: ["off", "low", "medium", "high", "xhigh", "max"],
         defaultEffort: "medium", isDefault: true },
@@ -341,7 +342,7 @@ test("status reports the version, account and models without starting a turn", a
 
   const slow = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt", CODEX_FIXTURE_MODELS: "fail" });
   assert.deepEqual(await status({ runtime: slow.runtime, cwd: slow.cwd }), {
-    installed: true, version: "9.9.9", auth: "authenticated", authLabel: "ChatGPT Pro 200 Subscription", models: [],
+    installed: true, version: "9.9.9", auth: "authenticated", authLabel: "ChatGPT Pro 200 Subscription", supportsLimits: true, models: [],
     error: "Codex did not return its model catalog in time.",
   });
 
@@ -349,6 +350,60 @@ test("status reports the version, account and models without starting a turn", a
   const withKey = await status({ runtime: key.runtime, cwd: key.cwd });
   assert.equal(withKey.authLabel, "OpenAI API Key");
   assert.equal(withKey.auth, "authenticated");
+  assert.equal(withKey.supportsLimits, false);
+
+  const science = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt", CODEX_FIXTURE_PLAN: "sci_plus" });
+  assert.equal((await status({ runtime: science.runtime, cwd: science.cwd })).supportsLimits, true);
+});
+
+test("readLimits reads the Codex bucket from the configured home without starting a thread", async (t) => {
+  const primary = { usedPercent: 0, windowDurationMins: 300, resetsAt: 1770000000 };
+  const codex = { limitId: "codex", planType: "plus", primary, secondary: { usedPercent: 97, windowDurationMins: 10080 } };
+  const f = fixture(t, {
+    CODEX_FIXTURE_ACCOUNT: "chatgpt",
+    CODEX_FIXTURE_RATE_LIMITS: JSON.stringify({ rateLimitsByLimitId: { codex }, rateLimits: codex }),
+  });
+  const runtime = { ...f.runtime, home: "~/work", launchArgs: "--profile work" };
+  assert.deepEqual(await readLimits({ runtime, cwd: f.cwd }), {
+    plan: "plus", windows: [
+      { id: "primary", kind: "session", usedPercent: 0, windowMinutes: 300, resetsAt: "2026-02-02T02:40:00.000Z" },
+      { id: "secondary", kind: "weekly", usedPercent: 97, windowMinutes: 10080 },
+    ],
+  });
+  const [start, ...messages] = f.log();
+  assert.equal(start.codexHome, join(f.home, "work"));
+  assert.deepEqual(start.argv.slice(-2), ["--profile", "work"]);
+  assert.equal(start.cwd, realpathSync(f.cwd));
+  assert.deepEqual(messages.map((message) => message.method),
+    ["initialize", "initialized", "account/read", "account/rateLimits/read"]);
+  assert.throws(() => process.kill(start.pid, 0), { code: "ESRCH" });
+});
+
+test("readLimits accepts both bucket shapes and keeps missing durations unknown", async (t) => {
+  const primary = { usedPercent: 13, windowDurationMins: 43200, resetsAt: null };
+  const secondary = { usedPercent: 100, windowDurationMins: null };
+  const snapshot = { planType: "go", primary, secondary };
+  for (const response of [{ rateLimits: snapshot }, { rateLimitsByLimitId: { codex: snapshot } }]) {
+    const f = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt", CODEX_FIXTURE_RATE_LIMITS: JSON.stringify(response) });
+    assert.deepEqual(await readLimits({ runtime: f.runtime, cwd: f.cwd }), {
+      plan: "go", windows: [
+        { id: "primary", kind: "monthly", usedPercent: 13, windowMinutes: 43200 },
+        { id: "secondary", kind: "other", usedPercent: 100 },
+      ],
+    });
+  }
+});
+
+test("readLimits stops on sign-out, API key accounts and failed usage reads", async (t) => {
+  for (const [account, expected] of [["", "signed_out"], ["apiKey", "unavailable"]]) {
+    const f = fixture(t, { CODEX_FIXTURE_ACCOUNT: account });
+    assert.deepEqual(await readLimits({ runtime: f.runtime, cwd: f.cwd }), { error: expected });
+    assert.equal(f.requests("account/rateLimits/read").length, 0);
+    assert.throws(() => process.kill(f.log()[0].pid, 0), { code: "ESRCH" });
+  }
+  const f = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt" });
+  await assert.rejects(readLimits({ runtime: f.runtime, cwd: f.cwd }), { code: "rpc_error" });
+  assert.throws(() => process.kill(f.log()[0].pid, 0), { code: "ESRCH" });
 });
 
 test("status says how to sign in when Codex needs an OpenAI login", async (t) => {
