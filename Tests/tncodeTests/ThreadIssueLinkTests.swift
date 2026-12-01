@@ -23,9 +23,9 @@ final class ThreadIssueLinkTests: XCTestCase {
             issue = try XCTUnwrap(model.conversation?.issueLinks.first?.reference)
             XCTAssertEqual(issue.url.absoluteString, "https://github.com/fixture/workspace/issues/42")
             XCTAssertNil(model.conversation?.composerText)
-            XCTAssertTrue(model.conversation.map(model.showsInSidebar) == true)
 
             try model.openProject(otherCheckout)
+            XCTAssertTrue(model.sidebarThreads.contains { $0.id == original.threadID })
             let otherProject = try XCTUnwrap(model.project?.id)
             model.selectConversation(original.threadID, in: original.projectID)
             model.switchDraftProject(to: otherProject)

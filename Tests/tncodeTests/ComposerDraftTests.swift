@@ -93,7 +93,7 @@ final class ComposerDraftTests: XCTestCase {
         XCTAssertEqual(reopened.draft, secondText + "Edited immediately before quit")
         reopened.selectConversation(firstID, in: projectID)
         XCTAssertEqual(reopened.draft, firstText)
-        XCTAssertTrue(try XCTUnwrap(reopened.project).conversations.allSatisfy(reopened.showsInSidebar))
+        XCTAssertEqual(Set(reopened.sidebarThreads.map(\.id)), [firstID, secondID])
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.commands.path))
     }
 
@@ -163,7 +163,7 @@ final class ComposerDraftTests: XCTestCase {
             // The sidebar reads the draft it left from the workspace, and the file has it before any delay.
             let left = try XCTUnwrap(model.project?.conversations.first { $0.id == firstID })
             XCTAssertEqual(left.composerText, "First draft")
-            XCTAssertTrue(model.showsInSidebar(left))
+            XCTAssertTrue(model.sidebarThreads.contains { $0.id == firstID })
             XCTAssertEqual(try fixture.saved().activeProject?.conversations.first { $0.id == firstID }?.composerText,
                            "First draft")
 
@@ -403,6 +403,32 @@ final class ComposerDraftTests: XCTestCase {
         }
     }
 
+    func testListedDraftStaysInSidebarWhenClearedUntilSelectionChanges() throws {
+        let fixture = try Fixture()
+        let draft = Conversation(id: UUID(), title: "New thread", isDraft: true, composerText: "Saved draft")
+        let other = Conversation(id: UUID(), title: "Another thread", isDraft: false)
+        let project = Project(id: UUID(), path: fixture.project.path, title: "Project",
+                              conversations: [draft, other], selectedConversation: draft.id)
+        try WorkspaceStore(root: fixture.workspace).save(Workspace(projects: [project], selectedProject: project.id))
+        let model = fixture.open()
+        defer { model.terminate() }
+        XCTAssertTrue(model.editDraft("", in: draft.id))
+        XCTAssertEqual(model.selectedSidebarThreadID, draft.id)
+        XCTAssertEqual(model.openDraftListing(for: try XCTUnwrap(model.conversation))?.title, "Saved draft")
+        XCTAssertFalse(model.paletteThreads.contains { $0.id == draft.id })
+        for grouped in [false, true] {
+            let shelves = SidebarShelves(model: model, grouped: grouped)
+            XCTAssertEqual(shelves.drafts.map(\.id), [draft.id])
+        }
+
+        model.selectConversation(other.id, in: project.id)
+        XCTAssertEqual(model.conversation?.id, other.id)
+        for grouped in [false, true] {
+            let shelves = SidebarShelves(model: model, grouped: grouped)
+            XCTAssertTrue(shelves.drafts.isEmpty)
+        }
+    }
+
     func testAddedProjectAndFirstSendAppearInTheSidebarWithoutSwitchingThreads() async throws {
         let fixture = try Fixture()
         let model = fixture.open()
@@ -410,9 +436,8 @@ final class ComposerDraftTests: XCTestCase {
         try model.openProject(fixture.project)
         let project = try XCTUnwrap(model.project)
         let draft = try XCTUnwrap(model.conversation)
-        let listing = OpenDraftListing(threadID: draft.id, listed: model.showsInSidebar(draft), title: draft.displayTitle)
         func shelves(grouped: Bool) -> SidebarShelves {
-            SidebarShelves(model: model, grouped: grouped, openDraftListing: listing)
+            SidebarShelves(model: model, grouped: grouped)
         }
 
         XCTAssertEqual(shelves(grouped: false).emptyProjects.map(\.id), [project.id])
@@ -423,6 +448,8 @@ final class ComposerDraftTests: XCTestCase {
         model.draft = "Send this message"
         XCTAssertEqual(shelves(grouped: false).emptyProjects.map(\.id), [project.id])
         XCTAssertTrue(shelves(grouped: false).drafts.isEmpty)
+        XCTAssertNil(model.selectedSidebarThreadID)
+        XCTAssertTrue(model.paletteThreads.contains { $0.id == draft.id })
         model.send()
         XCTAssertEqual(shelves(grouped: false).drafts.map(\.id), [draft.id])
         await wait(for: .ready, in: model)
@@ -446,8 +473,8 @@ final class ComposerDraftTests: XCTestCase {
         let model = fixture.open()
         defer { model.terminate() }
         func expectProjects(_ ids: [UUID], line: UInt = #line) {
-            let flat = SidebarShelves(model: model, grouped: false, openDraftListing: nil)
-            let grouped = SidebarShelves(model: model, grouped: true, openDraftListing: nil)
+            let flat = SidebarShelves(model: model, grouped: false)
+            let grouped = SidebarShelves(model: model, grouped: true)
             XCTAssertEqual(flat.emptyProjects.map(\.id), ids, line: line)
             XCTAssertEqual(grouped.groups.map(\.id), ids, line: line)
         }

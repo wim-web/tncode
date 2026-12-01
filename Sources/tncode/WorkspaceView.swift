@@ -61,7 +61,6 @@ struct WorkspaceView: View {
     @State private var showingPermissions = false
     @State private var branchPickerApplying = false
     @AppStorage("sidebarHidden") private var sidebarHidden = false
-    @State private var openDraftListing: OpenDraftListing?
     @State private var linkingGitHubItem: ThreadGitHubLinkRequest?
     private static let detailSpace = "workspace-detail"
     @State private var utilityPage: GitHubUtilityPage?
@@ -283,7 +282,6 @@ struct WorkspaceView: View {
     private var projectFilter: SidebarProjectFilter { model.sidebarProjectFilter }
     private var orderedProjects: [Project] { model.sidebarProjectGroups }
     private var filteredProjects: [Project] { projectFilter.projects(in: orderedProjects) }
-    private var threads: [SidebarThread] { model.sidebarThreads }
     private var canReorderThreads: Bool { !grouped && !model.showArchive }
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
@@ -334,14 +332,6 @@ struct WorkspaceView: View {
             // Leaving the thread a utility page opened over returns to the main app, as T3 Code's routes do.
             .onChange(of: model.threadSelectionRevision) { _, _ in utilityPage = nil }
             .onChange(of: model.conversation?.id) { _, _ in utilityPage = nil }
-            .onChange(of: model.conversation?.id, initial: true) { _, _ in
-                guard let thread = model.conversation, thread.canDiscardDraft else {
-                    openDraftListing = nil
-                    return
-                }
-                openDraftListing = OpenDraftListing(threadID: thread.id, listed: model.showsInSidebar(thread),
-                                                    title: draftPreviewTitle(thread, frozen: false))
-            }
     }
 
     private var commandPaletteOverlay: some View {
@@ -440,7 +430,7 @@ struct WorkspaceView: View {
                                   fileContent: FilePreviewContent?) -> some View {
         let blocked = model.showingWelcome || imageIndex != nil || fileContent != nil || deletingSideChat != nil
         let saveRequest = fileSavePanelRequest
-        let shelves = SidebarShelves(model: model, grouped: grouped, openDraftListing: openDraftListing)
+        let shelves = SidebarShelves(model: model, grouped: grouped)
         // Built here rather than in the GeometryReader: a resize reruns only the reader's content, which then hands
         // SwiftUI this same sidebar again instead of a rebuilt one, and SwiftUI leaves it alone.
         let sidebarColumn = sidebar(shelves: shelves)
@@ -1598,7 +1588,8 @@ struct WorkspaceView: View {
                                    worktreeLaunch: thread.worktreeLaunch, woke: wokeAt != nil),
             wokeAt: wokeAt, workingSince: model.workingSince(link.id), unsent: !selected && thread.hasUnsentMessage,
             isDraft: thread.isDraft == true, pinned: thread.threadShelf == .pinned, title: thread.displayTitle,
-            draftTitle: thread.isDraft == true ? draftPreviewTitle(thread) : nil, canDiscardDraft: thread.canDiscardDraft,
+            draftTitle: thread.isDraft == true ? model.openDraftListing(for: thread)?.title ?? thread.sidebarDraftTitle : nil,
+            canDiscardDraft: thread.canDiscardDraft,
             time: thread.lastActiveAt.map { SidebarTimeLabel.compact($0, now: model.snoozeClock) } ?? "",
             deadline: deadline, projectTitle: project.displayTitle, projectName: project.isScratch ? nil : project.title,
             projectIcon: project.icon, isScratch: project.isScratch,
@@ -1654,19 +1645,6 @@ struct WorkspaceView: View {
         guard let project = model.threadProjects.first(where: { $0.id == link.project.id }),
               let thread = project.conversations.first(where: { $0.id == link.id }) else { return link }
         return SidebarThread(project: project, thread: thread)
-    }
-
-    /// SidebarDraftBlock's title: the prompt's first line, else how many files are attached. The open draft keeps
-    /// the title it had when it opened.
-    private func draftPreviewTitle(_ thread: Conversation, frozen: Bool = true) -> String {
-        if frozen, let listing = openDraftListing, listing.applies(to: thread) { return listing.title }
-        let text = thread.composerText ?? ""
-        if let line = text.split(whereSeparator: \.isNewline).lazy
-            .map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty }) {
-            return line
-        }
-        let count = thread.composerAttachments?.count ?? 0
-        return count > 0 ? String(localized: "\(count) attachments") : thread.displayTitle
     }
 
     @ViewBuilder
@@ -1763,7 +1741,7 @@ struct WorkspaceView: View {
     }
 
     private var copyBranchReadRequest: CopyBranchReadRequest {
-        var paths = Set(threads.compactMap {
+        var paths = Set(model.sidebarThreads.compactMap {
             ThreadCopyTarget(project: $0.project, thread: $0.thread).branchReadPath
         })
         if let project = model.project, let thread = model.conversation {
@@ -1963,7 +1941,7 @@ struct WorkspaceView: View {
 
     private func finishSnooze(_ request: SnoozeRequest) {
         guard request.fromSidebar, model.conversation?.id == request.target.threadID else { return }
-        let candidates = threads.filter {
+        let candidates = model.sidebarThreads.filter {
             $0.id == request.target.threadID || ($0.thread.isDraft != true && $0.thread.threadShelf != .settled &&
                 $0.thread.snoozeStatus(at: model.snoozeClock)?.isSnoozed != true)
         }
@@ -4886,7 +4864,7 @@ struct WorkspaceView: View {
         var contents = CommandPaletteContents(
             projects: filteredProjects.filter { !$0.isScratch },
             availableProjects: orderedProjects.filter { !$0.isScratch && $0.folderIsAvailable },
-            preferredProject: model.project?.id, threads: threads, activeThread: model.conversation?.id,
+            preferredProject: model.project?.id, threads: model.paletteThreads, activeThread: model.conversation?.id,
             canStartScratchThread: model.canStartScratchThread, findThread: model.threadFindScope,
             findBrowserTab: paletteBrowserTab?.id,
             settingsProject: settingsProject,
@@ -4975,9 +4953,7 @@ struct WorkspaceView: View {
               (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
         let rows = shelves.drafts + shelves.pinned + shelves.active + shelves.folderRows
             + visibleSnoozedRows(shelves.snoozed).map(\.link) + (settledExpanded ? shelves.settled : [])
-        let selected = model.conversation.flatMap { thread in
-            model.project?.isScratch == true || model.showsInSidebar(thread) ? thread.id : nil
-        }
+        let selected = model.selectedSidebarThreadID
         let current = rows.firstIndex { $0.id == selected && $0.project.id == model.project?.id }
         guard let index = shortcut.targetIndex(count: rows.count, current: current, hasSelection: selected != nil)
         else { return false }
@@ -5146,11 +5122,11 @@ struct WorkspaceView: View {
                 focusCurrentComposer()
             }
         case .openThread(let id, let project):
-            guard let target = threads.first(where: { $0.id == id && $0.project.id == project }) else { return }
+            guard let target = model.paletteThreads.first(where: { $0.id == id && $0.project.id == project }) else { return }
             openThread(target)
             if model.conversation?.id == id { focusCurrentComposer() }
         case .openMessage(let id, let project, let occurrence, let term):
-            guard let target = threads.first(where: { $0.id == id && $0.project.id == project }) else { return }
+            guard let target = model.paletteThreads.first(where: { $0.id == id && $0.project.id == project }) else { return }
             openThread(target, occurrence: occurrence, term: term)
         }
     }

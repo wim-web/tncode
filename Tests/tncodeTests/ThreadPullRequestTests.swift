@@ -54,11 +54,11 @@ final class ThreadPullRequestTests: XCTestCase {
             try await model.linkPullRequest("https://GitHub.com/Fixture/Workspace/pull/42/files#diff-123", in: first,
                                             repository: repository)
             let linked = try XCTUnwrap(model.conversation)
-            XCTAssertTrue(model.showsInSidebar(linked), "A linked draft is available in the sidebar")
             XCTAssertEqual(linked.pullRequestLinks.map(\.reference.url.absoluteString), [firstURL])
             XCTAssertEqual(linked.pullRequestLinks.first?.title, "Update checkout")
 
             model.selectConversation(fixture.secondThread, in: first.projectID)
+            XCTAssertTrue(model.sidebarThreads.contains { $0.id == first.threadID })
             XCTAssertTrue(try XCTUnwrap(model.conversation).pullRequestLinks.isEmpty)
             XCTAssertThrowsError(try model.unlinkPullRequest(XCTUnwrap(linked.pullRequestLinks.first).reference, in: first))
             model.selectConversation(first.threadID, in: first.projectID)
