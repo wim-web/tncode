@@ -941,29 +941,37 @@ struct WorkspaceView: View {
                 .padding(.bottom, 4)
             }
 
-            ScrollViewReader { reader in
-                ScrollView {
-                    if !model.showArchive && model.threadProjects.isEmpty && !shelves.hasThreads {
-                        sidebarEmptyState
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 1) {
-                            threadShelves(shelves)
-                            sidebarNoThreads(shelves)
+            GeometryReader { viewport in
+                ScrollViewReader { reader in
+                    ScrollView {
+                        if !model.showArchive && model.threadProjects.isEmpty && !shelves.hasThreads {
+                            sidebarEmptyState
+                        } else {
+                            // Like T3 Code's `min-h-full` list with `mt-auto` on the first shelf header, a short list
+                            // leaves Snoozed and Settled at the bottom of the sidebar, and a long one scrolls them in after it.
+                            VStack {
+                                LazyVStack(alignment: .leading, spacing: 1) {
+                                    threadShelves(shelves)
+                                    sidebarNoThreads(shelves)
+                                }
+                                .padding(.horizontal, 8)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    bottomShelves(shelves)
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 8)
+                            }
+                            .frame(minHeight: viewport.size.height, alignment: .top)
                         }
-                        .padding(.horizontal, 8)
-                        VStack(alignment: .leading, spacing: 1) {
-                            bottomShelves(shelves)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 8)
                     }
-                }
-                .onChange(of: model.conversation?.id) { _, id in
-                    guard let id else { return }
-                    if let snoozed = shelves.snoozed.first(where: { $0.link.id == id }) {
-                        reader.scrollTo(snoozed.id)
-                    } else {
-                        reader.scrollTo(id)
+                    .onChange(of: model.conversation?.id) { _, id in
+                        guard let id else { return }
+                        if let snoozed = shelves.snoozed.first(where: { $0.link.id == id }) {
+                            reader.scrollTo(snoozed.id)
+                        } else {
+                            reader.scrollTo(id)
+                        }
                     }
                 }
             }
