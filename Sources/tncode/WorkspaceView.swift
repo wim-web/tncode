@@ -1512,7 +1512,7 @@ struct WorkspaceView: View {
         .accessibilityLabel("New thread in \(project.displayTitle)")
         .accessibilityIdentifier("sidebar-empty-project-\(project.id)")
         .disabled(model.blocksLeavingThread)
-        .contextMenu { projectActions(project) }
+        .contextMenu { DeferredMenuContent { projectActions(project) } }
     }
 
     private func projectGroup(_ project: Project, items: [SidebarThread], hidden: [SidebarThread] = [],
@@ -1561,7 +1561,7 @@ struct WorkspaceView: View {
             .foregroundStyle(palette.sidebarMuted)
             .modifier(T3SidebarRowBackground(selected: false, targeted: false, draft: false))
             .padding(.top, first ? 0 : 8)
-            .contextMenu { projectActions(project) }
+            .contextMenu { DeferredMenuContent { projectActions(project) } }
 
             ForEach(items) { link in threadRow(link, variant: .folder) }
         }
@@ -1645,7 +1645,7 @@ struct WorkspaceView: View {
             .opacity(row.recedes && row.state.isWorking && !hovering ? 0.7 : 1)
         }
         .accessibilityElement(children: .contain)
-        .contextMenu { threadActions(link.thread, project: link.project, fromSidebar: true) }
+        .contextMenu { DeferredMenuContent { threadActions(link.thread, project: link.project, fromSidebar: true) } }
         .padding(.vertical, variant.isCard ? 2 : 0)
         .overlay(alignment: .topLeading) {
             if let drop, let insertion = sidebarThreadDrag.insertion, insertion.placement == drop.placement {
@@ -2926,7 +2926,7 @@ struct WorkspaceView: View {
                                 .accessibilityIdentifier("header-project-settings")
                         }
                     } else {
-                        threadActions(thread, project: project)
+                        DeferredMenuContent { threadActions(thread, project: project) }
                     }
                 }
             }
@@ -2966,7 +2966,7 @@ struct WorkspaceView: View {
         } else {
             // The menu's label stays the same while the pointer moves; only the overlaid chevron reacts to hover.
             Menu {
-                threadActions(thread, project: project)
+                DeferredMenuContent { threadActions(thread, project: project) }
             } label: {
                 HStack(spacing: 4) {
                     Text(thread.displayTitle)
