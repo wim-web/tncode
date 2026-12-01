@@ -28,8 +28,26 @@ struct SelectableTranscriptText: NSViewRepresentable {
         self.cell = cell
     }
 
-    func makeNSView(context: Context) -> TranscriptRunView {
-        let view = TranscriptRunView()
+    fileprivate struct RenderInput: Equatable {
+        // Selection offsets use UTF-16. NSString distinguishes canonically equivalent spellings.
+        let characters: NSString
+        let runs: AttributedString.Runs
+        let color: Color
+        let size: CGFloat
+        let weight: Font.Weight
+        let spacing: CGFloat
+        let code: Bool
+        let typography: T3Typography
+        let themes: T3ThemeChoice
+        let colorScheme: ColorScheme
+    }
+
+    final class View: TranscriptRunView {
+        fileprivate var rendered: RenderInput?
+    }
+
+    func makeNSView(context: Context) -> View {
+        let view = View()
         view.isEditable = false
         view.isSelectable = true
         view.drawsBackground = false
@@ -39,7 +57,19 @@ struct SelectableTranscriptText: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: TranscriptRunView, context: Context) {
+    func updateNSView(_ view: View, context: Context) {
+        // TextKit resolves fonts and Markdown intents in its storage after assignment.
+        let input = RenderInput(characters: String(text.characters[...]) as NSString, runs: text.runs, color: color,
+                                size: size, weight: weight, spacing: spacing, code: code,
+                                typography: typography, themes: themes, colorScheme: colorScheme)
+        if view.rendered != input {
+            view.rendered = input
+            view.setText(styledText())
+        }
+        view.configure(row: row, block: block, line: line, cell: cell)
+    }
+
+    private func styledText() -> NSAttributedString {
         let palette = T3Palette(colorScheme, themes)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = spacing
@@ -66,11 +96,10 @@ struct SelectableTranscriptText: NSViewRepresentable {
             }
             content.addAttribute(.font, value: font, range: range)
         }
-        if view.textStorage?.isEqual(to: content) != true { view.setText(content) }
-        view.configure(row: row, block: block, line: line, cell: cell)
+        return content
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: TranscriptRunView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: View, context: Context) -> CGSize? {
         nsView.measuredSize(for: proposal)
     }
 }
