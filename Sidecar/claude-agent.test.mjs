@@ -10,6 +10,7 @@ import {
   activityLabel, modelList, open, parseLaunchArguments, readLimits, resultError, spawnClaudeCode, status,
 } from "./claude-agent.mjs";
 import { fakeClaudeSdk, reply, result, toolUse } from "./fixtures/claude-fake-sdk.mjs";
+import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
 const mcp = { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } };
@@ -554,6 +555,15 @@ test("status reads the account and models from a Claude Code that is never given
   });
   assert.deepEqual(ready.models.at(-1), { id: "claude-next-1", name: "Next 1", efforts: ["low", "max"] });
   assert.equal(ready.models.filter(({ isDefault }) => isDefault).length, 1);
+  assertPublishedStatus("claude", {
+    binaryPath: program.path,
+    env: {
+      ...runtime.env,
+      TNCODE_TEST_AGENT_STATUS: join(import.meta.dirname, "fixtures/claude-fake-sdk.mjs"),
+      CLAUDE_FIXTURE_INIT: JSON.stringify({ account, models: reported }),
+      CLAUDE_FIXTURE_VERSION: ready.version,
+    },
+  }, ready);
 
   const [probe] = sdk.queries;
   assert.deepEqual(probe.prompts, []);

@@ -71,6 +71,16 @@ export function fakeClaudeSdk({ init = {}, settings = {}, usage, onPrompt } = {}
   return { query, queries, resolveSettings: async () => ({ effective: settings }) };
 }
 
+export async function status({ runtime, cwd }) {
+  const claude = await import("../claude-agent.mjs");
+  const sdk = fakeClaudeSdk({ init: JSON.parse(runtime.env.CLAUDE_FIXTURE_INIT) });
+  return claude.status({ runtime, cwd }, {
+    query: sdk.query,
+    findAgent: () => ({ path: runtime.binaryPath, folders: [] }),
+    programVersion: () => runtime.env.CLAUDE_FIXTURE_VERSION,
+  });
+}
+
 let messageNumber = 0;
 
 /** A streamed assistant reply to the prompt `uuid`, split into deltas, then its full message. */

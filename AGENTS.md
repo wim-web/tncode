@@ -35,5 +35,6 @@
 | `Localization/ja.lproj/Localizable.strings` に構文誤り・重複・書式指定子不一致・未訳キーを残さない | `scripts/check-repo.mjs`（`plutil -lint`・重複・書式・`Sources/tncode` 照合、`verify-headless.mjs` / CI） |
 | デバイス設定の変更検出とリセットは所有者ごとの単一テーブルから導く | `AppearanceSettings.defaultSettings` / `Workspace.deviceDefaultSettings` / `SettingsView.localDeviceSettings` + `AppearanceSettingsTests` |
 | Sidecar の実行ファイルとテストを手書き配列で同期しない | `scripts/fixtures/sidecar-files.mjs` と `scripts/build-app.sh` の自動列挙 |
+| ネイティブエージェントのモデル設定と利用制限の対応状況をアプリまで届ける | Codex・Claude・Copilot のテストで `assertPublishedStatus` がアダプターの公開項目と `agent-status.mjs` の出力を照合する |
 | PR と `main` でヘッドレス検証と静的チェックをすべて通す | `.github/workflows/verify.yml`（ローカルと同じ `node scripts/verify-headless.mjs`） |
 | `./scripts/build-app.sh --install`（`release-install` スキルで頼まれたとき以外）、`open`、`TNCODE_TEST_DESKTOP=dedicated` でのガード回避をしない | エージェント判断ルール（上記「実機テストは止めている」） |

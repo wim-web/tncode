@@ -19,16 +19,37 @@ const emit = (event) => write(JSON.stringify(event) + "\n");
 
 const text = (value) => typeof value === "string" && value.trim() ? value.trim() : undefined;
 
+function optionLabel(option) {
+  if (typeof option?.id !== "string" || !option.id || typeof option.label !== "string") return;
+  return { id: option.id, label: option.label, description: text(option.description) };
+}
+
+function modelOption(option) {
+  const label = optionLabel(option);
+  if (!label) return;
+  if (option.type === "boolean") {
+    const currentValue = typeof option.currentValue === "boolean" ? option.currentValue : undefined;
+    return { ...label, type: "boolean", currentValue };
+  }
+  if (option.type !== "select" || !Array.isArray(option.options)) return;
+  const choices = option.options.map(optionLabel).filter(Boolean);
+  if (!choices.length) return;
+  const currentValue = typeof option.currentValue === "string" ? option.currentValue : undefined;
+  return { ...label, type: "select", options: choices, currentValue };
+}
+
 function cleaned(result) {
   const models = Array.isArray(result?.models) ? result.models.flatMap((model) => {
     const id = text(model?.id);
     if (!id) return [];
     const efforts = Array.isArray(model.efforts) ? model.efforts.filter((effort) => typeof effort === "string") : undefined;
+    const options = Array.isArray(model.options) ? model.options.map(modelOption).filter(Boolean) : undefined;
     return [{
       id,
       name: text(model.name) ?? id,
       ...(efforts?.length && { efforts }),
       ...(text(model.defaultEffort) && { defaultEffort: text(model.defaultEffort) }),
+      ...(options?.length && { options }),
       ...(model.isDefault === true && { isDefault: true }),
     }];
   }) : [];
