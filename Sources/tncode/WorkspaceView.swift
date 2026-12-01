@@ -441,13 +441,16 @@ struct WorkspaceView: View {
         let blocked = model.showingWelcome || imageIndex != nil || fileContent != nil || deletingSideChat != nil
         let saveRequest = fileSavePanelRequest
         let shelves = SidebarShelves(model: model, grouped: grouped, openDraftListing: openDraftListing)
+        // Built here rather than in the GeometryReader: a resize reruns only the reader's content, which then hands
+        // SwiftUI this same sidebar again instead of a rebuilt one, and SwiftUI leaves it alone.
+        let sidebarColumn = sidebar(shelves: shelves)
         return ZStack {
             GeometryReader { window in
                 let viewportWidth = window.size.width
                 let width = WorkspaceLayout.sidebarWidth(in: viewportWidth, preferred: sidebarWidth, drag: sidebarDrag)
                 HStack(spacing: 0) {
                     // A hidden sidebar stays mounted at zero width so its scroll position and state survive.
-                    sidebar(shelves: shelves)
+                    sidebarColumn
                         .frame(width: sidebarHidden ? 0 : width)
                         .clipped()
                         .allowsHitTesting(!sidebarHidden)
