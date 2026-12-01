@@ -178,6 +178,7 @@ struct ChatMarkdownView: View {
     var emphasis: Double = 0.9
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.t3Typography) private var typography
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
@@ -219,8 +220,8 @@ struct ChatMarkdownView: View {
             inline(text)
         case .heading(let level, let text):
             Text(inlineText(text, size: Self.headingSize(level)))
-                .font(.system(size: Self.headingSize(level), weight: .semibold))
-                .lineSpacing(Self.headingSize(level) * 0.1)
+                .t3Font(size: Self.headingSize(level), weight: .semibold)
+                .lineSpacing(Self.headingSize(level) * 0.1 * typography.scale)
                 .foregroundStyle(level == 6 ? palette.mutedForeground : palette.foreground)
                 .fixedSize(horizontal: false, vertical: true)
         case .list(let ordered, let start, let items):
@@ -230,14 +231,14 @@ struct ChatMarkdownView: View {
                         Group {
                             if let task = item.task {
                                 Image(systemName: task ? "checkmark.square.fill" : "square")
-                                    .font(.system(size: 12))
+                                    .t3Font(size: 12)
                             } else if ordered {
                                 Text(Self.orderedMarker(start + offset, depth: item.depth)).monospacedDigit()
                             } else {
                                 Text(["•", "◦", "▪"][min(item.depth, 2)])
                             }
                         }
-                        .font(.system(size: T3Type.body))
+                        .t3Font(size: T3Type.body)
                         .foregroundStyle(palette.foreground.opacity(emphasis))
                         .frame(width: 20, alignment: ordered ? .trailing : .center)
                         .padding(.trailing, ordered ? 4 : 2)
@@ -286,18 +287,17 @@ struct ChatMarkdownView: View {
     /// 14/22.75: CSS half-leading appears above the first and below the last line.
     private func inline(_ text: String) -> some View {
         Text(inlineText(text))
-            .font(.system(size: T3Type.body))
-            .lineSpacing(T3Type.bodyLineSpacing)
-            .padding(.vertical, T3Type.bodyLineSpacing / 2)
+            .t3BodyText()
             .foregroundStyle(palette.foreground.opacity(emphasis))
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private func inlineText(_ text: String, size: CGFloat = T3Type.body) -> AttributedString {
-        Self.inlineAttributed(text, size: size, palette: palette)
+        Self.inlineAttributed(text, size: size, palette: palette, typography: typography)
     }
 
-    static func inlineAttributed(_ text: String, size: CGFloat, palette: T3Palette) -> AttributedString {
+    static func inlineAttributed(_ text: String, size: CGFloat, palette: T3Palette,
+                                 typography: T3Typography) -> AttributedString {
         var attributed = (try? AttributedString(markdown: text, options: .init(
             interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
         for run in attributed.runs {
@@ -307,11 +307,11 @@ struct ChatMarkdownView: View {
             }
             guard let intent = run.inlinePresentationIntent else { continue }
             if intent.contains(.code) {
-                attributed[run.range].font = .system(size: (size * 0.85).rounded(.toNearestOrEven), design: .monospaced)
+                attributed[run.range].font = typography.font(size: (size * 0.85).rounded(.toNearestOrEven), design: .monospaced)
                 attributed[run.range].backgroundColor = palette.inlineCodeBackground
             }
             if intent.contains(.stronglyEmphasized) {
-                attributed[run.range].font = .system(size: size, weight: .bold)
+                attributed[run.range].font = typography.font(size: size, weight: .bold)
             }
         }
         return attributed
@@ -322,6 +322,7 @@ private struct ChatCodeBlock: View {
     let language: String?
     let code: String
     let palette: T3Palette
+    @Environment(\.t3Typography) private var typography
     @State private var copied = false
     @State private var wraps = true
 
@@ -329,13 +330,13 @@ private struct ChatCodeBlock: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 2) {
                 Text(language ?? "text")
-                    .font(.system(size: 11, design: .monospaced))
+                    .t3Font(size: 11, design: .monospaced)
                     .foregroundStyle(palette.foreground.opacity(0.72))
                 Spacer(minLength: 0)
                 // MarkdownCodeBlock.tsx: the tooltip and label name what a press does next.
                 let wrapLabel = wraps ? "Disable line wrap" : "Wrap lines"
                 Button { wraps.toggle() } label: {
-                    Image(systemName: "arrow.turn.down.left").font(.system(size: 11))
+                    Image(systemName: "arrow.turn.down.left").t3Font(size: 11)
                 }
                 .buttonStyle(T3IconButtonStyle(size: 24, active: wraps))
                 .help(Text(localized: wrapLabel))
@@ -347,7 +348,7 @@ private struct ChatCodeBlock: View {
                     NSPasteboard.general.setString(code, forType: .string)
                     copied = true
                 } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 11))
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc").t3Font(size: 11)
                 }
                 .buttonStyle(T3IconButtonStyle(size: 24, foreground: copied ? palette.primary : nil))
                 .help(Text(localized: copyLabel))
@@ -376,10 +377,11 @@ private struct ChatCodeBlock: View {
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.codeBorder) }
     }
 
+    /// The code size in a `leading-snug` (1.375) line box; SF Mono's own line is 15.5 at 13pt.
     private var codeText: some View {
         Text(verbatim: code)
-            .font(.system(size: T3Type.code, design: .monospaced))
-            .lineSpacing(13 * 1.375 - 15.5)
+            .t3CodeFont()
+            .lineSpacing(CGFloat(typography.codeSize) * (1.375 - 15.5 / 13))
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 14.4)
             .padding(.top, 6)
@@ -400,7 +402,7 @@ private struct ChatMarkdownTable: View {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(header.enumerated()), id: \.offset) { index, cell in
-                        Text(render(cell)).font(.system(size: 14, weight: .semibold))
+                        Text(render(cell)).t3Font(size: 14, weight: .semibold)
                             .padding(.leading, index == 0 ? 0 : 12)
                             .padding(.trailing, index == header.count - 1 ? 0 : 12)
                             .padding(.vertical, 8.8)
@@ -410,7 +412,7 @@ private struct ChatMarkdownTable: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
-                            Text(render(cell)).font(.system(size: 14))
+                            Text(render(cell)).t3Font(size: 14)
                                 .padding(.leading, index == 0 ? 0 : 12)
                                 .padding(.trailing, index == row.count - 1 ? 0 : 12)
                                 .padding(.vertical, 7.2)

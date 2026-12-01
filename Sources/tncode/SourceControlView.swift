@@ -127,11 +127,11 @@ struct SourceControlView: View {
         let diff = diffRequest
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Changes").font(.system(size: 13, weight: .semibold))
+                Text("Changes").t3Font(size: 13, weight: .semibold)
                 Spacer()
                 if let state {
                     ThreadBranchButton(branch: state.branch, open: openBranch, copy: copyBranch)
-                        .font(.caption)
+                        .t3Font(.caption)
                 }
                 Button { refresh += 1 } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.plain)
@@ -154,7 +154,7 @@ struct SourceControlView: View {
                 patchContent
                 if scope == .changes && !state.files.isEmpty {
                     Divider()
-                    Text("Working Tree").font(.caption.weight(.medium))
+                    Text("Working Tree").t3Font(.caption, weight: .medium)
                         .padding(.horizontal, 12).padding(.top, 8)
                     files(state)
                 }
@@ -165,16 +165,16 @@ struct SourceControlView: View {
             } else if loading {
                 ProgressView().controlSize(.small).padding(16)
             } else if checkoutError?.0 == read, let message = checkoutError?.1 {
-                Text(message).font(.callout).foregroundStyle(.secondary).padding(12)
+                Text(message).t3Font(.callout).foregroundStyle(.secondary).padding(12)
                     .accessibilityIdentifier("git-review-error")
             } else {
                 Text("No Git repository in this workspace.")
                     .foregroundStyle(.secondary)
-                    .font(.callout)
+                    .t3Font(.callout)
                     .padding(12)
             }
             if let error {
-                Text(error).font(.callout).foregroundStyle(.red)
+                Text(error).t3Font(.callout).foregroundStyle(.red)
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .accessibilityIdentifier("git-error")
             }
@@ -242,7 +242,7 @@ struct SourceControlView: View {
             case nil: EmptyView()
             }
         }
-        .font(.caption)
+        .t3Font(.caption)
         .padding(8)
     }
 
@@ -428,13 +428,13 @@ struct SourceControlView: View {
                         .accessibilityLabel(selectionCount)
                         .accessibilityIdentifier("git-selection-count")
                 }
-                .font(.caption)
+                .t3Font(.caption)
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
                 if !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    state.files.contains(where: { $0.isStaged && excludedPaths.contains($0.path) }) {
                     Text("Committing will unstage the excluded files.")
-                        .font(.caption)
+                        .t3Font(.caption)
                         .padding(.horizontal, 14)
                 }
             }
@@ -448,7 +448,7 @@ struct SourceControlView: View {
                 if files.isEmpty {
                     Text("Working tree clean")
                         .foregroundStyle(.secondary)
-                        .font(.callout)
+                        .t3Font(.callout)
                         .padding(.vertical, 6)
                         .accessibilityIdentifier("git-clean")
                 }
@@ -474,10 +474,10 @@ struct SourceControlView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Text(verbatim: String([file.indexStatus, file.worktreeStatus]))
-                                    .font(.system(.caption, design: .monospaced))
+                                    .t3Font(.caption, design: .monospaced)
                                     .foregroundStyle(.secondary)
                                 Text(file.path)
-                                    .font(.callout)
+                                    .t3Font(.callout)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Spacer(minLength: 0)
@@ -555,7 +555,7 @@ struct SourceControlView: View {
                     .accessibilityLabel("Show all changes")
                     .accessibilityIdentifier("git-review-all-files")
             } else {
-                Text("All files").font(.caption.weight(.medium))
+                Text("All files").t3Font(.caption, weight: .medium)
             }
             Spacer()
             if scope == .uncommitted {
@@ -567,7 +567,7 @@ struct SourceControlView: View {
                     .accessibilityIdentifier("git-diff-mode")
             }
         }
-        .font(.caption.weight(.medium))
+        .t3Font(.caption, weight: .medium)
         .padding(8)
     }
 
@@ -581,7 +581,7 @@ struct SourceControlView: View {
                 reviewFailure(message)
             } else if let diffRequest, patchResult?.0 == diffRequest, let patch = patchResult?.1 {
                 if patch.isEmpty {
-                    Text("No changes to display").font(.callout).foregroundStyle(.secondary)
+                    Text("No changes to display").t3Font(.callout).foregroundStyle(.secondary)
                         .padding(10)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("No changes to display")
@@ -602,7 +602,7 @@ struct SourceControlView: View {
     }
 
     private func reviewFailure(_ message: String) -> some View {
-        Text(message).font(.callout).foregroundStyle(.red)
+        Text(message).t3Font(.callout).foregroundStyle(.red)
             .fixedSize(horizontal: false, vertical: true).padding(10)
             .accessibilityIdentifier("git-review-error")
     }
@@ -614,7 +614,7 @@ struct SourceControlView: View {
                 let rawLine = lines[index]
                 let line = rawLine.last == "\r" ? rawLine.dropLast() : rawLine
                 Text(line.isEmpty ? " " : String(line))
-                    .font(.system(size: 11, design: .monospaced))
+                    .t3CodeFont()
                     .foregroundStyle(diffColor(line.first))
                     .fixedSize(horizontal: !wraps, vertical: true)
                     .textSelection(.enabled)
@@ -634,7 +634,7 @@ struct SourceControlView: View {
                 HStack {
                     ProgressView().controlSize(.small)
                     Text("Generating commit message…")
-                        .font(.callout)
+                        .t3Font(.callout)
                         .accessibilityIdentifier("git-commit-generating")
                     Spacer()
                     Button("Cancel") { generation.cancel() }

@@ -21,13 +21,13 @@ struct ProjectIconView: View {
         switch icon {
         case .symbol(let symbol, let tint):
             Image(systemName: symbol.rawValue)
-                .font(.system(size: size * 0.78, weight: .medium))
+                .t3GlyphFont(size: size * 0.78, weight: .medium)
                 .foregroundStyle(tint.color)
         case .emoji(let emoji):
-            Text(emoji).font(.system(size: size * 0.82))
+            Text(emoji).t3GlyphFont(size: size * 0.82)
         case .monogram(let letters, let tint):
             Text(letters)
-                .font(.system(size: size * 0.54, weight: .semibold, design: .rounded))
+                .t3GlyphFont(size: size * 0.54, weight: .semibold, design: .rounded)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
                 .foregroundStyle(tint.color)
@@ -51,7 +51,7 @@ struct ProjectIconView: View {
     }
 
     private var fallbackImage: some View {
-        Image(systemName: fallback).font(.system(size: size * 0.78, weight: .medium))
+        Image(systemName: fallback).t3GlyphFont(size: size * 0.78, weight: .medium)
     }
 }
 
@@ -123,7 +123,7 @@ struct ProjectIconPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Choose project icon").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Choose project icon").t3Font(.headline).accessibilityAddTraits(.isHeader)
             T3SegmentedControl("Icon type", selection: $mode,
                                options: Mode.allCases.map { ($0, $0.rawValue, nil) }, nativeAccessibility: true)
                 .accessibilityIdentifier("project-icon-type")
@@ -207,7 +207,7 @@ struct ProjectIconPicker: View {
                 VStack(alignment: .leading, spacing: 5) {
                     TextField("Letters", text: $letters)
                         .accessibilityIdentifier("project-icon-letters")
-                    Text("One or two letters or numbers.").font(.caption).foregroundStyle(.secondary)
+                    Text("One or two letters or numbers.").t3Font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -291,7 +291,7 @@ struct T3ProjectMonogram: View {
         let glyphs = text.count
         let fontSize = size * 8.25 / 16
         Text(verbatim: text)
-            .font(.system(size: fontSize, weight: .bold, design: .monospaced))
+            .t3GlyphFont(size: fontSize, weight: .bold, design: .monospaced)
             .foregroundStyle(tint)
             .fixedSize()
             .scaleEffect(x: (size * (glyphs == 1 ? 6 : 12) / 16) / (fontSize * 0.6 * CGFloat(max(glyphs, 1))), y: 1)

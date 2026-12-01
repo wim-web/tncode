@@ -44,7 +44,7 @@ struct SettingsScopeSentence: View {
             if !parts.afterEnvironment.isEmpty { Text(verbatim: parts.afterEnvironment) }
             Spacer(minLength: 0)
         }
-        .font(.system(size: 14))
+        .t3Font(size: 14)
         .foregroundStyle(palette.mutedForeground)
         .padding(.horizontal, 16)
     }
@@ -105,7 +105,7 @@ private struct SettingsScopeMenu<Icon: View>: View {
                     .foregroundStyle(palette.mutedForeground.opacity(0.7))
                     .padding(.trailing, -2)
             }
-            .font(.system(size: 14, weight: .medium))
+            .t3Font(size: 14, weight: .medium)
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 9)
             .frame(height: 28)

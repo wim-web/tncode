@@ -54,7 +54,7 @@ struct ThreadTerminal: View {
 
         func makeNSView(context: Context) -> TerminalSessionView {
             let view = TerminalSessionView(frame: NSRect(x: 0, y: 0, width: 360, height: TerminalDrawerHeight.defaultContent))
-            view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            view.font = context.environment.t3Typography.terminalNSFont
             view.isHidden = true
             view.setAccessibilityRole(.textArea)
             view.setAccessibilityLabel(String(localized: "Terminal \(terminal.number)"))
@@ -67,6 +67,8 @@ struct ThreadTerminal: View {
         }
 
         func updateNSView(_ view: TerminalSessionView, context: Context) {
+            let font = context.environment.t3Typography.terminalNSFont
+            if view.font != font { view.font = font }
             view.onFocus = terminal.onFocus
             view.onCycle = terminal.onCycle
             view.onCommand = terminal.onCommand

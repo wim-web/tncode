@@ -23,7 +23,7 @@ struct ThreadLinkedItemsView: View {
         let issues = thread?.issueLinks ?? []
         VStack(spacing: 0) {
             HStack {
-                Text("Linked items").font(.headline)
+                Text("Linked items").t3Font(.headline)
                 Spacer()
                 Button { onLink(.issue(nil)) } label: {
                     Label("Link issue", systemImage: "plus")
@@ -89,7 +89,7 @@ struct ThreadLinkedItemsView: View {
 
     private func sectionHeading(_ title: String) -> some View {
         Text(localized: title)
-            .font(.caption.weight(.semibold))
+            .t3Font(.caption, weight: .semibold)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
@@ -181,10 +181,10 @@ struct ThreadLinkedItemsView: View {
     private func rowLabel(_ title: String, repository: GitHubRepository, number: Int) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: title)
-                .font(.callout.weight(.medium))
+                .t3Font(.callout, weight: .medium)
                 .lineLimit(2)
             Text(verbatim: "\(repository.slug) #\(number)")
-                .font(.caption)
+                .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
@@ -263,12 +263,12 @@ struct LinkThreadGitHubItemDialog: View {
     var body: some View {
         let work = request
         VStack(alignment: .leading, spacing: 12) {
-            Text("Link \(itemName)").font(.title3.weight(.semibold))
+            Text("Link \(itemName)").t3Font(.title3, weight: .semibold)
             Text("Enter the URL or number of an existing \(itemName) from this thread’s checkout.")
                 .foregroundStyle(.secondary)
             if let repository {
                 Text(verbatim: repository.cliName)
-                    .font(.caption.monospaced())
+                    .t3Font(.caption, design: .monospaced)
                     .accessibilityIdentifier("\(prefix)-repository")
             } else if let repositoryError {
                 Text(repositoryError)

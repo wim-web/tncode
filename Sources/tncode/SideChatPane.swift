@@ -89,9 +89,7 @@ struct SideChatPane: View {
                     ChatMarkdownView(text: text)
                 } else {
                     Text(verbatim: text)
-                        .font(.system(size: T3Type.body))
-                        .lineSpacing(T3Type.bodyLineSpacing)
-                        .padding(.vertical, T3Type.bodyLineSpacing / 2)
+                        .t3BodyText()
                         .foregroundStyle(palette.foreground)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -99,7 +97,7 @@ struct SideChatPane: View {
             }
             ForEach(attachments) { attachment in
                 Label(attachment.name, systemImage: attachment.mimeType.hasPrefix("image/") ? "photo" : "doc.text")
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.mutedForeground)
                     .lineLimit(1)
             }
@@ -123,7 +121,7 @@ struct SideChatPane: View {
         VStack(alignment: .leading, spacing: 8) {
             if let error = session.error {
                 Text(error)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.destructive)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("side-chat-error")
@@ -168,7 +166,7 @@ struct SideChatPane: View {
                         Label(attachment.name, systemImage: "paperclip").lineLimit(1)
                         Spacer(minLength: 0)
                         Button { model.removeSideChatFile(attachment.id, in: scope) } label: {
-                            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                            Image(systemName: "xmark").t3Font(size: 10, weight: .semibold)
                         }
                         .buttonStyle(T3IconButtonStyle(size: 20))
                         .help(String(localized: "Remove \(attachment.name)"))
@@ -176,7 +174,7 @@ struct SideChatPane: View {
                         .accessibilityIdentifier("remove-side-file-\(attachment.id)")
                         .disabled(child.submissionID != nil)
                     }
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.mutedForeground)
                 }
                 ComposerTextField(target: .init(threadID: child.id), placeholder: String(localized: "Ask anything..."),
@@ -250,7 +248,7 @@ private struct SideChatHeader: View {
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 4) {
             Text(verbatim: title)
-                .font(.system(size: 12, weight: .medium))
+                .t3Font(size: 12, weight: .medium)
                 .foregroundStyle(palette.foreground)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -310,7 +308,7 @@ private struct SideChatContextDivider: View {
             .layoutPriority(1)
             palette.border.opacity(0.7).frame(height: 1)
         }
-        .font(.system(size: 11))
+        .t3Font(size: 11)
         .foregroundStyle(palette.mutedForeground)
         .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
@@ -330,7 +328,7 @@ struct SideChatMissingPane: View {
             SideChatHeader(title: String(localized: "Side chat"), canAddToChat: false, addToChat: {},
                            canDelete: false, delete: {}, close: close)
             Text("This side chat was deleted.")
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(palette.mutedForeground)
                 .padding(12)
                 .accessibilityIdentifier("side-chat-deleted")
@@ -362,12 +360,12 @@ struct SideChatDeleteConfirmation: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Delete side chat \"\(request.title)\"?")
-                    .font(.system(size: 20, weight: .semibold))
+                    .t3Font(size: 20, weight: .semibold)
                     .foregroundStyle(palette.foreground)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("side-chat-delete-title")
                 Text("This permanently clears its conversation history.")
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .foregroundStyle(palette.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("side-chat-delete-message")
@@ -424,7 +422,7 @@ private struct SideChatDestructiveButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 14, weight: .medium))
+                .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10)
                 .frame(minHeight: 28)

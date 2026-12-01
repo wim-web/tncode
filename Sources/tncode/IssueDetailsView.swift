@@ -291,7 +291,7 @@ struct IssueDetailsView: View {
             } else {
                 HStack(alignment: .firstTextBaseline) {
                     Text(verbatim: "#\(issue.number) \(currentTitle)")
-                        .font(.title3.weight(.semibold))
+                        .t3Font(.title3, weight: .semibold)
                         .accessibilityIdentifier("issue-detail-title")
                     if canEdit && session.edit == nil {
                         editButton("Edit title", id: "issue-edit-title") {
@@ -309,11 +309,11 @@ struct IssueDetailsView: View {
                         .accessibilityIdentifier("issue-detail-author")
                 }
             }
-            .font(.callout)
+            .t3Font(.callout)
             .foregroundStyle(.secondary)
             if !issue.labels.isEmpty {
                 Text(verbatim: issue.labels.map(\.name).joined(separator: ", "))
-                    .font(.callout)
+                    .t3Font(.callout)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("issue-detail-labels")
             }
@@ -337,7 +337,7 @@ struct IssueDetailsView: View {
             }
             Divider()
             HStack {
-                Text("Description").font(.headline)
+                Text("Description").t3Font(.headline)
                 Spacer()
                 if canEdit && session.edit == nil {
                     editButton("Edit description", id: "issue-edit-description") {
@@ -449,7 +449,7 @@ struct IssueDetailsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
             Text(comments.totalCount > 0 ? "Activity (\(comments.totalCount))" : "Activity")
-                .font(.headline)
+                .t3Font(.headline)
                 .accessibilityIdentifier("issue-activity")
             if comments.nodes.isEmpty {
                 Text("No comments").foregroundStyle(.secondary)
@@ -466,7 +466,7 @@ struct IssueDetailsView: View {
                             Text(comment.createdAt, style: .date)
                         }
                     }
-                    .font(.caption)
+                    .t3Font(.caption)
                     .foregroundStyle(.secondary)
                     Text(verbatim: comment.body)
                         .textSelection(.enabled)

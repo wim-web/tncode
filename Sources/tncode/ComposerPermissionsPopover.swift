@@ -14,7 +14,7 @@ struct ComposerPermissionsPopover: View {
         let shown = preview ?? selection
         VStack(alignment: .leading, spacing: 6) {
             Text("Permissions")
-                .font(.system(size: 12, weight: .medium))
+                .t3Font(size: 12, weight: .medium)
                 .foregroundStyle(palette.mutedForeground)
             HStack(spacing: 0) {
                 ForEach(Array(ToolPermission.allCases.enumerated()), id: \.element) { index, permission in
@@ -28,11 +28,11 @@ struct ComposerPermissionsPopover: View {
             .accessibilityLabel("Permissions")
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: shown.title)
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .foregroundStyle(shown == selection ? palette.foreground : palette.mutedForeground)
                 // Two lines reserved so the popover does not shift while modes are previewed.
                 Text(verbatim: shown.summary)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .lineSpacing(16 - 14.3)
                     .foregroundStyle(palette.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)

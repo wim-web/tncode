@@ -43,7 +43,7 @@ struct KeybindingsSettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     SettingsMessage(failure.title)
                     Text(verbatim: failure.detail)
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(palette.mutedForeground)
                 }
                 .accessibilityElement(children: .combine)
@@ -78,7 +78,7 @@ struct KeybindingsSettingsView: View {
                     .accessibilityHidden(true)
                 TextField("Search keybindings", text: $query, prompt: Text("Search keybindings"))
                     .textFieldStyle(.plain)
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .focused($searchFocused)
                     .onKeyPress(.escape) {
                         // Escape clears the search first, then leaves the field.
@@ -236,7 +236,7 @@ private struct KeybindingGroupsList: View, Equatable {
         if groups.isEmpty {
             SettingsSection {
                 Text("No keybindings match your search.")
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 48)
@@ -347,7 +347,7 @@ private struct KeybindingSettingsRow: View {
                 .frame(minHeight: 20)
                 if row.isUnassigned && !dirty {
                     Text("No keyboard shortcut assigned. Click Unassigned to set one.")
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(palette.mutedForeground)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -382,7 +382,7 @@ private struct KeybindingSettingsRow: View {
     private func title(_ palette: T3Palette) -> some View {
         HStack(spacing: 8) {
             Text(verbatim: row.command.title)
-                .font(.system(size: 14, weight: .medium))
+                .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(palette.foreground)
             if row.source == .custom { T3OutlineBadge(title: "Custom") }
         }
@@ -502,7 +502,7 @@ private struct KeybindingPill: View {
                     }
                 } else {
                     Text("Unassigned")
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                         .foregroundStyle(palette.mutedForeground)
                 }
             }
@@ -545,7 +545,7 @@ private struct NewKeybindingRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text("New keybinding")
-                        .font(.system(size: 14, weight: .medium))
+                        .t3Font(size: 14, weight: .medium)
                         .foregroundStyle(palette.foreground)
                     Color.clear.frame(width: 20, height: 20)
                 }
@@ -621,7 +621,7 @@ private struct NewKeybindingRow: View {
                 Spacer(minLength: 0)
                 LucideIcon(.chevronsUpDown, size: 14).foregroundStyle(palette.mutedForeground.opacity(0.8))
             }
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .frame(width: 224 - 18, alignment: .leading)
             .modifier(T3FieldChrome(height: 28, pressed: pickingCommand))
             .contentShape(Rectangle())
@@ -637,7 +637,7 @@ private struct NewKeybindingRow: View {
                                   action: { command = option }) {
                     HStack(alignment: .center, spacing: 12) {
                         Text(verbatim: option.title)
-                            .font(.system(size: 14))
+                            .t3Font(size: 14)
                             .foregroundStyle(palette.foreground)
                             .lineLimit(1)
                         Spacer(minLength: 0)
@@ -722,7 +722,7 @@ private struct KeybindingRecorder: View {
         let shown = recording ? "" : text
         ZStack(alignment: .leading) {
             Text(verbatim: shown.isEmpty ? placeholder : shown)
-                .font(.system(size: 14, design: .monospaced))
+                .t3Font(size: 14, design: .monospaced)
                 .foregroundStyle(shown.isEmpty ? palette.mutedForeground.opacity(0.72) : palette.foreground)
                 .lineLimit(1)
                 .truncationMode(.head)
@@ -853,12 +853,12 @@ private struct KeybindingWhenRow: View {
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 6) {
             Text("When", comment: "Heading for keybinding conditions")
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(palette.mutedForeground.opacity(0.7))
             Button { open.toggle() } label: {
                 HStack(spacing: 6) {
                     Text(verbatim: expression.isEmpty ? String(localized: "Always") : expression)
-                        .font(.system(size: 11, design: expression.isEmpty ? .default : .monospaced))
+                        .t3Font(size: 11, design: expression.isEmpty ? .default : .monospaced)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     LucideIcon(.chevronDown, size: 14).opacity(0.6)
@@ -920,7 +920,7 @@ private struct KeybindingWhenEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 Text("When", comment: "Heading for keybinding conditions")
-                    .font(.system(size: 14, weight: .medium))
+                    .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground)
                 Spacer(minLength: 0)
                 HStack(spacing: 8) {
@@ -932,7 +932,7 @@ private struct KeybindingWhenEditor: View {
                 HStack(spacing: 4) {
                     TextField("When expression", text: $draft, prompt: Text("Always"))
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12, design: .monospaced))
+                        .t3Font(size: 12, design: .monospaced)
                         .focused($fieldFocused)
                         .onChange(of: draft) { _, text in edited(text) }
                         .accessibilityIdentifier("keybinding-when-expression")
@@ -944,7 +944,7 @@ private struct KeybindingWhenEditor: View {
                         LucideIcon(.circleX, size: 14)
                         Text("Use variables with !, &&, ||, and parentheses.")
                     }
-                    .font(.system(size: 11))
+                    .t3Font(size: 11)
                     .foregroundStyle(palette.destructiveForeground)
                     .accessibilityIdentifier("keybinding-when-error")
                 }
@@ -969,7 +969,7 @@ private struct KeybindingWhenEditor: View {
                 }
                 if case .invalid = parse {
                     Text("Fix the expression above to continue editing visually.")
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(palette.destructiveForeground)
                         .multilineTextAlignment(.center)
                         .padding(16)
@@ -1324,7 +1324,7 @@ private struct KeybindingButtonStyle: ButtonStyle {
         private var chrome: some View {
             let shape = RoundedRectangle(cornerRadius: radius)
             return configuration.label
-                .font(.system(size: size == .compact ? 12 : size == .micro ? 11 : 14, weight: .medium))
+                .t3Font(size: size == .compact ? 12 : size == .micro ? 11 : 14, weight: .medium)
                 .lineLimit(1)
                 .foregroundStyle(foreground)
                 .padding(.horizontal, horizontalPadding)

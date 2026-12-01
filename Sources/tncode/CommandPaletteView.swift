@@ -21,6 +21,7 @@ struct CommandPaletteView: View {
     @FocusState private var focusedField: SearchField?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.t3Typography) private var typography
     @Environment(\.keybindings) private var keybindings
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
@@ -149,20 +150,20 @@ struct CommandPaletteView: View {
             HStack(spacing: 10) {
                 if session.choosingProject || mode != nil {
                     Button(action: back) {
-                        Label("Back", systemImage: "arrow.left").labelStyle(.iconOnly).font(.system(size: 13))
+                        Label("Back", systemImage: "arrow.left").labelStyle(.iconOnly).t3Font(size: 13)
                     }
                     .buttonStyle(T3IconButtonStyle(size: 24))
                     .accessibilityIdentifier("command-palette-back")
                 } else {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                         .foregroundStyle(palette.mutedForeground)
                         .frame(width: 24)
                         .accessibilityHidden(true)
                 }
                 TextField(prompt, text: $session.query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .focused($focusedField, equals: searchField)
                     .accessibilityIdentifier("command-palette-search")
                     .disabled(mode != nil && filesLocation == nil)
@@ -184,7 +185,7 @@ struct CommandPaletteView: View {
             }
             if let notice = fileListNotice, !rows.isEmpty {
                 Text(notice)
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .foregroundStyle(palette.mutedForeground)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 8)
@@ -274,7 +275,7 @@ struct CommandPaletteView: View {
             }
         }
         return Text(message)
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .foregroundStyle(palette.mutedForeground)
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
@@ -296,7 +297,7 @@ struct CommandPaletteView: View {
                 Text(verbatim: text).foregroundStyle(palette.destructiveForeground)
             }
         }
-        .font(.system(size: 12))
+        .t3Font(size: 12)
         .foregroundStyle(palette.mutedForeground)
         .lineLimit(1)
         .padding(.horizontal, 12)
@@ -320,11 +321,11 @@ struct CommandPaletteView: View {
             Spacer(minLength: 0)
             if searching {
                 Text("Searching messages…")
-                    .font(.system(size: 12))
+                    .t3Font(size: 12)
                     .accessibilityIdentifier(rowsShown ? "command-palette-searching" : "command-palette-searching-footer")
             }
         }
-        .font(.system(size: 14, weight: .medium))
+        .t3Font(size: 14, weight: .medium)
         .foregroundStyle(palette.mutedForeground)
         .lineLimit(1)
         .padding(.horizontal, 16)
@@ -349,7 +350,7 @@ struct CommandPaletteView: View {
                                     Text(localized: group.id.rawValue)
                                 }
                             }
-                            .font(.system(size: 12, weight: .medium))
+                            .t3Font(size: 12, weight: .medium)
                             .foregroundStyle(palette.mutedForeground)
                             .lineLimit(1)
                             .padding(.horizontal, 8)
@@ -399,18 +400,18 @@ struct CommandPaletteView: View {
                             Text(localized: row.title)
                         }
                         if let detail = row.detail {
-                            Text(verbatim: detail).font(.system(size: 12))
+                            Text(verbatim: detail).t3Font(size: 12)
                                 .foregroundStyle(palette.mutedForeground.opacity(0.7))
                         }
                     }
                     .lineLimit(1)
                     Spacer(minLength: row.project == nil ? 0 : 24)
                     if let shortcut {
-                        Text(verbatim: shortcut).font(.system(size: 12, weight: .medium))
+                        Text(verbatim: shortcut).t3Font(size: 12, weight: .medium)
                             .foregroundStyle(palette.mutedForeground)
                     }
                 }
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.foreground)
                 .padding(.horizontal, 8)
                 .frame(height: row.project == nil ? 32 : 48)
@@ -423,7 +424,7 @@ struct CommandPaletteView: View {
                 let pinned = project.pinned == true
                 let label = pinned ? String(localized: "Unpin \(project.title)") : String(localized: "Pin \(project.title)")
                 Button { toggleProjectPin(project.id) } label: {
-                    Image(systemName: pinned ? "pin.fill" : "pin").font(.system(size: 12))
+                    Image(systemName: pinned ? "pin.fill" : "pin").t3Font(size: 12)
                 }
                 .buttonStyle(T3IconButtonStyle(size: 24))
                 .padding(.trailing, shortcut == nil ? 4 : 34)
@@ -449,7 +450,7 @@ struct CommandPaletteView: View {
         } label: {
             HStack(alignment: twoLine ? .top : .center, spacing: 8) {
                 Image(systemName: row.icon)
-                    .font(.system(size: 13))
+                    .t3Font(size: 13)
                     .foregroundStyle(palette.mutedForeground)
                     .frame(width: 16, height: 20)
                     .accessibilityHidden(true)
@@ -459,7 +460,7 @@ struct CommandPaletteView: View {
                         // A message row's second line is its snippet, so the project sits beside the title.
                         if row.action.isMessage, let project = row.contextProject {
                             Text(verbatim: project.displayTitle)
-                                .font(.system(size: 12))
+                                .t3Font(size: 12)
                                 .foregroundStyle(palette.mutedForeground.opacity(0.7))
                                 .lineLimit(1)
                                 .layoutPriority(-1)
@@ -471,7 +472,7 @@ struct CommandPaletteView: View {
                 Spacer(minLength: 0)
                 if let date = row.date {
                     Text(ProviderCheckedTime.text(since: date, now: openedAt))
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .monospacedDigit()
                         .foregroundStyle(palette.mutedForeground.opacity(0.7))
                         .lineLimit(1)
@@ -479,7 +480,7 @@ struct CommandPaletteView: View {
                 }
                 if let shortcut = row.shortcut {
                     Text(verbatim: shortcut)
-                        .font(.system(size: 12, weight: .medium))
+                        .t3Font(size: 12, weight: .medium)
                         .tracking(1.2)
                         .foregroundStyle(palette.secondaryLabel)
                         .lineLimit(1)
@@ -487,7 +488,7 @@ struct CommandPaletteView: View {
                         .accessibilityHidden(true)
                 }
                 if row.action == .chooseProject {
-                    Image(systemName: "chevron.right").font(.system(size: 12))
+                    Image(systemName: "chevron.right").t3Font(size: 12)
                         .foregroundStyle(palette.mutedForeground.opacity(0.7))
                         .frame(minHeight: 20)
                         .accessibilityHidden(true)
@@ -509,9 +510,9 @@ struct CommandPaletteView: View {
     /// The row title, with "New thread in" naming its project in semibold.
     private func rowTitle(_ row: CommandPaletteRow) -> some View {
         var title = AttributedString(NSLocalizedString(row.title, comment: ""))
-        title.font = .system(size: 14)
+        title.font = typography.font(size: 14)
         if let emphasis = row.titleEmphasis, let range = title.range(of: emphasis, options: .backwards) {
-            title[range].font = .system(size: 14, weight: .semibold)
+            title[range].font = typography.font(size: 14, weight: .semibold)
         }
         return Text(title)
             .lineLimit(1)
@@ -527,11 +528,11 @@ struct CommandPaletteView: View {
                 ProjectIconView(icon: project.icon, size: 12, projectName: project.title)
                 Text(verbatim: project.displayTitle).lineLimit(1)
             }
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .foregroundStyle(color)
         } else if let text = row.subtitle ?? row.detail {
             Text(verbatim: text)
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(color)
                 .lineLimit(1)
                 .truncationMode(row.action.isPath ? .head : .tail)
@@ -540,7 +541,7 @@ struct CommandPaletteView: View {
 
     private func paletteKey<Content: View>(_ content: Content) -> some View {
         content
-            .font(.system(size: 12, weight: .medium))
+            .t3Font(size: 12, weight: .medium)
             .imageScale(.small)
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 4)
@@ -573,7 +574,7 @@ struct CommandPaletteView: View {
             value.wrappedValue.toggle()
             focusedField = searchField
         } label: {
-            title.font(.system(size: 12, weight: .medium, design: .monospaced))
+            title.t3Font(size: 12, weight: .medium, design: .monospaced)
         }
         .buttonStyle(SearchOptionStyle(on: value.wrappedValue, palette: palette))
         .help(Text(localized: label))

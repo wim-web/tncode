@@ -29,11 +29,11 @@ struct PullRequestCodeView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(verbatim: "#\(details.reference.number) \(details.pullRequest.title)")
-                    .font(.subheadline.weight(.semibold))
+                    .t3Font(.subheadline, weight: .semibold)
                     .lineLimit(1)
                 Spacer()
                 Link("Open files on GitHub", destination: details.url.appendingPathComponent("files"))
-                    .font(.caption)
+                    .t3Font(.caption)
                     .fixedSize()
                     .accessibilityIdentifier("pr-files-open")
             }
@@ -72,7 +72,7 @@ struct PullRequestCodeView: View {
     private func fileList(_ page: GitHubPullRequestFilePage) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Changed files")
-                .font(.caption.weight(.semibold))
+                .t3Font(.caption, weight: .semibold)
                 .padding(8)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
@@ -99,7 +99,7 @@ struct PullRequestCodeView: View {
                         .accessibilityIdentifier("pr-files-partial")
                 }
             }
-            .font(.caption)
+            .t3Font(.caption)
             .padding(8)
         }
         .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -119,7 +119,7 @@ struct PullRequestCodeView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text("\(file.statusLabel) · +\(file.additions) −\(file.deletions)")
-                    .font(.caption2.monospacedDigit())
+                    .t3Font(.caption2).monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -162,11 +162,11 @@ struct PullRequestCodeView: View {
     @ViewBuilder
     private func patch(_ file: GitHubPullRequestFile) -> some View {
         Text(verbatim: file.path)
-            .font(.callout.weight(.semibold))
+            .t3Font(.callout, weight: .semibold)
             .accessibilityIdentifier("pr-file-diff-path")
         if let previousPath = file.previousPath {
             Text("Previously \(previousPath)")
-                .font(.caption)
+                .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("pr-file-diff-previous-path")
         }
@@ -174,12 +174,12 @@ struct PullRequestCodeView: View {
         case .text(let text, let partial):
             if partial {
                 Text("GitHub supplied part of this diff.")
-                    .font(.caption)
+                    .t3Font(.caption)
                     .accessibilityIdentifier("pr-file-diff-partial")
             }
             ScrollView([.horizontal, .vertical]) {
                 Text(verbatim: text)
-                    .font(.caption.monospaced())
+                    .t3CodeFont()
                     .textSelection(.enabled)
                     .fixedSize()
                     .accessibilityIdentifier("pr-file-diff-text")

@@ -67,7 +67,7 @@ struct CustomSnoozeView: View {
                 }
                 if let error {
                     Text(error)
-                        .font(.system(size: 14))
+                        .t3Font(size: 14)
                         .foregroundStyle(palette.destructiveForeground)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("snooze-validation-error")
@@ -79,7 +79,7 @@ struct CustomSnoozeView: View {
             T3DialogFooter {
                 Button(action: editOptions) {
                     HStack(spacing: 8) {
-                        Image(systemName: "slider.horizontal.3").font(.system(size: 13))
+                        Image(systemName: "slider.horizontal.3").t3Font(size: 13)
                         Text("Edit snooze options")
                     }
                 }
@@ -105,7 +105,7 @@ struct CustomSnoozeView: View {
     private func field<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(localized: label)
-                .font(.system(size: 14, weight: .medium))
+                .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(palette.foreground)
             control()
         }
@@ -122,7 +122,7 @@ struct CustomSnoozeView: View {
                     error = nil
                 } label: {
                     Text(localized: item.rawValue)
-                        .font(.system(size: 12, weight: .medium))
+                        .t3Font(size: 12, weight: .medium)
                         .foregroundStyle(selected ? palette.foreground : palette.mutedForeground)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
@@ -189,7 +189,7 @@ struct CustomSnoozeView: View {
             TextField("Snooze for", text: $amount)
                 .textFieldStyle(.plain)
                 .labelsHidden()
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .monospacedDigit()
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
@@ -209,7 +209,7 @@ struct CustomSnoozeView: View {
             amount = value.rounded() == value ? String(Int(value)) : String(value)
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
+                .t3Font(size: 13, weight: .medium)
                 .frame(width: 38, height: 32)
                 .contentShape(Rectangle())
         }

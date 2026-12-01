@@ -76,7 +76,7 @@ struct QueuedMessagesView: View {
                     .accessibilityIdentifier("queued-message-\(item.id)")
             }
         }
-        .font(.system(size: 14))
+        .t3Font(size: 14)
         .lineSpacing(3)
         .foregroundStyle(editing ? palette.foreground : palette.mutedForeground)
         .padding(.horizontal, 12)
@@ -187,7 +187,7 @@ struct QueuedMessagesView: View {
                 .accessibilityIdentifier("queue-remove-\(item.id)")
             }
         }
-        .font(.system(size: 12))
+        .t3Font(size: 12)
         .foregroundStyle(palette.mutedForeground)
         .padding(.trailing, 4)
     }
@@ -210,7 +210,7 @@ struct QueuedMessagesView: View {
             }
         }
         .buttonStyle(T3TextLinkStyle(color: palette.mutedForeground, underline: true))
-        .font(.system(size: 12, weight: .medium))
+        .t3Font(size: 12, weight: .medium)
         .padding(.trailing, 4)
         .accessibilityValue(expanded ? Text("Expanded") : Text("Collapsed"))
         .accessibilityIdentifier("toggle-queued-messages")

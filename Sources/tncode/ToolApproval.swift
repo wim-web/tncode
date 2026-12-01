@@ -68,14 +68,14 @@ struct ToolApprovalCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(approval.heading, systemImage: "checkmark.shield")
-                .font(.callout.weight(.semibold))
+                .t3Font(.callout, weight: .semibold)
             Text(verbatim: directory)
-                .font(.caption)
+                .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             ScrollView {
                 Text(verbatim: approval.details)
-                    .font(.system(.caption, design: .monospaced))
+                    .t3Font(.caption, design: .monospaced)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

@@ -19,16 +19,24 @@ struct WorkspaceMarkdownView: NSViewRepresentable {
         view.delegate = context.coordinator
         view.setAccessibilityLabel(String(localized: "Rendered Markdown"))
         view.setAccessibilityIdentifier(accessibilityID)
-        view.textStorage?.setAttributedString(renderText())
+        let typography = context.environment.t3Typography
+        view.textStorage?.setAttributedString(renderText(typography))
+        context.coordinator.typography = typography
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.openLink = openLink
+        let typography = context.environment.t3Typography
+        if context.coordinator.typography != typography, let view = scroll.documentView as? NSTextView {
+            context.coordinator.typography = typography
+            view.textStorage?.setAttributedString(renderText(typography))
+        }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var openLink: ((URL) -> Void)?
+        var typography: T3Typography?
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             if let url = link as? URL { openLink?(url) }
@@ -36,13 +44,15 @@ struct WorkspaceMarkdownView: NSViewRepresentable {
         }
     }
 
-    private func renderText() -> NSAttributedString {
+    /// Prose in the interface font, code blocks in the code font.
+    private func renderText(_ typography: T3Typography) -> NSAttributedString {
+        let bodySize = NSFont.systemFontSize
         let result = NSMutableAttributedString()
         var blockID: Int?
         var firstRun = true
         var endsInNewline = false
         var paragraph = NSMutableParagraphStyle()
-        var baseFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        var baseFont = typography.interfaceNSFont(size: bodySize)
         var baseColor = NSColor.labelColor
         var listItems = Set<Int>()
         var table: (id: Int, view: NSTextTable)?
@@ -60,19 +70,19 @@ struct WorkspaceMarkdownView: NSViewRepresentable {
 
                 paragraph = NSMutableParagraphStyle()
                 paragraph.paragraphSpacing = 7
-                baseFont = .systemFont(ofSize: NSFont.systemFontSize)
+                baseFont = typography.interfaceNSFont(size: bodySize)
                 baseColor = .labelColor
                 var indent: CGFloat = 0
                 for component in components.reversed() {
                     switch component.kind {
                     case .header(let level):
-                        baseFont = .systemFont(ofSize: max(14, 28 - CGFloat(level) * 2.5), weight: .bold)
+                        baseFont = typography.interfaceNSFont(size: max(14, 28 - CGFloat(level) * 2.5), weight: .bold)
                         paragraph.paragraphSpacingBefore = 6
                     case .blockQuote:
                         indent += 14
                         baseColor = .secondaryLabelColor
                     case .codeBlock:
-                        baseFont = .monospacedSystemFont(ofSize: 12, weight: .regular)
+                        baseFont = typography.codeNSFont
                         indent += 8
                     case .unorderedList, .orderedList:
                         indent += 16
@@ -124,7 +134,7 @@ struct WorkspaceMarkdownView: NSViewRepresentable {
                     case .tableRow(let index): row = index
                     default:
                         row = 0
-                        baseFont = .boldSystemFont(ofSize: NSFont.systemFontSize)
+                        baseFont = typography.interfaceNSFont(size: bodySize, weight: .bold)
                     }
                     if let table {
                         let cell = NSTextTableBlock(table: table.view, startingRow: row, rowSpan: 1,
@@ -147,7 +157,7 @@ struct WorkspaceMarkdownView: NSViewRepresentable {
 
             let inline = run.inlinePresentationIntent ?? []
             var font = inline.contains(.code)
-                ? NSFont.monospacedSystemFont(ofSize: baseFont.pointSize, weight: .regular) : baseFont
+                ? typography.monospacedNSFont(size: baseFont.pointSize / typography.scale) : baseFont
             if inline.contains(.stronglyEmphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
             if inline.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
             var attributes: [NSAttributedString.Key: Any] = [

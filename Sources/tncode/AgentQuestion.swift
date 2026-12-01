@@ -189,7 +189,7 @@ struct AgentQuestionCard: View {
                     } icon: {
                         Image(systemName: draft.expanded ? "chevron.down" : "chevron.right")
                     }
-                    .font(.callout.weight(.semibold))
+                    .t3Font(.callout, weight: .semibold)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint(draft.expanded ? "Hide the question and its options" : "Show the question and its options")
@@ -197,7 +197,7 @@ struct AgentQuestionCard: View {
                 Spacer()
                 if request.questions.count > 1 {
                     Text("\(draft.index + 1) of \(request.questions.count)")
-                        .font(.caption)
+                        .t3Font(.caption)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("agent-question-progress")
                 }
@@ -231,7 +231,7 @@ struct AgentQuestionCard: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(verbatim: option.label)
                                         if let description = option.description {
-                                            Text(verbatim: description).font(.caption).foregroundStyle(.secondary)
+                                            Text(verbatim: description).t3Font(.caption).foregroundStyle(.secondary)
                                         }
                                     }
                                     Spacer(minLength: 0)
@@ -260,9 +260,9 @@ struct AgentQuestionCard: View {
                 .accessibilityIdentifier("agent-question-answer")
             }
             if answer.tooLong {
-                Text("Shorten your answer to 4,000 characters or fewer.").font(.caption).foregroundStyle(.red)
+                Text("Shorten your answer to 4,000 characters or fewer.").t3Font(.caption).foregroundStyle(.red)
             } else if let error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(error).t3Font(.caption).foregroundStyle(.red)
             }
             HStack {
                 if draft.index > 0 {

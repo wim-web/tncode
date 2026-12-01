@@ -565,7 +565,7 @@ struct EnvironmentPill: View {
             : palette.accentFill
         let text = palette.isDefaultTheme ? (palette.isDark ? Color(hex: 0xF5F5F5) : Color(hex: 0x27272A)) : palette.foreground
         Text(verbatim: label)
-            .font(.system(size: 10, weight: .medium))
+            .t3Font(size: 10, weight: .medium)
             .foregroundStyle(text)
             .padding(.horizontal, 3)
             .frame(minWidth: 16, minHeight: 16)

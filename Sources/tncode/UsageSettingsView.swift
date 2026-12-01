@@ -47,7 +47,7 @@ struct UsageSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Local workspace").font(.system(size: 16, weight: .semibold))
+                Text("Local workspace").t3Font(size: 16, weight: .semibold)
                 Spacer()
                 T3SegmentedControl("Usage metric", selection: $metric,
                                    options: UsageMetric.allCases.map { ($0, $0.title, nil) }, nativeAccessibility: true)
@@ -136,7 +136,7 @@ struct UsageSettingsView: View {
                     refreshLimits(false)
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 11))
+                        Image(systemName: "arrow.clockwise").t3Font(size: 11)
                         Text("Refresh limits")
                     }
                 }
@@ -167,7 +167,7 @@ struct UsageSettingsView: View {
                     refresh += 1
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 11))
+                        Image(systemName: "arrow.clockwise").t3Font(size: 11)
                         Text("Refresh usage")
                     }
                 }
@@ -286,11 +286,11 @@ struct UsageSettingsView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(row.key.title)
-                                    Text(row.key.providerTitle).font(.caption).foregroundStyle(.secondary)
+                                    Text(row.key.providerTitle).t3Font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Text(metric.formatted(row.value)).monospacedDigit()
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                Image(systemName: "chevron.right").t3Font(.caption).foregroundStyle(.tertiary)
                             }
                             .padding(.vertical, 7)
                             .contentShape(Rectangle())
@@ -315,7 +315,7 @@ struct UsageSettingsView: View {
         return VStack(alignment: .leading, spacing: 12) {
             Button { selectedModel = nil } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "chevron.left").font(.system(size: 11))
+                    Image(systemName: "chevron.left").t3Font(size: 11)
                     Text("Back to usage")
                 }
             }
@@ -323,7 +323,7 @@ struct UsageSettingsView: View {
             .accessibilityIdentifier("usage-model-back")
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .t3Font(size: 16, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("usage-model-heading")
                 Text(model.providerTitle).foregroundStyle(.secondary)
@@ -339,7 +339,7 @@ struct UsageSettingsView: View {
                           id: "usage-detail-cost")
                 if let basis = costBasis(readout.total), metric != .cost {
                     Text(basis)
-                        .font(.caption)
+                        .t3Font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 5)
@@ -353,14 +353,14 @@ struct UsageSettingsView: View {
     private func summary(_ totals: UsageTotals, id: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(metric.formatted(totals))
-                .font(.system(size: 36, weight: .semibold))
+                .t3Font(size: 36, weight: .semibold)
                 .monospacedDigit()
                 .accessibilityIdentifier("\(id)-total")
             Text(totals.responses == 1 ? "1 assistant message" : "\(totals.responses.formatted()) assistant messages")
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("\(id)-responses")
             if metric == .cost, let basis = costBasis(totals) {
-                Text(basis).font(.caption).foregroundStyle(.secondary)
+                Text(basis).t3Font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("\(id)-cost-basis")
             }
         }
@@ -415,7 +415,7 @@ struct UsageSettingsView: View {
                     .monospacedDigit()
                     .accessibilityIdentifier(id)
             }
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .padding(.vertical, 6)
             SettingsDivider()
         }
@@ -467,7 +467,7 @@ private struct UsageInlineTrigger: View {
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 2) {
             Text(verbatim: title)
-                .font(.system(size: 14, weight: .medium))
+                .t3Font(size: 14, weight: .medium)
                 .underline(hovering || open)
                 .foregroundStyle(palette.foreground)
                 .lineLimit(1)

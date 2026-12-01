@@ -90,7 +90,7 @@ struct WorkspacePDFView: View {
             fileButton("Save file", "square.and.arrow.down", id: "files-pdf-save", action: save)
                 .disabled(reader.pageCount == 0)
         }
-        .font(.caption.monospacedDigit())
+        .t3Font(.caption).monospacedDigit()
         .padding(8)
     }
 
@@ -109,7 +109,7 @@ struct WorkspacePDFView: View {
                     .disabled(reader.matchCount == 0)
             }
         }
-        .font(.caption.monospacedDigit())
+        .t3Font(.caption).monospacedDigit()
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
     }

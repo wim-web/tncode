@@ -39,7 +39,7 @@ struct SnoozeOptionsSettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
                         Text("Snooze options")
-                            .font(.system(size: 14, weight: .medium))
+                            .t3Font(size: 14, weight: .medium)
                             .foregroundStyle(palette.foreground)
                             .accessibilityAddTraits(.isHeader)
                             .focusable()
@@ -53,7 +53,7 @@ struct SnoozeOptionsSettingsView: View {
                     }
                     .frame(minHeight: 20)
                     Text("Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today.")
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(palette.mutedForeground)
                 }
                 TimelineView(.everyMinute) { _ in
@@ -98,12 +98,12 @@ struct SnoozeOptionsSettingsView: View {
                     }
                     Spacer(minLength: 8)
                     rowPreview(resolved, at: index, now: now)
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
                     Button {
                         save(rows.filter { $0.id != row.id })
                     } label: {
-                        Image(systemName: "xmark").font(.system(size: 14))
+                        Image(systemName: "xmark").t3Font(size: 14)
                     }
                     .buttonStyle(T3IconButtonStyle(size: 28))
                     .accessibilityLabel("Remove snooze option \(index + 1)")
@@ -112,7 +112,7 @@ struct SnoozeOptionsSettingsView: View {
                 }
             }
             Text(labels.isEmpty ? "Menus offer only Custom…" : "Menu now: \(labels.joined(separator: " · "))")
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
                 .accessibilityIdentifier("snooze-options-menu-preview")
             HStack {
@@ -120,8 +120,8 @@ struct SnoozeOptionsSettingsView: View {
                     save(rows + [Row(option: ThreadSnoozeSchedule.nextOption(in: options))])
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "plus").font(.system(size: 12, weight: .medium))
-                        Text("Add option").font(.system(size: 12, weight: .medium))
+                        Image(systemName: "plus").t3Font(size: 12, weight: .medium)
+                        Text("Add option").t3Font(size: 12, weight: .medium)
                     }
                 }
                 .buttonStyle(T3SmallButtonStyle(kind: .ghost))
@@ -130,7 +130,7 @@ struct SnoozeOptionsSettingsView: View {
                 .focused($focus, equals: .add)
                 if atLimit {
                     Text("Up to \(ThreadSnoozeSchedule.maximumOptions) options")
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
                 }
             }
@@ -257,7 +257,7 @@ private struct SnoozeOptionFields: View {
                 // One bordered group: decrease, amount, increase (T3 Code's NumberField, 128pt).
                 HStack(spacing: 0) {
                     Button { _ = saveAmount(max(1, amount - 1), in: unit) } label: {
-                        Image(systemName: "minus").font(.system(size: 11, weight: .medium)).frame(width: 34, height: 26)
+                        Image(systemName: "minus").t3Font(size: 11, weight: .medium).frame(width: 34, height: 26)
                     }
                     .buttonStyle(.plain)
                     .disabled(amount <= 1)
@@ -271,7 +271,7 @@ private struct SnoozeOptionFields: View {
                     }
                     .frame(maxWidth: .infinity)
                     Button { _ = saveAmount(min(maximum, amount + 1), in: unit) } label: {
-                        Image(systemName: "plus").font(.system(size: 11, weight: .medium)).frame(width: 34, height: 26)
+                        Image(systemName: "plus").t3Font(size: 11, weight: .medium).frame(width: 34, height: 26)
                     }
                     .buttonStyle(.plain)
                     .disabled(amount >= maximum)
@@ -288,7 +288,7 @@ private struct SnoozeOptionFields: View {
                 .accessibilityIdentifier("snooze-option-unit-\(number)")
                 .focused(focus, equals: .unit(id))
             case let .at(day, time):
-                Text("at").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("at").t3Font(size: 12).foregroundStyle(.secondary)
                 valueField("Time", value: time, identifier: "snooze-option-time-\(number)") { input in
                     let next = Schedule.Option.at(day: day, time: input)
                     return next.isValid && (next == option || save(next)) ? input : time

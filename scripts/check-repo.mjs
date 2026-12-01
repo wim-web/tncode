@@ -306,6 +306,37 @@ function checkKeyMonitors(root, errors) {
   }
 }
 
+// Text takes the Typography settings' families and sizes only through T3Typography (t3Font, t3CodeFont, t3GlyphFont,
+// t3BodyText, typography.font(...) and its NSFonts). A fixed system font ignores them.
+function checkFonts(root, errors) {
+  const dir = join(root, "Sources/tncode");
+  if (!existsSync(dir)) return;
+  const allowed = new Set(["T3Typography.swift"]);
+  const files = readdirSync(dir).filter(name => name.endsWith(".swift") && !allowed.has(name)).sort();
+  const styles = "system|largeTitle|title|title2|title3|headline|subheadline|body|callout|footnote|caption|caption2";
+  const patterns = [
+    new RegExp(`\\.font\\(\\s*(?:Font)?\\.(?:${styles})\\b`, "g"),
+    /\.font\s*=\s*(?:Font)?\.system\(/g,
+    /\bFont\.system\(/g,
+    /\b(?:systemFont|boldSystemFont|monospacedSystemFont|monospacedDigitSystemFont)\(\s*ofSize\s*:/g,
+  ];
+
+  for (const file of files) {
+    const fullPath = join(dir, file);
+    const relPath = relative(root, fullPath);
+    const cleaned = stripSwiftCommentsAndStrings(readFileSync(fullPath, "utf8"));
+    for (const pattern of patterns) {
+      for (const match of cleaned.matchAll(pattern)) {
+        const line = lineAt(cleaned, match.index);
+        errors.push(
+          `${relPath}:${line}: fixed system font ignores Settings › Appearance › Typography; ` +
+          `use \`t3Font\`, \`t3CodeFont\`, \`t3BodyText\`, \`t3GlyphFont\` or \`T3Typography\` (Sources/tncode/T3Typography.swift).`
+        );
+      }
+    }
+  }
+}
+
 function parseStringsFile(source) {
   const entries = [];
   let i = 0;
@@ -614,6 +645,7 @@ export function checkRepo(root = resolve(import.meta.dirname, "..")) {
   checkWindowTests(root, errors);
   checkDesktopScripts(root, errors);
   checkKeyMonitors(root, errors);
+  checkFonts(root, errors);
   checkLocalization(root, errors);
   return errors;
 }

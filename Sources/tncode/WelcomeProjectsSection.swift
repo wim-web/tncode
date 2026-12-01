@@ -26,7 +26,7 @@ struct WelcomeProjectsSection: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Projects")
-                    .font(.headline)
+                    .t3Font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 switch scanState {
@@ -142,7 +142,7 @@ struct WelcomeProjectsSection: View {
             .scrollBounceBehavior(.basedOnSize)
             HStack {
                 Text("Register folders or open an individual Pi transcript as a read-only copy.")
-                    .font(.caption)
+                    .t3Font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Register Selected") {
@@ -160,13 +160,13 @@ struct WelcomeProjectsSection: View {
         }
         if result.skipped > 0 {
             Text("Some Pi sessions could not be read or refer to unavailable folders.")
-                .font(.caption)
+                .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("welcome-pi-scan-skipped")
         }
         if result.limited {
             Text("Scan limit reached. Some projects or session details may be missing.")
-                .font(.caption)
+                .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("welcome-pi-scan-limit")
         }
@@ -207,7 +207,7 @@ struct WelcomeProjectsSection: View {
                         .accessibilityHint(session.firstMessage ?? "")
                         .accessibilityIdentifier("welcome-pi-import-\(session.id)")
                     }
-                    .font(.caption)
+                    .t3Font(.caption)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
@@ -215,7 +215,7 @@ struct WelcomeProjectsSection: View {
                     Text(candidate.folder.path).lineLimit(1).truncationMode(.middle)
                     Text(registered ? String(localized: "\(history) · Registered") : history)
                 }
-                .font(.caption)
+                .t3Font(.caption)
             }
             .disclosureGroupStyle(HistoryDisclosureStyle(identifier: "welcome-pi-history-\(candidate.folder.path)"))
             Button("Open Project") {
@@ -242,7 +242,7 @@ private struct HistoryDisclosureStyle: DisclosureGroupStyle {
             } label: {
                 HStack(alignment: .top, spacing: 5) {
                     Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption)
+                        .t3Font(.caption)
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                     configuration.label

@@ -200,7 +200,7 @@ private struct DefaultPermissionsRow: View {
                                 Text(verbatim: permission.title).fontWeight(.medium)
                             }
                             Text(verbatim: permission.summary)
-                                .font(.system(size: 12))
+                                .t3Font(size: 12)
                                 .foregroundStyle(palette.mutedForeground)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -292,7 +292,7 @@ struct SettingsPickerTriggerChrome: ViewModifier {
     func body(content: Content) -> some View {
         let palette = T3Palette(colorScheme, t3Themes)
         content
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 8)
             .frame(height: 28)

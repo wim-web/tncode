@@ -35,14 +35,14 @@ struct CommitWritingSettingsView: View {
                     ZStack(alignment: .topLeading) {
                         if instructions.isEmpty {
                             Text("Keep commit subjects under 60 characters. Keep pull request descriptions short and plain.")
-                                .font(.system(size: 14))
+                                .t3Font(size: 14)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .allowsHitTesting(false)
                         }
                         TextEditor(text: $instructions)
-                            .font(.system(size: 14))
+                            .t3Font(size: 14)
                             .scrollContentBackground(.hidden)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 5)

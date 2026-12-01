@@ -9,11 +9,11 @@ struct WorkspaceStartupRecoveryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Could Not Open Workspace")
-                .font(.title.weight(.semibold))
+                .t3Font(.title, weight: .semibold)
             Text(failure.localizedDescription)
                 .accessibilityIdentifier("workspace-startup-error")
             Text(model.root.path)
-                .font(.body.monospaced())
+                .t3Font(.body, design: .monospaced)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             if failure.canRestore {

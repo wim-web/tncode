@@ -13,7 +13,7 @@ struct ProviderLimitsSection: View {
         VStack(alignment: .leading, spacing: 32) {
             if providers.isEmpty {
                 Text("No signed-in account reports subscription limits. Sign in to Claude, ChatGPT or GitHub Copilot in Settings › Providers.")
-                    .font(.system(size: 13))
+                    .t3Font(size: 13)
                     .foregroundStyle(palette.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("usage-limits-empty")
@@ -31,18 +31,18 @@ struct ProviderLimitsSection: View {
             HStack(spacing: 8) {
                 ProviderLogoMark(provider: provider).frame(width: 16, height: 16)
                 Text(verbatim: reading?.title ?? provider.label)
-                    .font(.system(size: 13, weight: .medium))
+                    .t3Font(size: 13, weight: .medium)
                     .accessibilityAddTraits(.isHeader)
             }
             if let reading {
                 if let failure = reading.failure {
                     Text(failure.message)
-                        .font(.system(size: 13))
+                        .t3Font(size: 13)
                         .foregroundStyle(palette.mutedForeground)
                         .accessibilityIdentifier("usage-limits-failure-\(provider.rawValue)")
                 } else if reading.windows.isEmpty {
                     Text("This account reports no limits.")
-                        .font(.system(size: 13))
+                        .t3Font(size: 13)
                         .foregroundStyle(palette.mutedForeground)
                 }
                 ForEach(reading.windows) { window in
@@ -52,7 +52,7 @@ struct ProviderLimitsSection: View {
                 }
             } else {
                 Text("Reading limits…")
-                    .font(.system(size: 13))
+                    .t3Font(size: 13)
                     .foregroundStyle(palette.mutedForeground)
             }
         }
@@ -79,13 +79,13 @@ private struct LimitWindowCard: View {
         HStack(spacing: 24) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: window.title)
-                    .font(.system(size: 13, weight: .medium))
+                    .t3Font(size: 13, weight: .medium)
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: "\(window.remainingPercent)%")
-                        .font(.system(size: 30, weight: .semibold))
+                        .t3Font(size: 30, weight: .semibold)
                         .monospacedDigit()
                     Text("left", comment: "Remaining usage percentage")
-                        .font(.system(size: 13))
+                        .t3Font(size: 13)
                         .foregroundStyle(palette.mutedForeground)
                     if let pace = window.pace(at: now) {
                         LimitPaceIcon(pace: pace)
@@ -126,9 +126,9 @@ struct LimitPaceIcon: View {
     var body: some View {
         Group {
             switch pace {
-            case .ahead: Image(systemName: "chart.line.uptrend.xyaxis").font(.system(size: 11, weight: .medium))
+            case .ahead: Image(systemName: "chart.line.uptrend.xyaxis").t3Font(size: 11, weight: .medium)
             case .on: LucideIcon(.gauge, size: 14)
-            case .under: Image(systemName: "chart.line.downtrend.xyaxis").font(.system(size: 11, weight: .medium))
+            case .under: Image(systemName: "chart.line.downtrend.xyaxis").t3Font(size: 11, weight: .medium)
             }
         }
         .foregroundStyle(pace == .ahead ? T3Palette(colorScheme, t3Themes).warning : T3Palette(colorScheme, t3Themes).mutedForeground)
@@ -168,7 +168,7 @@ struct LimitBar: View {
                 }
                 if showsReset, let reset = window.resetsIn(at: now) {
                     Text(verbatim: reset)
-                        .font(.system(size: 11))
+                        .t3Font(size: 11)
                         .monospacedDigit()
                         .lineLimit(1)
                         .foregroundStyle(palette.foreground)

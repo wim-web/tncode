@@ -63,7 +63,7 @@ struct ArchivedThreadsSettingsView: View {
         if let path = checkout, !paths.contains(path) { options.append((path, String(localized: "Unavailable checkout"))) }
         options += paths.map { (Optional($0), $0) }
         return HStack(spacing: 6) {
-            Text("in").font(.system(size: 14)).foregroundStyle(palette.mutedForeground)
+            Text("in").t3Font(size: 14).foregroundStyle(palette.mutedForeground)
             T3Select("Checkout scope", selection: $checkout, options: options, width: nil)
                 .accessibilityIdentifier("archive-checkout")
             Spacer(minLength: 0)
@@ -74,7 +74,7 @@ struct ArchivedThreadsSettingsView: View {
 
     private func unavailable(_ message: String) -> some View {
         Text(localized: message)
-            .font(.system(size: 14))
+            .t3Font(size: 14)
             .foregroundStyle(palette.mutedForeground)
             .padding(.horizontal, 16)
             .accessibilityIdentifier("archive-scope-unavailable")
@@ -90,12 +90,12 @@ struct ArchivedThreadsSettingsView: View {
             SettingsSection("Archived threads") {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Image(systemName: "archivebox").font(.system(size: 13)).foregroundStyle(palette.mutedForeground)
-                        Text("No archived threads").font(.system(size: 14, weight: .medium))
+                        Image(systemName: "archivebox").t3Font(size: 13).foregroundStyle(palette.mutedForeground)
+                        Text("No archived threads").t3Font(size: 14, weight: .medium)
                     }
                     .frame(minHeight: 20)
                     Text("Archived threads will appear here.")
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(palette.mutedForeground)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -132,7 +132,7 @@ struct ArchivedThreadsSettingsView: View {
         let enabled = model.canChangeArchive(for: row.id)
         return SettingsRow(row.thread.title, description: path) {
             Button { unarchive(row) } label: {
-                Image(systemName: "tray.and.arrow.up").font(.system(size: 13)).frame(width: 10)
+                Image(systemName: "tray.and.arrow.up").t3Font(size: 13).frame(width: 10)
             }
             .buttonStyle(T3SmallButtonStyle(kind: .outline))
             .help("Unarchive")

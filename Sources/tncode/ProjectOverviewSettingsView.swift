@@ -60,7 +60,7 @@ struct ProjectOverviewSettingsView: View {
                         removing = true
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "trash").font(.system(size: 13))
+                            Image(systemName: "trash").t3Font(size: 13)
                             Text("Remove project")
                         }
                     }
@@ -145,14 +145,14 @@ struct ProjectChooserView: View {
         let palette = T3Palette(colorScheme, t3Themes)
         if model.projects.isEmpty {
             Text("Add a project from the sidebar to configure it here.")
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.mutedForeground)
                 .frame(maxWidth: .infinity)
                 .padding(32)
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Choose a project to manage its name, icon, checkouts and actions.")
-                    .font(.system(size: 14))
+                    .t3Font(size: 14)
                     .foregroundStyle(palette.mutedForeground)
                     .padding(.horizontal, 16)
                 SettingsSection {
@@ -182,18 +182,18 @@ private struct ProjectChooserRow: View {
                 ProjectIconView(icon: project.icon, size: 16, projectName: project.title)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: project.title)
-                        .font(.system(size: 14, weight: .medium))
+                        .t3Font(size: 14, weight: .medium)
                         .foregroundStyle(palette.foreground)
                         .lineLimit(1)
                     Text(verbatim: project.path)
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .foregroundStyle(palette.mutedForeground)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .medium))
+                    .t3Font(size: 12, weight: .medium)
                     .foregroundStyle(palette.mutedForeground)
             }
             .padding(.horizontal, 16)
@@ -220,10 +220,10 @@ struct SettingsInfoAlert: View {
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: "info.circle")
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.info)
             Text(localized: text)
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .foregroundStyle(palette.mutedForeground)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)

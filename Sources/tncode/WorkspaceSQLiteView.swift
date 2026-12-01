@@ -21,7 +21,7 @@ struct WorkspaceSQLiteView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Read-only SQLite preview")
-                .font(.caption)
+                .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(8)
                 .accessibilityIdentifier("files-sqlite-preview")
@@ -69,7 +69,7 @@ struct WorkspaceSQLiteView: View {
                 Text("Up to 50 columns and 1,024 characters per cell. BLOB contents are omitted.")
                     .foregroundStyle(.secondary)
             }
-            .font(.caption)
+            .t3Font(.caption)
             .padding([.horizontal, .bottom], 8)
             Divider()
             switch result {
@@ -107,7 +107,7 @@ struct WorkspaceSQLiteView: View {
     }
 
     private func notice(_ message: String, id: String) -> some View {
-        Text(localized: message).font(.callout).foregroundStyle(.secondary).padding(8)
+        Text(localized: message).t3Font(.callout).foregroundStyle(.secondary).padding(8)
             .accessibilityIdentifier(id)
     }
 }

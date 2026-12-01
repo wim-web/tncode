@@ -210,7 +210,7 @@ struct WorkspaceFilesView: View {
             case .failure(let error):
                 Button { refreshing += 1 } label: {
                     Text(String(localized: "\(error.localizedDescription) Click to retry."))
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .lineSpacing(3)
                         .foregroundStyle(palette.destructive)
                         .multilineTextAlignment(.leading)
@@ -244,7 +244,7 @@ struct WorkspaceFilesView: View {
             .accessibilityIdentifier("files-refresh")
             TextField("Search files", text: $query)
                 .textFieldStyle(.plain)
-                .font(.system(size: 14))
+                .t3Font(size: 14)
                 .focused($searchFocused)
                 .padding(.horizontal, 9)
                 .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
@@ -328,7 +328,7 @@ struct WorkspaceFilesView: View {
 
     private func treeMessage(_ message: String) -> some View {
         Text(localized: message)
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .foregroundStyle(palette.mutedForeground)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
@@ -342,7 +342,7 @@ struct WorkspaceFilesView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if rows.isEmpty {
                         Text(searching ? "No matching files." : "No files in this folder.")
-                            .font(.system(size: 12))
+                            .t3Font(size: 12)
                             .foregroundStyle(palette.mutedForeground)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 12)
@@ -621,7 +621,7 @@ private struct FileTreeRowView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .foregroundStyle(palette.foreground)
             .padding(.leading, CGFloat(4 + min(row.depth, 24) * 12))
             .padding(.trailing, 8)
@@ -782,7 +782,7 @@ private struct FileSurfaceNotice<Trailing: View>: View {
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 8) {
             Text(verbatim: message)
-                .font(.system(size: 11))
+                .t3Font(size: 11)
                 .foregroundStyle(tone == .warning ? palette.warning : palette.mutedForeground)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier(id)
@@ -851,7 +851,7 @@ private struct FileBreadcrumbsView: View {
                         .id(index)
                     }
                 }
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .frame(maxHeight: .infinity)
             }
             .onAppear { scroll(proxy, last: crumbs.count - 1, current: currentIndex) }
@@ -1289,7 +1289,7 @@ private struct FileRetryButtonStyle: ButtonStyle {
         var body: some View {
             let palette = T3Palette(colorScheme, t3Themes)
             configuration.label
-                .font(.system(size: 12))
+                .t3Font(size: 12)
                 .foregroundStyle(palette.foreground)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
@@ -1484,7 +1484,7 @@ private struct WorkspaceFilePreviewView: View {
     private var discardButton: some View {
         if draft != nil {
             Button { confirmDiscard = true } label: {
-                Text("Discard Edits…").font(.system(size: 11, weight: .medium))
+                Text("Discard Edits…").t3Font(size: 11, weight: .medium)
             }
             .buttonStyle(T3TextLinkStyle(color: palette.foreground, underline: true))
             .accessibilityIdentifier("files-discard")
@@ -1515,7 +1515,7 @@ private struct WorkspaceFilePreviewView: View {
             case .failure(let error):
                 VStack(spacing: 12) {
                     Text(verbatim: error.localizedDescription)
-                        .font(.system(size: 12))
+                        .t3Font(size: 12)
                         .lineSpacing(3)
                         .foregroundStyle(palette.destructive)
                         .multilineTextAlignment(.center)
@@ -1588,7 +1588,7 @@ private struct WorkspaceFilePreviewView: View {
 
     private func status(_ message: String, id: String) -> some View {
         Text(verbatim: message)
-            .font(.system(size: 12))
+            .t3Font(size: 12)
             .foregroundStyle(palette.mutedForeground)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -1680,7 +1680,7 @@ private struct WorkspaceLargeTextView: View {
                         .accessibilityIdentifier("files-preview-retry")
                 }
             }
-            .font(.caption)
+            .t3Font(.caption)
             .foregroundStyle(.secondary)
             .padding(8)
             if let visible {
@@ -1760,7 +1760,7 @@ struct FileTextView: NSViewRepresentable {
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticDataDetectionEnabled = false
         textView.allowsUndo = true
-        textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        textView.font = context.environment.t3Typography.codeNSFont
         textView.textContainerInset = NSSize(width: 5, height: 8)
         textView.layoutManager?.allowsNonContiguousLayout = true
         textView.setAccessibilityLabel(String(localized: "File Contents"))
@@ -1774,6 +1774,8 @@ struct FileTextView: NSViewRepresentable {
         context.coordinator.edit = nil
         textView.isEditable = editable
         textView.setAccessibilityIdentifier(identifier)
+        let font = context.environment.t3Typography.codeNSFont
+        if textView.font != font { textView.font = font }
         if !textView.string.utf8.elementsEqual(text.utf8) {
             textView.string = text
             textView.undoManager?.removeAllActions(withTarget: textView)
