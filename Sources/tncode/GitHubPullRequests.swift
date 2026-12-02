@@ -451,9 +451,11 @@ struct GitHubReader: Sendable {
     }
 
     func read<Value: Decodable>(
-        _ arguments: [String], for kind: GitHubBrowseKind, outputLimit: Int = 2 * 1024 * 1024
+        _ arguments: [String], for kind: GitHubBrowseKind, outputLimit: Int = 2 * 1024 * 1024,
+        reportCommandFailure: Bool = false
     ) async throws -> Value {
-        let output = try await capture(arguments, for: kind, outputLimit: outputLimit)
+        let output = try await capture(arguments, for: kind, outputLimit: outputLimit,
+                                       reportCommandFailure: reportCommandFailure)
         guard !output.truncated else { throw ReadError.responseTooLarge }
         do {
             return try JSONDecoder().decode(Value.self, from: output.bytes)
@@ -465,6 +467,7 @@ struct GitHubReader: Sendable {
     func capture(
         _ arguments: [String], for kind: GitHubBrowseKind, tailLimit: Int? = nil,
         outputLimit: Int = 2 * 1024 * 1024,
+        reportCommandFailure: Bool = false,
         beforeIssueWrite: (@MainActor () throws -> Void)? = nil
     ) async throws -> WorkspaceCommand.Output {
         try Task.checkCancellation()
@@ -537,6 +540,14 @@ struct GitHubReader: Sendable {
                 .contains(where: stderr.contains) {
                 throw ReadError.network
             }
+            if reportCommandFailure, result.errorMessage.hasPrefix("gh: ") {
+                let message = result.errorMessage.dropFirst(4).unicodeScalars.filter {
+                    !CharacterSet.controlCharacters.contains($0) || $0 == "\n"
+                }
+                if !message.isEmpty {
+                    throw ReadError.commandRejected(String(String.UnicodeScalarView(message).prefix(600)))
+                }
+            }
             throw ReadError.readFailed(kind)
         }
         return result.output
@@ -592,10 +603,11 @@ struct GitHubReader: Sendable {
         case checkoutUnavailable, noGitHubRemote, ambiguousRemote, repositoryChanged
         case cliUnavailable, launchFailed, authentication, accessDenied, network, timedOut
         case notFound(GitHubBrowseKind), readFailed(GitHubBrowseKind), invalidResponse(GitHubBrowseKind)
-        case responseTooLarge, invalidSearch, gone, issueValidation
+        case responseTooLarge, invalidSearch, gone, issueValidation, commandRejected(String)
 
         var errorDescription: String? {
             switch self {
+            case .commandRejected(let message): message
             case .checkoutUnavailable: String(localized: "Couldn’t read Git remotes from this checkout.")
             case .noGitHubRemote: String(localized: "This checkout has no github.com fetch remote.")
             case .ambiguousRemote: String(localized: "This checkout has multiple GitHub remotes and no GitHub origin.")

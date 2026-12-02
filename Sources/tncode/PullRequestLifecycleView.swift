@@ -1,0 +1,354 @@
+import SwiftUI
+
+struct PullRequestLifecycleView: View {
+    let reader: GitHubReader
+    let details: GitHubPullRequestDetails
+    let allowsSinglePullRequestMerge: Bool
+    let refresh: () -> Void
+
+    @AppStorage("github.pullRequest.mergeMethod.lastSelected") private var lastMergeMethod = GitHubPullRequestMergeMethod.merge
+    @AppStorage private var repositoryDefault: String
+    @State private var currentMethod: GitHubPullRequestMergeMethod?
+    @State private var phase = Phase.loading
+    @State private var workflowRuns: Result<[GitHubPullRequestWorkflowRun], Error>?
+    @State private var confirmation: Confirmation?
+    @State private var feedback: Result<GitHubPullRequestActionResult, Error>?
+    @State private var isWriting = false
+    @State private var reload = 0
+    @State private var visibleReference: GitHubPullRequestReference?
+    @State private var standaloneMergeAllowed = false
+
+    init(reader: GitHubReader, details: GitHubPullRequestDetails, allowsSinglePullRequestMerge: Bool,
+         refresh: @escaping () -> Void) {
+        self.reader = reader
+        self.details = details
+        self.allowsSinglePullRequestMerge = allowsSinglePullRequestMerge
+        self.refresh = refresh
+        _repositoryDefault = AppStorage(wrappedValue: "", "github.pullRequest.mergeMethod.default.\(details.reference.repository.slug)")
+    }
+
+    private enum Phase {
+        case loading
+        case ready(GitHubPullRequestLifecycle)
+        case failed(String)
+    }
+
+    private struct Request: Hashable {
+        let reference: GitHubPullRequestReference
+        let directory: String
+        let head: String
+        let base: String
+        let state: String
+        let draft: Bool
+        let reload: Int
+    }
+
+    private struct Confirmation {
+        let action: GitHubPullRequestAction
+        let snapshot: GitHubPullRequestLifecycle
+        let workflowRuns: [GitHubPullRequestWorkflowRun]
+
+        var message: String {
+            let ref = snapshot.reference
+            let pr = snapshot.pullRequest
+            switch action {
+            case .merge, .enqueue, .enableAutoMerge:
+                return String(localized: "Apply this action to \(ref.repository.slug)#\(ref.number) at commit \(String(pr.headRefOid.prefix(12)))?")
+            case .updateBranch:
+                return String(localized: "Update \(pr.headRefName) from \(pr.baseRefName) on GitHub?")
+            case .deleteBranch:
+                let source = pr.headRepository?.nameWithOwner ?? ref.repository.slug
+                return String(localized: "Delete the remote branch \(pr.headRefName) from \(source)?")
+            case .revert:
+                return String(localized: "Create a new pull request to revert \(ref.repository.slug)#\(ref.number)?")
+            case .approveWorkflows:
+                let source = pr.headRepository?.nameWithOwner ?? ref.repository.slug
+                let names = workflowRuns.map { $0.name ?? String(localized: "Workflow run \($0.id)") }.joined(separator: ", ")
+                let prompt = String(localized: "Allow workflows from \(source) to run at commit \(String(pr.headRefOid.prefix(12)))?")
+                return prompt + "\n" + names
+            case .maintainerEdits(true):
+                return String(localized: "Allow maintainers to push to \(pr.headRefName) and edit its workflows?")
+            default:
+                return String(localized: "Apply this action to \(ref.repository.slug)#\(ref.number)?")
+            }
+        }
+    }
+
+    private var request: Request {
+        Request(reference: details.reference, directory: reader.directory, head: details.headOID, base: details.baseRef,
+                state: details.pullRequest.state, draft: details.pullRequest.isDraft, reload: reload)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if isWriting {
+                ProgressView("Saving pull request action…").controlSize(.small)
+            } else {
+                switch phase {
+                case .loading:
+                    ProgressView("Checking pull request actions…").controlSize(.small)
+                case .failed(let message):
+                    Text(verbatim: message).foregroundStyle(.secondary)
+                    Button("Refresh pull request actions", action: reloadDetails)
+                case .ready(let snapshot):
+                    if snapshot.matches(details) {
+                        controls(for: snapshot)
+                    } else {
+                        Text(GitHubPullRequestActionError.changed.localizedDescription)
+                            .foregroundStyle(.secondary)
+                        Button("Refresh pull request actions", action: reloadDetails)
+                    }
+                }
+            }
+            if let feedback {
+                actionFeedback(feedback)
+            }
+        }
+        .t3Font(.callout)
+        .accessibilityIdentifier("pr-lifecycle")
+        .task(id: request) { await load() }
+        .onAppear {
+            visibleReference = details.reference
+            standaloneMergeAllowed = allowsSinglePullRequestMerge
+        }
+        .onDisappear { visibleReference = nil }
+        .onChange(of: details.reference) {
+            visibleReference = details.reference
+            confirmation = nil
+            feedback = nil
+            currentMethod = nil
+            isWriting = false
+        }
+        .onChange(of: allowsSinglePullRequestMerge) { standaloneMergeAllowed = allowsSinglePullRequestMerge }
+        .t3Dialog(item: $confirmation, width: 460, dismissesOnBackdrop: false) { item in
+            T3ConfirmDialogCard(
+                title: item.action.label, message: item.message, destructive: item.action == .deleteBranch,
+                identifier: "pr-action",
+                cancel: { confirmation = nil },
+                confirm: {
+                    confirmation = nil
+                    perform(item)
+                }
+            )
+        }
+    }
+
+    private func controls(for snapshot: GitHubPullRequestLifecycle) -> some View {
+        let actions = snapshot.actions.filter { allowsSinglePullRequestMerge || !$0.requiresStandalonePullRequest }
+        let method = GitHubPullRequestMergeMethod.preferred(
+            from: snapshot.repository.mergeMethods, current: currentMethod,
+            repositoryDefault: GitHubPullRequestMergeMethod(rawValue: repositoryDefault), lastSelected: lastMergeMethod
+        )
+        let autoMergeArmed = snapshot.pullRequest.autoMergeRequest != nil
+        let primary = actions.first {
+            switch $0 {
+            case .merge where autoMergeArmed: false
+            case .merge(let choice), .enableAutoMerge(let choice): choice == method
+            case .ready, .enqueue: true
+            default: false
+            }
+        }
+        let otherActions = actions.filter {
+            switch $0 {
+            case .merge(let choice): autoMergeArmed && choice == method
+            case .enableAutoMerge, .enqueue, .ready: false
+            default: true
+            }
+        }
+        let runs = (try? workflowRuns?.get()) ?? []
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(status(for: snapshot)).foregroundStyle(.secondary)
+                .accessibilityIdentifier("pr-lifecycle-status")
+            HStack {
+                if let primary { actionButton(primary, on: snapshot).buttonStyle(.borderedProminent) }
+                Menu("Pull request actions") {
+                    if !runs.isEmpty { actionButton(.approveWorkflows, on: snapshot, runs: runs) }
+                    ForEach(otherActions, id: \.self) { actionButton($0, on: snapshot) }
+                    if allowsSinglePullRequestMerge, snapshot.repository.canWrite, snapshot.pullRequest.isOpen,
+                       !snapshot.pullRequest.isMergeQueueEnabled, !snapshot.repository.mergeMethods.isEmpty {
+                        if (primary != nil || autoMergeArmed), snapshot.repository.mergeMethods.count > 1, let method {
+                            Picker("Merge method", selection: Binding(
+                                get: { method },
+                                set: { currentMethod = $0; lastMergeMethod = $0 }
+                            )) {
+                                ForEach(snapshot.repository.mergeMethods, id: \.self) { Text($0.label).tag($0) }
+                            }
+                        }
+                        Picker("Repository default merge method", selection: $repositoryDefault) {
+                            Text("Last selected merge method").tag("")
+                            ForEach(snapshot.repository.mergeMethods, id: \.self) { Text($0.label).tag($0.rawValue) }
+                        }
+                    }
+                    Button("Refresh pull request actions", action: reloadDetails)
+                }
+                .fixedSize()
+                .accessibilityIdentifier("pr-lifecycle-menu")
+            }
+            if !runs.isEmpty {
+                Text("\(runs.count) workflow runs awaiting approval").foregroundStyle(.secondary)
+            }
+            if case .failure(let error) = workflowRuns {
+                Text(String(localized: "Couldn’t check workflow approvals. \(error.localizedDescription)"))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func actionButton(
+        _ action: GitHubPullRequestAction, on snapshot: GitHubPullRequestLifecycle,
+        runs: [GitHubPullRequestWorkflowRun] = []
+    ) -> some View {
+        Button(action.label) {
+            confirmation = Confirmation(action: action, snapshot: snapshot, workflowRuns: runs)
+        }
+    }
+
+    private func status(for snapshot: GitHubPullRequestLifecycle) -> String {
+        let pr = snapshot.pullRequest
+        if pr.state == "MERGED" { return String(localized: "Pull request merged") }
+        if pr.state == "CLOSED" { return String(localized: "Pull request closed") }
+        if pr.isDraft { return String(localized: "Draft pull request") }
+        if pr.isInMergeQueue { return String(localized: "Pull request in merge queue") }
+        if let autoMerge = pr.autoMergeRequest {
+            return String(localized: "Auto-merge enabled · \(autoMerge.mergeMethod.label)")
+        }
+        if pr.hasConflicts { return String(localized: "This pull request has merge conflicts.") }
+        if !allowsSinglePullRequestMerge { return String(localized: "Standalone merge actions are unavailable.") }
+        if !snapshot.repository.canWrite {
+            return String(localized: "Your GitHub CLI account lacks permission to merge.")
+        }
+        if pr.isMergeQueueEnabled { return String(localized: "This base branch uses a merge queue.") }
+        if pr.canMergeNow { return String(localized: "Ready to merge") }
+        if pr.mergeStateStatus == "BEHIND" { return String(localized: "The head branch is behind the base branch.") }
+        if pr.mergeable == "UNKNOWN" { return String(localized: "GitHub is calculating mergeability.") }
+        return String(localized: "Waiting for GitHub merge requirements.")
+    }
+
+    @ViewBuilder
+    private func actionFeedback(_ result: Result<GitHubPullRequestActionResult, Error>) -> some View {
+        switch result {
+        case .success(.reverted(let reference)):
+            Link("Open revert pull request #\(reference.number)", destination: reference.url)
+        case .success(let result):
+            Text(result.message).foregroundStyle(.secondary)
+        case .failure(let error):
+            Text(verbatim: error.localizedDescription).foregroundStyle(.red)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("pr-lifecycle-error")
+        }
+    }
+
+    @MainActor
+    private func load() async {
+        phase = .loading
+        workflowRuns = nil
+        do {
+            let snapshot = try await reader.pullRequestLifecycle(for: details.reference)
+            guard !Task.isCancelled else { return }
+            phase = .ready(snapshot)
+            if snapshot.matches(details), snapshot.shouldCheckWorkflowRuns {
+                do {
+                    let runs = try await reader.pullRequestWorkflowRunsAwaitingApproval(on: snapshot)
+                    if !Task.isCancelled { workflowRuns = .success(runs) }
+                } catch {
+                    if !Task.isCancelled { workflowRuns = .failure(error) }
+                }
+            }
+        } catch {
+            if !Task.isCancelled { phase = .failed(error.localizedDescription) }
+        }
+    }
+
+    private func reloadDetails() {
+        phase = .loading
+        reload += 1
+        refresh()
+    }
+
+    @MainActor
+    private func perform(_ item: Confirmation) {
+        guard !isWriting, item.snapshot.reference == details.reference else { return }
+        guard item.snapshot.matches(details) else {
+            feedback = .failure(GitHubPullRequestActionError.changed)
+            reloadDetails()
+            return
+        }
+        isWriting = true
+        feedback = nil
+        Task {
+            let result: Result<GitHubPullRequestActionResult, Error>
+            do {
+                let change = try await reader.performPullRequestAction(
+                    item.action, on: item.snapshot, workflowRunIDs: item.workflowRuns.map(\.id)
+                ) {
+                    guard visibleReference == item.snapshot.reference else { throw GitHubPullRequestActionError.changed }
+                    if item.action.requiresStandalonePullRequest, !standaloneMergeAllowed {
+                        throw GitHubPullRequestActionError.unavailable
+                    }
+                }
+                result = .success(change)
+            } catch {
+                result = .failure(error)
+            }
+            guard visibleReference == item.snapshot.reference else { return }
+            isWriting = false
+            feedback = result
+            reloadDetails()
+        }
+    }
+}
+
+private extension GitHubPullRequestMergeMethod {
+    var label: String {
+        switch self {
+        case .merge: String(localized: "Merge pull request")
+        case .squash: String(localized: "Squash and merge")
+        case .rebase: String(localized: "Rebase and merge")
+        }
+    }
+}
+
+private extension GitHubPullRequestAction {
+    var label: String {
+        switch self {
+        case .merge(let method): method.label
+        case .enqueue: String(localized: "Add to merge queue")
+        case .dequeue: String(localized: "Remove from merge queue")
+        case .enableAutoMerge(let method):
+            switch method {
+            case .merge: String(localized: "Enable auto-merge")
+            case .squash: String(localized: "Enable auto-merge with squash")
+            case .rebase: String(localized: "Enable auto-merge with rebase")
+            }
+        case .disableAutoMerge: String(localized: "Disable auto-merge")
+        case .ready: String(localized: "Mark ready for review")
+        case .draft: String(localized: "Convert to draft")
+        case .updateBranch(.merge): String(localized: "Update branch by merging")
+        case .updateBranch(.rebase): String(localized: "Update branch by rebasing")
+        case .close: String(localized: "Close pull request")
+        case .reopen: String(localized: "Reopen pull request")
+        case .deleteBranch: String(localized: "Delete head branch")
+        case .revert: String(localized: "Revert pull request")
+        case .maintainerEdits(true): String(localized: "Allow maintainer edits")
+        case .maintainerEdits(false): String(localized: "Disallow maintainer edits")
+        case .approveWorkflows: String(localized: "Approve workflow runs")
+        }
+    }
+}
+
+private extension GitHubPullRequestActionResult {
+    var message: String {
+        switch self {
+        case .saved: String(localized: "GitHub saved the pull request change.")
+        case .merged: String(localized: "Pull request merged")
+        case .mergeQueued: String(localized: "GitHub accepted the merge queue request.")
+        case .mergeDequeued: String(localized: "GitHub removed the pull request from the merge queue.")
+        case .autoMergeEnabled: String(localized: "GitHub enabled auto-merge.")
+        case .branchUpdateRequested: String(localized: "GitHub accepted the branch update.")
+        case .branchAlreadyCurrent: String(localized: "The branch is already up to date.")
+        case .branchDeleted: String(localized: "GitHub deleted the head branch.")
+        case .reverted: String(localized: "GitHub created the revert pull request.")
+        case .workflowsApproved(let count): String(localized: "Approved \(count) workflow runs.")
+        }
+    }
+}
