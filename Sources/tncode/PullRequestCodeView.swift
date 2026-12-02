@@ -420,7 +420,8 @@ struct PullRequestCodeView: View {
             Text("Previously \(previousPath)").t3Font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("pr-file-diff-previous-path")
         }
-        if foldedFile != file.path {
+        if foldedFile != file.path, let snapshot {
+            let selectedCommit = commit
             if let error = openFile.retryError {
                 Text(error.localizedDescription).t3Font(.caption)
                     .accessibilityIdentifier("pr-file-diff-error")
@@ -432,7 +433,11 @@ struct PullRequestCodeView: View {
                 draft: reviewDraft ?? standaloneDraft, canStageNotes: reviewDraft != nil,
                 threads: commitOID == nil ? reviewThreads(for: file) : [],
                 split: split, wrap: wrap, hideWhitespace: hideWhitespace, reveal: lineReveal,
-                retry: { open(file.path, retryPatch: true, reveal: lineReveal) }
+                retry: { open(file.path, retryPatch: true, reveal: lineReveal) },
+                loadContext: { diff in
+                    try await reader.pullRequestCodeContext(for: file, diff: diff, in: snapshot, commit: selectedCommit)
+                },
+                revisionChanged: { pageError = $0 }
             )
             .id(fileRequest?.id)
         }

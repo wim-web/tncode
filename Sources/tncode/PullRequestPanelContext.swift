@@ -7,6 +7,7 @@ struct PullRequestPanelActions {
     var openDiffLine: ((String, Int, PullRequestLineComment.Side) -> Void)?
     var openCommit: ((String) -> Void)?
     var openReview: (() -> Void)?
+    var openDiscussion: ((URL) -> Void)?
 }
 
 private struct PullRequestPanelActionsKey: EnvironmentKey {

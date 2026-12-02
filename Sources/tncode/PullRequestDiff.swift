@@ -44,7 +44,7 @@ struct PullRequestCodeReveal: Equatable, Sendable {
     init(path: String, line: Int? = nil, side: PullRequestLineComment.Side = .right) {
         source = .path(Target(file: .path(path), start: line.flatMap {
             $0 > 0 ? PullRequestDiff.LineAddress(side: side, number: $0) : nil
-        }))
+        }, choosesScope: true))
     }
 
     init(url: URL) {
@@ -119,6 +119,8 @@ struct PullRequestDiff: Sendable {
     struct Hunk: Identifiable, Sendable {
         let id: Int
         let header: String
+        let old: Range<Int>
+        let new: Range<Int>
         fileprivate(set) var lines: [Line] = []
     }
 
@@ -150,6 +152,7 @@ struct PullRequestDiff: Sendable {
     }
 
     let hunks: [Hunk]
+    let hasCompleteHunks: Bool
 
     init(_ patch: String) {
         var hunks: [Hunk] = []
@@ -157,20 +160,27 @@ struct PullRequestDiff: Sendable {
         var new = 0
         var oldRemaining = 0
         var newRemaining = 0
+        var complete = true
         for (index, raw) in patch.components(separatedBy: "\n").enumerated() {
             let line = raw.last == "\r" ? String(raw.dropLast()) : raw
             if line.hasPrefix("@@") {
+                if oldRemaining != 0 || newRemaining != 0 { complete = false }
                 oldRemaining = 0
                 newRemaining = 0
                 guard let header = line.prefixMatch(of: #/@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@/#),
                       let oldStart = Int32(header.1), let newStart = Int32(header.3),
                       let oldCount = Int32(header.2 ?? "1"), let newCount = Int32(header.4 ?? "1"),
-                      oldCount == 0 || oldStart > 0, newCount == 0 || newStart > 0 else { continue }
-                hunks.append(Hunk(id: index, header: line))
-                old = Int(oldStart)
-                new = Int(newStart)
+                      oldCount == 0 || oldStart > 0, newCount == 0 || newStart > 0,
+                      oldCount > 0 || newCount > 0 else {
+                    complete = false
+                    continue
+                }
+                old = Int(oldStart) + (oldCount == 0 ? 1 : 0)
+                new = Int(newStart) + (newCount == 0 ? 1 : 0)
                 oldRemaining = Int(oldCount)
                 newRemaining = Int(newCount)
+                hunks.append(Hunk(id: index, header: line,
+                                  old: old..<(old + oldRemaining), new: new..<(new + newRemaining)))
                 continue
             }
             guard !hunks.isEmpty else { continue }
@@ -191,11 +201,14 @@ struct PullRequestDiff: Sendable {
                 entry = Line(id: index, kind: .addition, text: text, old: nil, new: new)
                 new += 1
                 newRemaining -= 1
-            default: continue
+            default:
+                if !line.isEmpty, line != "\\ No newline at end of file" { complete = false }
+                continue
             }
             hunks[hunks.count - 1].lines.append(entry)
         }
         self.hunks = hunks
+        self.hasCompleteHunks = complete && oldRemaining == 0 && newRemaining == 0 && !hunks.isEmpty
     }
 
     func selection(from first: LineAddress, to last: LineAddress) -> Selection? {

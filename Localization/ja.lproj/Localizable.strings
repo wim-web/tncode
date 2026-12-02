@@ -2847,3 +2847,16 @@
 "Video unavailable" = "動画を利用できません";
 "Open original video" = "元の動画を開く";
 "Image unavailable" = "画像を利用できません";
+
+"Unchanged lines require a complete diff." = "変更されていない行を表示するには、完全な差分が必要です。";
+"GitHub couldn’t supply both text versions of this file." = "このファイルの変更前と変更後のテキストを GitHub から取得できませんでした。";
+"The file contents don’t match the displayed diff." = "ファイルの内容が表示中の差分と一致しません。";
+"Loading unchanged lines…" = "変更されていない行を読み込み中…";
+"Retry context" = "変更されていない行を再読み込み";
+"Jump to hunk" = "差分の箇所に移動";
+"Expand context up" = "上方向に変更されていない行を表示";
+"Expand context down" = "下方向に変更されていない行を表示";
+"%lld hidden lines" = "非表示の行 %lld 行";
+"Show unchanged lines" = "変更されていない行を表示";
+"Open discussion in Timeline" = "タイムラインで会話を開く";
+"Open discussion on GitHub" = "GitHub で会話を開く";

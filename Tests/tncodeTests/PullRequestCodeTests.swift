@@ -55,6 +55,75 @@ final class PullRequestCodeTests: XCTestCase {
         let other = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/other/repo/pull/18"))
         XCTAssertNil(PullRequestCodeReveal(url: url).target(in: other))
         XCTAssertEqual(PullRequestCodeReveal(path: source.path, line: 1).target(in: fixture.reference)?.file?.matches(source), true)
+        XCTAssertEqual(PullRequestCodeReveal(path: source.path, line: 1).target(in: fixture.reference)?.choosesScope, true)
+    }
+
+    func testExpandsBothEdgesOfOmittedContextWithTheOriginalLineNumbers() throws {
+        let old = (1...65).map { "line \($0)" }
+        let new = old.prefix(3) + ["added"] + old[3..<39] + old[40...]
+        let diff = PullRequestDiff("""
+            @@ -3,0 +4 @@
+            +added
+            @@ -40 +40,0 @@
+            -line 40
+            """)
+        var context = try PullRequestDiffContext(diff: diff, oldText: old.joined(separator: "\n"),
+                                                 newText: new.joined(separator: "\n"))
+        let before = try XCTUnwrap(context.gaps[0])
+        let middle = try XCTUnwrap(context.gaps[1])
+        let after = try XCTUnwrap(context.gaps[2])
+
+        context.expand(before.new, from: .end)
+        XCTAssertEqual(expandedLines(context, before: 0).map(\.old), [1, 2, 3])
+        context.expand(middle.new, from: .end)
+        let bottom = expandedLines(context, before: 1)
+        XCTAssertEqual(bottom.compactMap(\.old), Array(20...39))
+        XCTAssertEqual(bottom.compactMap(\.new), Array(21...40))
+        guard case .hidden(let remainder) = context.sections(before: 1).first else {
+            return XCTFail("Expected context between the first hunk and the newly visible lines.")
+        }
+        context.expand(remainder, from: .start)
+        let expanded = expandedLines(context, before: 1)
+        XCTAssertEqual(expanded.compactMap(\.old), Array(4...39))
+        XCTAssertEqual(expanded.compactMap(\.new), Array(5...40))
+        XCTAssertEqual(expanded.map(\.text), Array(old[3..<39]))
+        XCTAssertEqual(Set(expanded.map(\.id)).count, expanded.count)
+        XCTAssertEqual(expanded.first?.addresses, [.init(side: .left, number: 4), .init(side: .right, number: 5)])
+
+        context.reveal([.init(side: .left, number: 64)])
+        XCTAssertEqual(expandedLines(context, before: 2).compactMap(\.new), Array(59...65))
+        XCTAssertNil(context.selection(from: .init(side: .left, number: 50), to: .init(side: .left, number: 64)))
+        context.expand(after.new.lowerBound..<59, from: .start)
+        let selected = try XCTUnwrap(context.selection(from: .init(side: .left, number: 64),
+                                                       to: .init(side: .left, number: 50)))
+        XCTAssertEqual(selected.lines.map(\.text), Array(old[49..<64]))
+        XCTAssertEqual(expandedLines(context, before: 2).compactMap(\.old), Array(41...65))
+    }
+
+    func testContextDeclinesClippedHunksAndMismatchedFiles() throws {
+        let complete = PullRequestDiff("@@ -1 +1 @@\n-before\n+after")
+        XCTAssertNil(PullRequestDiff("@@ -1,2 +1,2 @@\n-before\n+after").contextGaps())
+        XCTAssertNil(PullRequestDiff("@@ -5 +4 @@\n-before\n+after").contextGaps())
+        XCTAssertNil(PullRequestDiff("@@ -1 +1 @@\n-before\n+after\n+extra").contextGaps())
+
+        for (oldText, newText) in [("different\ntail\n", "after\ntail\n"),
+                                   ("before\ntail\n", "after\nsecret change\n"),
+                                   ("before\ntail\n", "after\ntail"),
+                                   ("before\ncafe\u{301}\n", "after\ncafé\n")] {
+            XCTAssertThrowsError(try PullRequestDiffContext(diff: complete, oldText: oldText, newText: newText)) {
+                guard case PullRequestDiffContextError.mismatchedFiles = $0 else {
+                    return XCTFail("Expected a mismatch, received \($0).")
+                }
+            }
+        }
+
+        let noNewline = PullRequestDiff("@@ -3 +3 @@\n-before\n+after\n\\ No newline at end of file")
+        var context = try PullRequestDiffContext(diff: noNewline, oldText: "first\r\n\r\nbefore\r\n",
+                                                 newText: "first\r\n\r\nafter")
+        let prefix = try XCTUnwrap(context.gaps[0])
+        context.expand(prefix.new, from: .end)
+        XCTAssertEqual(expandedLines(context, before: 0).map(\.text), ["first", ""])
+        XCTAssertNil(context.gaps[1])
     }
 
     func testRawPatchRecoveryReturnsOnlyTheNamedFileAndRecognizesBinaryMetadata() throws {
@@ -117,6 +186,12 @@ final class PullRequestCodeTests: XCTestCase {
         let threads = try await reader.pullRequestCodeThreads(in: revision)
         XCTAssertEqual(threads.first?.anchor, .init(side: .left, number: 1))
         XCTAssertEqual(threads.first?.comments.nodes.first??.body, "check this")
+        let comment = try XCTUnwrap(threads.first?.comments.nodes.first.flatMap { $0 })
+        let discussion = try XCTUnwrap(comment.discussionURL(in: fixture.reference))
+        XCTAssertEqual(discussion.absoluteString, "\(fixture.reference.url)#discussion_r123")
+        XCTAssertEqual(PullRequestPanelLink(discussion)?.destination, .timeline)
+        let otherPR = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/foreign/repo/pull/19"))
+        XCTAssertNil(comment.discussionURL(in: otherPR))
 
         let viewed = try await reader.pullRequestCodeViewedFiles(in: revision)
         XCTAssertEqual(viewed.files[changed.path], .viewed)
@@ -156,6 +231,56 @@ final class PullRequestCodeTests: XCTestCase {
             _ = try await reader.pullRequestCodeRevision(in: fixture.details)
             XCTFail("The response belonged to another repository.")
         } catch GitHubReader.ReadError.invalidResponse(.pullRequests) {
+        }
+    }
+
+    func testContextReadsMergeBaseAndRenamedPathOrSelectedCommitAndParent() async throws {
+        let fixture = try Fixture()
+        let reader = fixture.reader
+        let revision = try await reader.pullRequestCodeRevision(in: fixture.details)
+        let page = try await reader.pullRequestCodeFiles(in: revision, commit: nil, page: 1)
+        let renamed = try XCTUnwrap(page.files.first)
+        let commits = try await reader.pullRequestCodeCommits(in: revision)
+        let commit = try XCTUnwrap(commits.last)
+        let commitPage = try await reader.pullRequestCodeFiles(in: revision, commit: commit, page: 1)
+        let modified = try XCTUnwrap(commitPage.files.first)
+        for (file, selected) in [(renamed, nil), (modified, commit)] {
+            guard case let .text(patch, false) = file.patch else { return XCTFail("Expected a complete fixture patch.") }
+            var context = try await reader.pullRequestCodeContext(
+                for: file, diff: PullRequestDiff(patch), in: revision, commit: selected
+            )
+            let tail = try XCTUnwrap(context.gaps[1])
+            context.expand(tail.new, from: .start)
+            XCTAssertEqual(expandedLines(context, before: 1).map(\.text), ["tail"])
+        }
+    }
+
+    func testContextRejectsUnverifiedContentAndAHeadChangeDuringTheRead() async throws {
+        let fixture = try Fixture()
+        let reader = fixture.reader
+        let revision = try await reader.pullRequestCodeRevision(in: fixture.details)
+        let page = try await reader.pullRequestCodeFiles(in: revision, commit: nil, page: 1)
+        let file = try XCTUnwrap(page.files.first)
+        guard case let .text(patch, false) = file.patch else { return XCTFail("Expected a complete fixture patch.") }
+        let diff = PullRequestDiff(patch)
+        try fixture.setMode("bad-blob")
+        do {
+            _ = try await reader.pullRequestCodeContext(for: file, diff: diff, in: revision, commit: nil)
+            XCTFail("The blob claimed a hash that belongs to different text.")
+        } catch PullRequestDiffContextError.fileUnavailable {
+        }
+        try fixture.setMode("move-during-context")
+        do {
+            _ = try await reader.pullRequestCodeContext(for: file, diff: diff, in: revision, commit: nil)
+            XCTFail("The payload arrived after the head moved.")
+        } catch GitHubPullRequestFilesError.revisionChanged {
+        }
+    }
+
+    private func expandedLines(_ context: PullRequestDiffContext, before index: Int) -> [PullRequestDiff.Line] {
+        context.sections(before: index).flatMap { section in
+            if case .lines(_, let lines) = section { return lines }
+            return []
         }
     }
 
@@ -218,6 +343,8 @@ final class PullRequestCodeTests: XCTestCase {
             head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             base=cccccccccccccccccccccccccccccccccccccccc
             oid=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+            parent=dddddddddddddddddddddddddddddddddddddddd
+            merge_base=ffffffffffffffffffffffffffffffffffffffff
             url=https://github.com/foreign/repo/pull/18
             mode=default
             [ ! -f "$PR_CODE_FIXTURE/mode" ] || mode=$(cat "$PR_CODE_FIXTURE/mode")
@@ -244,10 +371,16 @@ final class PullRequestCodeTests: XCTestCase {
                     ;;
                 'repos/foreign/repo/pulls/18/files?per_page=30&page=1')
                     if [ "$mode" = move-during-page ]; then printf head-moved > "$PR_CODE_FIXTURE/mode"; fi
-                    printf '%s' '[{"filename":"@path with space.swift","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-before\n+after","patch_too_large":false},{"filename":"asset.bin","status":"modified","additions":0,"deletions":0,"patch_too_large":false}]'
+                    printf '%s' '[{"filename":"@path with space.swift","previous_filename":"old ? #é.swift","status":"renamed","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-before\n+after","patch_too_large":false},{"filename":"asset.bin","status":"modified","additions":0,"deletions":0,"patch_too_large":false}]'
                     ;;
                 "repos/foreign/repo/commits/$oid?per_page=30&page=1")
-                    printf '{"sha":"%s","files":%s}' "$oid" '[{"filename":"commit.swift","status":"added","additions":1,"deletions":0,"patch":"@@ -0,0 +1 @@\n+added","patch_too_large":false}]'
+                    printf '{"sha":"%s","files":%s}' "$oid" '[{"filename":"commit.swift","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-commit-before\n+commit-after","patch_too_large":false}]'
+                    ;;
+                "repos/foreign/repo/commits/$oid")
+                    printf '{"sha":"%s","parents":["%s"]}' "$oid" "$parent"
+                    ;;
+                "repos/foreign/repo/compare/$base...$head?per_page=1&page=2")
+                    printf '{"mergeBase":"%s"}' "$merge_base"
                     ;;
                 graphql)
                     test "$5" = -f
@@ -267,8 +400,30 @@ final class PullRequestCodeTests: XCTestCase {
                             page='{"hasNextPage":false,"endCursor":null}'
                             ;;
                         *'entries: reviewThreads('*)
-                            nodes='[{"id":"thread","path":"@path with space.swift","line":1,"diffSide":"LEFT","isOutdated":false,"isResolved":false,"comments":{"nodes":[{"id":"comment","body":"check this","author":{"login":"reviewer"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}]'
+                            nodes='[{"id":"thread","path":"@path with space.swift","line":1,"diffSide":"LEFT","isOutdated":false,"isResolved":false,"comments":{"nodes":[{"id":"comment","body":"check this","author":{"login":"reviewer"},"url":"https://github.com/foreign/repo/pull/18/files#discussion_r123"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}]'
                             page='{"hasNextPage":false,"endCursor":null}'
+                            ;;
+                        *'old: object(expression:'*)
+                            test "$7 $8 $9 ${10}" = "-f owner=foreign -f name=repo"
+                            test "${11} ${12}" = "--jq .data.repository"
+                            case "$6" in
+                                *"old: object(expression: \"$merge_base:old ? #\\u00e9.swift\")"*"new: object(expression: \"$head:@path with space.swift\")"*)
+                                    old_word=before new_word=after
+                                    old_blob=985885595a5fa950514e5db2b07305da6795f929
+                                    new_blob=e644e936cd40ea2b9bcfb9546ef9fa37e3bc6664
+                                    ;;
+                                *"old: object(expression: \"$parent:commit.swift\")"*"new: object(expression: \"$oid:commit.swift\")"*)
+                                    old_word=commit-before new_word=commit-after
+                                    old_blob=7e2451a90169de2f8b7515931499ab624a02c53d
+                                    new_blob=14df73ef499823a0daf51b70bba852a9d6cbc21f
+                                    ;;
+                                *) exit 73 ;;
+                            esac
+                            if [ "$mode" = bad-blob ]; then old_blob=$new_blob; fi
+                            if [ "$mode" = move-during-context ]; then printf head-moved > "$PR_CODE_FIXTURE/mode"; fi
+                            printf '{"nameWithOwner":"Foreign/Repo","old":{"oid":"%s","text":"%s\\ntail\\n","byteSize":%s,"isBinary":false,"isTruncated":false},"new":{"oid":"%s","text":"%s\\ntail\\n","byteSize":%s,"isBinary":false,"isTruncated":false}}' \
+                                "$old_blob" "$old_word" "$((${#old_word} + 6))" "$new_blob" "$new_word" "$((${#new_word} + 6))"
+                            exit 0
                             ;;
                         *'unmarkFileAsViewed('*|*'markFileAsViewed('*)
                             test "$7 $8 $9 ${10}" = "-f id=PR_18 -f path=@path with space.swift"

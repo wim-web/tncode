@@ -10,6 +10,25 @@ struct PullRequestFileDiffView: View {
         var text: String
     }
 
+    private struct Annotations {
+        var threads: [Address: [GitHubPullRequestCodeThread]] = [:]
+        var notes: [Address: [PullRequestLineComment]] = [:]
+    }
+
+    private struct HunkAnchor: Hashable {
+        let id: Int
+    }
+
+    private enum ContextIntent {
+        case reveal
+        case expand(beforeHunk: Int, range: Range<Int>?, edge: PullRequestDiffContext.Edge)
+    }
+
+    private struct ContextRequest {
+        let intent: ContextIntent
+        let id = UUID()
+    }
+
     let file: GitHubPullRequestFile
     let patch: GitHubPullRequestFile.Patch
     let diff: PullRequestDiff?
@@ -26,12 +45,17 @@ struct PullRequestFileDiffView: View {
     let hideWhitespace: Bool
     let reveal: PullRequestCodeReveal.Target?
     let retry: () -> Void
+    let loadContext: (PullRequestDiff) async throws -> PullRequestDiffContext
+    let revisionChanged: (Error) -> Void
 
     @Environment(\.pullRequestPanelActions) private var actions
     @Environment(\.t3Typography) private var typography
     @State private var first: Address?
     @State private var selection: PullRequestDiff.Selection?
     @State private var editor: NoteEditor?
+    @State private var context: PullRequestDiffContext?
+    @State private var contextRequest: ContextRequest?
+    @State private var contextFailure: (Error, ContextIntent)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -54,6 +78,16 @@ struct PullRequestFileDiffView: View {
             if let editor { noteEditor(editor) }
             if let selection, editor == nil { selectionActions(selection) }
         }
+        .task {
+            guard let diff, context == nil, mayExpandContext(diff),
+                  revealAddresses.contains(where: { address in
+                      !diff.hunks.contains { $0.lines.contains { $0.address(on: address.side) == address } }
+                  }) else { return }
+            requestContext(.reveal)
+        }
+        .task(id: contextRequest?.id) {
+            if let request = contextRequest, let diff { await fetchContext(request, diff: diff) }
+        }
     }
 
     private var notes: [PullRequestLineComment] {
@@ -70,76 +104,216 @@ struct PullRequestFileDiffView: View {
     }
 
     private func diffContent(_ diff: PullRequestDiff) -> some View {
-        let addresses = Set(diff.hunks.flatMap(\.lines).flatMap(\.addresses))
-        let inlineThreads = Dictionary(grouping: threads.compactMap { thread in
-            thread.anchor.flatMap { addresses.contains($0) ? ($0, thread) : nil }
-        }, by: \.0)
-        let inlineNotes = Dictionary(grouping: notes.compactMap { note -> (Address, PullRequestLineComment)? in
+        let gaps = context?.gaps ?? diff.contextGaps() ?? [:]
+        let sections = (0...diff.hunks.count).map { context?.sections(before: $0) ?? [] }
+        let expandedLines = sections.flatMap { $0 }.flatMap { section -> [PullRequestDiff.Line] in
+            if case .lines(_, let lines) = section { return lines }
+            return []
+        }
+        let lines = diff.hunks.flatMap(\.lines) + expandedLines
+        let addresses = Set(lines.flatMap(\.addresses))
+        var annotations = Annotations()
+        var orphanThreads: [GitHubPullRequestCodeThread] = []
+        var orphanNotes: [PullRequestLineComment] = []
+        for thread in threads {
+            if let address = thread.anchor, addresses.contains(address) { annotations.threads[address, default: []].append(thread) }
+            else { orphanThreads.append(thread) }
+        }
+        for note in notes {
             let address = Address(side: note.side, number: note.line)
-            return note.headOID == head && addresses.contains(address) ? (address, note) : nil
-        }, by: \.0)
-        var preserved = Set(inlineThreads.keys).union(inlineNotes.keys)
-        if let start = reveal?.start { preserved.insert(start) }
-        if let end = reveal?.end { preserved.insert(end) }
+            if note.headOID == head, addresses.contains(address) { annotations.notes[address, default: []].append(note) }
+            else { orphanNotes.append(note) }
+        }
+        var preserved = Set(annotations.threads.keys).union(annotations.notes.keys).union(revealAddresses)
         if let selection { preserved.formUnion(selection.lines.flatMap(\.addresses)) }
 
         let hunks = diff.hunks.map {
             ($0, $0.rows(split: split, ignoringWhitespace: hideWhitespace, preserving: preserved))
         }
-        let revealRow = reveal?.start.flatMap { address in
+        let revealRow = revealAddresses.lazy.compactMap { address in
             hunks.lazy.compactMap { $0.1.first { $0.addresses.contains(address) } }.first?.id
-        }
-        let targetMissing = reveal?.start != nil && revealRow == nil
-        let orphanThreads = threads.filter { !($0.anchor.map(addresses.contains) ?? false) }
-        let orphanNotes = notes.filter { $0.headOID != head || !addresses.contains(Address(side: $0.side, number: $0.line)) }
+                ?? expandedLines.first { $0.address(on: address.side) == address }?.id
+        }.first
+        let targetMissing = revealAddresses.contains { !addresses.contains($0) }
+        let showExpanders = mayExpandContext(diff) && contextFailure == nil
         let font = typography.codeNSFont
-        let lineWidth = wrap ? 0 : diff.hunks.lazy.flatMap(\.lines).map {
+        let lineWidth = wrap ? 0 : lines.lazy.map {
             ceil((($0.text.replacingOccurrences(of: "\t", with: "    ")) as NSString).size(withAttributes: [.font: font]).width)
         }.max() ?? 0
         let gutterWidth = max(36, ceil(font.maximumAdvancement.width * 4))
 
         return VStack(alignment: .leading, spacing: 6) {
-            if targetMissing {
+            if let (error, intent) = contextFailure {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(error.localizedDescription).foregroundStyle(.secondary)
+                    if !(error is PullRequestDiffContextError) {
+                        Button("Retry context") { requestContext(intent) }
+                    }
+                }
+                .t3Font(.caption)
+                .accessibilityIdentifier("pr-diff-context-error")
+            } else if contextRequest != nil {
+                ProgressView("Loading unchanged lines…").controlSize(.small).t3Font(.caption)
+            } else if case .text(_, false) = patch, !diff.hasCompleteHunks || diff.contextGaps() == nil {
+                status("Unchanged lines require a complete diff.", id: "pr-diff-context-incomplete", canRetry: true)
+            }
+            if targetMissing, contextRequest == nil {
                 Text("The linked line is outside the displayed diff.")
                     .t3Font(.caption).foregroundStyle(.secondary)
             }
             GeometryReader { viewport in
                 let contentWidth = max(viewport.size.width, split ? 2 * (gutterWidth + lineWidth + 36) : 2 * gutterWidth + lineWidth + 36)
                 ScrollViewReader { proxy in
-                    ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(hunks, id: \.0.id) { hunk, rows in
-                                if !rows.isEmpty {
-                                    hunkHeader(hunk)
-                                    ForEach(rows) { row in
-                                        VStack(alignment: .leading, spacing: 0) {
-                                            codeRow(row, columnWidth: (contentWidth - 1) / 2, gutterWidth: gutterWidth, diff: diff)
-                                            ForEach(row.addresses, id: \.self) { address in
-                                                ForEach(inlineThreads[address, default: []].map(\.1)) { thread in
-                                                    threadAnnotation(thread)
-                                                }
-                                                ForEach(inlineNotes[address, default: []].map(\.1)) { note in
-                                                    noteAnnotation(note)
-                                                }
-                                            }
-                                        }
-                                        .id(row.id)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if hunks.count(where: { !$0.1.isEmpty }) > 1 {
+                            Menu("Jump to hunk") {
+                                ForEach(hunks.filter { !$0.1.isEmpty }, id: \.0.id) { hunk, _ in
+                                    Button {
+                                        proxy.scrollTo(HunkAnchor(id: hunk.id), anchor: .top)
+                                    } label: {
+                                        Text(verbatim: hunk.header)
                                     }
                                 }
                             }
-                            if hunks.allSatisfy({ $0.1.isEmpty }) {
-                                Text("No diff lines to display.").t3Font(.caption).foregroundStyle(.secondary).padding(8)
-                            }
-                            unplacedAnnotations(orphanThreads, orphanNotes)
+                            .fixedSize()
+                            .t3Font(.caption)
                         }
-                        .frame(width: contentWidth, alignment: .leading)
-                    }
-                    .accessibilityIdentifier("pr-file-diff-text")
-                    .task(id: revealRow) {
-                        if let revealRow { proxy.scrollTo(revealRow, anchor: .center) }
+                        ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(0...hunks.count, id: \.self) { index in
+                                    if context == nil, showExpanders,
+                                       gaps[index] != nil || index == hunks.count {
+                                        contextControl(before: index, hunkCount: hunks.count, gap: gaps[index],
+                                                       range: gaps[index]?.new, width: viewport.size.width)
+                                    }
+                                    ForEach(sections[index]) { section in
+                                        switch section {
+                                        case .hidden(let range):
+                                            contextControl(before: index, hunkCount: hunks.count, gap: gaps[index],
+                                                           range: range, width: viewport.size.width)
+                                        case .lines(_, let lines):
+                                            ForEach(lines) { line in
+                                                annotatedRow(.init(old: line, new: line), diff: diff, annotations: annotations,
+                                                             contentWidth: contentWidth, viewportWidth: viewport.size.width, gutterWidth: gutterWidth)
+                                            }
+                                        }
+                                    }
+                                    if index < hunks.count, !hunks[index].1.isEmpty {
+                                        let (hunk, rows) = hunks[index]
+                                        hunkHeader(hunk).id(HunkAnchor(id: hunk.id))
+                                        ForEach(rows) { row in
+                                            annotatedRow(row, diff: diff, annotations: annotations,
+                                                         contentWidth: contentWidth, viewportWidth: viewport.size.width, gutterWidth: gutterWidth)
+                                        }
+                                    }
+                                }
+                                if hunks.allSatisfy({ $0.1.isEmpty }) && expandedLines.isEmpty {
+                                    Text("No diff lines to display.").t3Font(.caption).foregroundStyle(.secondary).padding(8)
+                                }
+                                unplacedAnnotations(orphanThreads, orphanNotes)
+                                    .frame(width: viewport.size.width, alignment: .leading)
+                            }
+                            .frame(width: contentWidth, alignment: .leading)
+                        }
+                        .accessibilityIdentifier("pr-file-diff-text")
+                        .task(id: revealRow) {
+                            if let revealRow { proxy.scrollTo(revealRow, anchor: .center) }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    private func annotatedRow(_ row: PullRequestDiff.Row, diff: PullRequestDiff, annotations: Annotations,
+                              contentWidth: CGFloat, viewportWidth: CGFloat, gutterWidth: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            codeRow(row, columnWidth: (contentWidth - 1) / 2, gutterWidth: gutterWidth, diff: diff)
+            ForEach(row.addresses, id: \.self) { address in
+                ForEach(annotations.threads[address, default: []]) { thread in
+                    threadAnnotation(thread).frame(width: viewportWidth, alignment: .leading)
+                }
+                ForEach(annotations.notes[address, default: []]) { note in
+                    noteAnnotation(note).frame(width: viewportWidth, alignment: .leading)
+                }
+            }
+        }
+        .id(row.id)
+    }
+
+    private var revealAddresses: [Address] { [reveal?.start, reveal?.end].compactMap { $0 } }
+
+    private func mayExpandContext(_ diff: PullRequestDiff) -> Bool {
+        guard case .text(_, false) = patch, file.status != "added", file.status != "removed" else { return false }
+        return diff.contextGaps() != nil
+    }
+
+    private func contextControl(before index: Int, hunkCount: Int, gap: PullRequestDiffContext.Gap?,
+                                range: Range<Int>?, width: CGFloat) -> some View {
+        HStack(spacing: 8) {
+            if index > 0 || range?.lowerBound != gap?.new.lowerBound {
+                Button {
+                    requestContext(.expand(beforeHunk: index, range: range, edge: .start))
+                } label: {
+                    Image(systemName: "arrow.down.to.line").accessibilityLabel("Expand context down")
+                }
+                .help("Expand context down")
+            }
+            if index < hunkCount || range?.upperBound != gap?.new.upperBound {
+                Button {
+                    requestContext(.expand(beforeHunk: index, range: range, edge: .end))
+                } label: {
+                    Image(systemName: "arrow.up.to.line").accessibilityLabel("Expand context up")
+                }
+                .help("Expand context up")
+            }
+            if let range {
+                Text("\(range.count) hidden lines")
+            } else {
+                Text("Show unchanged lines")
+            }
+        }
+        .t3Font(.caption)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .frame(width: width, alignment: .leading)
+        .background(Color.secondary.opacity(0.09))
+        .disabled(contextRequest != nil)
+        .accessibilityIdentifier("pr-diff-context-\(index)")
+    }
+
+    private func requestContext(_ intent: ContextIntent) {
+        guard contextRequest == nil else { return }
+        if var context {
+            apply(intent, to: &context)
+            self.context = context
+        } else {
+            contextFailure = nil
+            contextRequest = ContextRequest(intent: intent)
+        }
+    }
+
+    @MainActor
+    private func fetchContext(_ request: ContextRequest, diff: PullRequestDiff) async {
+        do {
+            var loaded = try await loadContext(diff)
+            guard !Task.isCancelled, contextRequest?.id == request.id else { return }
+            apply(request.intent, to: &loaded)
+            context = loaded
+        } catch {
+            guard !Task.isCancelled, contextRequest?.id == request.id else { return }
+            if error is GitHubPullRequestFilesError { revisionChanged(error) }
+            else { contextFailure = (error, request.intent) }
+        }
+        contextRequest = nil
+    }
+
+    private func apply(_ intent: ContextIntent, to context: inout PullRequestDiffContext) {
+        switch intent {
+        case .reveal:
+            context.reveal(revealAddresses)
+        case let .expand(index, range, edge):
+            if let range = range ?? context.gaps[index]?.new { context.expand(range, from: edge) }
         }
     }
 
@@ -243,21 +417,24 @@ struct PullRequestFileDiffView: View {
     }
 
     private func select(_ address: Address, extending: Bool, in diff: PullRequestDiff) {
-        if extending, let first, let range = diff.selection(from: first, to: address) {
+        if extending, let first,
+           let range = diff.selection(from: first, to: address) ?? context?.selection(from: first, to: address) {
             selection = range
         } else {
             first = address
             selection = diff.selection(from: address, to: address)
+                ?? context?.selection(from: address, to: address)
         }
     }
 
     private func selectionActions(_ selection: PullRequestDiff.Selection) -> some View {
         HStack {
-            if canStageNotes && commit == nil {
+            if canStageNotes, commit == nil,
+               let original = diff?.selection(from: selection.start, to: selection.end) {
                 Button("Add review note") {
-                    editor = NoteEditor(existing: nil, selection: selection, text: "")
+                    editor = NoteEditor(existing: nil, selection: original, text: "")
                 }
-            } else if canStageNotes {
+            } else if canStageNotes, commit != nil {
                 Text("Switch to All commits to add review notes.").foregroundStyle(.secondary)
             }
             if let add = actions.addToChat {
@@ -352,6 +529,13 @@ struct PullRequestFileDiffView: View {
                     if let author = comment.author { Text(verbatim: "@\(author.login)").t3Font(.caption, weight: .semibold) }
                     PullRequestMarkdown(text: comment.body, baseURL: reference.url,
                                         revision: markdownRevision, reader: markdownReader)
+                    if let url = comment.discussionURL(in: reference) {
+                        if let openDiscussion = actions.openDiscussion {
+                            Button("Open discussion in Timeline") { openDiscussion(url) }
+                        } else {
+                            Link("Open discussion on GitHub", destination: url)
+                        }
+                    }
                 }
                 .padding(.vertical, 3)
             }

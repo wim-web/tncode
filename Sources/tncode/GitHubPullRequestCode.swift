@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct GitHubPullRequestCodeRevision: Equatable, Sendable {
@@ -45,6 +46,14 @@ struct GitHubPullRequestCodeThread: Decodable, Identifiable, Sendable {
         let body: String
         let author: GitHubAuthor?
         let url: URL?
+
+        func discussionURL(in reference: GitHubPullRequestReference) -> URL? {
+            guard let url, GitHubPullRequestReference.webLink(url.absoluteString)?.reference == reference,
+                  let fragment = url.fragment, fragment.wholeMatch(of: #/(?:discussion_r|r)[0-9]+/#) != nil,
+                  var target = URLComponents(url: reference.url, resolvingAgainstBaseURL: false) else { return nil }
+            target.fragment = fragment
+            return target.url
+        }
     }
 
     let id: String
@@ -136,6 +145,86 @@ extension GitHubReader {
         try await validatePullRequestCodeRevision(snapshot)
         if output.truncated { return .tooLarge }
         return PullRequestDiff.patch(for: file, in: String(decoding: output.bytes, as: UTF8.self))
+    }
+
+    func pullRequestCodeContext(
+        for file: GitHubPullRequestFile, diff: PullRequestDiff, in snapshot: GitHubPullRequestCodeRevision,
+        commit: GitHubPullRequestCodeCommit?
+    ) async throws -> PullRequestDiffContext {
+        let endpoint = try codeEndpoint(snapshot, commit: commit)
+        let oldPath = file.previousPath ?? file.path
+        guard Self.isCodePath(oldPath), Self.isCodePath(file.path),
+              file.status != "added", file.status != "removed" else {
+            throw PullRequestDiffContextError.fileUnavailable
+        }
+        let lines = diff.hunks.lazy.flatMap(\.lines)
+        guard diff.contextGaps() != nil, lines.count(where: { $0.kind == .addition }) == file.additions,
+              lines.count(where: { $0.kind == .removal }) == file.deletions else {
+            throw PullRequestDiffContextError.incompletePatch
+        }
+
+        try await validatePullRequestCodeRevision(snapshot)
+        let remote = pullRequestRemoteCodeReader()
+        let repository = snapshot.reference.repository.slug
+        let newOID = commit?.id ?? snapshot.head
+        let oldOID: String
+        if let commit {
+            let revision: CodeCommitParents = try await remote.read(
+                ["api", endpoint, "--hostname", "github.com", "--method", "GET",
+                 "--jq", "{sha, parents: [.parents[0]? | .sha // empty]}"], for: .pullRequests
+            )
+            guard revision.sha == commit.id, let parent = revision.parents.first, Self.isCodeCommit(parent) else {
+                throw PullRequestDiffContextError.fileUnavailable
+            }
+            oldOID = parent
+        } else {
+            let comparison: CodeMergeBase = try await remote.read(
+                ["api", "repos/\(repository)/compare/\(snapshot.base)...\(snapshot.head)?per_page=1&page=2",
+                 "--hostname", "github.com", "--method", "GET", "--jq", "{mergeBase: .merge_base_commit.sha}"],
+                for: .pullRequests
+            )
+            guard let mergeBase = comparison.mergeBase, Self.isCodeCommit(mergeBase) else {
+                throw PullRequestDiffContextError.fileUnavailable
+            }
+            oldOID = mergeBase
+        }
+        let parts = repository.split(separator: "/", maxSplits: 1)
+        let oldExpression = try Self.codeBlobExpression(oid: oldOID, path: oldPath)
+        let newExpression = try Self.codeBlobExpression(oid: newOID, path: file.path)
+        let query = """
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                nameWithOwner
+                old: object(expression: \(oldExpression)) { ... on Blob { oid byteSize isBinary isTruncated text } }
+                new: object(expression: \(newExpression)) { ... on Blob { oid byteSize isBinary isTruncated text } }
+              }
+            }
+            """
+        let files: CodeContextFiles
+        do {
+            files = try await remote.read(
+                ["api", "graphql", "--hostname", "github.com", "-f", "query=\(query)",
+                 "-f", "owner=\(parts[0])", "-f", "name=\(parts[1])",
+                 "--jq", ".data.repository"], for: .pullRequests
+            )
+        } catch ReadError.responseTooLarge, ReadError.notFound(.pullRequests) {
+            throw PullRequestDiffContextError.fileUnavailable
+        }
+        try await validatePullRequestCodeRevision(snapshot)
+        guard GitHubRepository(nameWithOwner: files.nameWithOwner) == snapshot.reference.repository,
+              let oldText = files.old?.verifiedText, let newText = files.new?.verifiedText else {
+            throw PullRequestDiffContextError.fileUnavailable
+        }
+        return try PullRequestDiffContext(diff: diff, oldText: oldText, newText: newText)
+    }
+
+    private static func codeBlobExpression(oid: String, path: String) throws -> String {
+        let quoted = try JSONEncoder().encode("\(oid):\(path)")
+        // Process normalizes Unicode arguments on macOS. ASCII escapes preserve the Git path's bytes.
+        return String(decoding: quoted, as: UTF8.self).utf16.map { unit in
+            if unit < 128 { return String(UnicodeScalar(UInt8(unit))) }
+            return String(format: "\\u%04x", unit)
+        }.joined()
     }
 
     func pullRequestCodeCommits(in snapshot: GitHubPullRequestCodeRevision) async throws -> [GitHubPullRequestCodeCommit] {
@@ -260,6 +349,38 @@ extension GitHubReader {
         }
         return CodePages(id: id, nodes: nodes, partial: true)
     }
+}
+
+private struct CodeCommitParents: Decodable {
+    let sha: String
+    let parents: [String]
+}
+
+private struct CodeMergeBase: Decodable {
+    let mergeBase: String?
+}
+
+private struct CodeContextFiles: Decodable {
+    struct Blob: Decodable {
+        let oid: String?
+        let byteSize: Int?
+        let isBinary: Bool?
+        let isTruncated: Bool?
+        let text: String?
+
+        var verifiedText: String? {
+            guard isBinary == false, isTruncated == false, let text, let byteSize,
+                  byteSize <= 512 * 1024, text.utf8.count == byteSize, !text.utf8.contains(0) else { return nil }
+            var hash = Insecure.SHA1()
+            hash.update(data: Data("blob \(byteSize)\0".utf8))
+            hash.update(data: Data(text.utf8))
+            return hash.finalize().map { String(format: "%02x", $0) }.joined() == oid ? text : nil
+        }
+    }
+
+    let nameWithOwner: String
+    let old: Blob?
+    let new: Blob?
 }
 
 private struct CodeGraphQLPage<Node: Decodable & Sendable>: Decodable {
