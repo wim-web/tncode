@@ -35,9 +35,8 @@ final class PullRequestDetailsSnapshotTests: XCTestCase {
             let panel = PullRequestPanelSession(draft: .init())
             let host = try makeHost(fixture, panel: panel, width: width)
             let wide = width == 900
-            let mergeLabel = wide ? "Merge pull request" : "Merge pull"
             let summary = try await capture(host, in: snapshots, name: "pr-summary-\(width)", expecting: [
-                "Ready to merge", mergeLabel, "Pull request actions", "Review", "Files changed (1)",
+                "Ready to merge", "Merge pull request", "Review", "Files changed (1)",
                 "Summary", "Timeline", "Code", "Checkout behavior", "bounded retries", "short delay",
                 "retry guide", "Retry on timeouts", "Stop after five attempts", "let retryLimit", "Condition",
             ] + (wide ? ["Checks", "1 completed"] : []))
@@ -51,12 +50,13 @@ final class PullRequestDetailsSnapshotTests: XCTestCase {
             XCTAssertFalse(timeline.contains("## Reviewer notes"), timeline)
 
             panel.tab = .code
-            try await capture(host, in: snapshots, name: "pr-code-\(width)", expecting: [
-                "All commits", "Select a changed file", "Changed files", "Filter files", "Checkout.swift",
-            ])
+            let files = try await capture(host, in: snapshots, name: "pr-code-\(width)", expecting: [
+                "All commits", "Changed files", "Filter files", "Sources",
+            ] + (wide ? ["Select a changed file"] : []))
+            XCTAssertNotNil(files.range(of: #"Checkout[. ]+swift"#, options: [.regularExpression, .caseInsensitive]), files)
             panel.openFile("Sources/Checkout.swift", line: 1, side: .right)
-            let diffText = wide ? ["retryLimit = 2", "retryLimit = 5"] : ["-1 +1"]
-            try await capture(host, in: snapshots, name: "pr-code-diff-\(width)", expecting: ["Changed files"] + diffText)
+            try await capture(host, in: snapshots, name: "pr-code-diff-\(width)",
+                              expecting: ["Changed files", "retryLimit = 2", "retryLimit = 5"])
         }
 
         try fixture.repository("viewerPermission", "READ")
@@ -69,7 +69,7 @@ final class PullRequestDetailsSnapshotTests: XCTestCase {
         ])
         let readOnly = try makeHost(fixture, panel: PullRequestPanelSession(draft: .init()), width: 320)
         let summary = try await capture(readOnly, in: snapshots, name: "pr-read-only-320", expecting: [
-            "lacks permission to merge", "Pull request actions", "Files changed (1)", "Checkout behavior",
+            "lacks permission to merge", "Files changed (1)", "Checkout behavior",
         ])
         for action in ["Merge pull", "Squash and", "Rebase and", "Ready to merge"] {
             XCTAssertFalse(summary.contains(action), summary)

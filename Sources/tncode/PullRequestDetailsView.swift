@@ -139,9 +139,9 @@ private struct PullRequestDetailContent: View {
                     }
                 }
                 PullRequestStackView(reader: reader, details: details, refresh: refresh,
-                                     allowsSinglePullRequestMerge: $allowsStandaloneMerge)
+                                     allowsSinglePullRequestMerge: $allowsStandaloneMerge, refreshRevision: revision)
                 PullRequestLifecycleView(reader: reader, details: details,
-                                         allowsSinglePullRequestMerge: allowsStandaloneMerge, refresh: refresh,
+                                         allowsSinglePullRequestMerge: allowsStandaloneMerge, refreshRevision: revision, refresh: refresh,
                                          conflictsChanged: { hasConflicts = $0 })
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
@@ -161,9 +161,12 @@ private struct PullRequestDetailContent: View {
                 }
                 Spacer(minLength: 2)
                 Button { reviewPresented = true } label: {
-                    Label("Review", systemImage: "text.bubble")
+                    ViewThatFits(in: .horizontal) {
+                        Label("Review", systemImage: "text.bubble").fixedSize()
+                        Image(systemName: "text.bubble")
+                    }
                 }
-                .buttonStyle(T3SmallButtonStyle()).accessibilityIdentifier("pr-open-review")
+                .buttonStyle(T3SmallButtonStyle()).accessibilityLabel("Review").accessibilityIdentifier("pr-open-review")
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
             Divider()

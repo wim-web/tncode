@@ -277,6 +277,7 @@ private extension Conversation {
         } else {
             let remaining = pullRequestLinks.filter { $0.reference != details.reference }
             linkedPullRequests = remaining.isEmpty ? nil : remaining
+            stopPullRequestWatch(details.reference)
         }
     }
 }

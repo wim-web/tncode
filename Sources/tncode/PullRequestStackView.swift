@@ -4,6 +4,7 @@ struct PullRequestStackView: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
     let refresh: () -> Void
+    let refreshRevision: Int
     @Binding private var allowsSinglePullRequestMerge: Bool
     @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
     @State private var load: Load = .loading
@@ -13,10 +14,11 @@ struct PullRequestStackView: View {
     @State private var feedback: Feedback?
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, refresh: @escaping () -> Void,
-         allowsSinglePullRequestMerge: Binding<Bool> = .constant(false)) {
+         allowsSinglePullRequestMerge: Binding<Bool> = .constant(false), refreshRevision: Int = 0) {
         self.reader = reader
         self.details = details
         self.refresh = refresh
+        self.refreshRevision = refreshRevision
         _allowsSinglePullRequestMerge = allowsSinglePullRequestMerge
     }
 
@@ -54,7 +56,7 @@ struct PullRequestStackView: View {
                     .accessibilityIdentifier("pr-stack-result")
             }
         }
-        .task(id: LoadKey(reference: details.reference, head: details.headOID, retry: retry)) {
+        .task(id: LoadKey(reference: details.reference, head: details.headOID, retry: retry, refreshRevision: refreshRevision)) {
             await discover()
         }
         .confirmationDialog(
@@ -224,6 +226,7 @@ struct PullRequestStackView: View {
         let reference: GitHubPullRequestReference
         let head: String
         let retry: Int
+        let refreshRevision: Int
     }
 
     private struct Feedback {

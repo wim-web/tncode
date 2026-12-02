@@ -192,7 +192,7 @@ extension GitHubReader {
             response = try await read(
                 ["api", "graphql", "--hostname", "github.com", "--raw-field", "query=\(document)"] + variables
                     + (cursor.map { ["--raw-field", "after=\($0)"] } ?? []),
-                for: .pullRequests
+                for: .pullRequests, partialRead: .requestedReviewer
             )
         } catch ReadError.notFound where exact != nil {
             _ = try await self.repository(matching: repository)

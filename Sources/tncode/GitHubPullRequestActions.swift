@@ -394,7 +394,8 @@ extension GitHubReader {
               }
             }
             """,
-            arguments: reference.graphQLArguments + ["-f", "head=refs/pull/\(reference.number)/head"]
+            arguments: reference.graphQLArguments + ["-f", "head=refs/pull/\(reference.number)/head"],
+            partialRead: .baseComparison
         )
         guard let pr = result.repository?.pullRequest, pr.headRefOid == lifecycle.pullRequest.headRefOid,
               pr.baseRefName == lifecycle.pullRequest.baseRefName else { throw GitHubPullRequestActionError.changed }
@@ -477,10 +478,11 @@ extension GitHubReader {
         guard result.action?.clientMutationId == requestID else { throw GitHubPullRequestActionError.unconfirmed }
     }
 
-    func pullRequestGraphQL<Value: Decodable>(_ query: String, arguments: [String]) async throws -> Value {
+    func pullRequestGraphQL<Value: Decodable>(_ query: String, arguments: [String],
+                                              partialRead: GitHubPartialRead? = nil) async throws -> Value {
         let envelope: GitHubPullRequestGraphQLResponse<Value> = try await read(
             ["api", "graphql", "--hostname", "github.com", "-f", "query=\(query)"] + arguments,
-            for: .pullRequests, reportCommandFailure: true
+            for: .pullRequests, reportCommandFailure: true, partialRead: partialRead
         )
         if let message = envelope.errors?.first?.message, !message.isEmpty {
             throw ReadError.commandRejected(String(message.prefix(600)))

@@ -142,7 +142,8 @@ extension GitHubReader {
           }
         }
         """
-        let repository: MetadataRepository = try await pullRequestMetadataQuery(query, for: reference)
+        let repository: MetadataRepository = try await pullRequestMetadataQuery(query, for: reference,
+                                                                               partialRead: .requestedReviewer)
         guard let item = repository.pullRequest, item.number == reference.number,
               GitHubPullRequestReference(url: item.url) == reference,
               item.additions >= 0, item.deletions >= 0, item.changedFiles >= 0 else {
@@ -152,7 +153,8 @@ extension GitHubReader {
         let canWrite = ["WRITE", "MAINTAIN", "ADMIN"].contains(permission)
         return .init(
             canEdit: item.viewerCanUpdate, canChangeBase: item.viewerCanUpdate && item.state == "OPEN",
-            canLabel: canWrite || permission == "TRIAGE", canRequestReview: canWrite,
+            canLabel: canWrite || permission == "TRIAGE",
+            canRequestReview: canWrite && item.reviewRequests?.nodes.allSatisfy { $0?.requestedReviewer != nil } == true,
             title: item.title, body: item.body, baseRef: item.baseRefName, author: item.author?.login,
             createdAt: try? Date(item.createdAt, strategy: .iso8601),
             additions: item.additions, deletions: item.deletions, changedFiles: item.changedFiles,
@@ -256,7 +258,7 @@ extension GitHubReader {
             case .user(let login):
                 payload = .init(reviewers: [login])
             case .team(let slug):
-                payload = .init(teamReviewers: [slug])
+                payload = .init(reviewers: requested ? nil : [], teamReviewers: [slug])
             }
         }
 
@@ -280,7 +282,8 @@ extension GitHubReader {
     }
 
     private func pullRequestMetadataQuery<Response: Decodable>(
-        _ query: String, for reference: GitHubPullRequestReference, includeNumber: Bool = true, arguments: [String] = []
+        _ query: String, for reference: GitHubPullRequestReference, includeNumber: Bool = true, arguments: [String] = [],
+        partialRead: GitHubPartialRead? = nil
     ) async throws -> Response {
         let parts = reference.repository.slug.split(separator: "/")
         guard parts.count == 2, reference.number <= Int32.max else { throw ReadError.invalidResponse(.pullRequests) }
@@ -288,7 +291,7 @@ extension GitHubReader {
         let response: MetadataResponse<Response> = try await read(
             ["api", "graphql", "--hostname", "github.com", "--raw-field", "query=\(query)",
              "--raw-field", "owner=\(parts[0])", "--raw-field", "name=\(parts[1])"] + number + arguments,
-            for: .pullRequests
+            for: .pullRequests, partialRead: partialRead
         )
         guard let repository = response.data.repository else { throw ReadError.notFound(.pullRequests) }
         return repository

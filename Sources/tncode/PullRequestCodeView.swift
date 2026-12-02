@@ -66,6 +66,7 @@ struct PullRequestCodeView: View {
     @State private var pageError: Error?
     @State private var loadingPage = true
     @State private var fileRequest: FileRequest?
+    @State private var browsingFiles = false
     @State private var filePhase: FilePhase = .loading
     @State private var pendingReveal: PullRequestCodeReveal.Target?
     @State private var revealedPath: String?
@@ -111,10 +112,25 @@ struct PullRequestCodeView: View {
             } else if files.isEmpty {
                 emptyCatalog
             } else {
-                HStack(spacing: 0) {
-                    diff
-                    Divider()
-                    fileList.frame(width: 198)
+                GeometryReader { geometry in
+                    if geometry.size.width >= 580 {
+                        HStack(spacing: 0) {
+                            diff
+                            Divider()
+                            fileList.frame(width: 198)
+                        }
+                    } else if fileRequest == nil || browsingFiles {
+                        fileList
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Button { browsingFiles = true } label: {
+                                Label("Changed files", systemImage: "chevron.left")
+                            }
+                            .buttonStyle(T3SmallButtonStyle(kind: .ghost))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            diff
+                        }
+                    }
                 }
             }
         }
@@ -555,6 +571,7 @@ struct PullRequestCodeView: View {
     }
 
     private func open(_ path: String, retryPatch: Bool = false, reveal: PullRequestCodeReveal.Target? = nil) {
+        browsingFiles = false
         filePhase = .loading
         foldedFile = nil
         lineReveal = reveal

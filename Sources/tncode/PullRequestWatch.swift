@@ -11,7 +11,7 @@ struct ThreadPullRequestWatch: Codable, Equatable {
     var cursor: PullRequestWatchCursor
 
     var waiting: Bool {
-        until == .merged || cursor.checks != .passed
+        until == .merged || cursor.isWaitingForChecks(at: Date())
     }
 }
 
@@ -34,24 +34,39 @@ struct PullRequestWatchCursor: Codable, Equatable {
     let failureIDs: Set<String>
     let conflicting: Bool
     let feedbackIDs: Set<String>
+    private let pendingJobs: Bool?
+    private let checksAwaitedSince: Date?
+    private static let registrationInterval: TimeInterval = 15 * 60
 
-    init(_ snapshot: PullRequestWatchSnapshot, after previous: Self? = nil) {
+    func isWaitingForChecks(at date: Date) -> Bool {
+        if let since = checksAwaitedSince, date.timeIntervalSince(since) < Self.registrationInterval { return true }
+        return pendingJobs ?? (checks == .pending)
+    }
+
+    init(_ snapshot: PullRequestWatchSnapshot, after previous: Self? = nil, now: Date = Date()) {
         let details = snapshot.details
         head = details.headOID
         let failed = details.checks.filter(\.hasFailureLog)
         failureIDs = Set(failed.map { "\($0.workflowName ?? "")/\($0.name)/\($0.url?.absoluteString ?? "")" })
         if !failed.isEmpty { checks = .failed }
         else if details.checks.isEmpty { checks = .none }
-        else if details.checks.allSatisfy({ ["SUCCESS", "NEUTRAL", "SKIPPED"].contains($0.status) }) { checks = .passed }
+        else if details.checks.allSatisfy({ $0.phase == .completed }) { checks = .passed }
         else { checks = .pending }
+        pendingJobs = details.checks.contains { $0.phase == .pending }
+        let start = previous?.head == head ? previous?.checksAwaitedSince : now
+        if checks == .none, let start, now.timeIntervalSince(start) < Self.registrationInterval {
+            checksAwaitedSince = start
+        } else {
+            checksAwaitedSince = nil
+        }
         conflicting = details.mergeability == "CONFLICTING" ||
             (details.mergeability != "MERGEABLE" && previous?.conflicting == true)
         feedbackIDs = (previous?.feedbackIDs ?? []).union((snapshot.feedback ?? []).map(\.id))
     }
 
-    func advance(_ snapshot: PullRequestWatchSnapshot, reference: GitHubPullRequestReference)
+    func advance(_ snapshot: PullRequestWatchSnapshot, reference: GitHubPullRequestReference, now: Date = Date())
         -> (cursor: Self, wake: PullRequestWatchWake?, ended: Bool) {
-        let next = Self(snapshot, after: self)
+        let next = Self(snapshot, after: self, now: now)
         let state = snapshot.details.pullRequest.state.uppercased()
         if ["CLOSED", "MERGED"].contains(state) {
             return (next, .init(reference: reference, changes: ["The pull request was \(state.lowercased())."]), true)
@@ -62,6 +77,12 @@ struct PullRequestWatchCursor: Codable, Equatable {
         if next.conflicting && !conflicting { changes.append("The pull request has merge conflicts.") }
         let failures = next.failureIDs.subtracting(head == next.head ? failureIDs : []).count
         if failures > 0 { changes.append("New failing checks: \(failures).") }
+        if next.checks == .failed && pendingJobs == true && next.pendingJobs == false && failures == 0 {
+            changes.append("All checks have finished with failures.")
+        }
+        if head == next.head && next.checks == .none && checksAwaitedSince != nil && next.checksAwaitedSince == nil {
+            changes.append("No GitHub checks were reported for this head after 15 minutes.")
+        }
         if next.checks == .passed && (checks != .passed || head != next.head) {
             changes.append("The pull request checks passed.")
         }

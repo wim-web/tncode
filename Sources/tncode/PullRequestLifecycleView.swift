@@ -4,6 +4,7 @@ struct PullRequestLifecycleView: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
     let allowsSinglePullRequestMerge: Bool
+    let refreshRevision: Int
     let refresh: () -> Void
     var conflictsChanged: (Bool) -> Void
 
@@ -20,10 +21,11 @@ struct PullRequestLifecycleView: View {
     @State private var standaloneMergeAllowed = false
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, allowsSinglePullRequestMerge: Bool,
-         refresh: @escaping () -> Void, conflictsChanged: @escaping (Bool) -> Void = { _ in }) {
+         refreshRevision: Int = 0, refresh: @escaping () -> Void, conflictsChanged: @escaping (Bool) -> Void = { _ in }) {
         self.reader = reader
         self.details = details
         self.allowsSinglePullRequestMerge = allowsSinglePullRequestMerge
+        self.refreshRevision = refreshRevision
         self.refresh = refresh
         self.conflictsChanged = conflictsChanged
         _repositoryDefault = AppStorage(wrappedValue: "", "github.pullRequest.mergeMethod.default.\(details.reference.repository.slug)")
@@ -43,6 +45,7 @@ struct PullRequestLifecycleView: View {
         let state: String
         let draft: Bool
         let reload: Int
+        let refreshRevision: Int
     }
 
     private struct Confirmation {
@@ -78,7 +81,8 @@ struct PullRequestLifecycleView: View {
 
     private var request: Request {
         Request(reference: details.reference, directory: reader.directory, head: details.headOID, base: details.baseRef,
-                state: details.pullRequest.state, draft: details.pullRequest.isDraft, reload: reload)
+                state: details.pullRequest.state, draft: details.pullRequest.isDraft, reload: reload,
+                refreshRevision: refreshRevision)
     }
 
     var body: some View {
@@ -163,7 +167,7 @@ struct PullRequestLifecycleView: View {
                 .accessibilityIdentifier("pr-lifecycle-status")
             HStack {
                 if let primary { actionButton(primary, on: snapshot).buttonStyle(.borderedProminent) }
-                Menu("Pull request actions") {
+                Menu {
                     if !runs.isEmpty { actionButton(.approveWorkflows, on: snapshot, runs: runs) }
                     ForEach(otherActions, id: \.self) { actionButton($0, on: snapshot) }
                     if allowsSinglePullRequestMerge, snapshot.repository.canWrite, snapshot.pullRequest.isOpen,
@@ -182,7 +186,12 @@ struct PullRequestLifecycleView: View {
                         }
                     }
                     Button("Refresh pull request actions", action: reloadDetails)
+                } label: {
+                    Label("Pull request actions", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
                 }
+                .help("Pull request actions")
+                .accessibilityLabel("Pull request actions")
                 .fixedSize()
                 .accessibilityIdentifier("pr-lifecycle-menu")
             }

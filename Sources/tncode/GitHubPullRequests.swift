@@ -547,10 +547,10 @@ struct GitHubReader: Sendable {
 
     func read<Value: Decodable>(
         _ arguments: [String], for kind: GitHubBrowseKind, outputLimit: Int = 2 * 1024 * 1024,
-        reportCommandFailure: Bool = false
+        reportCommandFailure: Bool = false, partialRead: GitHubPartialRead? = nil
     ) async throws -> Value {
         let output = try await capture(arguments, for: kind, outputLimit: outputLimit,
-                                       reportCommandFailure: reportCommandFailure)
+                                       reportCommandFailure: reportCommandFailure, partialRead: partialRead)
         guard !output.truncated else { throw ReadError.responseTooLarge }
         do {
             return try JSONDecoder().decode(Value.self, from: output.bytes)
@@ -563,6 +563,7 @@ struct GitHubReader: Sendable {
         _ arguments: [String], for kind: GitHubBrowseKind, tailLimit: Int? = nil,
         outputLimit: Int = 2 * 1024 * 1024,
         reportCommandFailure: Bool = false,
+        partialRead: GitHubPartialRead? = nil,
         beforeLaunch: (@MainActor () throws -> Void)? = nil
     ) async throws -> WorkspaceCommand.Output {
         try Task.checkCancellation()
@@ -611,6 +612,9 @@ struct GitHubReader: Sendable {
             throw result.status == SIGTERM ? ReadError.timedOut : ReadError.readFailed(kind)
         }
         guard result.status == 0 else {
+            if let partialRead, !result.output.truncated, let data = partialRead.responseData(result.output.bytes) {
+                return .init(bytes: data, truncated: false)
+            }
             let stderr = result.errorMessage.lowercased()
             if tailLimit != nil, arguments.last == "--allow-escape-sequences",
                stderr.contains("unknown flag: --allow-escape-sequences") {

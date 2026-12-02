@@ -192,10 +192,11 @@ final class PullRequestMetadataTests: XCTestCase {
           labels.reject! { |label| label.fetch('name') == 'with space/#' }
         when ['POST', 'repos/fixture/workspace/pulls/21/requested_reviewers'],
              ['DELETE', 'repos/fixture/workspace/pulls/21/requested_reviewers']
-          abort unless payload.size == 1
           if payload.key?('team_reviewers')
+            abort unless method != 'DELETE' || payload.fetch('reviewers') == []
             key, type, value = ['slug', 'Team', payload.fetch('team_reviewers').fetch(0)]
           else
+            abort unless payload.size == 1
             key, type, value = ['login', 'User', payload.fetch('reviewers').fetch(0)]
           end
           reviewer = { 'requestedReviewer' => { '__typename' => type, key => value } }

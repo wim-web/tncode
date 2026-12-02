@@ -167,9 +167,15 @@ With the page focused, press ⌘F or choose **Find on page**. Return and ⇧Retu
 
 An unfinished custom search URL stays editable after you save it. Until the URL contains a usable `%s` placeholder, address-bar searches use DuckDuckGo. **Reset** beside **Search engine** restores DuckDuckGo and clears the custom URL.
 
-Select **Pull requests** or **Issues** at the bottom of the sidebar to list them for the selected thread's checkout; **Back** returns to the thread. Search by text or a filter such as `label:bug`, choose a state, and use **Load more** for the next page. Choose a PR to read its description, branches, and checks, or an Issue to read its author, labels, and body.
+Select **Pull requests** at the bottom of the sidebar to browse PRs across your registered GitHub.com projects. Filter by project, people, labels, review or check status, and save a view to reuse its filters. Each PR opens in its own tab. **Issues** lists issues for the current checkout. **Back** returns to the conversation.
 
-In the PR list, **Author** and **Labels** let you search the repository's available choices. Choose **Anyone** or **Clear labels** to remove that filter while keeping the others.
+Click a PR link in chat to open its thread panel. A link to a comment opens **Timeline**. A link to a changed line opens **Code**. Command-click opens GitHub. **Settings → Diffs & pull requests** controls where ordinary clicks open.
+
+In **Summary**, read the formatted description, edit it or the title, manage reviewers and labels, and inspect checks and review threads. **Pull request actions** shows the operations available to your GitHub account for the current head and base branch. Choose a merge method and confirm the PR and commit to merge. For a native GitHub stack, use the stack menu to select the layer to act through.
+
+In **Code**, select a file or commit, switch diff layout, mark files viewed, and queue line or range comments. Choose **Review** to submit the notes with a comment, approval, or request for changes. Draft reviews survive relaunch. **Timeline** includes commits, discussions, review verdicts, and changes to the PR.
+
+Enable **Review guides** in **Settings → Source control & issues** to add the **Guide** tab. Select **Write guide** to generate a tour of the displayed revision with the configured model. You can jump to the cited lines, ask about them in chat, and finish a review from the guide.
 
 Open **Linked items** from the right panel's + menu (L), choose **Link pull request** or **Link issue**, then enter the number or URL for the checkout's GitHub repository. **Link to thread** in Issue details fills in the issue URL. The links stay with the selected thread across relaunch. Select a linked issue to read it, copy its URL or unlink it.
 

@@ -246,8 +246,12 @@ extension GitHubReader {
                 throw GitHubPullRequestFilesError.revisionChanged
             }
             id = page.id
-            nodes.append(contentsOf: page.entries.nodes.compactMap { $0 })
-            let info = page.entries.pageInfo
+            guard let entries = page.entries, let received = entries.nodes else {
+                if field == "files" { return CodePages(id: id, nodes: nodes, partial: true) }
+                throw ReadError.invalidResponse(.pullRequests)
+            }
+            nodes.append(contentsOf: received.compactMap { $0 })
+            let info = entries.pageInfo
             guard info.hasNextPage else { return CodePages(id: id, nodes: nodes, partial: false) }
             guard let next = info.endCursor, !next.isEmpty, cursors.insert(next).inserted else {
                 throw ReadError.invalidResponse(.pullRequests)
@@ -259,11 +263,15 @@ extension GitHubReader {
 }
 
 private struct CodeGraphQLPage<Node: Decodable & Sendable>: Decodable {
+    struct Entries: Decodable {
+        let nodes: [Node?]?
+        let pageInfo: GitHubCodeConnection<Node>.PageInfo
+    }
     let id: String
     let url: String
     let headRefOid: String
     let baseRefOid: String
-    let entries: GitHubCodeConnection<Node>
+    let entries: Entries?
 }
 
 private struct CodePages<Node> {
