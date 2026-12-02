@@ -362,6 +362,7 @@ struct Conversation: Codable, Identifiable {
     var queuedMessages: [QueuedMessage]?
     var forkOrigin: ForkOrigin?
     var linkedPullRequests: [ThreadPullRequestLink]?
+    var dismissedPullRequests: Set<GitHubPullRequestReference>?
     var pullRequestWatches: [ThreadPullRequestWatch]?
     var pullRequestWakes: [PullRequestWatchWake]?
     var linkedIssues: [ThreadIssueLink]?

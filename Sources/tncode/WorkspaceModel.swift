@@ -102,7 +102,7 @@ final class WorkspaceModel: ObservableObject {
         case working, pendingApproval, awaitingInput
     }
 
-    private struct ThreadKey: Equatable {
+    private struct ThreadKey: Hashable {
         let projectID: UUID
         let threadID: UUID
     }
@@ -741,6 +741,9 @@ final class WorkspaceModel: ObservableObject {
     private var pullRequestWatchLoop: Task<Void, Never>?
     private var pollingPullRequests = false
     @Published private var pullRequestStatuses: [GitHubPullRequestReference: (status: ThreadPullRequestStatus, checkedAt: Date)] = [:]
+    @Published private var discoveredBranchLinks: (checkout: ThreadPullRequestDiscoveryRequest.Checkout, links: [ThreadPullRequestLink])?
+    private var pullRequestStackReads: (checkout: ThreadPullRequestDiscoveryRequest.Checkout, results: [GitHubPullRequestReference: StackRead])?
+    private var startingPullRequestWatches: [PullRequestWatchTarget: UUID] = [:]
     /// Errors from parked turns, shown when their thread is opened again.
     private var parkedErrors: [UUID: String] = [:]
     /// Threads with a turn running in the background, for the sidebar.
@@ -2387,7 +2390,7 @@ final class WorkspaceModel: ObservableObject {
 
             let draft = Conversation(id: checkout.owner, title: "New thread", location: .worktree(path: checkout.path, base: checkout.head),
                                  isDraft: true, composerText: review.link.prompt.isEmpty ? nil : review.link.prompt,
-                                 linkedPullRequests: [.init(current.details, at: now())])
+                                 linkedPullRequests: [.init(current.details, source: .manual, at: now())])
             var updated = workspace
             let index = try pullRequestProjectIndex(current.project)
             clearPendingPullRequestCheckout(checkout, in: &updated.projects[index])
@@ -2751,6 +2754,12 @@ final class WorkspaceModel: ObservableObject {
         makeGitHubReader(scope.directory)
     }
 
+    func linkedGitHubReader(in scope: ThreadGitHubScope) -> GitHubReader {
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: scope.directory, isDirectory: &isDirectory)
+        return makeGitHubReader(exists && isDirectory.boolValue ? scope.directory : FileManager.default.temporaryDirectory.path)
+    }
+
     func gitHubRepository(in scope: ThreadGitHubScope) async throws -> GitHubRepository {
         guard scope == gitHubScope, scope.canReadRepository else {
             throw WorkspaceError("Reopen Linked items for the current thread.")
@@ -2769,17 +2778,16 @@ final class WorkspaceModel: ObservableObject {
             throw WorkspaceError("Enter a GitHub pull request URL or a positive number such as #42.")
         }
         let revision = threadSelectionRevision
-        let reader = gitHubReader(in: scope)
         let details: GitHubPullRequestDetails
         do {
             switch target {
             case .url(let reference):
-                details = try await reader.linkedPullRequestDetails(for: reference)
+                details = try await linkedGitHubReader(in: scope).linkedPullRequestDetails(for: reference)
             case .number(let number):
                 guard scope.canReadRepository, let repository else {
                     throw WorkspaceError("Enter the full GitHub pull request URL when the checkout repository is unavailable.")
                 }
-                details = try await reader.pullRequestDetails(for: number, in: repository)
+                details = try await gitHubReader(in: scope).pullRequestDetails(for: number, in: repository)
             }
         } catch GitHubReader.ReadError.repositoryChanged {
             throw WorkspaceError("The checkout’s GitHub repository changed. Reopen Link pull request to use the current checkout.")
@@ -2787,7 +2795,7 @@ final class WorkspaceModel: ObservableObject {
         let conversation = try linkedItemsThread(in: scope, revision: revision)
         guard !conversation.archived else { throw WorkspaceError("Reopen Linked items for the current thread.") }
         guard !conversation.pullRequestLinks.contains(where: { $0.id == details.reference }) else { return }
-        try saveThread(scope.threadID) { $0.setPullRequestLink(details, at: now()) }
+        try saveThread(scope.threadID) { $0.setPullRequestLink(details, source: .manual, at: now()) }
     }
 
     func updateThreadPullRequestPreferences(_ preferences: ThreadPullRequestPreferences) throws {
@@ -2797,15 +2805,12 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func unlinkPullRequest(_ reference: GitHubPullRequestReference, in scope: ThreadGitHubScope) throws {
-        guard scope == gitHubScope, let conversation else {
+        guard scope == gitHubScope, let conversation, !conversation.archived else {
             throw WorkspaceError("Reopen Linked items for the current thread.")
         }
-        let remaining = conversation.pullRequestLinks.filter { $0.id != reference }
-        guard remaining.count != conversation.pullRequestLinks.count else { return }
-        try saveThread(scope.threadID) {
-            $0.linkedPullRequests = remaining.isEmpty ? nil : remaining
-            $0.stopPullRequestWatch(reference)
-        }
+        let dismiss = branchLinks(in: scope).contains { $0.reference == reference }
+        let key = ThreadKey(projectID: scope.projectID, threadID: scope.threadID)
+        try removePullRequest(reference, from: key, unlink: true, dismiss: dismiss)
     }
 
     func linkIssue(_ input: String, in scope: ThreadGitHubScope, repository: GitHubRepository) async throws {
@@ -5940,6 +5945,105 @@ extension WorkspaceModel {
 }
 
 extension WorkspaceModel {
+    private struct PullRequestWatchTarget: Hashable {
+        let thread: ThreadKey
+        let reference: GitHubPullRequestReference
+    }
+
+    func canStartPullRequestWatch(in scope: ThreadGitHubScope) -> Bool {
+        let key = ThreadKey(projectID: scope.projectID, threadID: scope.threadID)
+        guard scope == gitHubScope, let state = pullRequestThread(key), state.thread.threadShelf != .settled,
+              FileManager.default.fileExists(atPath: scope.directory) else { return false }
+        return (try? modelSettings(for: state.thread, in: state.project).validated().supportsTools) == true
+    }
+
+    func setPullRequestWatching(_ watching: Bool, reference: GitHubPullRequestReference, in scope: ThreadGitHubScope) async throws {
+        guard scope == gitHubScope, conversation?.archived == false else {
+            throw WorkspaceError("Reopen Linked items for the current thread.")
+        }
+        let key = ThreadKey(projectID: scope.projectID, threadID: scope.threadID)
+        guard watching else {
+            try removePullRequest(reference, from: key, unlink: false)
+            return
+        }
+        guard canStartPullRequestWatch(in: scope), let link = selectedPullRequestLinks(in: scope).first(where: {
+            $0.reference == reference
+        }) else {
+            throw WorkspaceError("This thread is unavailable for pull request watches.")
+        }
+        let selection = threadSelectionRevision
+        let checkout = pullRequestDiscoveryCheckout(in: scope)
+        let inferred = conversation?.pullRequestLinks.contains { $0.reference == reference } != true
+        let result = try await startPullRequestWatch(
+            reference, in: key, reader: gitHubReader(in: scope), source: link.source, until: nil
+        ) {
+            _ = try self.linkedItemsThread(in: scope, revision: selection)
+            guard self.canStartPullRequestWatch(in: scope),
+                  !inferred || (self.pullRequestDiscoveryCheckout(in: scope) == checkout &&
+                    self.selectedPullRequestLinks(in: scope).contains(where: { $0.reference == reference })) else {
+                throw WorkspaceError("This thread is unavailable for pull request watches.")
+            }
+        }
+        if result.watch == nil {
+            throw WorkspaceError("This pull request is no longer open.")
+        }
+    }
+
+    private func startPullRequestWatch(
+        _ reference: GitHubPullRequestReference, in key: ThreadKey, reader: GitHubReader,
+        source: ThreadPullRequestLink.Source?, until: PullRequestWatchUntil?,
+        validate: GitHubAgentPullRequests.BeforeWrite
+    ) async throws -> (watch: ThreadPullRequestWatch?, details: GitHubPullRequestDetails?) {
+        try validate()
+        if var watch = pullRequestThread(key)?.thread.pullRequestWatches?.first(where: { $0.reference == reference }) {
+            if let until, until != watch.until {
+                watch.until = until
+                try savePullRequestThread(key) { thread in
+                    guard let index = thread.pullRequestWatches?.firstIndex(where: { $0.id == watch.id }) else { return }
+                    thread.pullRequestWatches?[index] = watch
+                }
+            }
+            startPullRequestWatchLoop()
+            return (watch, nil)
+        }
+
+        let target = PullRequestWatchTarget(thread: key, reference: reference)
+        let originalLink = pullRequestThread(key)?.thread.pullRequestLinks.first { $0.reference == reference }
+        let registration = UUID()
+        startingPullRequestWatches[target] = registration
+        defer {
+            if startingPullRequestWatches[target] == registration { startingPullRequestWatches[target] = nil }
+        }
+        let service = GitHubAgentPullRequests(reader: reader, repository: reference.repository)
+        let snapshot = try await service.watchSnapshot(reference, requireFeedback: true)
+        try validate()
+        guard startingPullRequestWatches[target] == registration,
+              let thread = pullRequestThread(key)?.thread else { throw CancellationError() }
+        if let originalLink {
+            guard thread.pullRequestLinks.contains(where: {
+                $0.reference == reference && $0.registrationID == originalLink.registrationID
+            }) else { throw CancellationError() }
+        }
+        guard snapshot.details.pullRequest.state.uppercased() == "OPEN" else { return (nil, snapshot.details) }
+        let watch = ThreadPullRequestWatch(id: registration, reference: reference, until: until ?? .checks,
+                                          cursor: .init(snapshot, now: now()))
+        try savePullRequestThread(key) {
+            $0.setPullRequestLink(snapshot.details, source: source, at: now())
+            $0.pullRequestWatches = ($0.pullRequestWatches ?? []) + [watch]
+        }
+        startPullRequestWatchLoop()
+        return (watch, snapshot.details)
+    }
+
+    private func removePullRequest(_ reference: GitHubPullRequestReference, from key: ThreadKey,
+                                   unlink: Bool, dismiss: Bool = false) throws {
+        try savePullRequestThread(key) {
+            if unlink { $0.removePullRequestLinks([reference], inferred: dismiss ? [reference] : []) }
+            else { $0.stopPullRequestWatches([reference]) }
+        }
+        startingPullRequestWatches[.init(thread: key, reference: reference)] = nil
+    }
+
     func isWatchingPullRequest(_ reference: GitHubPullRequestReference, in scope: ThreadGitHubScope) -> Bool {
         let key = ThreadKey(projectID: scope.projectID, threadID: scope.threadID)
         return pullRequestThread(key)?.thread.pullRequestWatches?.contains { $0.reference == reference } == true
@@ -6103,7 +6207,7 @@ extension WorkspaceModel {
         if let createTarget {
             let result = try await service.create(args, target: createTarget, beforeWrite: validateTurn)
             try validateTurn()
-            try savePullRequestThread(key) { $0.setPullRequestLink(result.0) }
+            try savePullRequestThread(key) { $0.setPullRequestLink(result.0, source: result.created ? .created : .agent, at: now()) }
             return service.representation(result.0).merging(["created": result.created]) { _, created in created }
         }
         switch tool {
@@ -6140,47 +6244,21 @@ extension WorkspaceModel {
             _ = try await reader.repository(matching: repository)
             try validateTurn()
             let alreadyLinked = pullRequestThread(key)?.thread.pullRequestLinks.contains { $0.reference == reference } == true
-            try savePullRequestThread(key) { $0.setPullRequestLink(details) }
+            try savePullRequestThread(key) { $0.setPullRequestLink(details, source: .agent, at: now()) }
             return service.representation(details).merging(["alreadyLinked": alreadyLinked]) { _, value in value }
         case .unlink, .unwatch:
             try validateTurn()
-            try savePullRequestThread(key) { thread in
-                thread.stopPullRequestWatch(reference)
-                if tool == .unlink {
-                    let remaining = thread.pullRequestLinks.filter { $0.reference != reference }
-                    thread.linkedPullRequests = remaining.isEmpty ? nil : remaining
-                }
-            }
+            let scope = ThreadGitHubScope(project: state.project, thread: state.thread)
+            let dismiss = branchLinks(in: scope).contains { $0.reference == reference }
+            try removePullRequest(reference, from: key, unlink: tool == .unlink, dismiss: dismiss)
             return ["url": reference.url.absoluteString, "watching": false]
         case .watch:
-            if let watch = pullRequestThread(key)?.thread.pullRequestWatches?.first(where: { $0.reference == reference }) {
-                if let until = args.until, until != watch.until {
-                    try savePullRequestThread(key) { thread in
-                        thread.pullRequestWatches = thread.pullRequestWatches?.map {
-                            $0.id == watch.id ? .init(id: $0.id, reference: $0.reference, until: until, cursor: $0.cursor) : $0
-                        }
-                    }
-                }
-                startPullRequestWatchLoop()
-                return ["url": reference.url.absoluteString, "watching": true,
-                        "waiting": pullRequestThread(key)?.thread.pullRequestWatches?
-                            .first(where: { $0.id == watch.id })?.waiting ?? false]
-            }
-            let snapshot = try await service.watchSnapshot(reference, requireFeedback: true)
-            try validateTurn()
-            guard snapshot.details.pullRequest.state.uppercased() == "OPEN" else {
-                return service.representation(snapshot.details).merging(["watching": false]) { _, value in value }
-            }
-            let watch = ThreadPullRequestWatch(id: UUID(), reference: reference, until: args.until ?? .checks,
-                                               cursor: .init(snapshot))
-            try savePullRequestThread(key) {
-                $0.setPullRequestLink(snapshot.details)
-                if $0.pullRequestWatches?.contains(where: { $0.reference == reference }) != true {
-                    $0.pullRequestWatches = ($0.pullRequestWatches ?? []) + [watch]
-                }
-            }
-            startPullRequestWatchLoop()
-            return service.representation(snapshot.details).merging(["watching": true, "waiting": watch.waiting]) { _, value in value }
+            let result = try await startPullRequestWatch(reference, in: key, reader: reader, source: .agent,
+                                                        until: args.until, validate: validateTurn)
+            var value = result.details.map(service.representation) ?? ["url": reference.url.absoluteString]
+            value["watching"] = result.watch != nil
+            if let watch = result.watch { value["waiting"] = watch.waiting }
+            return value
         default:
             throw WorkspaceError("Unknown pull request action.")
         }
@@ -6256,7 +6334,7 @@ extension WorkspaceModel {
             try validateTurn()
             do {
                 let details = try await service.reader.linkedPullRequestDetails(for: reference)
-                resolved[reference] = ThreadPullRequestLink(details)
+                resolved[reference] = ThreadPullRequestLink(details, source: .agent, at: now())
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -6271,7 +6349,10 @@ extension WorkspaceModel {
         let toLink = references.filter { !existing.contains($0) }
         let links = toLink.compactMap { resolved[$0] }
         if !links.isEmpty {
-            try savePullRequestThread(key) { $0.linkedPullRequests = $0.pullRequestLinks + links }
+            try savePullRequestThread(key) { thread in
+                thread.linkedPullRequests = thread.pullRequestLinks + links
+                thread.restoreDismissedPullRequests(links.map(\.reference))
+            }
         }
         let failures = toLink.compactMap { reference -> [String: Any]? in
             guard let detail = errors[reference] else { return nil }
@@ -6303,10 +6384,14 @@ extension WorkspaceModel {
         let targets = Set(matching.map(\.reference))
         let remaining = links.filter { !targets.contains($0.reference) }
         if !matching.isEmpty {
+            let inferred = gitHubScope.flatMap { scope -> Set<GitHubPullRequestReference>? in
+                guard scope.projectID == key.projectID, scope.threadID == key.threadID else { return nil }
+                return targets.intersection(branchLinks(in: scope).map(\.reference))
+            } ?? []
             try savePullRequestThread(key) { thread in
-                thread.linkedPullRequests = remaining.isEmpty ? nil : remaining
-                for reference in targets { thread.stopPullRequestWatch(reference) }
+                thread.removePullRequestLinks(targets, inferred: inferred)
             }
+            for reference in targets { startingPullRequestWatches[.init(thread: key, reference: reference)] = nil }
         }
         let groups: [[String: Any]] = Set(states).sorted { $0.rawValue < $1.rawValue }.compactMap { state in
             let numbers = matching.filter { $0.snapshot?.toolState == state }.map { $0.reference.number }
@@ -6395,6 +6480,108 @@ extension WorkspaceModel {
 
     private static let pullRequestRefreshSeconds = 45
 
+    private enum StackRead {
+        case missing, unavailable
+        case found([ThreadPullRequestLink])
+    }
+
+    private func pullRequestDiscoveryCheckout(in scope: ThreadGitHubScope) -> ThreadPullRequestDiscoveryRequest.Checkout {
+        .init(scope: scope, selectionRevision: threadSelectionRevision, repositoryRevision: repositoryRevision)
+    }
+
+    func pullRequestDiscoveryRequest(in scope: ThreadGitHubScope) -> ThreadPullRequestDiscoveryRequest? {
+        guard scope == gitHubScope, let thread = conversation, !thread.archived else { return nil }
+        return .init(checkout: pullRequestDiscoveryCheckout(in: scope), links: thread.pullRequestLinks.map(\.reference))
+    }
+
+    private func branchLinks(in scope: ThreadGitHubScope) -> [ThreadPullRequestLink] {
+        guard scope == gitHubScope, let discovery = discoveredBranchLinks,
+              discovery.checkout == pullRequestDiscoveryCheckout(in: scope) else { return [] }
+        return discovery.links
+    }
+
+    func selectedPullRequestLinks(in scope: ThreadGitHubScope) -> [ThreadPullRequestLink] {
+        guard scope == gitHubScope, let thread = conversation else { return [] }
+        let links = thread.pullRequestLinks
+        let existing = Set(links.map(\.reference)).union(thread.dismissedPullRequests ?? [])
+        return links + branchLinks(in: scope).filter { !existing.contains($0.reference) }
+    }
+
+    func discoverSelectedPullRequests(_ request: ThreadPullRequestDiscoveryRequest) async {
+        let scope = request.checkout.scope
+        guard !Task.isCancelled, request == pullRequestDiscoveryRequest(in: scope), let thread = conversation else { return }
+        if discoveredBranchLinks?.checkout != request.checkout {
+            var links: [ThreadPullRequestLink] = []
+            if scope.canReadRepository, project?.isScratch == false, thread.worktreeLaunch == nil {
+                let exactCheckout: Bool
+                if case .worktree = thread.workingLocation { exactCheckout = true } else { exactCheckout = false }
+                if let details = try? await gitHubReader(in: scope).trackedPullRequest(exactCheckout: exactCheckout) {
+                    links = [.init(details, source: .branch, at: now())]
+                }
+            }
+            guard !Task.isCancelled, request.checkout == pullRequestDiscoveryRequest(in: scope)?.checkout else { return }
+            discoveredBranchLinks = (request.checkout, links)
+            startPullRequestWatchLoop()
+        }
+        guard request == pullRequestDiscoveryRequest(in: scope) else { return }
+        if pullRequestStackReads?.checkout != request.checkout {
+            pullRequestStackReads = (request.checkout, [:])
+        }
+
+        let branch = branchLinks(in: scope).first
+        let anchors = request.links + [branch?.reference].compactMap { $0 }.filter {
+            thread.dismissedPullRequests?.contains($0) != true
+        }
+        let reader = linkedGitHubReader(in: scope)
+        for reference in anchors where pullRequestStackReads?.results[reference] == nil {
+            let read: StackRead
+            do {
+                read = try await reader.pullRequestStack(for: reference).map { .found($0.threadLinks()) } ?? .missing
+            } catch {
+                read = .unavailable
+            }
+            guard !Task.isCancelled, request.checkout == pullRequestDiscoveryRequest(in: scope)?.checkout else { return }
+            pullRequestStackReads?.results[reference] = read
+            if case .found(let layers) = read {
+                for layer in layers { pullRequestStackReads?.results[layer.reference] = read }
+            }
+            guard request == pullRequestDiscoveryRequest(in: scope) else { return }
+        }
+        guard let current = conversation, let results = pullRequestStackReads?.results else { return }
+        var discovered: [ThreadPullRequestLink] = []
+        var discoveredReferences: Set<GitHubPullRequestReference> = []
+        for reference in request.links where !discoveredReferences.contains(reference) {
+            if case .found(let layers) = results[reference] {
+                discovered += layers.filter { discoveredReferences.insert($0.reference).inserted }
+            }
+        }
+        let positions = Dictionary(uniqueKeysWithValues: discovered.map { ($0.reference, $0.stackPosition) })
+        var links = current.pullRequestLinks.map { original in
+            var link = original
+            if let position = positions[link.reference] { link.stackPosition = position }
+            if case .missing = results[link.reference] { link.stackPosition = nil }
+            return link
+        }
+        if current.threadShelf != .settled {
+            let existing = Set(request.links).union(current.dismissedPullRequests ?? [])
+            links += discovered.filter { !existing.contains($0.reference) }.map { layer in
+                var link = layer
+                link.registrationID = UUID()
+                link.linkedAt = now()
+                return link
+            }
+        }
+        if links != current.pullRequestLinks {
+            let key = ThreadKey(projectID: scope.projectID, threadID: scope.threadID)
+            try? savePullRequestThread(key) { $0.linkedPullRequests = links }
+        }
+        if var branch, case .found(let layers) = results[branch.reference] {
+            branch.stackPosition = layers.first(where: { $0.reference == branch.reference })?.stackPosition
+            let related = [branch] + layers.filter { $0.reference != branch.reference }
+            if branchLinks(in: scope) != related { discoveredBranchLinks = (request.checkout, related) }
+        }
+    }
+
     func pullRequestStatus(for link: ThreadPullRequestLink) -> ThreadPullRequestStatus {
         let result = pullRequestStatuses[link.reference]
         if let snapshot = link.snapshot,
@@ -6410,17 +6597,17 @@ extension WorkspaceModel {
     }
 
     func loadSelectedPullRequestStatuses(in scope: ThreadGitHubScope) async {
-        guard gitHubScope == scope, conversation?.pullRequestLinks.contains(where: {
+        guard selectedPullRequestLinks(in: scope).contains(where: {
             guard pullRequestStatuses[$0.reference] == nil else { return false }
             if case .current = pullRequestStatus(for: $0) { return false }
             return true
-        }) == true else { return }
+        }) else { return }
         await pollPullRequestWatches()
     }
 
     private var needsPullRequestPolling: Bool {
         let preferences = workspace.threadPullRequests
-        return conversation?.pullRequestLinks.isEmpty == false || workspace.projects.contains { project in
+        return gitHubScope.map { !selectedPullRequestLinks(in: $0).isEmpty } == true || workspace.projects.contains { project in
             project.detached != true && project.conversations.contains { thread in
                 !thread.archived && (thread.pullRequestWatches?.isEmpty == false || thread.pullRequestWakes?.isEmpty == false ||
                     (preferences.automaticSettlement && thread.threadShelf == .active && thread.isDraft != true &&
@@ -6461,17 +6648,18 @@ extension WorkspaceModel {
                 let settle = preferences.automaticSettlement && canAutoSettlePullRequestThread(thread)
                 guard scope == selected || settle || !watches.isEmpty || thread.pullRequestWakes?.isEmpty == false else { continue }
                 var snapshots: [GitHubPullRequestReference: ThreadPullRequestSnapshot] = [:]
-                let reader = gitHubReader(in: scope)
-                for link in thread.pullRequestLinks {
+                let reader = linkedGitHubReader(in: scope)
+                let links = scope == selected ? selectedPullRequestLinks(in: scope) : thread.pullRequestLinks
+                for link in links {
                     let reference = link.reference
                     let watch = watches.first { $0.reference == reference }
                     guard scope == selected || settle || watch != nil,
-                          linkedPullRequestThread(in: scope)?.pullRequestLinks.contains(link) == true else { continue }
+                          isCurrentPullRequestLink(link, in: scope) else { continue }
 
                     if detailsByReference[reference] == nil, failedReads[scope.directory]?.contains(reference) != true {
                         let details = try? await reader.linkedPullRequestDetails(for: reference, includeMergeability: true)
                         guard !Task.isCancelled else { return }
-                        guard linkedPullRequestThread(in: scope)?.pullRequestLinks.contains(link) == true else { continue }
+                        guard isCurrentPullRequestLink(link, in: scope) else { continue }
                         if let details {
                             let snapshot = ThreadPullRequestSnapshot(details, at: now())
                             detailsByReference[reference] = (details, snapshot)
@@ -6503,18 +6691,23 @@ extension WorkspaceModel {
         return thread
     }
 
+    private func isCurrentPullRequestLink(_ link: ThreadPullRequestLink, in scope: ThreadGitHubScope) -> Bool {
+        guard let thread = linkedPullRequestThread(in: scope) else { return false }
+        if thread.pullRequestLinks.contains(link) { return true }
+        return thread.dismissedPullRequests?.contains(link.reference) != true &&
+            branchLinks(in: scope).contains(link)
+    }
+
     private func advancePullRequestWatch(_ watch: ThreadPullRequestWatch, with details: GitHubPullRequestDetails,
                                          key: ThreadKey, scope: ThreadGitHubScope, reader: GitHubReader) async {
         let reference = watch.reference
-        guard let repository = try? await reader.repository(matching: reference.repository),
-              let snapshot = try? await GitHubAgentPullRequests(reader: reader, repository: repository)
+        guard let snapshot = try? await GitHubAgentPullRequests(reader: reader, repository: reference.repository)
                 .watchSnapshot(details, requireFeedback: false),
-              (try? await reader.repository(matching: repository)) != nil,
               !Task.isCancelled, let current = pullRequestThread(key),
               scope == ThreadGitHubScope(project: current.project, thread: current.thread),
               current.thread.pullRequestLinks.contains(where: { $0.reference == reference }),
               current.thread.pullRequestWatches?.contains(watch) == true else { return }
-        let next = watch.cursor.advance(snapshot, reference: reference)
+        let next = watch.cursor.advance(snapshot, reference: reference, now: now())
         guard next.cursor != watch.cursor || next.wake != nil else { return }
         try? savePullRequestThread(key) { thread in
             if next.ended {

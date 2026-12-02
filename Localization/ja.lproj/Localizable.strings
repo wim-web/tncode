@@ -2838,6 +2838,16 @@
 "Pull request status unavailable" = "プルリクエストの状態を取得できません";
 "Last known pull request status" = "最後に取得したプルリクエストの状態";
 "Watching pull request" = "プルリクエストを監視中";
+"Watch for changes" = "変更を監視";
+"Stop watching" = "監視を停止";
+"Dismiss from thread" = "スレッドから非表示にする";
+"Linked by you" = "手動でリンク";
+"Linked by the agent" = "エージェントがリンク";
+"Created from this thread" = "このスレッドから作成";
+"Found for the tracked branch" = "追跡ブランチから検出";
+"Found in the stack" = "スタックから検出";
+"This thread is unavailable for pull request watches." = "このスレッドではプルリクエストを監視できません。";
+"This pull request is no longer open." = "このプルリクエストはすでに閉じられています。";
 "Check status unknown" = "チェックの状態が不明です";
 "Head commit %@" = "先頭コミット %@";
 

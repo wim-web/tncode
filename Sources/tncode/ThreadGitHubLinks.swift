@@ -5,26 +5,74 @@ enum ThreadPullRequestState: String, Codable {
 }
 
 struct ThreadPullRequestLink: Codable, Equatable, Identifiable {
+    enum Source: String, Codable {
+        case manual, agent, created, branch, stack
+
+        var label: String {
+            switch self {
+            case .manual: String(localized: "Linked by you")
+            case .agent: String(localized: "Linked by the agent")
+            case .created: String(localized: "Created from this thread")
+            case .branch: String(localized: "Found for the tracked branch")
+            case .stack: String(localized: "Found in the stack")
+            }
+        }
+    }
+
+    struct StackPosition: Codable, Equatable {
+        let number: Int
+        let layer: Int
+        let count: Int
+    }
+
     let reference: GitHubPullRequestReference
     var title: String
+    var source: Source?
+    var stackPosition: StackPosition?
     var linkedAt: Date?
     var registrationID: UUID?
     var snapshot: ThreadPullRequestSnapshot?
 
     var id: GitHubPullRequestReference { reference }
 
-    init(reference: GitHubPullRequestReference, title: String) {
+    init(reference: GitHubPullRequestReference, title: String, source: Source? = nil) {
         self.reference = reference
         self.title = title
+        self.source = source
     }
 
-    init(_ details: GitHubPullRequestDetails, at date: Date = Date()) {
-        reference = details.reference
-        title = details.pullRequest.title
+    init(_ details: GitHubPullRequestDetails, source: Source? = nil, at date: Date = Date()) {
+        self.init(reference: details.reference, title: details.pullRequest.title, source: source)
         linkedAt = date
         registrationID = UUID()
         snapshot = ThreadPullRequestSnapshot(details, at: date)
     }
+
+    var canDismiss: Bool { source == .branch || source == .stack || stackPosition != nil }
+}
+
+extension GitHubPullRequestStack {
+    func threadLinks() -> [ThreadPullRequestLink] {
+        layers.enumerated().compactMap { index, layer in
+            guard let reference = GitHubPullRequestReference(repository: reference.repository, number: layer.number) else {
+                return nil
+            }
+            var link = ThreadPullRequestLink(reference: reference, title: layer.title ?? "#\(layer.number)", source: .stack)
+            link.stackPosition = .init(number: number, layer: index + 1, count: layers.count)
+            return link
+        }
+    }
+}
+
+struct ThreadPullRequestDiscoveryRequest: Hashable {
+    struct Checkout: Hashable {
+        let scope: ThreadGitHubScope
+        let selectionRevision: Int
+        let repositoryRevision: Int
+    }
+
+    let checkout: Checkout
+    let links: [GitHubPullRequestReference]
 }
 
 struct ThreadIssueLink: Codable, Identifiable {

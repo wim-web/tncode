@@ -149,21 +149,43 @@ extension GitHubAgentPullRequests {
 }
 
 extension Conversation {
-    mutating func setPullRequestLink(_ details: GitHubPullRequestDetails, at date: Date = Date()) {
+    mutating func setPullRequestLink(_ details: GitHubPullRequestDetails, source: ThreadPullRequestLink.Source? = nil,
+                                     at date: Date = Date()) {
+        let link = ThreadPullRequestLink(details, source: source, at: date)
         var links = pullRequestLinks
-        if let index = links.firstIndex(where: { $0.reference == details.reference }) {
-            links[index].title = details.pullRequest.title
-            links[index].snapshot = ThreadPullRequestSnapshot(details, at: date)
+        if let index = links.firstIndex(where: { $0.reference == link.reference }) {
+            links[index].title = link.title
+            links[index].snapshot = link.snapshot
+            links[index].source = links[index].source ?? link.source
         } else {
-            links.append(ThreadPullRequestLink(details, at: date))
+            links.append(link)
         }
+        restoreDismissedPullRequests([link.reference])
         linkedPullRequests = links
     }
 
-    mutating func stopPullRequestWatch(_ reference: GitHubPullRequestReference) {
-        pullRequestWatches?.removeAll { $0.reference == reference }
+    mutating func restoreDismissedPullRequests(_ references: [GitHubPullRequestReference]) {
+        dismissedPullRequests?.subtract(references)
+        if dismissedPullRequests?.isEmpty == true { dismissedPullRequests = nil }
+    }
+
+    mutating func removePullRequestLinks(_ references: Set<GitHubPullRequestReference>,
+                                         inferred: Set<GitHubPullRequestReference> = []) {
+        var dismissed = inferred
+        let remaining = pullRequestLinks.filter { link in
+            guard references.contains(link.reference) else { return true }
+            if link.canDismiss { dismissed.insert(link.reference) }
+            return false
+        }
+        if !dismissed.isEmpty { dismissedPullRequests = (dismissedPullRequests ?? []).union(dismissed) }
+        linkedPullRequests = remaining.isEmpty ? nil : remaining
+        stopPullRequestWatches(references)
+    }
+
+    mutating func stopPullRequestWatches(_ references: Set<GitHubPullRequestReference>) {
+        pullRequestWatches?.removeAll { references.contains($0.reference) }
         if pullRequestWatches?.isEmpty == true { pullRequestWatches = nil }
-        pullRequestWakes?.removeAll { $0.reference == reference }
+        pullRequestWakes?.removeAll { references.contains($0.reference) }
         if pullRequestWakes?.isEmpty == true { pullRequestWakes = nil }
     }
 }

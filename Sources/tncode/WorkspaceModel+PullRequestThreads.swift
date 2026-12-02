@@ -273,11 +273,9 @@ private extension Conversation {
         let match = pullRequestLinks.contains { $0.reference == details.reference }
         guard match != linked else { return }
         if linked {
-            setPullRequestLink(details)
+            setPullRequestLink(details, source: .manual)
         } else {
-            let remaining = pullRequestLinks.filter { $0.reference != details.reference }
-            linkedPullRequests = remaining.isEmpty ? nil : remaining
-            stopPullRequestWatch(details.reference)
+            removePullRequestLinks([details.reference])
         }
     }
 }

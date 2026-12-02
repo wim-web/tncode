@@ -91,6 +91,23 @@ final class ThreadPullRequestStatusTests: XCTestCase {
         XCTAssertEqual(model.pullRequestStatus(for: link).snapshot?.checks, ThreadPullRequestSnapshot.Checks.none)
     }
 
+    func testFullURLCanLinkAndRefreshAfterTheCheckoutIsRemoved() async throws {
+        let fixture = try ThreadGitHubFixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        let scope = try XCTUnwrap(model.gitHubScope)
+        try FileManager.default.removeItem(at: fixture.checkout)
+        await model.discoverSelectedPullRequests(try XCTUnwrap(model.pullRequestDiscoveryRequest(in: scope)))
+        XCTAssertTrue(model.selectedPullRequestLinks(in: scope).isEmpty)
+
+        try await model.linkPullRequest("https://github.com/fixture/workspace/pull/42", in: scope, repository: nil)
+        let link = try XCTUnwrap(model.selectedPullRequestLinks(in: scope).first)
+        XCTAssertEqual(link.source, .manual)
+        try fixture.setMode("updated")
+        await model.pollPullRequestWatches()
+        XCTAssertEqual(model.pullRequestStatus(for: link).snapshot?.title, "Update checkout (updated)")
+    }
+
     func testStaleFullURLReadCannotLinkAfterSwitchingAwayAndBack() async throws {
         let fixture = try ThreadGitHubFixture()
         fixture.expectedRepository = "github.com/fixture/other"

@@ -16,10 +16,13 @@ struct ThreadLinkedItemsView: View {
     @State private var selection: Selection?
     @State private var selectionRevision = UUID()
     @State private var error: String?
+    @State private var watchRequests: Set<GitHubPullRequestReference> = []
 
     var body: some View {
         let thread = workspace.gitHubScope == scope ? workspace.conversation : nil
-        let pullRequests = thread?.pullRequestLinks ?? []
+        let pullRequests = workspace.selectedPullRequestLinks(in: scope)
+        let discovery = workspace.pullRequestDiscoveryRequest(in: scope)
+        let canWatch = workspace.canStartPullRequestWatch(in: scope)
         let issues = thread?.issueLinks ?? []
         VStack(spacing: 0) {
             HStack {
@@ -59,7 +62,7 @@ struct ThreadLinkedItemsView: View {
                             }
                             if !pullRequests.isEmpty {
                                 if !issues.isEmpty { sectionHeading("Pull requests") }
-                                ForEach(pullRequests) { pullRequestRow($0) }
+                                ForEach(pullRequests) { pullRequestRow($0, canWatch: canWatch, archived: thread?.archived == true) }
                             }
                         }
                         .padding(4)
@@ -84,7 +87,11 @@ struct ThreadLinkedItemsView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("linked-items")
-        .task(id: scope) { await workspace.loadSelectedPullRequestStatuses(in: scope) }
+        .task(id: discovery) {
+            if let discovery { await workspace.discoverSelectedPullRequests(discovery) }
+            guard !Task.isCancelled else { return }
+            await workspace.loadSelectedPullRequestStatuses(in: scope)
+        }
     }
 
     private func sectionHeading(_ title: String) -> some View {
@@ -139,17 +146,19 @@ struct ThreadLinkedItemsView: View {
         }
     }
 
-    private func pullRequestRow(_ link: ThreadPullRequestLink) -> some View {
+    private func pullRequestRow(_ link: ThreadPullRequestLink, canWatch: Bool, archived: Bool) -> some View {
         let reference = link.reference
         let identifier = "\(reference.repository.slug)-\(reference.number)"
         let selected = selection == .pullRequest(reference)
         let status = workspace.pullRequestStatus(for: link)
+        let watching = workspace.isWatchingPullRequest(reference, in: scope)
         return HStack(spacing: 6) {
             Button { select(.pullRequest(reference)) } label: {
-                let badges = ThreadPullRequestBadges(status: status, watching: workspace.isWatchingPullRequest(reference, in: scope))
+                let badges = ThreadPullRequestBadges(status: status, watching: watching)
                 HStack(spacing: 6) {
                     badges.stateIcon
-                    rowLabel(status.snapshot?.title ?? link.title, repository: reference.repository, number: reference.number)
+                    rowLabel(status.snapshot?.title ?? link.title, repository: reference.repository, number: reference.number,
+                             source: link.source?.label, stack: link.stackPosition)
                     badges
                 }
             }
@@ -158,7 +167,7 @@ struct ThreadLinkedItemsView: View {
             .accessibilityIdentifier("linked-pr-row-\(identifier)")
 
             T3MenuButton(placement: T3PopupPlacement(align: .end), items: {
-                [.item("Open on GitHub", icon: .lucide(.arrowUpRight), identifier: "linked-pr-open") {
+                var items: [T3MenuItem] = [.item("Open on GitHub", icon: .lucide(.arrowUpRight), identifier: "linked-pr-open") {
                     openURL(reference.url)
                  },
                  .item("Copy link", icon: .lucide(.link), identifier: "linked-pr-copy-link") {
@@ -166,11 +175,22 @@ struct ThreadLinkedItemsView: View {
                  },
                  .item("Copy PR number", icon: .lucide(.copy), identifier: "linked-pr-copy-number") {
                     copy("#\(reference.number)")
-                 },
-                 .separator,
-                 .item("Unlink from thread", identifier: "linked-pr-unlink") {
-                    unlink(.pullRequest(reference)) { try workspace.unlinkPullRequest(reference, in: scope) }
                  }]
+                if !archived {
+                    items.append(.separator)
+                    if watching || (canWatch && status.snapshot?.state != .merged && status.snapshot?.state != .closed) {
+                        items.append(.item(watching ? "Stop watching" : "Watch for changes",
+                                           disabled: watchRequests.contains(reference),
+                                           identifier: watching ? "linked-pr-unwatch" : "linked-pr-watch") {
+                            setWatching(!watching, reference: reference)
+                        })
+                    }
+                    items.append(.item(link.canDismiss ? "Dismiss from thread" : "Unlink from thread",
+                                       identifier: "linked-pr-unlink") {
+                        unlink(.pullRequest(reference)) { try workspace.unlinkPullRequest(reference, in: scope) }
+                    })
+                }
+                return items
             }) { _ in
                 LucideIcon(.ellipsis, size: 16)
             }
@@ -183,7 +203,8 @@ struct ThreadLinkedItemsView: View {
         .background(selected ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
     }
 
-    private func rowLabel(_ title: String, repository: GitHubRepository, number: Int) -> some View {
+    private func rowLabel(_ title: String, repository: GitHubRepository, number: Int, source: String? = nil,
+                          stack: ThreadPullRequestLink.StackPosition? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: title)
                 .t3Font(.callout, weight: .medium)
@@ -192,6 +213,16 @@ struct ThreadLinkedItemsView: View {
                 .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            if let source {
+                Text(verbatim: source)
+                    .t3Font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let stack {
+                Text("Stack #\(stack.number) · \(stack.layer) of \(stack.count)")
+                    .t3Font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -200,6 +231,21 @@ struct ThreadLinkedItemsView: View {
     private func copy(_ text: String) {
         pasteboard.clearContents()
         error = pasteboard.setString(text, forType: .string) ? nil : String(localized: "Couldn’t copy to the clipboard.")
+    }
+
+    private func setWatching(_ watching: Bool, reference: GitHubPullRequestReference) {
+        guard watchRequests.insert(reference).inserted else { return }
+        error = nil
+        Task {
+            defer { watchRequests.remove(reference) }
+            do {
+                try await workspace.setPullRequestWatching(watching, reference: reference, in: scope)
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     private func unlink(_ item: Selection, perform operation: () throws -> Void) {

@@ -2277,7 +2277,7 @@ struct WorkspaceView: View {
     private func linkedItemsPanel(_ thread: Conversation) -> some View {
         if let scope = model.gitHubScope, scope.threadID == thread.id {
             let revision = model.threadSelectionRevision
-            ThreadLinkedItemsView(workspace: model, scope: scope, reader: model.gitHubReader(in: scope),
+            ThreadLinkedItemsView(workspace: model, scope: scope, reader: model.linkedGitHubReader(in: scope),
                                   pasteboard: workspacePasteboard,
                                   issueSelectionIsCurrent: {
                                       model.gitHubScope == scope && model.threadSelectionRevision == revision
@@ -2296,7 +2296,7 @@ struct WorkspaceView: View {
 
     private var linkedItemsAvailable: Bool {
         guard let scope = model.gitHubScope else { return false }
-        return scope.canReadRepository || model.conversation?.hasGitHubLinks == true
+        return model.conversation?.archived == false || scope.canReadRepository || model.conversation?.hasGitHubLinks == true
     }
 
     @ViewBuilder

@@ -191,13 +191,14 @@ struct GitHubAgentPullRequests {
         return (source, String(upstream[2].dropFirst(scope.count)))
     }
 
-    private func branchPullRequest(_ branch: String, from source: GitHubRepository? = nil) async throws
+    func branchPullRequest(_ branch: String, from source: GitHubRepository? = nil) async throws
         -> GitHubPullRequestReference? {
         let source = source ?? repository
         let owner = String(source.slug.split(separator: "/")[0])
         let items = try await objects(path: repoEndpoint + "/pulls", parameters: ["state": "open", "head": "\(owner):\(branch)"])
         let matches = items.filter { item in
-            guard let head = item["head"] as? [String: Any], head["ref"] as? String == branch,
+            guard let head = item["head"] as? [String: Any], let ref = head["ref"] as? String,
+                  ref.utf8.elementsEqual(branch.utf8),
                   let repo = head["repo"] as? [String: Any], let slug = repo["full_name"] as? String else { return false }
             return slug.lowercased() == source.slug
         }

@@ -348,6 +348,130 @@ final class AgentPullRequestTests: XCTestCase {
         XCTAssertEqual(fixture.savedOwner(model)?.pullRequestLinks.first?.reference, reference)
     }
 
+    func testLinkedItemsWatchAndAgentShareTheCursorAndClearPendingWakes() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        let model = fixture.open()
+        let scope = try XCTUnwrap(model.gitHubScope)
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let active = try worker.start(in: model)
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: fixture.url))
+        try await model.linkPullRequest(fixture.url, in: scope, repository: nil)
+        try await model.setPullRequestWatching(true, reference: reference, in: scope)
+        let registration = try XCTUnwrap(model.conversation?.pullRequestWatches?.first)
+
+        let reads = fixture.pullRequestReadCount
+        let result = try worker.invoke(.watch, arguments: ["number": 42, "until": "merged"],
+                                       thread: fixture.owner, prompt: active)
+        try await until { worker.result(result) != nil }
+        XCTAssertNil(worker.result(result)?.error)
+        XCTAssertEqual(model.conversation?.pullRequestWatches?.map(\.id), [registration.id])
+        XCTAssertEqual(model.conversation?.pullRequestWatches?.first?.cursor, registration.cursor)
+        XCTAssertEqual(model.conversation?.pullRequestWatches?.first?.until, .merged)
+        XCTAssertEqual(fixture.pullRequestReadCount, reads)
+
+        try fixture.phase("changed")
+        await model.pollPullRequestWatches()
+        XCTAssertEqual(model.conversation?.pullRequestWakes?.count, 1)
+        try await model.setPullRequestWatching(false, reference: reference, in: scope)
+        await model.pollPullRequestWatches()
+        let index = try Data(contentsOf: fixture.root.appendingPathComponent(WorkspaceStore.indexName))
+        let persisted = try JSONDecoder().decode(Workspace.self, from: index).activeProject?.conversations.first
+        XCTAssertNil(persisted?.pullRequestWatches)
+        XCTAssertNil(persisted?.pullRequestWakes)
+        XCTAssertEqual(persisted?.pullRequestLinks.first?.source, .manual)
+        XCTAssertEqual(worker.prompts.count, 1)
+    }
+
+    func testUnlinkCancelsPendingWakeForAnExplicitCrossRepositoryWatch() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        let model = fixture.open()
+        let scope = try XCTUnwrap(model.gitHubScope)
+        let worker = try XCTUnwrap(fixture.workers.last)
+        _ = try worker.start(in: model)
+        let url = "https://github.com/fixture/foreign/pull/42"
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: url))
+        try await model.linkPullRequest(url, in: scope, repository: nil)
+        try await model.setPullRequestWatching(true, reference: reference, in: scope)
+        try fixture.phase("changed")
+        await model.pollPullRequestWatches()
+        XCTAssertEqual(model.conversation?.pullRequestWakes?.first?.reference, reference)
+        try model.unlinkPullRequest(reference, in: scope)
+        await model.pollPullRequestWatches()
+        XCTAssertTrue(model.selectedPullRequestLinks(in: scope).isEmpty)
+        XCTAssertNil(model.conversation?.pullRequestWatches)
+        XCTAssertNil(model.conversation?.pullRequestWakes)
+        XCTAssertEqual(worker.prompts.count, 1)
+        XCTAssertNil(fixture.writes)
+    }
+
+    func testDiscoversOnlyTheTrackedForkBranchAndMemoizesUntilCheckoutChanges() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        try fixture.git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                         "commit", "--allow-empty", "-m", "Fixture"])
+        try fixture.git(["switch", "-c", "local-name"])
+        try fixture.git(["remote", "add", "fork", "https://github.com/contributor/workspace.git"])
+        try fixture.git(["update-ref", "refs/remotes/fork/topic", "HEAD"])
+        try fixture.git(["branch", "--set-upstream-to=fork/topic", "local-name"])
+        try fixture.phase("tracked")
+        let model = fixture.open(connect: false)
+        let scope = try XCTUnwrap(model.gitHubScope)
+        let request = try XCTUnwrap(model.pullRequestDiscoveryRequest(in: scope))
+
+        await model.discoverSelectedPullRequests(request)
+        let links = model.selectedPullRequestLinks(in: scope)
+        XCTAssertEqual(links.map(\.reference.url.absoluteString), [fixture.url])
+        XCTAssertEqual(links.map(\.source), [.branch])
+        XCTAssertTrue(model.conversation?.pullRequestLinks.isEmpty == true)
+        let reads = fixture.pullRequestReadCount
+        await model.discoverSelectedPullRequests(request)
+        XCTAssertEqual(fixture.pullRequestReadCount, reads)
+        XCTAssertEqual(fixture.stackReadCount, 1)
+
+        try await model.performGitMutation {
+            try fixture.git(["update-ref", "-d", "refs/remotes/fork/topic"])
+        }
+        XCTAssertTrue(model.selectedPullRequestLinks(in: scope).isEmpty)
+        await model.discoverSelectedPullRequests(try XCTUnwrap(model.pullRequestDiscoveryRequest(in: scope)))
+        XCTAssertTrue(model.selectedPullRequestLinks(in: scope).isEmpty)
+        XCTAssertEqual(fixture.pullRequestReadCount, reads)
+        try await model.linkPullRequest(fixture.url, in: scope, repository: nil)
+        XCTAssertEqual(model.selectedPullRequestLinks(in: scope).map(\.source), [.manual])
+    }
+
+    func testStackDismissalSurvivesRediscoveryAndAnExplicitLinkRestoresIt() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        try fixture.stack(lowerHead: fixture.head)
+        let scope: ThreadGitHubScope
+        let layer: GitHubPullRequestReference
+        do {
+            let model = fixture.open(connect: false)
+            scope = try XCTUnwrap(model.gitHubScope)
+            try await model.linkPullRequest(fixture.url, in: scope, repository: nil)
+            await model.discoverSelectedPullRequests(try XCTUnwrap(model.pullRequestDiscoveryRequest(in: scope)))
+            let links = model.selectedPullRequestLinks(in: scope)
+            XCTAssertEqual(links.map(\.reference.number), [42, 41])
+            XCTAssertEqual(links.map(\.source), [.manual, .stack])
+            XCTAssertEqual(links.compactMap(\.stackPosition?.layer), [2, 1])
+            await model.discoverSelectedPullRequests(try XCTUnwrap(model.pullRequestDiscoveryRequest(in: scope)))
+            XCTAssertEqual(fixture.stackReadCount, 1)
+
+            layer = try XCTUnwrap(links.last?.reference)
+            try model.unlinkPullRequest(layer, in: scope)
+            XCTAssertTrue(model.terminate())
+        }
+        let reopened = fixture.open(connect: false)
+        await reopened.discoverSelectedPullRequests(try XCTUnwrap(reopened.pullRequestDiscoveryRequest(in: scope)))
+        XCTAssertEqual(reopened.selectedPullRequestLinks(in: scope).map(\.reference.number), [42])
+        try await reopened.linkPullRequest(layer.url.absoluteString, in: scope, repository: nil)
+        await reopened.discoverSelectedPullRequests(try XCTUnwrap(reopened.pullRequestDiscoveryRequest(in: scope)))
+        XCTAssertEqual(reopened.selectedPullRequestLinks(in: scope).map(\.source), [.manual, .manual])
+        XCTAssertEqual(reopened.selectedPullRequestLinks(in: scope).compactMap(\.stackPosition?.layer), [2, 1])
+    }
+
     private func until(_ condition: () -> Bool) async throws {
         for _ in 0..<300 {
             if condition() { return }
@@ -401,6 +525,9 @@ private final class PullRequestAgentFixture {
     var writes: String? { try? String(contentsOf: root.appendingPathComponent("writes"), encoding: .utf8) }
     var pullRequestReadCount: Int {
         (try? String(contentsOf: root.appendingPathComponent("reads"), encoding: .utf8))?.split(separator: "\n").count ?? 0
+    }
+    var stackReadCount: Int {
+        (try? String(contentsOf: root.appendingPathComponent("stack-reads"), encoding: .utf8))?.split(separator: "\n").count ?? 0
     }
 
     let head = String(repeating: "a", count: 40)
