@@ -177,6 +177,19 @@ private struct PullRequestDetailContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .environment(\.pullRequestPanelActions, actions)
+        .background {
+            WindowKeyMonitor { event, window in
+                guard let workspace, window === NSApp.keyWindow, window.attachedSheet == nil,
+                      !workspace.showingSettings, !workspace.showingCommandPalette,
+                      workspace.keybindings.config.command(for: event, in: .init(terminalFocus: ThreadTerminal.hasFocus(in: window)))
+                        == .pullRequestCopyNumber else { return false }
+                if !event.isARepeat {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("#\(details.reference.number)", forType: .string)
+                }
+                return true
+            }.frame(width: 0, height: 0)
+        }
         .sheet(isPresented: $reviewPresented) {
             PullRequestReviewComposer(reader: reader, details: details, draft: draft, session: activity, refresh: refresh)
         }

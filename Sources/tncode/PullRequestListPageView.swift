@@ -58,7 +58,23 @@ struct PullRequestListPageView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background {
-                    WindowKeyMonitor { event, _ in
+                    WindowKeyMonitor { event, window in
+                        guard !workspace.showingCommandPalette, !workspace.showingSettings,
+                              window.attachedSheet == nil, window === NSApp.keyWindow else { return false }
+                        if let tab = model.selected {
+                            let command = workspace.keybindings.config.command(for: event, in: .init(rightPanelOpen: true))
+                            if command == .rightPanelClose {
+                                if !event.isARepeat { model.close(tab) }
+                                return true
+                            }
+                            if command == .threadCopyReference {
+                                if !event.isARepeat {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(tab.reference.url.absoluteString, forType: .string)
+                                }
+                                return true
+                            }
+                        }
                         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                         guard modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "f" else { return false }
                         if geometry.size.width < 660 { model.hideDetails() }

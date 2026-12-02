@@ -536,7 +536,16 @@ struct WorkspaceView: View {
                 let command = model.keybindings.config.command(for: event, in: keybindingContext(in: window))
                 if handleFindKey(event, command: command, in: window) { return true }
                 let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-                if command == .rightPanelClose, acceptsWorkspaceKeys(in: window), let thread = model.conversation?.id,
+                if command == .threadCopyReference, utilityPage == nil, acceptsWorkspaceKeys(in: window),
+                   let project = model.project, let thread = model.conversation, thread.isDraft != true {
+                    if !event.isARepeat {
+                        do { try model.copyThreadReference(thread.id, in: project.id, to: workspacePasteboard) }
+                        catch { model.error = error.localizedDescription }
+                    }
+                    return true
+                }
+                if command == .rightPanelClose, (utilityPage == nil || showsPanelOnUtilityPage),
+                   acceptsWorkspaceKeys(in: window), let thread = model.conversation?.id,
                    let tab = rightPanels[thread]?.visibleTab {
                     if !event.isARepeat { requestRightPanelClose([tab], in: thread) }
                     return true
