@@ -907,6 +907,7 @@ final class WorkspaceModel: ObservableObject {
 
     var commitWritingSettings: CommitWritingSettings { workspace.commitWriting ?? CommitWritingSettings() }
     var pullRequestGuideSettings: PullRequestGuideSettings { workspace.pullRequestGuide ?? PullRequestGuideSettings() }
+    private var agentGuideRuns: [GitHubPullRequestReference: Task<Void, Never>] = [:]
     @Published private(set) var pullRequestGuides: [GitHubPullRequestReference: PullRequestGuideState] = [:]
     var conversation: Conversation? {
         guard let project else { return nil }
@@ -1265,6 +1266,7 @@ final class WorkspaceModel: ObservableObject {
         pullRequestWatchLoop?.cancel()
         pullRequestWatchLoop = nil
         for id in pullRequestCalls.keys { cancelPullRequestCall(id) }
+        for run in agentGuideRuns.values { run.cancel() }
         shutdown()
         for turn in parkedTurns.values { turn.worker.close() }
         parkedTurns.removeAll()
@@ -4114,7 +4116,7 @@ final class WorkspaceModel: ObservableObject {
         do {
             pullRequestGuides[reference] = PullRequestGuideState(guide: try store?.loadPullRequestGuide(for: reference))
         } catch {
-            pullRequestGuides[reference] = PullRequestGuideState(run: .failed(error))
+            pullRequestGuides[reference] = PullRequestGuideState(run: .failed(error), runUpdatedAt: now())
         }
     }
 
@@ -4129,21 +4131,62 @@ final class WorkspaceModel: ObservableObject {
         try? store?.savePullRequestGuide(current)
     }
 
+    private func preparePullRequestGuide(inheriting inherited: ModelSettings) throws -> (ModelSettings, String) {
+        guard store != nil else { throw PullRequestGuideError.noWorkspace }
+        let settings = pullRequestGuideSettings
+        guard settings.isEnabled else { throw PullRequestGuideError.disabled }
+        let config = try (settings.model.map(selectableModel) ?? inherited).validated()
+        guard config.provider != .copilot, workspace.preferences(for: config.provider).isEnabled else {
+            throw PullRequestGuideError.unsupportedModel
+        }
+        return (config, settings.instructions)
+    }
+
     func writePullRequestGuide(reader: GitHubReader, details: GitHubPullRequestDetails) async {
         let reference = details.reference
         loadPullRequestGuide(for: reference)
         guard pullRequestGuides[reference]?.run.isRunning != true else { return }
-        pullRequestGuides[reference]?.run = .running
         do {
+            let (config, instructions) = try preparePullRequestGuide(inheriting: effectiveModel)
+            setPullRequestGuideRun(.running(headOID: details.headOID), for: reference)
+            await finishPullRequestGuide(reader: reader, details: details, config: config, instructions: instructions)
+        } catch {
+            setPullRequestGuideRun(.failed(error, headOID: details.headOID), for: reference)
+        }
+    }
+
+    private func startAgentPullRequestGuide(reader: GitHubReader, details: GitHubPullRequestDetails,
+                                            config: ModelSettings, instructions: String) throws -> String {
+        let reference = details.reference
+        loadPullRequestGuide(for: reference)
+        if case .running(let head)? = pullRequestGuides[reference]?.run {
+            guard head == details.headOID else { throw GitHubPullRequestFilesError.revisionChanged }
+            return "running"
+        }
+        setPullRequestGuideRun(.running(headOID: details.headOID), for: reference)
+        agentGuideRuns[reference] = Task { [weak self] in
+            guard let self else { return }
+            defer { self.agentGuideRuns[reference] = nil }
+            await self.finishPullRequestGuide(reader: reader, details: details, config: config, instructions: instructions)
+        }
+        return "started"
+    }
+
+    private func setPullRequestGuideRun(_ run: PullRequestGuideState.Run, for reference: GitHubPullRequestReference) {
+        guard var state = pullRequestGuides[reference] else { return }
+        state.run = run
+        state.runUpdatedAt = now()
+        pullRequestGuides[reference] = state
+    }
+
+    private func finishPullRequestGuide(reader: GitHubReader, details: GitHubPullRequestDetails, config: ModelSettings,
+                                        instructions: String) async {
+        let reference = details.reference
+        do {
+            try Task.checkCancellation()
             guard let store else { throw PullRequestGuideError.noWorkspace }
-            let settings = pullRequestGuideSettings
-            guard settings.isEnabled else { throw PullRequestGuideError.disabled }
-            let config = try (settings.model.map(selectableModel) ?? effectiveModel).validated()
-            guard config.provider != .copilot, workspace.preferences(for: config.provider).isEnabled else {
-                throw PullRequestGuideError.unsupportedModel
-            }
             let (input, revision) = try await PullRequestGuideInput.load(reader: reader, details: details)
-            let reply = try await generatePullRequestGuide(input, config: config, instructions: settings.instructions)
+            let reply = try await generatePullRequestGuide(input, config: config, instructions: instructions)
             let guide = try input.guide(from: reply, model: config, date: now())
             guard try await reader.fileRevision(for: reference) == revision else {
                 throw GitHubPullRequestFilesError.revisionChanged
@@ -4152,9 +4195,9 @@ final class WorkspaceModel: ObservableObject {
             try store.savePullRequestGuide(guide)
             pullRequestGuides[reference] = PullRequestGuideState(guide: guide)
         } catch is CancellationError {
-            pullRequestGuides[reference]?.run = .idle
+            setPullRequestGuideRun(.idle, for: reference)
         } catch {
-            pullRequestGuides[reference]?.run = .failed(error, headOID: details.headOID)
+            setPullRequestGuideRun(.failed(error, headOID: details.headOID), for: reference)
         }
     }
 
@@ -5998,21 +6041,29 @@ extension WorkspaceModel {
         guard let state = pullRequestThread(key) else { throw WorkspaceError("This thread's checkout is unavailable.") }
         let tool = request.name
         let args = try request.arguments()
-        if tool == .listLinks {
-            let links: [[String: Any]] = state.thread.pullRequestLinks.map { link in
-                let watch = state.thread.pullRequestWatches?.first { $0.reference == link.reference }
-                return ["number": link.reference.number, "url": link.reference.url.absoluteString,
-                        "title": link.title, "watching": watch != nil, "waiting": watch?.waiting ?? false]
-            }
-            return ["pullRequests": links]
-        }
+        if tool == .listLinks { return try listAgentPullRequestLinks(state.thread, args: args) }
         let directory = state.thread.workingLocation.directory(in: state.project)
         let reader = makeGitHubReader(directory)
         let repository = try await reader.repository()
         let service = GitHubAgentPullRequests(reader: reader, repository: repository)
         if tool == .list { return try await service.list(args) }
         let createTarget = tool == .create ? try await service.createTarget(args) : nil
-        let reference = createTarget == nil ? try await service.reference(for: args) : nil
+        let reference: GitHubPullRequestReference?
+        switch tool {
+        case .create, .linkBatch, .unlinkBatch, .writeGuides:
+            reference = nil
+        case .readGuide:
+            reference = try args.target.reference(in: repository)
+        default:
+            reference = try await service.reference(for: args)
+        }
+        let stack: GitHubPullRequestStack?
+        if tool == .merge, args.stack == true, let reference {
+            stack = try await service.mergeStack(for: reference, input: args)
+        } else {
+            stack = nil
+        }
+
         let permission = state.project.toolPermission
         let validateTurn: GitHubAgentPullRequests.BeforeWrite = {
             try Task.checkCancellation()
@@ -6025,7 +6076,10 @@ extension WorkspaceModel {
         if tool.needsApproval {
             try validateTurn()
             if permission != .fullAccess {
-                let target = reference?.url.absoluteString ?? createTarget.map {
+                let target = stack.map { stack in
+                    stack.mergeLayers.map { "#\($0.number) at \($0.headOID ?? "")" }.joined(separator: "\n")
+                        + "\n" + stack.reference.url.absoluteString
+                } ?? reference?.url.absoluteString ?? createTarget.map {
                     "\(repository.cliName)  \($0.branch) → \($0.base)\nCommit \($0.head)"
                 } ?? repository.cliName
                 guard await approvePullRequestTool(request, key: key, worker: worker, target: target) else {
@@ -6041,21 +6095,42 @@ extension WorkspaceModel {
             try savePullRequestThread(key) { $0.setPullRequestLink(result.0) }
             return service.representation(result.0).merging(["created": result.created]) { _, created in created }
         }
+        switch tool {
+        case .linkBatch:
+            return try await linkAgentPullRequests(args, key: key, service: service, validateTurn: validateTurn)
+        case .unlinkBatch:
+            return try unlinkAgentPullRequests(args, key: key, repository: repository, validateTurn: validateTurn)
+        case .writeGuides:
+            return try await writeAgentPullRequestGuides(args, service: service,
+                                                        inheritedModel: modelSettings(for: state.thread, in: state.project),
+                                                        validateTurn: validateTurn)
+        default:
+            break
+        }
         guard let reference else { throw WorkspaceError("A pull request target is required.") }
         switch tool {
         case .read:
-            return try await service.read(reference, input: args)
+            let result = try await service.read(reference, input: args)
+            if (try? validateTurn()) != nil { refreshAgentPullRequestLink(result.details, key: key) }
+            return result.value
+        case .readGuide:
+            let details = try await reader.linkedPullRequestDetails(for: reference)
+            loadPullRequestGuide(for: reference)
+            return agentPullRequestGuideResult(details)
         case .logs, .rerun:
             return try await service.checks(reference, input: args, beforeRerun: tool == .rerun ? validateTurn : nil)
         case .update, .review, .respond, .merge:
-            let result = try await service.mutate(tool, reference: reference, input: args, beforeWrite: validateTurn)
+            let result = try await service.mutate(tool, reference: reference, input: args, stack: stack, beforeWrite: validateTurn)
             repositoryRevision += 1
-            return result
+            if (try? validateTurn()) != nil { refreshAgentPullRequestLink(result.details, key: key) }
+            return result.value
         case .link:
             let details = try await reader.linkedPullRequestDetails(for: reference)
+            _ = try await reader.repository(matching: repository)
             try validateTurn()
+            let alreadyLinked = pullRequestThread(key)?.thread.pullRequestLinks.contains { $0.reference == reference } == true
             try savePullRequestThread(key) { $0.setPullRequestLink(details) }
-            return service.representation(details)
+            return service.representation(details).merging(["alreadyLinked": alreadyLinked]) { _, value in value }
         case .unlink, .unwatch:
             try validateTurn()
             try savePullRequestThread(key) { thread in
@@ -6100,6 +6175,209 @@ extension WorkspaceModel {
         }
     }
 
+    private struct AgentPullRequestLinkCursor: Codable {
+        let threadID: UUID
+        let states: Set<ThreadPullRequestState>
+        let after: GitHubPullRequestReference
+    }
+
+    private func listAgentPullRequestLinks(_ thread: Conversation, args: PullRequestToolArguments) throws -> [String: Any] {
+        let states = Set(args.states ?? [])
+        let links = thread.pullRequestLinks.filter { link in
+            states.isEmpty || link.snapshot.map { states.contains($0.state) } == true
+        }
+        let start: Int
+        if let token = args.cursor {
+            let cursor = try GitHubAgentPullRequests.decodeCursor(AgentPullRequestLinkCursor.self, token)
+            guard cursor.threadID == thread.id, cursor.states == states,
+                  let index = links.firstIndex(where: { $0.reference == cursor.after }) else {
+                throw GitHubAgentPullRequests.invalidCursor
+            }
+            start = index + 1
+        } else {
+            start = 0
+        }
+        let page = links.dropFirst(start).prefix(100)
+        let entries = page.map { link -> [String: Any] in
+            let watch = thread.pullRequestWatches?.first { $0.reference == link.reference }
+            return GitHubAgentPullRequests.identity(link.reference).merging([
+                "title": link.title, "watching": watch != nil, "waiting": watch?.waiting ?? false,
+                "state": link.snapshot?.state.rawValue as Any? ?? NSNull(),
+                "headBranch": link.snapshot?.headBranch as Any? ?? NSNull(),
+                "baseBranch": link.snapshot?.baseBranch as Any? ?? NSNull(),
+                "isDraft": link.snapshot?.isDraft as Any? ?? NSNull(),
+            ]) { _, value in value }
+        }
+        let next: String?
+        if let last = page.last, start + page.count < links.count {
+            next = try GitHubAgentPullRequests.encodeCursor(AgentPullRequestLinkCursor(
+                threadID: thread.id, states: states, after: last.reference
+            ))
+        } else {
+            next = nil
+        }
+        return ["pullRequests": entries, "nextCursor": next as Any? ?? NSNull()]
+    }
+
+    private func linkAgentPullRequests(_ args: PullRequestToolArguments, key: ThreadKey, service: GitHubAgentPullRequests,
+                                       validateTurn: GitHubAgentPullRequests.BeforeWrite) async throws -> [String: Any] {
+        guard let urls = args.urls, (1...100).contains(urls.count) else {
+            throw WorkspaceError("Pass between 1 and 100 pull request URLs.")
+        }
+        var references: [GitHubPullRequestReference] = []
+        var invalidURLs: [String] = []
+        var seen: Set<GitHubPullRequestReference> = []
+        for url in urls {
+            let target = PullRequestToolTarget(url: url, number: nil, repository: nil, host: nil)
+            if let reference = try? target.reference(in: service.repository) {
+                if seen.insert(reference).inserted { references.append(reference) }
+            } else {
+                invalidURLs.append(url)
+            }
+        }
+
+        let linkedBeforeRead = Set(pullRequestThread(key)?.thread.pullRequestLinks.map(\.reference) ?? [])
+        var details: [GitHubPullRequestReference: GitHubPullRequestDetails] = [:]
+        var failures: [[String: Any]] = []
+        for reference in references where !linkedBeforeRead.contains(reference) {
+            try validateTurn()
+            do {
+                details[reference] = try await service.reader.linkedPullRequestDetails(for: reference)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                failures.append(GitHubAgentPullRequests.identity(reference).merging(["detail": error.localizedDescription]) {
+                    _, value in value
+                })
+            }
+        }
+
+        _ = try await service.reader.repository(matching: service.repository)
+        try validateTurn()
+        let existing = Set(pullRequestThread(key)?.thread.pullRequestLinks.map(\.reference) ?? [])
+        let alreadyLinked = references.filter { existing.contains($0) }
+        let links = references.filter { !existing.contains($0) }.compactMap { details[$0] }
+        if !links.isEmpty {
+            try savePullRequestThread(key) { thread in
+                for link in links { thread.setPullRequestLink(link) }
+            }
+        }
+        func group(_ references: [GitHubPullRequestReference]) -> [[String: Any]] {
+            guard !references.isEmpty else { return [] }
+            return [["host": "github.com", "repository": service.repository.slug, "numbers": references.map(\.number)]]
+        }
+        var result: [String: Any] = ["linked": group(links.map(\.reference)), "alreadyLinked": group(alreadyLinked),
+                                     "linkedCount": links.count + alreadyLinked.count]
+        if !invalidURLs.isEmpty { result["invalidUrls"] = invalidURLs }
+        if !failures.isEmpty { result["failed"] = failures }
+        return result
+    }
+
+    private func unlinkAgentPullRequests(_ args: PullRequestToolArguments, key: ThreadKey, repository: GitHubRepository,
+                                         validateTurn: GitHubAgentPullRequests.BeforeWrite) throws -> [String: Any] {
+        guard let states = args.states, (1...3).contains(states.count) else {
+            throw WorkspaceError("Pass one or more pull request states.")
+        }
+        try validateTurn()
+        guard let links = pullRequestThread(key)?.thread.pullRequestLinks else {
+            throw WorkspaceError("This pull request's thread is unavailable.")
+        }
+        let matching = links.filter { link in
+            link.reference.repository == repository && link.snapshot.map { states.contains($0.state) } == true
+        }
+        let targets = Set(matching.map(\.reference))
+        let remaining = links.filter { !targets.contains($0.reference) }
+        if !matching.isEmpty {
+            try savePullRequestThread(key) { thread in
+                thread.linkedPullRequests = remaining.isEmpty ? nil : remaining
+                for reference in targets { thread.stopPullRequestWatch(reference) }
+            }
+        }
+        let groups: [[String: Any]] = Set(states).sorted { $0.rawValue < $1.rawValue }.compactMap { state in
+            let numbers = matching.filter { $0.snapshot?.state == state }.map { $0.reference.number }
+            guard !numbers.isEmpty else { return nil }
+            return ["host": "github.com", "repository": repository.slug, "state": state.rawValue, "numbers": numbers]
+        }
+        return ["unlinked": groups, "unlinkedCount": matching.count, "remaining": remaining.count]
+    }
+
+    private func refreshAgentPullRequestLink(_ details: GitHubPullRequestDetails, key: ThreadKey) {
+        let current = ThreadPullRequestLink(details)
+        guard let existing = pullRequestThread(key)?.thread.pullRequestLinks.first(where: { $0.reference == current.reference }),
+              existing.snapshot != current.snapshot || existing.title != current.title else { return }
+        try? savePullRequestThread(key) { $0.setPullRequestLink(details) }
+    }
+
+    private func writeAgentPullRequestGuides(
+        _ args: PullRequestToolArguments, service: GitHubAgentPullRequests, inheritedModel: ModelSettings,
+        validateTurn: GitHubAgentPullRequests.BeforeWrite
+    ) async throws -> [String: Any] {
+        guard let targets = args.pullRequests, (1...20).contains(targets.count) else {
+            throw WorkspaceError("Pass between 1 and 20 pull requests.")
+        }
+        let (config, instructions) = try preparePullRequestGuide(inheriting: inheritedModel)
+        var outcomes: [[String: Any]] = []
+        for target in targets {
+            try validateTurn()
+            var identity = target.suppliedIdentity
+            do {
+                let reference = try target.reference(in: service.repository)
+                identity = GitHubAgentPullRequests.identity(reference)
+                let details = try await service.reader.linkedPullRequestDetails(for: reference)
+                _ = try await service.reader.repository(matching: service.repository)
+                try validateTurn()
+                guard pullRequestGuideSettings.isEnabled else { throw PullRequestGuideError.disabled }
+                identity["outcome"] = try startAgentPullRequestGuide(reader: service.reader, details: details,
+                                                                     config: config, instructions: instructions)
+                identity["detail"] = NSNull()
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try validateTurn()
+                identity["outcome"] = "failed"
+                identity["detail"] = error.localizedDescription
+            }
+            outcomes.append(identity)
+        }
+        return ["guides": outcomes]
+    }
+
+    private func agentPullRequestGuideResult(_ details: GitHubPullRequestDetails) -> [String: Any] {
+        let state = pullRequestGuides[details.reference]
+        var result = GitHubAgentPullRequests.identity(details.reference)
+        result["currentHeadSha"] = details.headOID
+        result["stale"] = state?.guide.map { $0.headOID != details.headOID } ?? false
+        result["guide"] = NSNull()
+        let date = ISO8601DateFormatter()
+        if let guide = state?.guide {
+            let stops = guide.stops.map { stop -> [String: Any] in
+                ["title": stop.title, "summary": stop.summary,
+                 "attention": stop.attention.map { ["kind": $0.kind.rawValue, "note": $0.note] } as Any? ?? NSNull(),
+                 "excerpts": stop.excerpts.map { excerpt in
+                    ["path": excerpt.anchor.path, "side": excerpt.anchor.side.rawValue, "start": excerpt.anchor.start,
+                     "end": excerpt.anchor.end, "caption": excerpt.anchor.caption] as [String: Any]
+                 },
+                 "files": stop.files.map { ["path": $0.path, "note": $0.note] },
+                 "notes": stop.notes.map { ["path": $0.path, "line": $0.line, "title": $0.title, "body": $0.body] as [String: Any] },
+                 "questions": stop.questions]
+            }
+            result["guide"] = ["headSha": guide.headOID, "generatedAt": date.string(from: guide.generatedAt),
+                               "modelSelection": ["instanceId": guide.model.provider.rawValue, "model": guide.model.model],
+                               "stops": stops, "limitedContext": guide.limitedContext] as [String: Any]
+        }
+        let changedAt = state?.runUpdatedAt.map(date.string(from:)) ?? date.string(from: now())
+        switch state?.run ?? .idle {
+        case .idle:
+            result["run"] = NSNull()
+        case .running(let head):
+            result["run"] = ["_tag": "Running", "headSha": head, "startedAt": changedAt]
+        case .failed(let error, let head):
+            result["run"] = ["_tag": "Failed", "headSha": head ?? details.headOID, "failedAt": changedAt,
+                             "detail": error.localizedDescription]
+        }
+        return result
+    }
+
     private func startPullRequestWatchLoop() {
         guard pullRequestWatchLoop == nil, workspace.projects.contains(where: { project in
             project.conversations.contains {
@@ -6141,8 +6419,12 @@ extension WorkspaceModel {
                     continue
                 }
                 let next = watch.cursor.advance(snapshot, reference: watch.reference)
-                if next.cursor != watch.cursor || next.wake != nil {
+                let latestLink = ThreadPullRequestLink(snapshot.details)
+                let oldLink = current.thread.pullRequestLinks.first { $0.reference == watch.reference }
+                if next.cursor != watch.cursor || next.wake != nil
+                    || oldLink?.snapshot != latestLink.snapshot || oldLink?.title != latestLink.title {
                     try? savePullRequestThread(key) { thread in
+                        thread.setPullRequestLink(snapshot.details)
                         if next.ended {
                             thread.pullRequestWatches?.removeAll { $0.id == watch.id }
                         } else if let index = thread.pullRequestWatches?.firstIndex(where: { $0.id == watch.id }) {

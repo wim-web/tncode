@@ -51,7 +51,7 @@ struct GitHubPullRequestListNode: Decodable, Sendable {
         let nodes: [Review?]
     }
 
-    private let reviewDecision: String?
+    let reviewDecision: String?
     private let latestReviews: Reviews?
     let mergeable: String
     let commits: Commits?
@@ -131,7 +131,8 @@ extension GitHubReader {
     }
 
     func pullRequestList(
-        _ query: PullRequestListQuery, in repository: GitHubRepository, viewer: String = "", after cursor: String? = nil
+        _ query: PullRequestListQuery, in repository: GitHubRepository, viewer: String = "", after cursor: String? = nil,
+        pageSize: Int = 50
     ) async throws -> GitHubPullRequestListPage {
         guard !query.needsViewer || !viewer.isEmpty else { throw ReadError.invalidResponse(.pullRequests) }
         let fields = """
@@ -164,7 +165,7 @@ extension GitHubReader {
             document = """
                 query($search: String!, $after: String) {
                     viewer { login }
-                    items: search(query: $search, type: ISSUE, first: 50, after: $after) {
+                    items: search(query: $search, type: ISSUE, first: \(pageSize), after: $after) {
                         \(pageInfo)
                         nodes { ... on PullRequest { \(fields) } }
                     }
@@ -177,7 +178,7 @@ extension GitHubReader {
                 query($owner: String!, $name: String!, $after: String) {
                     viewer { login }
                     repository(owner: $owner, name: $name) {
-                        items: pullRequests(first: 50, after: $after, \(states)orderBy: {field: UPDATED_AT, direction: DESC}) {
+                        items: pullRequests(first: \(pageSize), after: $after, \(states)orderBy: {field: UPDATED_AT, direction: DESC}) {
                             \(pageInfo)
                             nodes { \(fields) }
                         }

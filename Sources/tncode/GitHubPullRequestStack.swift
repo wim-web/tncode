@@ -344,7 +344,8 @@ extension GitHubReader {
     }
 
     func runPullRequestStackAction(
-        _ action: GitHubStackAction, stack: GitHubPullRequestStack, shownHead: String
+        _ action: GitHubStackAction, stack: GitHubPullRequestStack, shownHead: String,
+        requireCheckout: Bool = false, beforeWrite: (@MainActor @Sendable () throws -> Void)? = nil
     ) async throws -> GitHubStackActionResult {
         let coordinator = RunningGitHubStackActions.shared
         let key = RunningGitHubStackActions.Key(repository: stack.reference.repository, number: stack.number)
@@ -360,6 +361,8 @@ extension GitHubReader {
                 throw GitHubStackError.changed
             }
             let access = try await pullRequestStackAccess(for: fresh, shownHead: shownHead)
+            if requireCheckout { _ = try await repository(matching: fresh.reference.repository) }
+            try await beforeWrite?()
             switch action {
             case .merge(let method):
                 guard fresh.canMergeLayers, access.canMerge, access.mergeMethods.contains(method),

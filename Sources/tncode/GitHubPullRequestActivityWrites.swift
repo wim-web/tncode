@@ -262,7 +262,8 @@ extension GitHubReader {
     @MainActor
     func writePullRequestActivity(_ change: GitHubPullRequestActivityChange, details: GitHubPullRequestDetails,
                                   expected target: GitHubPullRequestActivityTarget,
-                                  receipts: UserDefaults = .standard) async throws {
+                                  receipts: UserDefaults = .standard,
+                                  requireCheckout: Bool = false, beforeWrite: (@MainActor () throws -> Void)? = nil) async throws {
         let response = try await readActivity(
             "PullRequestActivitySubject", details: details, subjectID: change.subjectID, subjectFields: change.subjectFields
         )
@@ -280,9 +281,10 @@ extension GitHubReader {
             let data = try JSONSerialization.data(withJSONObject: mutation.variables, options: [.sortedKeys])
             receipt = Self.activityReceiptKey(mutation.name, target: current, data: data)
         }
-        try await performActivityWrite(receipt: receipt, receipts: receipts) { beforeWrite in
+        if requireCheckout { _ = try await repository(matching: current.reference.repository) }
+        try await performActivityWrite(receipt: receipt, receipts: receipts, beforeWrite: beforeWrite) { authorize in
             let acknowledgement: ActivityMutationResponse = try await activityGraphQL(
-                mutation.query, variables: mutation.variables, beforeWrite: beforeWrite
+                mutation.query, variables: mutation.variables, beforeWrite: authorize
             )
             guard let result = acknowledgement.payload?.result ?? acknowledgement.payload?.commentEdge?.node,
                   !result.id.isEmpty,
@@ -297,7 +299,8 @@ extension GitHubReader {
     @MainActor
     func submitPullRequestReview(_ verdict: GitHubPullRequestReviewVerdict, body: String, comments: [PullRequestLineComment],
                                  details: GitHubPullRequestDetails, expected target: GitHubPullRequestActivityTarget,
-                                 receipts: UserDefaults = .standard) async throws {
+                                 receipts: UserDefaults = .standard,
+                                  requireCheckout: Bool = false, beforeWrite: (@MainActor () throws -> Void)? = nil) async throws {
         let body = body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : body
         guard body.utf16.count <= 65_536 else { throw GitHubPullRequestActivityError.invalidComment }
         guard verdict == .approve || !body.isEmpty || (verdict == .comment && !comments.isEmpty) else {
@@ -319,9 +322,10 @@ extension GitHubReader {
         let reference = current.reference
         let endpoint = "repos/\(reference.repository.slug)/pulls/\(reference.number)/reviews"
         let receipt = Self.activityReceiptKey("review", target: current, data: data)
-        try await performActivityWrite(receipt: receipt, receipts: receipts) { beforeWrite in
+        if requireCheckout { _ = try await repository(matching: current.reference.repository) }
+        try await performActivityWrite(receipt: receipt, receipts: receipts, beforeWrite: beforeWrite) { authorize in
             let acknowledgement: ReviewSubmissionResponse = try decodeActivity(
-                try await activityAPI(endpoint, data: data, beforeWrite: beforeWrite)
+                try await activityAPI(endpoint, data: data, beforeWrite: authorize)
             )
             guard acknowledgement.id > 0, acknowledgement.user.nodeID == current.viewerID,
                   acknowledgement.state == verdict.acknowledgementState, acknowledgement.commitID == current.headOID,
@@ -339,12 +343,13 @@ extension GitHubReader {
     }
 
     @MainActor
-    private func performActivityWrite(receipt: String?, receipts: UserDefaults,
+    private func performActivityWrite(receipt: String?, receipts: UserDefaults, beforeWrite: (@MainActor () throws -> Void)?,
                                       send: (@escaping @MainActor () throws -> Void) async throws -> Void) async throws {
         var started = false
         do {
             try await send {
                 try Task.checkCancellation()
+                try beforeWrite?()
                 if let receipt {
                     guard !receipts.bool(forKey: receipt) else { throw GitHubPullRequestActivityError.acknowledgementLost }
                     receipts.set(true, forKey: receipt)

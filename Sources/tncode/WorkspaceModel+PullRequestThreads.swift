@@ -273,7 +273,7 @@ private extension Conversation {
         let match = pullRequestLinks.contains { $0.reference == details.reference }
         guard match != linked else { return }
         if linked {
-            linkedPullRequests = pullRequestLinks + [.init(reference: details.reference, title: details.pullRequest.title)]
+            linkedPullRequests = pullRequestLinks + [.init(details)]
         } else {
             let remaining = pullRequestLinks.filter { $0.reference != details.reference }
             linkedPullRequests = remaining.isEmpty ? nil : remaining

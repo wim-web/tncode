@@ -145,7 +145,7 @@ extension GitHubAgentPullRequests {
 
 extension Conversation {
     mutating func setPullRequestLink(_ details: GitHubPullRequestDetails) {
-        let link = ThreadPullRequestLink(reference: details.reference, title: details.pullRequest.title)
+        let link = ThreadPullRequestLink(details)
         var links = pullRequestLinks
         if let index = links.firstIndex(where: { $0.reference == link.reference }) { links[index] = link }
         else { links.append(link) }

@@ -267,7 +267,7 @@ extension GitHubReader {
 
     func performPullRequestAction(
         _ action: GitHubPullRequestAction, on observed: GitHubPullRequestLifecycle, workflowRunIDs: [Int] = [],
-        beforeWrite: (@MainActor @Sendable () throws -> Void)? = nil
+        requireCheckout: Bool = false, beforeWrite: (@MainActor @Sendable () throws -> Void)? = nil
     ) async throws -> GitHubPullRequestActionResult {
         try await GitHubPullRequestActionLock.shared.run(for: observed.reference) {
             let current = try await self.pullRequestLifecycle(for: observed.reference)
@@ -286,6 +286,7 @@ extension GitHubReader {
             if case .updateBranch = action, try await self.pullRequestBranchIsCurrent(current) {
                 return .branchAlreadyCurrent
             }
+            if requireCheckout { _ = try await self.repository(matching: current.reference.repository) }
             try await beforeWrite?()
             return try await self.writePullRequestAction(action, on: current)
         }

@@ -101,7 +101,7 @@ enum PullRequestGuideError: LocalizedError {
 
 struct PullRequestGuideState {
     enum Run {
-        case idle, running, failed(Error, headOID: String? = nil)
+        case idle, running(headOID: String), failed(Error, headOID: String? = nil)
 
         var isRunning: Bool {
             if case .running = self { return true }
@@ -111,6 +111,7 @@ struct PullRequestGuideState {
 
     var guide: PullRequestGuide?
     var run: Run = .idle
+    var runUpdatedAt: Date?
 }
 
 struct PullRequestGuideInput: Encodable {

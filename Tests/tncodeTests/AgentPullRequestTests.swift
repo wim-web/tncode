@@ -34,6 +34,257 @@ final class AgentPullRequestTests: XCTestCase {
         XCTAssertEqual(fixture.writes, "merge\n")
     }
 
+    func testImmediateMergeDoesNotEnrollInMergeQueue() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        try fixture.phase("queue")
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let args: [String: Any] = ["number": 42, "expectedHeadSha": fixture.head, "auto": false]
+        let immediate = try worker.invoke(.merge, arguments: args, thread: fixture.owner, prompt: turn)
+        try await until { worker.result(immediate) != nil }
+        XCTAssertNotNil(worker.result(immediate)?.error)
+        XCTAssertNil(fixture.writes)
+
+        let auto = try worker.invoke(.merge, arguments: args.merging(["auto": true]) { _, value in value },
+                                     thread: fixture.owner, prompt: turn)
+        try await until { worker.result(auto) != nil }
+        XCTAssertEqual(try worker.value(auto)["state"] as? String, "open")
+        XCTAssertEqual(fixture.writes, "auto\n")
+    }
+
+    func testStackMergePinsEveryOpenLayerBeforeApproval() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        let lowerHead = String(repeating: "b", count: 40)
+        try fixture.stack(lowerHead: lowerHead)
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let args: [String: Any] = ["number": 42, "expectedHeadSha": fixture.head, "stack": true]
+        let changed = try worker.invoke(.merge, arguments: args, thread: fixture.owner, prompt: turn)
+        try await until { model.pendingToolApproval?.requestID == changed.uuidString }
+        XCTAssertTrue(try XCTUnwrap(model.pendingToolApproval?.details).contains("#41 at " + lowerHead))
+        try fixture.stack(lowerHead: String(repeating: "c", count: 40))
+        model.respond(to: changed.uuidString, with: .approve)
+        try await until { worker.result(changed) != nil }
+        XCTAssertNotNil(worker.result(changed)?.error)
+        XCTAssertNil(fixture.writes)
+
+        let pinned = try worker.invoke(.merge, arguments: args, thread: fixture.owner, prompt: turn)
+        try await until { model.pendingToolApproval?.requestID == pinned.uuidString }
+        model.respond(to: pinned.uuidString, with: .approve)
+        try await until { worker.result(pinned) != nil }
+        XCTAssertEqual(try worker.value(pinned)["state"] as? String, "merged")
+        XCTAssertEqual(fixture.writes, "merge-stack\n")
+    }
+
+    func testTargetlessReadUsesForkUpstreamAndRejectsAmbiguity() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        try fixture.git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "Fixture"])
+        try fixture.git(["branch", "-M", "topic"])
+        try fixture.git(["remote", "add", "contributor", "https://github.com/contributor/workspace.git"])
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+
+        let ambiguous = try worker.invoke(.read, arguments: [:], thread: fixture.owner, prompt: turn)
+        try await until { worker.result(ambiguous) != nil }
+        XCTAssertTrue(try XCTUnwrap(worker.result(ambiguous)?.error).contains("multiple remotes"))
+        try fixture.git(["update-ref", "refs/remotes/contributor/topic", "HEAD"])
+        try fixture.git(["branch", "--set-upstream-to=contributor/topic", "topic"])
+        try fixture.git(["branch", "-m", "local-name"])
+        let fork = try worker.invoke(.read, arguments: [:], thread: fixture.owner, prompt: turn)
+        try await until { worker.result(fork) != nil }
+        XCTAssertEqual(try worker.value(fork)["number"] as? Int, 42)
+    }
+
+    func testReadsReachPageTwoAndRespectResolvedFilter() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        try fixture.installActivity()
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let id = try worker.invoke(.read, arguments: ["number": 42, "include": ["comments", "threads", "reviews"]],
+                                   thread: fixture.owner, prompt: turn)
+        try await until { worker.result(id) != nil }
+        let first = try worker.value(id)
+        XCTAssertEqual((first["comments"] as? [[String: Any]])?.last?["id"] as? String, "resolved-comment")
+        XCTAssertTrue((first["comments"] as? [[String: Any]])?.contains { $0["id"] as? String == "page-two" } == true)
+        XCTAssertEqual((first["threads"] as? [[String: Any]])?.map { $0["id"] as? String }, ["open-thread"])
+        XCTAssertEqual(first["unresolvedThreads"] as? Int, 1)
+
+        let cursor = try XCTUnwrap(first["reviewsNextCursor"] as? String)
+        let second = try worker.invoke(.read, arguments: ["number": 42, "cursor": cursor], thread: fixture.owner, prompt: turn)
+        try await until { worker.result(second) != nil }
+        XCTAssertEqual((try worker.value(second)["reviews"] as? [[String: Int]])?.first?["id"], 11)
+
+        let resolved = try worker.invoke(.read, arguments: ["number": 42, "include": ["threads"], "includeResolved": true],
+                                         thread: fixture.owner, prompt: turn)
+        try await until { worker.result(resolved) != nil }
+        XCTAssertEqual((try worker.value(resolved)["threads"] as? [[String: Any]])?.count, 2)
+    }
+
+    func testDiffCursorPreservesPatchAndRefusesAChangedHead() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        let patch = String(repeating: "+仕上げ", count: 12_000)
+        try patch.write(to: fixture.root.appendingPathComponent("diff"), atomically: true, encoding: .utf8)
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+
+        let first = try worker.invoke(.read, arguments: ["number": 42, "include": ["diff"]], thread: fixture.owner, prompt: turn)
+        try await until { worker.result(first) != nil }
+        let firstPage = try XCTUnwrap(try worker.value(first)["diff"] as? [String: Any])
+        let cursor = try XCTUnwrap(firstPage["nextCursor"] as? String)
+        XCTAssertEqual(firstPage["truncated"] as? Bool, true)
+
+        let options: [String: Any] = ["number": 42, "cursor": cursor]
+        let next = try worker.invoke(.read, arguments: options, thread: fixture.owner, prompt: turn)
+        try await until { worker.result(next) != nil }
+        let nextPage = try XCTUnwrap(try worker.value(next)["diff"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(firstPage["patch"] as? String) + XCTUnwrap(nextPage["patch"] as? String), patch)
+        XCTAssertEqual(nextPage["truncated"] as? Bool, false)
+        try fixture.phase("head-changed")
+
+        let outdated = try worker.invoke(.read, arguments: options, thread: fixture.owner, prompt: turn)
+        try await until { worker.result(outdated) != nil }
+        XCTAssertNotNil(worker.result(outdated)?.error)
+    }
+
+    func testRespondReportsPartialReplyAndCanRetryResolutionAlone() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        try fixture.installActivity()
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let args: [String: Any] = ["number": 42, "reviewThreadId": "open-thread", "resolved": true]
+        try fixture.installActivitySubject(canResolve: false)
+        let reply = try worker.invoke(.respond, arguments: args.merging(["body": "Fixed in the next revision."]) { _, value in value },
+                                      thread: fixture.owner, prompt: turn)
+        try await until { worker.result(reply) != nil }
+        XCTAssertTrue(try XCTUnwrap(worker.result(reply)?.error).contains("Retry without body"))
+        XCTAssertEqual(fixture.writes, "reply\n")
+
+        try fixture.installActivitySubject(canResolve: true)
+        let resolve = try worker.invoke(.respond, arguments: args, thread: fixture.owner, prompt: turn)
+        try await until { worker.result(resolve) != nil }
+        let result = try worker.value(resolve)
+        XCTAssertEqual(result["replied"] as? Bool, false)
+        XCTAssertEqual(result["resolved"] as? Bool, true)
+        XCTAssertEqual(fixture.writes, "reply\nresolved\n")
+    }
+
+    func testRepositoryListContinuesWithTheSameSearchAndInvolvement() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        try fixture.installList()
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let args: [String: Any] = ["involvement": "authored", "query": "Fixture", "limit": 1]
+        let first = try worker.invoke(.list, arguments: args, thread: fixture.owner, prompt: turn)
+        try await until { worker.result(first) != nil }
+        let result = try worker.value(first)
+        XCTAssertEqual((result["pullRequests"] as? [[String: Any]])?.first?["number"] as? Int, 42)
+        let cursor = try XCTUnwrap(result["nextCursor"] as? String)
+        let next = try worker.invoke(.list, arguments: args.merging(["cursor": cursor]) { _, value in value },
+                                     thread: fixture.owner, prompt: turn)
+        try await until { worker.result(next) != nil }
+        XCTAssertEqual((try worker.value(next)["pullRequests"] as? [[String: Any]])?.first?["number"] as? Int, 43)
+        XCTAssertTrue(try worker.value(next)["nextCursor"] is NSNull)
+
+        let foreign = try worker.invoke(.list, arguments: ["involvement": "reviewing", "cursor": cursor],
+                                        thread: fixture.owner, prompt: turn)
+        try await until { worker.result(foreign) != nil }
+        XCTAssertNotNil(worker.result(foreign)?.error)
+    }
+
+    func testBulkLinksUseIdentityAndOnlyUnlinkKnownMatchingStates() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let urls = [
+            fixture.url, "https://github.com/Fixture/Workspace/pull/42/files",
+            "https://github.com/fixture/workspace/pull/43", "https://github.com/fixture/other/pull/42",
+        ]
+        for retry in [false, true] {
+            let id = try worker.invoke(.linkBatch, arguments: ["urls": urls], thread: fixture.owner, prompt: turn)
+            try await until { model.pendingToolApproval?.requestID == id.uuidString }
+            XCTAssertEqual(fixture.savedOwner(model)?.pullRequestLinks.count, retry ? 2 : 0)
+            model.respond(to: id.uuidString, with: .approve)
+            try await until { worker.result(id) != nil }
+            let result = try worker.value(id)
+            let linked = try XCTUnwrap(result[retry ? "alreadyLinked" : "linked"] as? [[String: Any]])
+            XCTAssertEqual(linked.first?["numbers"] as? [Int], [42, 43])
+            XCTAssertEqual(result["linkedCount"] as? Int, 2)
+            XCTAssertEqual(result["invalidUrls"] as? [String], [urls[3]])
+        }
+        let filtered = try worker.invoke(.listLinks, arguments: ["states": ["closed"]], thread: fixture.owner, prompt: turn)
+        try await until { worker.result(filtered) != nil }
+        XCTAssertEqual((try worker.value(filtered)["pullRequests"] as? [[String: Any]])?.first?["number"] as? Int, 43)
+
+        let id = try worker.invoke(.unlinkBatch, arguments: ["states": ["closed", "merged"]], thread: fixture.owner, prompt: turn)
+        try await until { model.pendingToolApproval?.requestID == id.uuidString }
+        model.respond(to: id.uuidString, with: .approve)
+        try await until { worker.result(id) != nil }
+        let result = try worker.value(id)
+        XCTAssertEqual(result["unlinkedCount"] as? Int, 1)
+        XCTAssertEqual(result["remaining"] as? Int, 1)
+        XCTAssertEqual(fixture.savedOwner(model)?.pullRequestLinks.map(\.reference.number), [42])
+    }
+
+    func testGuideBatchReturnsStartedRunningAndFailedThenReadsStaleness() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let targets = [["url": fixture.url], ["url": fixture.url], ["url": "https://github.com/fixture/other/pull/42"]]
+        let disabled = try worker.invoke(.writeGuides, arguments: ["pullRequests": targets], thread: fixture.owner, prompt: turn)
+        try await until { worker.result(disabled) != nil }
+        XCTAssertNotNil(worker.result(disabled)?.error)
+        XCTAssertEqual(fixture.workers.count, 1)
+
+        try model.savePullRequestGuideSettings(.init(isEnabled: true))
+        let id = try worker.invoke(.writeGuides, arguments: ["pullRequests": targets], thread: fixture.owner, prompt: turn)
+        try await until { worker.result(id) != nil }
+        let statuses = try XCTUnwrap(try worker.value(id)["guides"] as? [[String: Any]])
+        XCTAssertEqual(statuses.map { $0["outcome"] as? String }, ["started", "running", "failed"])
+        try await until {
+            if case .failed? = model.pullRequestGuides.values.first?.run { return true }
+            return fixture.workers.last?.guideRequests.count == 1
+        }
+        if case .failed(let error, _)? = model.pullRequestGuides.values.first?.run {
+            return XCTFail("Guide generation failed: \(error)")
+        }
+        let guideWorker = try XCTUnwrap(fixture.workers.last)
+        XCTAssertFalse(guideWorker === worker)
+
+        let running = try worker.invoke(.readGuide, arguments: ["number": 42], thread: fixture.owner, prompt: turn)
+        try await until { worker.result(running) != nil }
+        XCTAssertEqual((try worker.value(running)["run"] as? [String: Any])?["headSha"] as? String, fixture.head)
+        guideWorker.emit(.reviewGuide("""
+            {"stops":[{"title":"Example","summary":"The example changed.","excerpts":[],"files":[{"path":"Example.swift","note":"Review it."}],"notes":[],"questions":[]}]}
+            """))
+        try await until { model.pullRequestGuides.values.first?.guide != nil }
+        try fixture.phase("head-changed")
+
+        let stale = try worker.invoke(.readGuide, arguments: ["number": 42], thread: fixture.owner, prompt: turn)
+        try await until { worker.result(stale) != nil }
+        let saved = try worker.value(stale)
+        XCTAssertEqual(saved["stale"] as? Bool, true)
+        XCTAssertNotNil(saved["guide"] as? [String: Any])
+        XCTAssertEqual(fixture.workers.count, 2)
+    }
+
     func testWatchQueuesForItsOwnerAcrossSelectionAndRestart() async throws {
         let fixture = try PullRequestAgentFixture(permission: .fullAccess)
         defer { fixture.close() }
@@ -143,6 +394,90 @@ private final class PullRequestAgentFixture {
 
     var writes: String? { try? String(contentsOf: root.appendingPathComponent("writes"), encoding: .utf8) }
 
+    let head = String(repeating: "a", count: 40)
+    let url = "https://github.com/fixture/workspace/pull/42"
+
+    func git(_ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.currentDirectoryURL = checkout
+        process.arguments = arguments
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw WorkspaceError("Fixture Git command failed.") }
+    }
+
+    private func json(_ object: Any, to file: String) throws {
+        try JSONSerialization.data(withJSONObject: object).write(to: root.appendingPathComponent(file))
+    }
+
+    func stack(lowerHead: String) throws {
+        let layers = [(41, lowerHead), (42, head)].map { number, head in
+            ["number": number, "state": "open", "draft": false, "title": "Layer \(number)",
+             "head": ["ref": "branch-\(number)", "sha": head]] as [String: Any]
+        }
+        let stack: [String: Any] = ["number": 7, "id": 123, "base": "main", "pull_requests": layers]
+        try json([stack], to: "stacks.json")
+        try json(stack, to: "stack.json")
+        let access: [String: Any] = [
+            "id": "fixture-pr", "number": 42, "headRefOid": head, "state": "OPEN",
+            "isDraft": false, "mergeStateStatus": "CLEAN",
+        ]
+        try json(["data": ["repository": ["nameWithOwner": "fixture/workspace", "viewerPermission": "WRITE",
+                                         "squashMergeAllowed": true, "rebaseMergeAllowed": false, "mergeCommitAllowed": false,
+                                         "autoMergeAllowed": true, "pullRequest": access]]], to: "stack-access.json")
+    }
+
+    func installList() throws {
+        for (number, after) in [(42, "page-two"), (43, nil)] {
+            let row: [String: Any] = ["number": number, "title": "Fixture", "repository": ["nameWithOwner": "fixture/workspace"],
+                                       "author": ["login": "owner"], "isDraft": false, "state": "OPEN", "mergeable": "MERGEABLE",
+                                       "headRefName": "topic", "baseRefName": "main", "createdAt": "2026-01-01T00:00:00Z",
+                                       "updatedAt": "2026-01-01T00:00:00Z", "additions": 1, "deletions": 0]
+            let items: [String: Any] = ["pageInfo": ["hasNextPage": after != nil, "endCursor": after as Any? ?? NSNull()],
+                                        "nodes": [row]]
+            try json(["data": ["viewer": ["login": "owner"], "items": items]], to: "list-\(number).json")
+        }
+    }
+
+    func installActivitySubject(canResolve: Bool) throws {
+        let target = ["id": "fixture-pr", "number": 42, "url": url, "headRefOid": head,
+                      "viewerDidAuthor": false, "locked": false, "state": "OPEN"] as [String: Any]
+        let subject = ["id": "open-thread", "__typename": "PullRequestReviewThread", "parent": ["id": "fixture-pr"],
+                       "isResolved": false, "viewerCanReply": true, "viewerCanResolve": canResolve] as [String: Any]
+        try json(["data": ["viewer": ["id": "viewer"], "node": subject, "repository": [
+            "viewerPermission": "WRITE", "isArchived": false, "pullRequest": target,
+        ]]], to: "activity-Subject.json")
+    }
+
+    func installActivity() throws {
+        func page(_ nodes: [[String: Any]], next: String? = nil) -> [String: Any] {
+            ["nodes": nodes, "pageInfo": ["hasNextPage": next != nil, "endCursor": next as Any? ?? NSNull()]]
+        }
+        func comment(_ id: String, day: Int, kind: String = "IssueComment") -> [String: Any] {
+            ["id": id, "__typename": kind, "author": ["login": "reviewer", "__typename": "User"], "body": id,
+             "createdAt": "2026-01-0\(day)T00:00:00Z", "url": url + "#\(id)",
+             "viewerCanUpdate": false, "viewerCanReact": false, "isMinimized": false]
+        }
+        func thread(_ id: String, comment: [String: Any], resolved: Bool) -> [String: Any] {
+            ["id": id, "path": "Example.swift", "line": 1, "isResolved": resolved, "isOutdated": false,
+             "viewerCanReply": false, "viewerCanResolve": false, "viewerCanUnresolve": false, "comments": page([comment])]
+        }
+        func response(_ operation: String, _ fields: [String: Any]) throws {
+            let target: [String: Any] = ["id": "fixture-pr", "number": 42, "url": url, "headRefOid": head,
+                                         "viewerDidAuthor": false, "locked": false, "state": "OPEN"]
+            try json(["data": ["viewer": ["id": "viewer"], "repository": ["viewerPermission": "WRITE", "isArchived": false,
+                "pullRequest": target.merging(fields) { _, replacement in replacement }]]], to: "activity-\(operation).json")
+        }
+        try response("Target", [:])
+        try response("Timeline", ["timelineItems": page([comment("first", day: 1)], next: "second")])
+        try response("Timeline-second", ["timelineItems": page([comment("page-two", day: 2)])])
+        try response("Threads", ["reviewThreads": page([
+            thread("open-thread", comment: comment("open-comment", day: 3, kind: "PullRequestReviewComment"), resolved: false),
+            thread("resolved-thread", comment: comment("resolved-comment", day: 4, kind: "PullRequestReviewComment"), resolved: true),
+        ])])
+    }
+
     func phase(_ value: String) throws {
         try value.write(to: root.appendingPathComponent("phase"), atomically: true, encoding: .utf8)
     }
@@ -185,6 +520,7 @@ private final class PullRequestAgentWorker: PiConnection {
     var onEvent: ((PiEvent) -> Void)?
     var onClose: (() -> Void)?
     private var commands: [any Encodable] = []
+    var guideRequests: [GeneratePullRequestGuide] { commands.compactMap { $0 as? GeneratePullRequestGuide } }
     var prompts: [SendPrompt] { commands.compactMap { $0 as? SendPrompt } }
     var open: OpenConversation? { commands.compactMap { $0 as? OpenConversation }.first }
 
@@ -210,6 +546,12 @@ private final class PullRequestAgentWorker: PiConnection {
                       "threadID": thread.uuidString, "turnID": prompt.turnID.uuidString,
                       "argumentsJSON": String(decoding: data, as: UTF8.self)])
         return id
+    }
+
+    func value(_ id: UUID) throws -> [String: Any] {
+        let result = try XCTUnwrap(result(id))
+        let json = try XCTUnwrap(result.resultJSON, result.error ?? "Missing result")
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
     }
 
     func result(_ id: UUID) -> PullRequestToolResult? {

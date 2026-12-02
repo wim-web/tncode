@@ -48,3 +48,47 @@ test("PR tools reject idle calls and cancel in-flight requests when the turn end
   assert.deepEqual(events.map(({ type }) => type), ["pullRequestTool", "pullRequestToolCancelled"]);
   assert.equal(events[1].requestID, events[0].requestID);
 });
+
+
+test("GitHub tools advertise batch caps and route expanded arguments through MCP", async (t) => {
+  const threadID = randomUUID();
+  const turnID = randomUUID();
+  const requests = [];
+  const bridge = createPullRequestTools({
+    enabled: true, threadID, currentTurn: () => turnID, redact: String,
+    emit(event) {
+      requests.push(event);
+      bridge.respond({ ...event, resultJSON: "{}" });
+    },
+  });
+  const server = await startMcpServer({ tools: bridge.tools });
+  t.after(() => server.close());
+  const connection = await connectMcpTools({ server: mcpServerName, config: server.config });
+  t.after(() => connection.close());
+  assert.equal(connection.tools.length, 18);
+  const get = (name) => connection.tools.find((tool) => tool.name === "mcp__tncode__" + name);
+  const execute = (name, args) => get(name).execute("call", args, new AbortController().signal);
+  const url = "https://github.com/fixture/workspace/pull/42";
+  for (const [name, args] of [
+    ["link_pull_requests", { urls: Array(101).fill(url) }],
+    ["unlink_pull_requests", { states: [] }],
+    ["write_pull_request_guides", { pullRequests: Array(21).fill({ url }) }],
+  ]) {
+    const reply = await execute(name, args);
+    assert.equal(reply.isError, true);
+  }
+  assert.equal(requests.length, 0);
+  for (const [name, args] of [
+    ["link_pull_requests", { urls: [url] }],
+    ["unlink_pull_requests", { states: ["merged"] }],
+    ["write_pull_request_guides", { pullRequests: [{ url }, { repository: "fixture/workspace", number: 43 }] }],
+    ["read_pull_request_guide", { url }],
+    ["pull_request_read", { number: 42, include: ["threads"], includeResolved: true }],
+    ["pull_request_merge", { number: 42, expectedHeadSha: "a".repeat(40), auto: false, stack: true }],
+  ]) {
+    const reply = await execute(name, args);
+    assert.deepEqual(JSON.parse(reply.content[0].text), {});
+    assert.equal(requests.at(-1).name, name);
+    assert.deepEqual(JSON.parse(requests.at(-1).argumentsJSON), args);
+  }
+});
