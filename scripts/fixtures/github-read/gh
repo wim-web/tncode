@@ -362,6 +362,26 @@ JSON
 esac
 
 case "$*" in
+    "api repos/${expected_repo#github.com/}/actions/runs --hostname github.com --method GET -f head_sha=$head -f per_page=100")
+        if [ "$mode" = check-logs-workflows ]; then
+            /bin/cat <<JSON
+{
+  "total_count": 8,
+  "workflow_runs": [
+    {"id":58008,"name":"Existing check","head_sha":"$head","head_branch":"fixture-branch","status":"completed","conclusion":"failure","pull_requests":[]},
+    {"id":58009,"name":"Queued workflow","head_sha":"$head","head_branch":"fixture-branch","status":"queued","pull_requests":[{"number":42}]},
+    {"id":58010,"name":"Awaiting approval","head_sha":"$head","head_branch":"fixture-branch","status":"completed","conclusion":"action_required","pull_requests":[{"number":42}]},
+    {"id":58011,"name":"Other pull request","head_sha":"$head","head_branch":"fixture-branch","status":"completed","conclusion":"success","pull_requests":[{"number":43}]},
+    {"id":58012,"name":"Wrong head","head_sha":"ffffffffffffffffffffffffffffffffffffffff","head_branch":"fixture-branch","status":"queued","pull_requests":[{"number":42}]},
+    {"id":58013,"name":"Wrong branch","head_sha":"$head","head_branch":"some-other-branch","status":"queued","pull_requests":[{"number":42}]},
+    {"id":58014,"name":"Unassociated workflow","head_sha":"$head","head_branch":"fixture-branch","status":"waiting","pull_requests":[]}
+  ]
+}
+JSON
+        else
+            printf '{"total_count":0,"workflow_runs":[]}\n'
+        fi
+        ;;
     "api repos/${expected_repo#github.com/}/actions/jobs/61001 --hostname github.com --method GET" | \
     "api repos/${expected_repo#github.com/}/actions/jobs/61002 --hostname github.com --method GET")
         job=${2##*/}
@@ -372,6 +392,13 @@ case "$*" in
         if [ "$mode" = check-logs-mismatched-head ]; then head=ffffffffffffffffffffffffffffffffffffffff; fi
         printf '{"id":%s,"run_id":%s,"head_sha":"%s","html_url":"%s/%s","status":"%s"}\n' \
             "$job" "$run" "$head" "$actions_url" "$job" "$status"
+        ;;
+    "api repos/${expected_repo#github.com/}/actions/jobs/61002/rerun --hostname github.com --method POST")
+        case "$mode" in
+            check-logs-rerun) exit 0 ;;
+            check-logs-rerun-denied) printf '%s\n' 'gh: Resource not accessible (HTTP 403)' >&2; exit 1 ;;
+            *) exit 65 ;;
+        esac
         ;;
     "api repos/${expected_repo#github.com/}/actions/jobs/61001/logs --hostname github.com --method GET --allow-escape-sequences")
         printf 'ONLY-BUILD-61001\n'

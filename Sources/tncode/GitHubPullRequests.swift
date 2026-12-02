@@ -109,18 +109,41 @@ struct GitHubPullRequestDetails: Sendable {
 }
 
 struct GitHubCheck: Decodable, Sendable {
+    enum Phase: CaseIterable {
+        case failed, actionRequired, pending, completed, unknown
+
+        init(status: String) {
+            switch status {
+            case "FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "STALE": self = .failed
+            case "ACTION_REQUIRED": self = .actionRequired
+            case "PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED": self = .pending
+            case "SUCCESS", "NEUTRAL", "SKIPPED", "COMPLETED": self = .completed
+            default: self = .unknown
+            }
+        }
+    }
+
     let name: String
     let workflowName: String?
     let status: String
     let url: URL?
     let actionsJob: GitHubActionsJob?
 
+    var phase: Phase { Phase(status: status) }
+
     var hasFailureLog: Bool {
-        ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"].contains(status)
+        phase == .failed || phase == .actionRequired
+    }
+
+    func logJob(in reference: GitHubPullRequestReference) -> GitHubActionsJob? {
+        guard hasFailureLog, let actionsJob, actionsJob.repository == reference.repository else { return nil }
+        return actionsJob
     }
 
     /// Display label for the check state ("IN_PROGRESS" → "In Progress" in English).
-    var statusLabel: String {
+    var statusLabel: String { Self.statusLabel(status) }
+
+    static func statusLabel(_ status: String) -> String {
         let fallback = status.replacingOccurrences(of: "_", with: " ").capitalized
         switch status {
         case "SUCCESS": return String(localized: "check.status.success", defaultValue: "\(fallback)")
@@ -185,6 +208,8 @@ struct GitHubActionsJob: Equatable, Sendable {
     let runID: Int
     let jobID: Int
 
+    var endpoint: String { "repos/\(repository.slug)/actions/jobs/\(jobID)" }
+
     init?(url: URL) {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "https", components.host?.lowercased() == "github.com",
@@ -221,14 +246,13 @@ struct GitHubCheckLog: Sendable {
 }
 
 enum GitHubCheckLogError: LocalizedError {
-    case unsupported, pending, unavailable, checkoutChanged, checkChanged
+    case unsupported, pending, unavailable, checkChanged
 
     var errorDescription: String? {
         switch self {
         case .unsupported: String(localized: "There is no GitHub Actions job log for this check in the pull request’s repository.")
         case .pending: String(localized: "This Actions job is still running or waiting to start.")
         case .unavailable: String(localized: "GitHub couldn’t provide this job’s log. It may have expired, the job may never have started, or your account may lack access.")
-        case .checkoutChanged: String(localized: "The checkout changed while reading the log. Refresh the pull request and try again.")
         case .checkChanged: String(localized: "This check no longer matches the pull request’s current head. Refresh the pull request and try again.")
         }
     }
@@ -382,26 +406,15 @@ struct GitHubReader: Sendable {
     }
 
     func checkLog(for check: GitHubCheck, in details: GitHubPullRequestDetails) async throws -> GitHubCheckLog {
-        guard check.hasFailureLog, let target = check.actionsJob, target.repository == details.reference.repository else {
+        guard let target = check.logJob(in: details.reference) else {
             throw GitHubCheckLogError.unsupported
         }
-        let repository = try await repository(matching: target.repository)
-        let git = GitWorkspace(path: directory)
-        let checkout = try await (git.currentBranch(), git.headObjectID())
-        let endpoint = "repos/\(repository.slug)/actions/jobs/\(target.jobID)"
-        let options = ["--hostname", "github.com", "--method", "GET"]
         let log: GitHubCheckLog
         do {
-            let job: ActionsJobResponse = try await read(["api", endpoint] + options, for: .pullRequests)
-            guard job.id == target.jobID, job.runID == target.runID, job.headSHA == details.headOID,
-                  GitHubActionsJob(url: job.url) == target else {
-                throw GitHubCheckLogError.checkChanged
-            }
-            guard job.status == "completed" else { throw GitHubCheckLogError.pending }
-
+            try await validateCompletedJob(target, headOID: details.headOID)
             // gh writes only to the capture pipe. GitHubCheckLog strips control sequences before display.
             let output = try await capture(
-                ["api", endpoint + "/logs"] + options + ["--allow-escape-sequences"],
+                ["api", target.endpoint + "/logs", "--hostname", "github.com", "--method", "GET", "--allow-escape-sequences"],
                 for: .pullRequests, tailLimit: GitHubCheckLog.byteLimit
             )
             log = GitHubCheckLog(output: output)
@@ -411,21 +424,45 @@ struct GitHubReader: Sendable {
         guard !log.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw GitHubCheckLogError.unavailable
         }
+        try await validateCurrentCheck(target, in: details) { $0.hasFailureLog }
+        return log
+    }
+
+    func rerunCheck(_ check: GitHubCheck, in details: GitHubPullRequestDetails) async throws {
+        guard check.phase == .failed, let target = check.logJob(in: details.reference) else {
+            throw GitHubCheckLogError.unsupported
+        }
+        try await validateCompletedJob(target, headOID: details.headOID)
+        try await validateCurrentCheck(target, in: details) { $0.phase == .failed }
+        _ = try await capture(
+            ["api", target.endpoint + "/rerun", "--hostname", "github.com", "--method", "POST"], for: .pullRequests
+        )
+    }
+
+    private func validateCompletedJob(_ target: GitHubActionsJob, headOID: String) async throws {
+        let job: ActionsJobResponse = try await read(
+            ["api", target.endpoint, "--hostname", "github.com", "--method", "GET"], for: .pullRequests
+        )
+        guard job.id == target.jobID, job.runID == target.runID, job.headSHA == headOID,
+              GitHubActionsJob(url: job.url) == target else {
+            throw GitHubCheckLogError.checkChanged
+        }
+        guard job.status == "completed" else { throw GitHubCheckLogError.pending }
+    }
+
+    private func validateCurrentCheck(
+        _ target: GitHubActionsJob, in details: GitHubPullRequestDetails, matching predicate: (GitHubCheck) -> Bool
+    ) async throws {
         let current: CheckSnapshot = try await read(
             ["pr", "view", String(details.reference.number), "--json", "headRefOid,statusCheckRollup,url",
-             "--repo", repository.cliName], for: .pullRequests
+             "--repo", details.reference.repository.cliName], for: .pullRequests
         )
         guard GitHubPullRequestReference(url: current.url) == details.reference,
               current.headRefOid == details.headOID,
-              current.statusCheckRollup?.contains(where: { $0.hasFailureLog && $0.actionsJob == target }) == true else {
+              current.statusCheckRollup?.contains(where: { $0.actionsJob == target && predicate($0) }) == true else {
             throw GitHubCheckLogError.checkChanged
         }
-        _ = try await self.repository(matching: repository)
-        guard try await (git.currentBranch(), git.headObjectID()) == checkout else {
-            throw GitHubCheckLogError.checkoutChanged
-        }
         try Task.checkCancellation()
-        return log
     }
 
     func repository(matching expected: GitHubRepository? = nil, scope: RepositoryScope = .checkout) async throws -> GitHubRepository {

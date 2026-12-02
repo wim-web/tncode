@@ -302,15 +302,16 @@ struct VerifyGitHubPullRequests {
         try expect(retry.text == second.text, "retry shows the selected job log")
 
         try mode("check-logs-held")
-        let staleLog = Task { try await service.checkLog(for: check, in: details) }
+        let pendingLog = Task { try await service.checkLog(for: check, in: details) }
         try await waitForMock(gate)
         _ = try git(worktree, "symbolic-ref", "HEAD", "refs/heads/fixture-second")
         try releaseMock(gate)
-        try await expectFailure("checkout changed") { try await staleLog.value }
+        let movedCheckoutLog = try await pendingLog.value
+        try expect(movedCheckoutLog.text == second.text, "changing the checkout does not change the selected PR job log")
         try clearMockGate(gate)
         _ = try git(worktree, "symbolic-ref", "HEAD", "refs/heads/fixture")
         try mode("initial")
-        print("Verified scoped Actions job logs, bounds and plain text, unavailable logs, retry, and stale head and branch rejection.")
+        print("Verified scoped Actions job logs, bounds and plain text, unavailable logs, retry, and stale PR head rejection across checkouts.")
     }
 
     @MainActor
