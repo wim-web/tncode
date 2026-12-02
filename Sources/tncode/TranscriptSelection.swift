@@ -289,7 +289,7 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
     let bottomInset: CGFloat
     let pasteboard: NSPasteboard
     let document: TranscriptSelectionDocument
-    @Environment(\.openURL) private var openURL
+    @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
 
     final class View: NSView, NSUserInterfaceValidations {
         weak var owner: TranscriptSelectionController?
@@ -324,7 +324,7 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         view.pasteboard = pasteboard
         owner.update(from: view.document, to: document)
         view.document = document
-        view.openLink = { openURL($0) }
+        view.openLink = openWorkspaceContentLink
         owner.surface = view
     }
 

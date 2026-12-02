@@ -68,15 +68,14 @@ struct ThreadLinkedItemsView: View {
                     Divider()
                     switch selection {
                     case .pullRequest(let reference) where pullRequests.contains(where: { $0.id == reference }):
-                        PullRequestDetailsView(reader: reader, repository: reference.repository, number: reference.number)
+                        PullRequestDetailsView(reader: reader, reference: reference, canReadCheckout: scope.canReadRepository)
                             .id(workspace.repositoryRevision)
                             .id(reference)
                     case .issue(let reference) where issues.contains(where: { $0.id == reference }):
                         issueDetails(reference)
                             .id(reference)
                     default:
-                        Text(scope.canReadRepository || !issues.isEmpty
-                             ? "Select a linked item" : "Create the worktree to read pull request details.")
+                        Text("Select a linked item")
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -148,7 +147,6 @@ struct ThreadLinkedItemsView: View {
                 rowLabel(link.title, repository: reference.repository, number: reference.number)
             }
             .buttonStyle(.plain)
-            .disabled(!scope.canReadRepository)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("linked-pr-row-\(identifier)")
 

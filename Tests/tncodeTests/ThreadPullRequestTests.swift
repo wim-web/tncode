@@ -5,6 +5,31 @@ import XCTest
 
 @MainActor
 final class ThreadPullRequestTests: XCTestCase {
+    func testLinkedDetailsFetchTheRequestedPullRequestFromAnotherRepository() async throws {
+        let fixture = try ThreadGitHubFixture()
+        fixture.expectedRepository = "github.com/fixture/other"
+        let model = fixture.open()
+        defer { model.terminate() }
+        let scope = try XCTUnwrap(model.gitHubScope)
+        let reader = model.gitHubReader(in: scope)
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/fixture/other/pull/43"))
+
+        let checkout = try await reader.repository()
+        XCTAssertEqual(checkout.slug, "fixture/workspace")
+        await expectFailure("repository changed") {
+            try await reader.pullRequestDetails(for: reference.number, in: reference.repository)
+        }
+
+        let details = try await reader.linkedPullRequestDetails(for: reference)
+        XCTAssertEqual(details.reference, reference)
+        XCTAssertEqual(details.pullRequest.number, 43)
+        let commands = try fixture.commands()
+        XCTAssertEqual(commands.count, 1)
+        let command = try XCTUnwrap(commands.first)
+        XCTAssertTrue(command.contains("|pr view 43 --json "), String(command))
+        XCTAssertTrue(command.hasSuffix("--repo github.com/fixture/other"), String(command))
+    }
+
     func testProjectSwitchMovesADraftContainingOnlyAPullRequestLink() async throws {
         let fixture = try ThreadGitHubFixture()
         let source: ThreadGitHubScope

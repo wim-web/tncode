@@ -1303,6 +1303,7 @@ private struct FileRetryButtonStyle: ButtonStyle {
 }
 
 private struct WorkspaceFilePreviewView: View {
+    @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
     let target: WorkspaceFileTarget
     let saves: WorkspaceFileSaves
     let pasteboard: NSPasteboard
@@ -1556,7 +1557,7 @@ private struct WorkspaceFilePreviewView: View {
         guard activeTarget() == target else { return }
         switch url.scheme?.lowercased() {
         case "http", "https", "mailto":
-            NSWorkspace.shared.open(url)
+            openWorkspaceContentLink(url)
         case nil:
             guard url.host == nil, !url.path.isEmpty else { return }
             let root = URL(fileURLWithPath: target.location.directory, isDirectory: true).standardizedFileURL

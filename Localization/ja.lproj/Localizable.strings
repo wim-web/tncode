@@ -894,7 +894,6 @@
 "No linked pull requests or issues" = "リンクされたプルリクエストや Issue はありません";
 "Pull requests" = "プルリクエスト";
 "Select a linked item" = "リンクされた項目を選択";
-"Create the worktree to read pull request details." = "プルリクエストの詳細を読み取るには、ワークツリーを作成してください。";
 "Copy link" = "リンクをコピー";
 "Copy PR number" = "PR 番号をコピー";
 "Actions for %@ #%lld" = "%@ #%lld のアクション";

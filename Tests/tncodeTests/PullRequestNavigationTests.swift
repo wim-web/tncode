@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class PullRequestNavigationTests: XCTestCase {
-    func testTranscriptOpensPullRequestInWorkspaceAndPassesOrdinaryLinksThrough() throws {
+    func testTranscriptOpensPullRequestInWorkspaceAndPassesOrdinaryLinksThrough() async throws {
         _ = NSApplication.shared
         let fixture = try ThreadGitHubFixture()
         let model = fixture.open()
@@ -29,5 +29,32 @@ final class PullRequestNavigationTests: XCTestCase {
         openLink(ordinary)
         openLink(pr)
         XCTAssertEqual(external, [ordinary])
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if try !fixture.commands().isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let command = try XCTUnwrap(fixture.commands().first)
+        XCTAssertTrue(command.contains("|pr view 42 --json "), String(command))
+        XCTAssertTrue(command.hasSuffix("--repo github.com/fixture/workspace"), String(command))
+        XCTAssertTrue(try XCTUnwrap(model.conversation).pullRequestLinks.isEmpty)
+    }
+
+    func testPullRequestLinksChooseTheDetailOrKeepTheirWebDestination() throws {
+        func tab(_ address: String) throws -> WorkspacePanelTab? {
+            WorkspacePanelTab(pullRequestURL: try XCTUnwrap(URL(string: address)))
+        }
+        let base = "https://github.com/Team/App/pull/42"
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: base))
+        XCTAssertEqual(try tab(base), .pullRequest(reference))
+        XCTAssertEqual(try tab(base + "/"), .pullRequest(reference))
+        for suffix in ["/files", "/commits/abc", "/checks?check_run_id=17", "#issuecomment-123", "?w=1"] {
+            XCTAssertEqual(try tab(base + suffix), .browser, suffix)
+        }
+        for url in ["https://github.com/Team/App/issues/42", "https://github.com/Team/App/pull/0",
+                    "https://github.com/Team/App/pull/42extra", "https://github.com.example.org/Team/App/pull/42",
+                    "https://user@github.com/Team/App/pull/42"] {
+            XCTAssertNil(try tab(url), url)
+        }
     }
 }

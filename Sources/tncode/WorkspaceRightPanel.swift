@@ -1,7 +1,27 @@
 import SwiftUI
 
+private struct OpenWorkspaceContentLinkKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (URL) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    @MainActor var openWorkspaceContentLink: @MainActor (URL) -> Void {
+        get { self[OpenWorkspaceContentLinkKey.self] ?? openURL.callAsFunction }
+        set { self[OpenWorkspaceContentLinkKey.self] = newValue }
+    }
+}
+
 enum WorkspacePanelTab: Hashable, Identifiable {
-    case browser, files, changes, linkedItems, terminal(Int), sideChat(UUID)
+    case browser, files, changes, linkedItems, pullRequest(GitHubPullRequestReference), terminal(Int), sideChat(UUID)
+
+    init?(pullRequestURL url: URL) {
+        guard let link = GitHubPullRequestReference.webLink(url.absoluteString) else { return nil }
+        if (link.subpath.isEmpty || link.subpath == "/") && url.query == nil && url.fragment == nil {
+            self = .pullRequest(link.reference)
+        } else {
+            self = .browser
+        }
+    }
 
     var id: String {
         switch self {
@@ -9,6 +29,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .files: "files"
         case .changes: "changes"
         case .linkedItems: "linked-items"
+        case .pullRequest(let reference): "pr-\(reference.repository.slug)-\(reference.number)"
         case .terminal(let number): "terminal-\(number)"
         case .sideChat(let id): "side-chat-\(id)"
         }
@@ -20,6 +41,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .files: String(localized: "Files")
         case .changes: String(localized: "Diff")
         case .linkedItems: String(localized: "Linked items")
+        case .pullRequest(let reference): "#\(reference.number) · \(reference.repository.slug)"
         case .terminal(let number): String(localized: "Terminal \(number)")
         case .sideChat: String(localized: "Side chat")
         }
@@ -32,6 +54,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .files: .files
         case .changes: .fileDiff
         case .linkedItems: .link2
+        case .pullRequest: .gitPullRequestArrow
         case .terminal: .squareTerminal
         case .sideChat: .messagesSquare
         }
@@ -44,6 +67,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .files: "folder"
         case .changes: "doc.text"
         case .linkedItems: "link"
+        case .pullRequest: "arrow.triangle.branch"
         case .terminal: "terminal"
         case .sideChat: "bubble.left.and.bubble.right"
         }

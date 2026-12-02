@@ -54,10 +54,16 @@ struct GitHubPullRequestReference: Codable, Hashable, Sendable {
     }
 
     init?(url: String) {
-        guard let path = GitHubRepository.webPath(in: url)?.wholeMatch(of: #/\/([^\/]+)\/([^\/]+)\/pull\/([0-9]+)(?:\/(?:files|commits|checks))?\/?/#),
+        guard let link = Self.webLink(url),
+              link.subpath.wholeMatch(of: #/(?:\/(?:files|commits|checks))?\/?/#) != nil else { return nil }
+        self = link.reference
+    }
+
+    static func webLink(_ url: String) -> (reference: Self, subpath: Substring)? {
+        guard let path = GitHubRepository.webPath(in: url)?.wholeMatch(of: #/\/([^\/]+)\/([^\/]+)\/pull\/([0-9]+)((?:\/.*)?)/#),
               let repository = GitHubRepository(owner: path.1, name: path.2),
-              let number = Int(path.3) else { return nil }
-        self.init(repository: repository, number: number)
+              let number = Int(path.3), let reference = Self(repository: repository, number: number) else { return nil }
+        return (reference, path.4)
     }
 
     init(from decoder: Decoder) throws {
@@ -253,17 +259,23 @@ struct GitHubReader: Sendable {
         guard let reference = GitHubPullRequestReference(repository: expectedRepository, number: number) else {
             throw ReadError.invalidResponse(.pullRequests)
         }
-        let repository = try await repository(matching: expectedRepository, scope: scope)
+        _ = try await repository(matching: expectedRepository, scope: scope)
+        let details = try await linkedPullRequestDetails(for: reference)
+        _ = try await repository(matching: expectedRepository, scope: scope)
+        return details
+    }
+
+    func linkedPullRequestDetails(for reference: GitHubPullRequestReference) async throws -> GitHubPullRequestDetails {
         let response: DetailResponse = try await read(
-            ["pr", "view", String(number), "--json",
-             GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url", "--repo", repository.cliName],
+            ["pr", "view", String(reference.number), "--json",
+             GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url",
+             "--repo", reference.repository.cliName],
             for: .pullRequests
         )
-        guard response.pullRequest.number == number,
+        guard response.pullRequest.number == reference.number,
               GitHubPullRequestReference(url: response.url) == reference else {
             throw ReadError.invalidResponse(.pullRequests)
         }
-        _ = try await self.repository(matching: repository, scope: scope)
         return GitHubPullRequestDetails(
             pullRequest: response.pullRequest,
             reference: reference,

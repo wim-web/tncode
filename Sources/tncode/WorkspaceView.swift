@@ -24,6 +24,7 @@ struct WorkspaceView: View {
     var browserDefaults: UserDefaults = .standard
     var workspacePasteboard: NSPasteboard = .general
     var attachmentSavePicker: ChatFileSavePicker = .native
+    @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @Environment(\.t3Typography) private var typography
@@ -64,6 +65,7 @@ struct WorkspaceView: View {
     @State private var linkingGitHubItem: ThreadGitHubLinkRequest?
     private static let detailSpace = "workspace-detail"
     @State private var utilityPage: GitHubUtilityPage?
+    @State private var showsPanelOnUtilityPage = false
     @State private var browserPanels: [UUID: ThreadBrowserPreview] = [:]
     @State private var rightPanels: [UUID: WorkspaceRightPanelState] = [:]
     @State private var addingPanelSurface: UUID?
@@ -332,6 +334,7 @@ struct WorkspaceView: View {
             // Leaving the thread a utility page opened over returns to the main app, as T3 Code's routes do.
             .onChange(of: model.threadSelectionRevision) { _, _ in utilityPage = nil }
             .onChange(of: model.conversation?.id) { _, _ in utilityPage = nil }
+            .onChange(of: utilityPage) { _, _ in showsPanelOnUtilityPage = false }
     }
 
     private var commandPaletteOverlay: some View {
@@ -454,6 +457,7 @@ struct WorkspaceView: View {
                         .zIndex(1)
                     }
                     detail(viewport: window.size)
+                        .environment(\.openWorkspaceContentLink, openWorkspaceContentLink)
                 }
                 .accessibilityHidden(showingSidebarFilters)
                 .overlayPreferenceValue(SidebarProjectsAnchor.self) { anchor in
@@ -1976,8 +1980,9 @@ struct WorkspaceView: View {
     }
 
     private func rightPanelPlacement(viewportWidth: CGFloat, area: CGSize) -> RightPanelPlacement? {
-        guard utilityPage == nil, model.failedStartupDraftProject == nil, let project = model.project,
-              let thread = model.conversation, let panel = rightPanels[thread.id], panel.isOpen else { return nil }
+        guard utilityPage == nil || showsPanelOnUtilityPage, model.failedStartupDraftProject == nil,
+              let project = model.project, let thread = model.conversation,
+              let panel = rightPanels[thread.id], panel.isOpen else { return nil }
         let layout = WorkspaceLayout(
             viewportWidth: viewportWidth,
             workspaceSize: area,
@@ -2218,6 +2223,15 @@ struct WorkspaceView: View {
                 }
             case .linkedItems:
                 linkedItemsPanel(thread)
+            case .pullRequest(let reference):
+                let scope = ThreadGitHubScope(project: project, thread: thread)
+                PullRequestDetailsView(reader: model.gitHubReader(in: scope), reference: reference,
+                                       canReadCheckout: scope.canReadRepository) {
+                    openInBrowserPanel(reference.url, thread: thread.id)
+                }
+                .id(reference)
+                .id(scope)
+                .id(model.repositoryRevision)
             case .terminal(let number):
                 if let group = panel.terminals[.terminal(number)] {
                     rightTerminalSurface(group, tab: .terminal(number), thread: thread.id)
@@ -2279,6 +2293,24 @@ struct WorkspaceView: View {
         } else {
             SideChatMissingPane(close: { closeRightPanelTabs([.sideChat(scope.id)], in: scope.parentID) })
         }
+    }
+
+    private func openWorkspaceContentLink(_ url: URL) {
+        guard let tab = WorkspacePanelTab(pullRequestURL: url), let thread = model.conversation?.id else {
+            openURL(url)
+            return
+        }
+        if utilityPage != nil { showsPanelOnUtilityPage = true }
+        if tab == .browser {
+            openInBrowserPanel(url, thread: thread)
+        } else {
+            rightPanels[thread, default: .init()].show(tab)
+        }
+    }
+
+    private func openInBrowserPanel(_ url: URL, thread: UUID) {
+        browserPanel(for: thread).wrappedValue.addTab(profile: .standard, opening: url)
+        rightPanels[thread, default: .init()].show(.browser)
     }
 
     private func browserPanel(for thread: UUID) -> Binding<ThreadBrowserPreview> {
@@ -3111,7 +3143,7 @@ struct WorkspaceView: View {
     }
 
     private func detailsPullRequestRow(_ link: ThreadPullRequestLink) -> some View {
-        Button { NSWorkspace.shared.open(link.reference.url) } label: {
+        Button { openWorkspaceContentLink(link.reference.url) } label: {
             ThreadDetailsRowLabel("#\(link.reference.number): \(link.title)", verbatim: true, lucide: .gitPullRequestArrow)
         }
         .buttonStyle(ThreadDetailsRowStyle())

@@ -613,12 +613,33 @@ private struct PullRequestFilterChoices: View {
 
 struct PullRequestDetailsView: View {
     let reader: GitHubReader
-    let repository: GitHubRepository
     let number: Int
+    private typealias Content = (details: GitHubPullRequestDetails, hasMatchingCheckout: Bool)
+    private let loadDetails: () async throws -> Content
+    private let openInBrowser: (() -> Void)?
     @State private var retry = 0
-    @State private var content: GitHubDetailLoad<GitHubPullRequestDetails> = .loading
+    @State private var content: GitHubDetailLoad<Content> = .loading
     @State private var selectedCheckIndex: Int?
     @State private var showingCode = false
+
+    init(reader: GitHubReader, repository: GitHubRepository, number: Int) {
+        self.reader = reader
+        self.number = number
+        openInBrowser = nil
+        loadDetails = { (try await reader.pullRequestDetails(for: number, in: repository), true) }
+    }
+
+    init(reader: GitHubReader, reference: GitHubPullRequestReference, canReadCheckout: Bool,
+         openInBrowser: (() -> Void)? = nil) {
+        self.reader = reader
+        number = reference.number
+        self.openInBrowser = openInBrowser
+        loadDetails = {
+            let details = try await reader.linkedPullRequestDetails(for: reference)
+            let checkout = canReadCheckout ? try? await reader.repository() : nil
+            return (details, checkout == reference.repository)
+        }
+    }
 
     var body: some View {
         Group {
@@ -632,10 +653,15 @@ struct PullRequestDetailsView: View {
                         .accessibilityIdentifier("pr-detail-error")
                     Button("Retry") { retry += 1 }
                         .accessibilityIdentifier("pr-detail-retry")
+                    if let openInBrowser {
+                        Button("Open in Browser Panel", action: openInBrowser)
+                            .accessibilityIdentifier("pr-detail-open-browser")
+                    }
                 }
                 .padding(24)
-            case .loaded(let details):
-                if let index = selectedCheckIndex, details.checks.indices.contains(index) {
+            case .loaded(let result):
+                let details = result.details
+                if result.hasMatchingCheckout, let index = selectedCheckIndex, details.checks.indices.contains(index) {
                     PullRequestCheckLogView(
                         reader: reader, details: details, check: details.checks[index]
                     ) {
@@ -647,23 +673,25 @@ struct PullRequestDetailsView: View {
                     .id(index)
                 } else {
                     VStack(spacing: 0) {
-                        HStack {
-                            Button("Summary") { showingCode = false }
-                                .accessibilityAddTraits(showingCode ? [] : .isSelected)
-                                .accessibilityIdentifier("pr-tab-summary")
-                            Button("Code") { showingCode = true }
-                                .accessibilityAddTraits(showingCode ? .isSelected : [])
-                                .accessibilityIdentifier("pr-tab-code")
-                            Spacer()
+                        if result.hasMatchingCheckout {
+                            HStack {
+                                Button("Summary") { showingCode = false }
+                                    .accessibilityAddTraits(showingCode ? [] : .isSelected)
+                                    .accessibilityIdentifier("pr-tab-summary")
+                                Button("Code") { showingCode = true }
+                                    .accessibilityAddTraits(showingCode ? .isSelected : [])
+                                    .accessibilityIdentifier("pr-tab-code")
+                                Spacer()
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 8)
+                            Divider()
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
-                        Divider()
-                        if showingCode {
+                        if result.hasMatchingCheckout && showingCode {
                             PullRequestCodeView(reader: reader, details: details) { retry += 1 }
                         } else {
                             ScrollView {
-                                summary(details)
+                                summary(details, hasMatchingCheckout: result.hasMatchingCheckout)
                             }
                         }
                     }
@@ -674,7 +702,7 @@ struct PullRequestDetailsView: View {
         .task(id: retry) { await load() }
     }
 
-    private func summary(_ details: GitHubPullRequestDetails) -> some View {
+    private func summary(_ details: GitHubPullRequestDetails, hasMatchingCheckout: Bool) -> some View {
         let item = details.pullRequest
         return VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: "#\(item.number) \(item.title)")
@@ -704,7 +732,7 @@ struct PullRequestDetailsView: View {
                     .accessibilityIdentifier("pr-checks-empty")
             }
             ForEach(Array(details.checks.enumerated()), id: \.offset) { index, check in
-                checkRow(check, index: index)
+                checkRow(check, index: index, hasMatchingCheckout: hasMatchingCheckout)
             }
             if !details.body.isEmpty {
                 Divider()
@@ -716,7 +744,7 @@ struct PullRequestDetailsView: View {
         .padding(18)
     }
 
-    private func checkRow(_ check: GitHubCheck, index: Int) -> some View {
+    private func checkRow(_ check: GitHubCheck, index: Int, hasMatchingCheckout: Bool) -> some View {
         let title = [check.workflowName, check.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " / ")
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
@@ -730,7 +758,7 @@ struct PullRequestDetailsView: View {
                 .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("pr-check-status-\(index)")
-            if check.hasFailureLog {
+            if hasMatchingCheckout && check.hasFailureLog {
                 Button("View log") { selectedCheckIndex = index }
                     .accessibilityLabel("View log for \(title)")
                     .accessibilityIdentifier("pr-check-log-\(index)")
@@ -750,7 +778,7 @@ struct PullRequestDetailsView: View {
         content = .loading
         selectedCheckIndex = nil
         do {
-            let details = try await reader.pullRequestDetails(for: number, in: repository)
+            let details = try await loadDetails()
             guard !Task.isCancelled else { return }
             content = .loaded(details)
         } catch {
