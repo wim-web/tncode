@@ -3506,7 +3506,7 @@ struct WorkspaceView: View {
                     ForEach(panel.tabs) { tab in
                         if let group = panel.terminals[tab] {
                             let visible = location == activeTerminal && panel.visibleTab == tab
-                            WorkspaceTerminalGroupView(group: group, directory: location.path,
+                            WorkspaceTerminalGroupView(group: group, location: location,
                                                        bounds: visible ? bounds : nil, focusRequest: panel.focusRequest,
                                                        select: { rightPanels[thread]?.selectPane($0, in: tab) },
                                                        cycle: { rightPanels[thread]?.cycle(by: $0) ?? false },

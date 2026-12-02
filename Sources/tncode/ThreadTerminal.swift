@@ -30,7 +30,7 @@ struct ThreadTerminal: View {
         }
     }
 
-    let directory: String
+    let location: ThreadTerminalLocation
     let number: Int
     let visible: Bool
     let focusRequest: Int?
@@ -58,7 +58,7 @@ struct ThreadTerminal: View {
             view.isHidden = true
             view.setAccessibilityRole(.textArea)
             view.setAccessibilityLabel(String(localized: "Terminal \(terminal.number)"))
-            view.start(in: terminal.directory)
+            view.start(in: terminal.location)
             return view
         }
 
@@ -102,12 +102,26 @@ struct ThreadTerminalKeyboard: View {
 }
 
 final class TerminalSessionView: LocalProcessTerminalView {
+    private static let sessions = NSHashTable<TerminalSessionView>.weakObjects()
+    private var threadID: UUID?
     var onFocus: (() -> Void)?
     var onCycle: ((Int) -> Bool)?
     var onCommand: ((ThreadTerminal.Command) -> Void)?
     var onHide: (() -> Void)?
     private var presented = false
     private var focusRequest: Int?
+
+    static func hasRunningJobs(in thread: UUID) -> Bool {
+        sessions.allObjects.contains { view in
+            view.threadID == thread && view.process.running && shellHasChildren(view.process.shellPid)
+        }
+    }
+
+    static func shellHasChildren(_ shell: pid_t) -> Bool {
+        guard shell > 0 else { return false }
+        var child: pid_t = 0
+        return proc_listchildpids(shell, &child, Int32(MemoryLayout<pid_t>.size)) > 0
+    }
 
     func closeSession() {
         let process: LocalProcess = process
@@ -208,7 +222,8 @@ final class TerminalSessionView: LocalProcessTerminalView {
         terminalContentSnapshot(region: .viewport)?.rows.map(\.text).joined(separator: "\n")
     }
 
-    func start(in directory: String) {
+    func start(in location: ThreadTerminalLocation) {
+        let directory = location.path
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory),
               isDirectory.boolValue, access(directory, X_OK) == 0 else {
@@ -223,6 +238,8 @@ final class TerminalSessionView: LocalProcessTerminalView {
         let shell = configured.flatMap {
             $0.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil
         } ?? "/bin/zsh"
+        threadID = location.thread
+        Self.sessions.add(self)
         startProcess(executable: shell, args: ["-l"], environment: [
             "HOME=\(NSHomeDirectory())",
             "USER=\(user)",

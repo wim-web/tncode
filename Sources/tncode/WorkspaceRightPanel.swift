@@ -222,7 +222,7 @@ struct RightPanelBounds: PreferenceKey {
 /// tab holds two or more terminals.
 struct WorkspaceTerminalGroupView: View {
     let group: WorkspaceRightPanelState.TerminalGroup
-    let directory: String
+    let location: ThreadTerminalLocation
     let bounds: CGRect?
     let focusRequest: Int
     let select: (Int) -> Void
@@ -242,7 +242,7 @@ struct WorkspaceTerminalGroupView: View {
             layout {
                 ForEach(Array(group.panes.enumerated()), id: \.element) { index, pane in
                     let active = pane == group.selectedPane
-                    ThreadTerminal(directory: directory, number: pane, visible: visible,
+                    ThreadTerminal(location: location, number: pane, visible: visible,
                                    focusRequest: visible && active ? focusRequest : nil,
                                    onFocus: { if !active { select(pane) } }, onCycle: cycle,
                                    identifier: "right-terminal-pane-\(pane)", onCommand: { command($0, pane) },

@@ -6533,6 +6533,7 @@ extension WorkspaceModel {
               thread.composerText?.isEmpty != false, (thread.composerAttachments ?? []).isEmpty,
               (thread.queuedMessages ?? []).isEmpty, (thread.pullRequestWatches ?? []).isEmpty,
               (thread.pullRequestWakes ?? []).isEmpty, parkedTurns[thread.id] == nil,
+              !TerminalSessionView.hasRunningJobs(in: thread.id),
               pendingAttachmentImports[attachmentTarget(for: thread.id)] == nil, fileSaves.pendingFiles(for: thread.id).isEmpty,
               !(thread.sideChats ?? []).contains(where: { !$0.draft.isEmpty || !($0.attachments ?? []).isEmpty || $0.submissionID != nil }),
               !sideChatSessions.values.contains(where: { $0.scope.parentID == thread.id && $0.phase.isRunning }) else {

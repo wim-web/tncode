@@ -3,6 +3,23 @@ import XCTest
 
 @MainActor
 final class ThreadPullRequestStatusTests: XCTestCase {
+    func testTerminalJobDetectionIncludesBackgroundChildrenUntilTheyFinish() throws {
+        let shell = Process()
+        let input = Pipe()
+        let ready = Pipe()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", "exec 3<&0; /bin/cat <&3 >/dev/null & printf r; wait"]
+        shell.standardInput = input
+        shell.standardOutput = ready
+        try shell.run()
+        XCTAssertEqual(ready.fileHandleForReading.readData(ofLength: 1), Data("r".utf8))
+        let pid = shell.processIdentifier
+        XCTAssertTrue(TerminalSessionView.shellHasChildren(pid))
+        input.fileHandleForWriting.closeFile()
+        shell.waitUntilExit()
+        XCTAssertFalse(TerminalSessionView.shellHasChildren(pid))
+    }
+
     func testFullURLPreviewsAndLinksTheNamedRepositoryWithoutACheckoutRemote() async throws {
         let fixture = try ThreadGitHubFixture()
         let model = fixture.open()

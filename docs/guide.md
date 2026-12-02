@@ -177,7 +177,7 @@ In **Code**, select a file or commit, switch diff layout, mark files viewed, and
 
 Enable **Review guides** in **Settings → Source control & issues** to add the **Guide** tab. Select **Write guide** to generate a tour of the displayed revision with the configured model. You can jump to the cited lines, ask about them in chat, and finish a review from the guide.
 
-Open **Linked items** from the right panel's + menu (L), choose **Link pull request** or **Link issue**, then enter the number or URL for the checkout's GitHub repository. **Link to thread** in Issue details fills in the issue URL. The links stay with the selected thread across relaunch. Select a linked issue to read it, copy its URL or unlink it.
+Open **Linked items** from the right panel's + menu (L). **Link pull request** accepts a GitHub.com PR URL or a PR number from the thread's checkout. **Link issue** accepts an issue in that checkout. **Link to thread** in Issue details fills in the issue URL. The links stay with the selected thread across relaunch.
 
 From either Issue detail view, edit the title or description and select **Save**, or enter a comment and select **Comment**. If GitHub’s acknowledgement is lost, **Check result** reads the issue for the submitted text. The app keeps the pending comment through relaunch and enables submission again when it can confirm the new comment.
 
