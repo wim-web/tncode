@@ -350,11 +350,7 @@ struct GitHubReader: Sendable {
         if remaining == 0 {
             files = []
         } else {
-            files = try await read(
-                ["api", "repos/\(reference.repository.slug)/pulls/\(reference.number)/files?per_page=\(GitHubPullRequestFilePage.pageSize)&page=\(page)",
-                 "--hostname", "github.com", "--method", "GET", "--jq", GitHubPullRequestFile.projection],
-                for: .pullRequests
-            )
+            files = try await pullRequestFilesPage(for: reference, page: page)
             guard files.count <= min(remaining, GitHubPullRequestFilePage.pageSize),
                   files.allSatisfy({ !$0.path.isEmpty && $0.additions >= 0 && $0.deletions >= 0 }) else {
                 throw ReadError.invalidResponse(.pullRequests)
@@ -383,6 +379,18 @@ struct GitHubReader: Sendable {
             throw GitHubPullRequestFilesError.checkoutChanged
         }
         try Task.checkCancellation()
+    }
+
+    func pullRequestFilesPage(for reference: GitHubPullRequestReference, page: Int) async throws -> [GitHubPullRequestFile] {
+        try await read(
+            ["api", "repos/\(reference.repository.slug)/pulls/\(reference.number)/files?per_page=\(GitHubPullRequestFilePage.pageSize)&page=\(page)",
+             "--hostname", "github.com", "--method", "GET", "--jq", GitHubPullRequestFile.projection],
+            for: .pullRequests
+        )
+    }
+
+    func pullRequestRemoteCodeReader() -> GitHubReader {
+        GitHubReader(directory: "/", environment: environment, timeout: timeout)
     }
 
     func fileRevision(for reference: GitHubPullRequestReference) async throws -> GitHubPullRequestFileRevision {
