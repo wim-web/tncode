@@ -6,6 +6,10 @@ esac
 case "$1 $2" in
     "pr view")
         number="$3"
+        if [ "$number" = 44 ]; then
+            echo 'gh: Not Found (HTTP 404)' >&2
+            exit 1
+        fi
         phase=$(cat "$PR_FIXTURE_DIR/phase")
         state=OPEN
         mergeable=MERGEABLE

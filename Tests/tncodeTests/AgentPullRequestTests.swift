@@ -214,6 +214,7 @@ final class AgentPullRequestTests: XCTestCase {
         let urls = [
             fixture.url, "https://github.com/Fixture/Workspace/pull/42/files",
             "https://github.com/fixture/workspace/pull/43", "https://github.com/fixture/other/pull/42",
+            "https://github.com/fixture/workspace/pull/44",
         ]
         for retry in [false, true] {
             let id = try worker.invoke(.linkBatch, arguments: ["urls": urls], thread: fixture.owner, prompt: turn)
@@ -226,6 +227,7 @@ final class AgentPullRequestTests: XCTestCase {
             XCTAssertEqual(linked.first?["numbers"] as? [Int], [42, 43])
             XCTAssertEqual(result["linkedCount"] as? Int, 2)
             XCTAssertEqual(result["invalidUrls"] as? [String], [urls[3]])
+            XCTAssertEqual((result["failed"] as? [[String: Any]])?.first?["number"] as? Int, 44)
         }
         let filtered = try worker.invoke(.listLinks, arguments: ["states": ["closed"]], thread: fixture.owner, prompt: turn)
         try await until { worker.result(filtered) != nil }

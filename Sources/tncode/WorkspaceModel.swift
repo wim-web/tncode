@@ -6177,14 +6177,14 @@ extension WorkspaceModel {
 
     private struct AgentPullRequestLinkCursor: Codable {
         let threadID: UUID
-        let states: Set<ThreadPullRequestState>
+        let states: Set<ThreadPullRequestState>?
         let after: GitHubPullRequestReference
     }
 
     private func listAgentPullRequestLinks(_ thread: Conversation, args: PullRequestToolArguments) throws -> [String: Any] {
-        let states = Set(args.states ?? [])
+        let states = args.states.map(Set.init)
         let links = thread.pullRequestLinks.filter { link in
-            states.isEmpty || link.snapshot.map { states.contains($0.state) } == true
+            states?.contains(link.snapshot?.state ?? .open) ?? true
         }
         let start: Int
         if let token = args.cursor {
@@ -6236,19 +6236,20 @@ extension WorkspaceModel {
             }
         }
 
-        let linkedBeforeRead = Set(pullRequestThread(key)?.thread.pullRequestLinks.map(\.reference) ?? [])
-        var details: [GitHubPullRequestReference: GitHubPullRequestDetails] = [:]
-        var failures: [[String: Any]] = []
-        for reference in references where !linkedBeforeRead.contains(reference) {
+        var resolved: [GitHubPullRequestReference: ThreadPullRequestLink] = [:]
+        for link in pullRequestThread(key)?.thread.pullRequestLinks ?? [] {
+            resolved[link.reference] = link
+        }
+        var errors: [GitHubPullRequestReference: String] = [:]
+        for reference in references where resolved[reference] == nil {
             try validateTurn()
             do {
-                details[reference] = try await service.reader.linkedPullRequestDetails(for: reference)
+                let details = try await service.reader.linkedPullRequestDetails(for: reference)
+                resolved[reference] = ThreadPullRequestLink(details)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                failures.append(GitHubAgentPullRequests.identity(reference).merging(["detail": error.localizedDescription]) {
-                    _, value in value
-                })
+                errors[reference] = error.localizedDescription
             }
         }
 
@@ -6256,11 +6257,14 @@ extension WorkspaceModel {
         try validateTurn()
         let existing = Set(pullRequestThread(key)?.thread.pullRequestLinks.map(\.reference) ?? [])
         let alreadyLinked = references.filter { existing.contains($0) }
-        let links = references.filter { !existing.contains($0) }.compactMap { details[$0] }
+        let toLink = references.filter { !existing.contains($0) }
+        let links = toLink.compactMap { resolved[$0] }
         if !links.isEmpty {
-            try savePullRequestThread(key) { thread in
-                for link in links { thread.setPullRequestLink(link) }
-            }
+            try savePullRequestThread(key) { $0.linkedPullRequests = $0.pullRequestLinks + links }
+        }
+        let failures = toLink.compactMap { reference -> [String: Any]? in
+            guard let detail = errors[reference] else { return nil }
+            return GitHubAgentPullRequests.identity(reference).merging(["detail": detail]) { _, value in value }
         }
         func group(_ references: [GitHubPullRequestReference]) -> [[String: Any]] {
             guard !references.isEmpty else { return [] }

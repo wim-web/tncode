@@ -45,7 +45,7 @@ const definitions = [
   ["unlink_pull_requests", "Unlink this thread's PRs by last known state and stop their watches. Links without a known state stay linked.",
     false, { states }, ["states"]],
   ["list_thread_pull_requests", "List this thread's linked PRs, their last known state, and watch status. Pass nextCursor to continue.",
-    true, { states, cursor: string }],
+    true, { states: { ...states, minItems: 0 }, cursor: string }],
   ["write_pull_request_guides", "Start or join review guide runs for up to 20 PRs in this checkout's repository. Requires Review Guides to be enabled.",
     false, { pullRequests: { type: "array", items: guideTarget, minItems: 1, maxItems: 20 } }, ["pullRequests"]],
   ["read_pull_request_guide", "Read the stored review guide and run state for a PR, including whether the guide is stale.",

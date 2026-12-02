@@ -402,8 +402,8 @@ struct GitHubAgentPullRequests {
     private static func commentRow(_ comment: GitHubPullRequestActivity.Comment, path: String? = nil,
                                    bodyLimit: Int = 8_192) -> [String: Any] {
         let kind = switch comment.kind {
-        case .discussion: "discussion"
-        case .inline: "inline"
+        case .discussion: "issue-comment"
+        case .inline: "review-comment"
         case .review: "review"
         }
         return ["id": comment.id, "kind": kind, "author": comment.author?.login as Any? ?? NSNull(),
