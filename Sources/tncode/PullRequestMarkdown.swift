@@ -11,7 +11,7 @@ struct PullRequestMarkdown: View {
     @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
 
     var body: some View {
-        let blocks = PullRequestMarkdownBlock.parse(text, baseURL: baseURL, revision: revision)
+        let blocks = PullRequestMarkdownBlock.parse(text, baseURL: baseURL, revision: revision, dark: colorScheme == .dark)
         let openLink = openWorkspaceContentLink
         rows(blocks)
             .textSelection(.enabled)
@@ -19,6 +19,10 @@ struct PullRequestMarkdown: View {
                 openLink(url)
                 return .handled
             })
+    }
+
+    private var repository: GitHubRepository? {
+        GitHubPullRequestReference(url: baseURL.absoluteString)?.repository
     }
 
     private func rows(_ blocks: [PullRequestMarkdownBlock]) -> some View {
@@ -54,9 +58,9 @@ struct PullRequestMarkdown: View {
     private func content(_ kind: PullRequestMarkdownBlock.Kind) -> some View {
         switch kind {
         case .paragraph(let text):
-            PullRequestMarkdownInline(value: text, expandsImages: true, reader: reader).t3BodyText()
+            PullRequestMarkdownInline(value: text, expandsImages: true, repository: repository, reader: reader).t3BodyText()
         case .heading(let level, let text):
-            PullRequestMarkdownInline(value: text, reader: reader)
+            PullRequestMarkdownInline(value: text, repository: repository, reader: reader)
                 .t3Font(size: level == 1 ? 20 : level == 2 ? 17 : 14, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
         case .code(let language, let code):
@@ -98,7 +102,7 @@ struct PullRequestMarkdown: View {
                         if index > 0 { Divider().gridCellUnsizedAxes(.horizontal) }
                         GridRow {
                             ForEach(columns.indices, id: \.self) { column in
-                                PullRequestMarkdownInline(value: row.cells[column] ?? AttributedString(), reader: reader)
+                                PullRequestMarkdownInline(value: row.cells[column] ?? AttributedString(), repository: repository, reader: reader)
                                     .t3Font(.callout, weight: row.isHeader ? .semibold : .regular)
                                     .frame(maxWidth: 320, alignment: Alignment(horizontal: alignment(columns[column]), vertical: .center))
                                     .fixedSize(horizontal: false, vertical: true)
@@ -206,50 +210,59 @@ struct PullRequestMarkdownBlock {
         let path: [PresentationIntent.IntentType]
         let offset: Int?
         let startsWithPlainText: Bool
-        let imageLink: URL?
         var text: AttributedString
     }
 
-    static func parse(_ source: String, baseURL: URL, revision: PullRequestMarkdownRevision? = nil) -> [Self] {
+    static func parse(
+        _ source: String, baseURL: URL, revision: PullRequestMarkdownRevision? = nil, dark: Bool = false
+    ) -> [Self] {
         guard let document = try? PullRequestMarkdownDisclosures(source: source) else {
             return [.init(kind: .paragraph(AttributedString(source)), marker: nil, listDepth: 0, quoteDepth: 0)]
         }
         let parsed = document.markdown
         let bytes = Array(source.utf8)
         var parts: [Part] = []
-        for run in parsed.runs {
+        let runs = Array(parsed.runs)
+        var runIndex = 0
+        while runIndex < runs.count {
+            let run = runs[runIndex]
             let path = run.presentationIntent?.components ?? []
             let raw = String(parsed[run.range].characters)
             let position = run.markdownSourcePosition
             let offset = position.flatMap { document.positions.offset(line: $0.startLine, column: $0.startColumn) }
             let intent = run.inlinePresentationIntent ?? []
-            let startsWithPlainText = intent.isEmpty && run.link == nil && run.imageURL == nil
+            let original: ArraySlice<UInt8>
+            if let position, let offset,
+               let end = document.positions.offset(line: position.endLine, column: position.endColumn), offset <= end {
+                original = bytes[offset...end]
+            } else {
+                original = []
+            }
+
             let value: AttributedString
-            let imageLink: URL?
             if case .codeBlock = path.first?.kind {
                 value = AttributedString(raw)
-                imageLink = nil
+            } else if intent.contains(.blockHTML) {
+                value = htmlBlock(raw[...], baseURL: baseURL, revision: revision, dark: dark)
+            } else if intent.contains(.inlineHTML),
+                      let html = inlineHTML(in: parsed, runs: runs, index: &runIndex, dark: dark) {
+                value = htmlMedia(html.media, link: run.link, baseURL: baseURL, revision: revision)
+                    + htmlBlock(html.tail, baseURL: baseURL, revision: revision, dark: dark, hasMedia: true)
+            } else if let link = run.link, raw.lowercased().hasPrefix("<img"), original.elementsEqual(raw.utf8),
+                      let media = PullRequestMarkdownHTML.singleElement(raw, dark: dark) {
+                value = htmlMedia(media, link: link, baseURL: baseURL, revision: revision)
             } else {
-                let original: ArraySlice<UInt8>
-                if let position, let offset,
-                   let end = document.positions.offset(line: position.endLine, column: position.endColumn),
-                   offset <= end {
-                    original = bytes[offset...end]
-                } else {
-                    original = []
-                }
                 let image = run.imageURL ?? (run.link == nil ? nil : linkedImage(in: original))
                 value = inlineRun(raw, intent: intent, link: run.link, image: image, baseURL: baseURL,
                                   revision: revision, original: original)
-                imageLink = image == nil ? run.link.flatMap(PullRequestMarkdownImage.webURL)
-                    .flatMap { PullRequestMarkdownImage.isImageLink($0) ? $0 : nil } : nil
             }
-            if let last = parts.indices.last, parts[last].path == path {
+            if let last = parts.indices.last, parts[last].path == path, !path.isEmpty {
                 parts[last].text += value
             } else {
-                parts.append(Part(path: path, offset: offset, startsWithPlainText: startsWithPlainText,
-                                  imageLink: imageLink, text: value))
+                let startsWithPlainText = intent.isEmpty && run.link == nil && run.imageURL == nil
+                parts.append(Part(path: path, offset: offset, startsWithPlainText: startsWithPlainText, text: value))
             }
+            runIndex += 1
         }
 
         var blocks: [Self] = []
@@ -310,9 +323,6 @@ struct PullRequestMarkdownBlock {
                     content.removeSubrange(..<content.characters.index(content.startIndex, offsetBy: prefix.0.count))
                 }
             }
-            if path.first?.kind == .paragraph, content.runs.count == 1, let url = part.imageLink {
-                content.imageURL = PullRequestMarkdownImage.fetchURL(for: url)
-            }
             let kind: Kind
             switch path.first?.kind {
             case .header(let level):
@@ -364,28 +374,121 @@ struct PullRequestMarkdownBlock {
     }
 
     private static func paragraphPieces(_ content: AttributedString) -> [AttributedString] {
-        guard content.runs.contains(where: { $0.imageURL != nil }) else { return [content] }
-        let lines = content.characters.split(separator: "\n", omittingEmptySubsequences: false)
-        guard lines.count > 1 else { return [content] }
-
+        guard content.runs.contains(where: {
+            $0.imageURL != nil || $0[PullRequestMarkdownVideoAttribute.self] != nil
+                || $0.link.map(PullRequestMarkdownMedia.isImageLink) == true
+        }) else { return [content] }
         var pieces: [AttributedString] = []
         var prose = AttributedString()
-        for line in lines {
-            let value = AttributedString(content[line.startIndex..<line.endIndex])
+        for line in content.characters.split(separator: "\n", omittingEmptySubsequences: false) {
+            var value = AttributedString(content[line.startIndex..<line.endIndex])
             let visible = value.runs.filter { !value[$0.range].characters.allSatisfy(\.isWhitespace) }
-            if visible.count == 1, let image = visible.first, image.imageURL != nil {
+            if visible.count == 1, let run = visible.first,
+               run.imageURL != nil || run[PullRequestMarkdownVideoAttribute.self] != nil {
+                value = AttributedString(value[run.range])
+            } else if let link = visible.first?.link, PullRequestMarkdownMedia.webURL(link) != nil,
+                      visible.allSatisfy({ $0.link == link && $0.imageURL == nil }) {
+                let label = String(value.characters).trimmingCharacters(in: .whitespaces)
+                if let video = visible.first?[PullRequestMarkdownVideoAttribute.self] {
+                    value = AttributedString(label)
+                    value.link = link
+                    value[PullRequestMarkdownVideoAttribute.self] = PullRequestMarkdownVideo(
+                        sources: video.sources, original: video.original, label: label
+                    )
+                } else if PullRequestMarkdownMedia.isImageLink(link) {
+                    value = AttributedString(label)
+                    value.link = link
+                    value.imageURL = PullRequestMarkdownMedia.fetchURL(for: link)
+                }
+            }
+            if value.runs.count == 1, let run = value.runs.first,
+               run.imageURL != nil || run[PullRequestMarkdownVideoAttribute.self] != nil {
                 if !prose.characters.isEmpty {
                     pieces.append(prose)
                     prose = AttributedString()
                 }
-                pieces.append(AttributedString(value[image.range]))
-            } else {
+                pieces.append(value)
+            } else if !value.characters.isEmpty || !prose.characters.isEmpty {
                 if !prose.characters.isEmpty { prose += AttributedString("\n") }
                 prose += value
             }
         }
         if !prose.characters.isEmpty { pieces.append(prose) }
         return pieces.isEmpty ? [content] : pieces
+    }
+
+    private static func inlineHTML(
+        in parsed: AttributedString, runs: [AttributedString.Runs.Run], index: inout Int, dark: Bool
+    ) -> (media: PullRequestMarkdownHTML.Element, tail: Substring)? {
+        var raw = String(parsed[runs[index].range].characters)
+        if let media = PullRequestMarkdownHTML.singleElement(raw, dark: dark) { return (media, "") }
+        guard PullRequestMarkdownHTML.startsContainer(raw) else { return nil }
+        let path = runs[index].presentationIntent
+        let end = min(runs.count, index + 24)
+        for next in (index + 1)..<end {
+            let run = runs[next]
+            let intent = run.inlinePresentationIntent ?? []
+            if run.presentationIntent != path, !intent.contains(.blockHTML) { break }
+            let text = String(parsed[run.range].characters)
+            if !intent.contains(.inlineHTML), !intent.contains(.blockHTML), text.contains("<") { break }
+            raw += text
+            guard raw.utf8.count <= 16 * 1024 else { break }
+            var html = raw[...]
+            if let media = PullRequestMarkdownHTML.element(in: &html, dark: dark),
+               html.allSatisfy(\.isWhitespace) || intent.contains(.blockHTML) {
+                index = next
+                return (media, html)
+            }
+        }
+        return nil
+    }
+
+    private static func htmlBlock(
+        _ raw: Substring, baseURL: URL, revision: PullRequestMarkdownRevision?, dark: Bool, hasMedia: Bool = false
+    ) -> AttributedString {
+        var html = raw.drop(while: \.isWhitespace)
+        var result = AttributedString()
+        while let media = PullRequestMarkdownHTML.element(in: &html, dark: dark) {
+            if hasMedia || !result.characters.isEmpty { result += AttributedString("\n") }
+            result += htmlMedia(media, link: nil, baseURL: baseURL, revision: revision)
+            html = html.drop(while: \.isWhitespace)
+        }
+        if (hasMedia || !result.characters.isEmpty), !html.isEmpty, !html.contains("<") {
+            result += AttributedString("\n")
+            result += inlineRun(String(html).trimmingCharacters(in: .whitespacesAndNewlines),
+                                intent: [], link: nil, image: nil, baseURL: baseURL, revision: revision)
+        }
+        return result
+    }
+
+    private static func htmlMedia(
+        _ element: PullRequestMarkdownHTML.Element, link: URL?, baseURL: URL, revision: PullRequestMarkdownRevision?
+    ) -> AttributedString {
+        let link = (element.link.flatMap(URL.init(string:)) ?? link)
+            .flatMap { resolve($0, against: baseURL) }.flatMap(PullRequestMarkdownMedia.webURL)
+        func safeSources(_ sources: [String]) -> [URL] {
+            sources.compactMap {
+                guard let url = URL(string: $0.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+                return PullRequestMarkdownMedia.resolve(url, baseURL: baseURL, revision: revision)
+            }
+        }
+        switch element.media {
+        case .image(let alt, let sources):
+            var value = AttributedString(alt.isEmpty ? String(localized: "Image") : alt)
+            let source = safeSources(sources).first
+            value.imageURL = source.map(PullRequestMarkdownMedia.fetchURL)
+            value.link = link ?? source
+            return value
+        case .video(let label, let sources):
+            let sources = safeSources(sources)
+            let label = label.flatMap { $0.isEmpty ? nil : $0 } ?? PullRequestMarkdownVideo.defaultLabel
+            var value = AttributedString(label)
+            value.link = link ?? sources.first
+            value[PullRequestMarkdownVideoAttribute.self] = PullRequestMarkdownVideo(
+                sources: Array(sources.prefix(4).map(PullRequestMarkdownMedia.fetchURL)), original: value.link, label: label
+            )
+            return AttributedString("\n") + value + AttributedString("\n")
+        }
     }
 
     private static func summary(_ source: String, baseURL: URL) -> AttributedString {
@@ -428,12 +531,20 @@ struct PullRequestMarkdownBlock {
         if let image {
             let alt = raw == "\u{FFFC}" ? "" : raw
             value = AttributedString(alt.isEmpty ? String(localized: "Image") : alt)
-            let imageLink = PullRequestMarkdownImage.resolve(image, baseURL: baseURL, revision: revision)
-            value.imageURL = imageLink.map(PullRequestMarkdownImage.fetchURL)
-            value.link = link.flatMap { resolve($0, against: baseURL) }.flatMap(PullRequestMarkdownImage.webURL)
+            let imageLink = PullRequestMarkdownMedia.resolve(image, baseURL: baseURL, revision: revision)
+            value.imageURL = imageLink.map(PullRequestMarkdownMedia.fetchURL)
+            value.link = link.flatMap { resolve($0, against: baseURL) }.flatMap(PullRequestMarkdownMedia.webURL)
                 ?? imageLink
         } else if let link {
             value.link = resolve(link, against: baseURL)
+            if let url = PullRequestMarkdownMedia.resolve(link, baseURL: baseURL, revision: revision),
+               PullRequestMarkdownMedia.isVideoLink(url) {
+                value[PullRequestMarkdownVideoAttribute.self] = PullRequestMarkdownVideo(
+                    sources: [PullRequestMarkdownMedia.fetchURL(for: url)],
+                    original: link.scheme == nil && !link.relativeString.hasPrefix("/") ? url : value.link,
+                    label: raw == link.absoluteString ? PullRequestMarkdownVideo.defaultLabel : raw
+                )
+            }
         } else if !intent.contains(.code) {
             linkReferences(in: &value, baseURL: baseURL, original: original)
         }

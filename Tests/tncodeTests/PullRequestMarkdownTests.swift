@@ -74,7 +74,7 @@ final class PullRequestMarkdownTests: XCTestCase {
         [ref][spec] and https://example.org/hello.
         [script](javascript:alert%281%29) [local](file:///etc/passwd)
         ![Screenshot](https://example.org/screen.png) ![](https://example.org/b.png)
-        <img src="https://untrusted.example/a" onerror="alert(1)">
+        <img src="https://untrusted.example/a" alt="HTML image" onerror="alert(1)">
 
         [spec]: https://example.org/spec
         """, baseURL: url)
@@ -95,11 +95,12 @@ final class PullRequestMarkdownTests: XCTestCase {
         XCTAssertEqual(links["https://example.org/hello"], "https://example.org/hello")
         XCTAssertEqual(links["Screenshot"], "https://example.org/screen.png")
         XCTAssertEqual(links["Image"], "https://example.org/b.png")
+        XCTAssertEqual(links["HTML image"], "https://untrusted.example/a")
         XCTAssertNil(links["script"])
         XCTAssertNil(links["local"])
         XCTAssertFalse(String(text.characters).contains("onerror"))
         XCTAssertEqual(text.runs.compactMap { $0.imageURL?.absoluteString }, [
-            "https://example.org/screen.png", "https://example.org/b.png"
+            "https://example.org/screen.png", "https://example.org/b.png", "https://untrusted.example/a"
         ])
     }
 
@@ -128,12 +129,13 @@ final class PullRequestMarkdownTests: XCTestCase {
                 return (String(text[run.range].characters), image.absoluteString, run.link?.absoluteString)
             }
         }
-        XCTAssertEqual(images.map(\.0), ["logo", "badge", "private screenshot", "https://images.example/standalone.jpg"])
+        XCTAssertEqual(images.map(\.0), ["logo", "badge", "private screenshot", "https://images.example/standalone.jpg", "Image"])
         XCTAssertEqual(images.map(\.1), [
             "https://raw.githubusercontent.com/source/fork/\(head)/my%20logo.png",
             "https://images.example/badge.png",
             "https://github.com/user-attachments/assets/abc",
-            "https://images.example/standalone.jpg"
+            "https://images.example/standalone.jpg",
+            "https://images.example/hidden.png"
         ])
         XCTAssertEqual(images[1].2, "https://example.org/build")
         XCTAssertTrue(paragraphs(blocks).contains("escape disk auth"))
@@ -166,17 +168,17 @@ final class PullRequestMarkdownTests: XCTestCase {
         let plain = try XCTUnwrap(URL(string: "http://raw.githubusercontent.com/source/fork/main/art.png"))
         let file = try XCTUnwrap(URL(string: "file:///tmp/art.png"))
         let port = try XCTUnwrap(URL(string: "https://raw.githubusercontent.com:8443/source/fork/main/art.png"))
-        XCTAssertEqual(PullRequestMarkdownImage.request(for: raw, token: "fixture")?.value(forHTTPHeaderField: "Authorization"),
+        XCTAssertEqual(PullRequestMarkdownMedia.request(for: raw, token: "fixture")?.value(forHTTPHeaderField: "Authorization"),
                        "Bearer fixture")
         for untrusted in [other, plain, port] {
-            let request = try XCTUnwrap(PullRequestMarkdownImage.request(for: untrusted, token: "fixture"))
+            let request = try XCTUnwrap(PullRequestMarkdownMedia.request(for: untrusted, token: "fixture"))
             XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
         }
-        let redirect = try XCTUnwrap(PullRequestMarkdownImage.redirect(to: other, from: raw))
+        let redirect = try XCTUnwrap(PullRequestMarkdownMedia.redirect(to: other, from: raw))
         XCTAssertEqual(redirect.url, other)
         XCTAssertNil(redirect.value(forHTTPHeaderField: "Authorization"))
-        XCTAssertNil(PullRequestMarkdownImage.redirect(to: plain, from: raw))
-        XCTAssertNil(PullRequestMarkdownImage.redirect(to: file, from: raw))
+        XCTAssertNil(PullRequestMarkdownMedia.redirect(to: plain, from: raw))
+        XCTAssertNil(PullRequestMarkdownMedia.redirect(to: file, from: raw))
     }
 
     func testImageDecoderMakesAnImageAndRejectsHTML() throws {

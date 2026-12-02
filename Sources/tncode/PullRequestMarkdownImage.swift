@@ -11,7 +11,7 @@ struct PullRequestMarkdownRevision: Sendable {
         self.commit = commit
     }
 
-    func imageURL(_ destination: URL) -> URL? {
+    func mediaURL(_ destination: URL) -> URL? {
         guard let relative = URLComponents(url: destination, resolvingAgainstBaseURL: false),
               relative.scheme == nil, relative.host == nil, !relative.path.isEmpty,
               !relative.path.hasPrefix("/"), !relative.path.contains("\\"),
@@ -42,106 +42,11 @@ extension GitHubPullRequestDetails {
     }
 }
 
-struct PullRequestMarkdownImage {
-    static func webURL(_ url: URL) -> URL? {
-        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
-        return url
-    }
-
-    static func resolve(_ destination: URL, baseURL: URL, revision: PullRequestMarkdownRevision?) -> URL? {
-        if destination.scheme != nil {
-            return webURL(destination)
-        }
-        if destination.relativeString.hasPrefix("/") {
-            guard let absolute = URL(string: destination.relativeString, relativeTo: baseURL)?.absoluteURL else { return nil }
-            return webURL(absolute)
-        }
-        return revision?.imageURL(destination)
-    }
-
-    static func fetchURL(for url: URL) -> URL {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.scheme == "https",
-              let host = parts.host?.lowercased(), ["github.com", "www.github.com"].contains(host), parts.port == nil,
-              let file = parts.percentEncodedPath.wholeMatch(of: #/\/([^\/]+)\/([^\/]+)\/(?:blob|raw)\/(.+)/#),
-              let repository = GitHubRepository(owner: file.1, name: file.2) else { return url }
-        parts.host = "raw.githubusercontent.com"
-        parts.percentEncodedPath = "/\(repository.slug)/\(file.3)"
-        return parts.url ?? url
-    }
-
-    static func isImageLink(_ url: URL) -> Bool {
-        ["png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "heif", "svg"].contains(url.pathExtension.lowercased())
-    }
-
-    private static func supportsAuthentication(_ url: URL) -> Bool {
-        guard webURL(url) != nil, url.scheme == "https", url.port == nil else { return false }
-        switch url.host?.lowercased() {
-        case "raw.githubusercontent.com":
-            return url.path.wholeMatch(of: #/\/[^\/]+\/[^\/]+\/[^\/]+\/.+/#) != nil
-        case "github.com":
-            return url.path.wholeMatch(of: #/\/(?:user-attachments\/assets\/[a-zA-Z0-9_-]+|[^\/]+\/[^\/]+\/assets\/[0-9]+\/[a-zA-Z0-9_-]+)/#) != nil
-        default:
-            return false
-        }
-    }
-
-    static func request(for url: URL, token: String? = nil) -> URLRequest? {
-        guard webURL(url) != nil else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 20)
-        if let token, supportsAuthentication(url) {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-        return request
-    }
-
-    static func redirect(to url: URL, from origin: URL?) -> URLRequest? {
-        guard origin?.scheme?.lowercased() != "https" || url.scheme?.lowercased() == "https" else { return nil }
-        return request(for: url)
-    }
-
-    private final class Redirects: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(request.url.flatMap { PullRequestMarkdownImage.redirect(to: $0, from: response.url) })
-        }
-    }
-
-    private static let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.timeoutIntervalForRequest = 20
-        configuration.timeoutIntervalForResource = 40
-        return URLSession(configuration: configuration, delegate: Redirects(), delegateQueue: nil)
-    }()
-
-    static func load(_ url: URL, reader: GitHubReader?) async -> CGImage? {
-        guard let anonymous = request(for: url) else { return nil }
-        if let image = await load(anonymous) { return image }
-        guard !Task.isCancelled, supportsAuthentication(url),
-              let reader, let token = try? await reader.githubComToken(),
-              let authenticated = request(for: url, token: token) else { return nil }
-        return await load(authenticated)
-    }
-
-    private static func load(_ request: URLRequest) async -> CGImage? {
-        let limit = 12 * 1024 * 1024
-        do {
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  response.expectedContentLength <= limit else { return nil }
-            var data = Data()
-            if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
-            for try await byte in bytes {
-                guard data.count < limit else { return nil }
-                data.append(byte)
-            }
-            return decode(data)
-        } catch {
-            return nil
-        }
+enum PullRequestMarkdownImage {
+    static func load(_ url: URL, repository: GitHubRepository?, reader: GitHubReader?) async -> CGImage? {
+        await PullRequestMarkdownMedia.shared.load(url, repository: repository, kind: .image) {
+            try? await reader?.githubComToken()
+        }.flatMap(decode)
     }
 
     static func decode(_ data: Data) -> CGImage? {
@@ -159,25 +64,37 @@ struct PullRequestMarkdownImage {
 struct PullRequestMarkdownInline: View {
     let value: AttributedString
     var expandsImages = false
+    var repository: GitHubRepository? = nil
     var reader: GitHubReader? = nil
     @Environment(\.t3Typography) private var typography
     @State private var loaded: [URL: CGImage] = [:]
+    @State private var unavailable: Set<URL> = []
 
     private var urls: Set<URL> { Set(value.runs.compactMap(\.imageURL)) }
 
     var body: some View {
         Group {
-            if expandsImages, value.runs.count == 1, let run = value.runs.first,
-               let url = run.imageURL, let image = loaded[url] {
+            if value.runs.count == 1, let run = value.runs.first,
+               let video = run[PullRequestMarkdownVideoAttribute.self], expandsImages {
+                PullRequestMarkdownVideoView(video: video, repository: repository, reader: reader).id(video)
+            } else if expandsImages, value.runs.count == 1, let run = value.runs.first, let url = run.imageURL {
                 let alt = String(value.characters)
-                Link(destination: run.link ?? url) {
-                    Image(image, scale: 1, label: Text(verbatim: alt))
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: min(640, CGFloat(image.width)), maxHeight: 480)
+                if let image = loaded[url] {
+                    Link(destination: run.link ?? url) {
+                        Image(image, scale: 1, label: Text(verbatim: alt))
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: min(640, CGFloat(image.width)), maxHeight: 480)
+                    }
+                    .buttonStyle(.plain)
+                    .help(alt)
+                } else {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(unavailable.contains(url) ? "Image unavailable" : "Loading image…")
+                            .foregroundStyle(.secondary)
+                        inlineText
+                    }
                 }
-                .buttonStyle(.plain)
-                .help(alt)
             } else {
                 inlineText
             }
@@ -197,6 +114,7 @@ struct PullRequestMarkdownInline: View {
                 return result + Text(Image(nsImage: icon))
             }
             part.imageURL = nil
+            part[PullRequestMarkdownVideoAttribute.self] = nil
             if run.inlinePresentationIntent?.contains(.code) == true {
                 part.font = typography.codeFont()
             }
@@ -211,10 +129,15 @@ struct PullRequestMarkdownInline: View {
     private func loadImages() async {
         let urls = self.urls
         loaded = loaded.filter { urls.contains($0.key) }
-        for url in urls where loaded[url] == nil {
+        unavailable = unavailable.intersection(urls)
+        for url in urls where loaded[url] == nil && !unavailable.contains(url) {
             guard !Task.isCancelled else { return }
-            if let image = await PullRequestMarkdownImage.load(url, reader: reader), !Task.isCancelled {
+            let image = await PullRequestMarkdownImage.load(url, repository: repository, reader: reader)
+            guard !Task.isCancelled else { return }
+            if let image {
                 loaded[url] = image
+            } else {
+                unavailable.insert(url)
             }
         }
     }
