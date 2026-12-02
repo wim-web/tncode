@@ -101,6 +101,7 @@ enum PiEvent: Decodable {
     /// `handled` is a message Pi took without recording it: /compact or an extension's command.
     case finished(turnID: UUID, [ChatMessage], error: String?, handled: Bool = false)
     case commitMessage(String)
+    case reviewGuide(String)
     case fatal(String)
     /// agent-status.mjs: one agent's program checked, then `statusDone`.
     case agentStatus(AgentStatus)
@@ -113,7 +114,7 @@ enum PiEvent: Decodable {
     private enum Capability: String, CodingKey { case supportsImages }
     private enum Kind: String, Decodable {
         case credential, modelCatalog, ready, history, sentImage, sentFile, partial, activity, toolApproval, finished, fatal
-        case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage
+        case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage, reviewGuide
         case inputMode, queueRejected, compactionSkipped, forked
         case toolApprovalEnded, notice, extensionStatus
         case agentStatus, done
@@ -182,6 +183,7 @@ enum PiEvent: Decodable {
                              error: try fields.decodeIfPresent(String.self, forKey: .error),
                              handled: try fields.decodeIfPresent(Bool.self, forKey: .handled) ?? false)
         case .commitMessage: self = .commitMessage(try fields.decode(String.self, forKey: .text))
+        case .reviewGuide: self = .reviewGuide(try fields.decode(String.self, forKey: .text))
         case .fatal: self = .fatal(try fields.decode(String.self, forKey: .error))
         case .agentStatus: self = .agentStatus(try AgentStatus(from: decoder))
         case .done: self = .statusDone
@@ -264,6 +266,14 @@ struct GenerateCommitMessage: Encodable {
     let relatedSubjects: String
     /// How Codex or Claude starts; nil for Pi.
     var runtime: AgentRuntime? = nil
+}
+
+struct GeneratePullRequestGuide: Encodable {
+    let type = "generateReviewGuide"
+    let config: ModelSettings
+    let context: String
+    let instructions: String
+    let runtime: AgentRuntime?
 }
 
 struct CredentialResult: Encodable {

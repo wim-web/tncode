@@ -304,8 +304,24 @@ struct GitHubReader: Sendable {
         }
 
         let page = previous?.nextPage ?? 1
+        let (files, nextPage) = try await pullRequestFilePage(for: reference, revision: revision, page: page)
+        let result = GitHubPullRequestFilePage(files: files, revision: revision, checkout: checkout, nextPage: nextPage)
+        try await verifyFileSnapshot(result, for: reference)
+        return result
+    }
+
+    func pullRequestFilePage(
+        for reference: GitHubPullRequestReference, revision: GitHubPullRequestFileRevision, page: Int
+    ) async throws -> (files: [GitHubPullRequestFile], nextPage: Int?) {
+        guard (1...GitHubPullRequestFilePage.fileLimit / GitHubPullRequestFilePage.pageSize).contains(page) else {
+            throw ReadError.invalidResponse(.pullRequests)
+        }
         let firstIndex = (page - 1) * GitHubPullRequestFilePage.pageSize
         let remaining = min(revision.changedFiles, GitHubPullRequestFilePage.fileLimit) - firstIndex
+        guard remaining >= 0, revision.number == reference.number,
+              GitHubPullRequestReference(url: revision.htmlURL) == reference else {
+            throw ReadError.invalidResponse(.pullRequests)
+        }
         let files: [GitHubPullRequestFile]
         if remaining == 0 {
             files = []
@@ -320,12 +336,8 @@ struct GitHubReader: Sendable {
                 throw ReadError.invalidResponse(.pullRequests)
             }
         }
-        let result = GitHubPullRequestFilePage(
-            files: files, revision: revision, checkout: checkout,
-            nextPage: files.count == GitHubPullRequestFilePage.pageSize && remaining > files.count ? page + 1 : nil
-        )
-        try await verifyFileSnapshot(result, for: reference)
-        return result
+        let nextPage = files.count == GitHubPullRequestFilePage.pageSize && remaining > files.count ? page + 1 : nil
+        return (files, nextPage)
     }
 
     func validatePullRequestFiles(
@@ -349,7 +361,7 @@ struct GitHubReader: Sendable {
         try Task.checkCancellation()
     }
 
-    private func fileRevision(for reference: GitHubPullRequestReference) async throws -> GitHubPullRequestFileRevision {
+    func fileRevision(for reference: GitHubPullRequestReference) async throws -> GitHubPullRequestFileRevision {
         let revision: GitHubPullRequestFileRevision = try await read(
             ["api", "repos/\(reference.repository.slug)/pulls/\(reference.number)", "--hostname", "github.com",
              "--method", "GET", "--jq", "{number, html_url, head: {sha: .head.sha}, base: {sha: .base.sha}, changed_files}"],

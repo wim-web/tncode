@@ -115,6 +115,7 @@ enum SettingsAnchor: String {
     case apiKey = "key-input"
     case commitWritingStyle = "commit-writing-style"
     case commitWriterModel = "source-control-writer-model"
+    case reviewGuides = "review-guides"
     case searchEngine = "browser-search-engine"
     case customSearchURL = "browser-custom-search-url"
     case appVersion = "app-version"
@@ -404,6 +405,8 @@ struct SettingsSearch {
               keywords: "commit messages pull request titles descriptions conventions conventional custom instructions"),
         .init(page: .sourceControl, anchor: .commitWriterModel, title: "Source control writer model",
               keywords: "commit messages pull request text branch names model"),
+        .init(page: .sourceControl, anchor: .reviewGuides, title: "Review guides",
+              keywords: "pull request guide model writer instructions code review"),
         .init(page: .worktrees, title: "Worktrees", keywords: "checkout creation"),
         .init(page: .worktrees, anchor: .worktreeLocation, title: "Worktree location",
               keywords: "worktree location folder directory path drive external disk"),

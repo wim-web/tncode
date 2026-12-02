@@ -617,6 +617,7 @@ struct Workspace: Codable {
     var lastUsedProject: UUID?
     var model = ModelSettings()
     var commitWriting: CommitWritingSettings?
+    var pullRequestGuide: PullRequestGuideSettings?
     var welcomeCompleted: Bool?
     var addProjectBaseDirectory: String?
     var confirmThreadArchive: Bool?
@@ -824,6 +825,25 @@ final class WorkspaceStore {
     private var previousIndex: URL { root.appendingPathComponent(Self.previousIndexName) }
     private var pendingHistory: URL { root.appendingPathComponent(".pending-fork.json") }
     var config: URL { root.appendingPathComponent("pi-config", isDirectory: true) }
+
+    private func pullRequestGuideFile(for reference: GitHubPullRequestReference) -> URL {
+        let key = SHA256.hash(data: Data(reference.url.absoluteString.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return root.appendingPathComponent("review-guide-\(key).json")
+    }
+
+    func loadPullRequestGuide(for reference: GitHubPullRequestReference) throws -> PullRequestGuide? {
+        guard let data = try read(pullRequestGuideFile(for: reference)) else { return nil }
+        guard let guide = try? JSONDecoder().decode(PullRequestGuide.self, from: data),
+              guide.reference == reference, guide.stops.indices.contains(guide.position) else {
+            throw PullRequestGuideError.invalidSavedGuide
+        }
+        return guide
+    }
+
+    func savePullRequestGuide(_ guide: PullRequestGuide) throws {
+        try write(JSONEncoder().encode(guide), to: pullRequestGuideFile(for: guide.reference))
+    }
 
     func load(restoringPrevious: Bool = false, initialModel: @autoclosure () -> ModelSettings = ModelSettings()) throws -> Workspace {
         let current = try read(index)

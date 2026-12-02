@@ -4,6 +4,7 @@ struct PullRequestPanelActions {
     var addToChat: ((String) -> Void)?
     var startThread: ((String) -> Void)?
     var openFile: ((String, Int?) -> Void)?
+    var openDiffLine: ((String, Int, PullRequestLineComment.Side) -> Void)?
     var openCommit: ((String) -> Void)?
     var openReview: (() -> Void)?
 }

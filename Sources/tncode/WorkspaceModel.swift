@@ -901,6 +901,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     var commitWritingSettings: CommitWritingSettings { workspace.commitWriting ?? CommitWritingSettings() }
+    var pullRequestGuideSettings: PullRequestGuideSettings { workspace.pullRequestGuide ?? PullRequestGuideSettings() }
+    @Published private(set) var pullRequestGuides: [GitHubPullRequestReference: PullRequestGuideState] = [:]
     var conversation: Conversation? {
         guard let project else { return nil }
         return project.conversations.first { $0.id == project.selectedConversation }
@@ -4088,6 +4090,104 @@ final class WorkspaceModel: ObservableObject {
         try persist(updated)
     }
 
+    func savePullRequestGuideSettings(_ settings: PullRequestGuideSettings) throws {
+        var settings = settings
+        settings.instructions = settings.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.model = try settings.model?.validated()
+        guard settings != pullRequestGuideSettings else { return }
+        var updated = workspace
+        updated.pullRequestGuide = settings == PullRequestGuideSettings() ? nil : settings
+        try persist(updated)
+    }
+
+    func loadPullRequestGuide(for reference: GitHubPullRequestReference) {
+        guard pullRequestGuides[reference] == nil else { return }
+        do {
+            pullRequestGuides[reference] = PullRequestGuideState(guide: try store?.loadPullRequestGuide(for: reference))
+        } catch {
+            pullRequestGuides[reference] = PullRequestGuideState(run: .failed(error))
+        }
+    }
+
+    func setPullRequestGuidePosition(_ next: Int, for guide: PullRequestGuide, finishing: Bool = false) {
+        guard var state = pullRequestGuides[guide.reference], var current = state.guide,
+              current.generatedAt == guide.generatedAt else { return }
+        current.visit(next)
+        if finishing { current.seen.insert(current.position) }
+        state.guide = current
+        pullRequestGuides[guide.reference] = state
+        // The tour still works in this session if its progress cannot be saved.
+        try? store?.savePullRequestGuide(current)
+    }
+
+    func writePullRequestGuide(reader: GitHubReader, details: GitHubPullRequestDetails) async {
+        let reference = details.reference
+        loadPullRequestGuide(for: reference)
+        guard pullRequestGuides[reference]?.run.isRunning != true else { return }
+        pullRequestGuides[reference]?.run = .running
+        do {
+            guard let store else { throw PullRequestGuideError.noWorkspace }
+            let settings = pullRequestGuideSettings
+            guard settings.isEnabled else { throw PullRequestGuideError.disabled }
+            let config = try (settings.model.map(selectableModel) ?? effectiveModel).validated()
+            guard config.provider != .copilot, workspace.preferences(for: config.provider).isEnabled else {
+                throw PullRequestGuideError.unsupportedModel
+            }
+            let (input, revision) = try await PullRequestGuideInput.load(reader: reader, details: details)
+            let reply = try await generatePullRequestGuide(input, config: config, instructions: settings.instructions)
+            let guide = try input.guide(from: reply, model: config, date: now())
+            guard try await reader.fileRevision(for: reference) == revision else {
+                throw GitHubPullRequestFilesError.revisionChanged
+            }
+            try Task.checkCancellation()
+            try store.savePullRequestGuide(guide)
+            pullRequestGuides[reference] = PullRequestGuideState(guide: guide)
+        } catch is CancellationError {
+            pullRequestGuides[reference]?.run = .idle
+        } catch {
+            pullRequestGuides[reference]?.run = .failed(error, headOID: details.headOID)
+        }
+    }
+
+    private func generatePullRequestGuide(_ input: PullRequestGuideInput, config: ModelSettings,
+                                          instructions: String) async throws -> String {
+        guard let store else { throw PullRequestGuideError.noWorkspace }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tncode-review-guide-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", folder.path)
+            : try makeProcess(store.config, folder.path)
+        defer { worker.close() }
+        let (events, responses) = AsyncStream<PiEvent>.makeStream()
+        defer { responses.finish() }
+        worker.onEvent = { responses.yield($0) }
+        worker.onClose = { responses.finish() }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+        let context = String(decoding: try encoder.encode(input), as: UTF8.self)
+        try worker.send(GeneratePullRequestGuide(
+            config: config, context: context,
+            instructions: PullRequestGuideInput.bounded(instructions, bytes: 4_096),
+            runtime: config.provider.isAgent ? workspace.preferences(for: config.provider).agentRuntime : nil
+        ))
+        for await event in events {
+            try Task.checkCancellation()
+            switch event {
+            case let .credential(id, read):
+                try replyToCredential(id, read: read, account: config.account, worker: worker)
+            case let .reviewGuide(reply):
+                return reply
+            case let .fatal(message):
+                throw WorkspaceError(message)
+            default:
+                break
+            }
+        }
+        try Task.checkCancellation()
+        throw PullRequestGuideError.workerExited
+    }
+
     func generateCommitMessage(_ context: GitWorkspace.CommitContext, writing: CommitWritingSettings,
                                inheritedModel: ModelSettings) async throws -> String {
         guard let store else { throw WorkspaceError("Open a workspace before generating a commit message.") }
@@ -4913,7 +5013,7 @@ final class WorkspaceModel: ObservableObject {
             endParkedTurn(id, error: error)
         case let .fatal(error):
             endParkedTurn(id, error: error)
-        case .ready, .sentAttachment, .compactionSkipped, .forked, .commitMessage, .extensionStatus,
+        case .ready, .sentAttachment, .compactionSkipped, .forked, .commitMessage, .reviewGuide, .extensionStatus,
              .agentStatus, .statusDone:
             break
         }
@@ -5212,7 +5312,7 @@ final class WorkspaceModel: ObservableObject {
                 self.error = error.localizedDescription
                 queueDelivery.paused = true
             }
-        case .commitMessage, .agentStatus, .statusDone:
+        case .commitMessage, .reviewGuide, .agentStatus, .statusDone:
             break
         case let .forked(threadID, error):
             finishFork(threadID, failure: error)

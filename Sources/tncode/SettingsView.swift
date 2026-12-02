@@ -329,6 +329,7 @@ struct SettingsView: View {
             ProviderSettingsView(model: model, settingsFocus: $focus, initial: initialProvider)
         case .sourceControl:
             CommitWritingSettingsView(model: model, settingsFocus: $focus)
+            PullRequestGuideSettingsView(model: model, settingsFocus: $focus)
         case .diffs:
             SettingsSection("Pull requests") {
                 SettingsRow("Open pull request links in the app",
