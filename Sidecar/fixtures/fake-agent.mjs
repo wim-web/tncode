@@ -20,6 +20,16 @@ export async function open({ model, effort, permission, session, mcp, host }) {
       if (typed?.startsWith("mentions")) return { text: `typed=${typed}` };
       const word = text.split(/\s/, 1)[0];
       if (word === "phases") return { text: "Final reply", progress: "First update\n\nSecond update" };
+      if (word === "stream") {
+        for (const text of ["A", "AB", "ABC"]) onText(text);
+        onActivity("read");
+        for (const text of ["D", "DE", "DEF"]) onText(text);
+        await host.ask([{ header: "Next", prompt: "Continue?", options: [{ label: "Yes" }] }], signal);
+        for (const text of ["G", "GH", "GHI"]) onText(text);
+        await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        onText("GHIJ");
+        return { text: "GHIJ" };
+      }
       if (word === "approve") {
         onActivity("bash");
         const approved = await host.approve({ tool: "bash", details: "echo hi" });

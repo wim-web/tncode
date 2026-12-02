@@ -10,6 +10,7 @@ import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
 import { createThreadReader, threadContextNote } from "./thread-reader.mjs";
 import { toolPermissions } from "./tool-approval.mjs";
+import { createWorkerOutput } from "./worker-output.mjs";
 
 // One thread on an agent's own program (Codex app-server, Claude Code, GitHub Copilot over ACP), as T3 Code runs each
 // provider. It speaks the same lines with the app as worker.mjs does for Pi, keeps tncode's own history of the thread
@@ -49,7 +50,7 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 const loadPi = () => import("@earendil-works/pi-coding-agent");
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-const emit = (event) => { if (connected) write(JSON.stringify(event) + "\n"); };
+const { emit, close: closeOutput } = createWorkerOutput(write);
 // Agents sign in on their own; nothing of the app's needs removing from what they say.
 const redact = (text) => text;
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
@@ -422,6 +423,7 @@ input.on("error", () => input.close());
 process.stdout.on("error", () => input.close());
 input.on("close", () => {
   connected = false;
+  closeOutput();
   commitRequest?.abort();
   stopActive();
   mcpServer?.close();
