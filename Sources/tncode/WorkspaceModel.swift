@@ -6298,7 +6298,7 @@ extension WorkspaceModel {
             throw WorkspaceError("This pull request's thread is unavailable.")
         }
         let matching = links.filter { link in
-            link.reference.repository == repository && link.snapshot.map { states.contains($0.state) } == true
+            link.reference.repository == repository && link.snapshot?.toolState.map(states.contains) == true
         }
         let targets = Set(matching.map(\.reference))
         let remaining = links.filter { !targets.contains($0.reference) }
