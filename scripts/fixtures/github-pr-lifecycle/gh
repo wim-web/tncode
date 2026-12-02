@@ -5,7 +5,7 @@ const fixture = process.env.GH_LIFECYCLE_FIXTURE;
 const root = JSON.parse(fs.readFileSync(fixture, "utf8"));
 const state = root.repository.pullRequest;
 const fields = Object.fromEntries(args.flatMap((arg, index) => {
-  if (arg !== "-f" && arg !== "-F") return [];
+  if (!["-f", "-F", "--raw-field", "--field"].includes(arg)) return [];
   const field = args[index + 1];
   const separator = field.indexOf("=");
   return [[field.slice(0, separator), field.slice(separator + 1)]];
@@ -42,6 +42,71 @@ function holdWrite() {
     Atomics.wait(delay, 0, 0, 10);
   }
   ghError("The fixture did not release this write.");
+}
+
+function readDetailsPanel() {
+  const page = (nodes = []) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } });
+  const record = { ...state, number: 42, locked: false, ...root.detailsPanel };
+  const repository = { ...root.repository, isArchived: false, isPrivate: false };
+  const base = "a".repeat(40);
+  const endpoint = "repos/fixture/work/pulls/42";
+  const file = {
+    filename: "Sources/Checkout.swift", status: "modified", additions: 1, deletions: 1,
+    patch: "@@ -1 +1 @@\n-retryLimit = 2\n+retryLimit = 5", patch_too_large: false,
+  };
+  if (args[0] === "pr" && args[1] === "view" && args[2] === "42" && args[6] === "github.com/fixture/work") {
+    reply({ ...record, statusCheckRollup: [{ context: "Checkout tests", state: "SUCCESS" }] });
+  } else if (args[0] !== "api") {
+    ghError("Unexpected pull request snapshot command.");
+  } else if (query.startsWith("query PullRequestLifecycle")) {
+    graphql({ repository });
+  } else if (query.startsWith("query NativePullRequestMetadata(")) {
+    graphql({ repository: { ...repository, pullRequest: {
+      ...record, createdAt: "2026-11-01T12:00:00Z", additions: 1, deletions: 1, changedFiles: 1,
+    } } });
+  } else if (args[1] === "graphql" && args.includes("--input")) {
+    const request = JSON.parse(fs.readFileSync(args[args.indexOf("--input") + 1], "utf8"));
+    switch (/^query (\w+)\(/.exec(request.query)?.[1]) {
+    case "PullRequestActivityTarget": break;
+    case "PullRequestActivityTimeline":
+      record.timelineItems = page([{
+        __typename: "IssueComment", id: "IC_checkout", url: record.url + "#issuecomment-42",
+        body: "## Reviewer notes\n\nThe **retry budget** looks right.\n\n- Check timeout logs",
+        author: { login: "fixture-reviewer", __typename: "User" }, createdAt: "2026-11-02T12:00:00Z",
+        isMinimized: false, viewerCanUpdate: false, viewerCanReact: true,
+      }]);
+      break;
+    case "PullRequestActivityThreads":
+      record.reviewThreads = page();
+      break;
+    default: ghError("Unexpected pull request snapshot GraphQL operation.");
+    }
+    graphql({ viewer: { id: "U_viewer" }, repository: { ...repository, pullRequest: record } });
+  } else if (args[1] === "--hostname" && args[4] === "GET" && args[5] === "repos/fixture/work/stacks?pull_request=42") {
+    reply([]);
+  } else if (args[1] === "repos/fixture/work/actions/runs" && args[5] === "GET") {
+    reply({ total_count: 0, workflow_runs: [] });
+  } else if (args[1] === endpoint && args[5] === "GET") {
+    reply({ number: 42, html_url: record.url, head: { sha: state.headRefOid }, base: { sha: base }, changed_files: 1 });
+  } else if (args[1] === endpoint + "/files?per_page=30&page=1" && args[5] === "GET") {
+    reply([file]);
+  } else if (args[1] === "graphql" && query.startsWith("query(")) {
+    const pages = {
+      commits: page([{ commit: { oid: state.headRefOid, messageHeadline: record.title } }]),
+      files: page([{ path: file.filename, viewerViewedState: "UNVIEWED" }]),
+      reviewThreads: page(),
+    };
+    const field = /entries: (commits|files|reviewThreads)\(/.exec(query)?.[1];
+    if (!field) ghError("Unexpected pull request snapshot code query.");
+    reply({ id: state.id, url: record.url, headRefOid: state.headRefOid, baseRefOid: base, entries: pages[field] });
+  } else {
+    ghError("Unexpected pull request snapshot API operation.");
+  }
+}
+
+if (root.detailsPanel) {
+  readDetailsPanel();
+  process.exit(0);
 }
 
 if (args[0] !== "api" || args[2] !== "--hostname" || args[3] !== "github.com") {

@@ -221,7 +221,7 @@ final class PullRequestLifecycleTests: XCTestCase {
         XCTAssertNil(Method.preferred(from: [], current: .rebase, repositoryDefault: .merge, lastSelected: .squash))
     }
 
-    private struct Fixture {
+    struct Fixture {
         static let head = String(repeating: "1", count: 40)
         let directory: URL
         let file: URL
