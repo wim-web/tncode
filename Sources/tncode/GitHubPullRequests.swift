@@ -14,6 +14,12 @@ struct GitHubRepository: Hashable, Sendable {
         slug = "\(owner)/\(name)".lowercased()
     }
 
+    init?(nameWithOwner: String) {
+        let parts = nameWithOwner.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        self.init(owner: parts[0], name: parts[1])
+    }
+
     static func webPath(in url: String) -> String? {
         guard let components = URLComponents(string: url), components.scheme?.lowercased() == "https",
               components.host?.lowercased() == "github.com", components.port == nil,
@@ -124,6 +130,7 @@ struct GitHubPullRequestDetails: Sendable {
     let body: String
     let checks: [GitHubCheck]
     var mergeability: String? = nil
+    var headRepository: GitHubRepository? = nil
 
     var url: URL { reference.url }
 }
@@ -311,7 +318,7 @@ struct GitHubReader: Sendable {
 
     func linkedPullRequestDetails(for reference: GitHubPullRequestReference, includeMergeability: Bool = false)
         async throws -> GitHubPullRequestDetails {
-        let fields = GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url"
+        let fields = GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository"
             + (includeMergeability ? ",mergeable" : "")
         let response: DetailResponse = try await read(
             ["pr", "view", String(reference.number), "--json", fields, "--repo", reference.repository.cliName],
@@ -329,7 +336,8 @@ struct GitHubReader: Sendable {
             baseRef: response.baseRefName,
             body: response.body ?? "",
             checks: response.statusCheckRollup ?? [],
-            mergeability: response.mergeable
+            mergeability: response.mergeable,
+            headRepository: response.headRepository?.nameWithOwner.flatMap(GitHubRepository.init(nameWithOwner:))
         )
     }
 
@@ -545,6 +553,15 @@ struct GitHubReader: Sendable {
         return repository
     }
 
+    func githubComToken() async throws -> String {
+        let output = try await capture(["auth", "token", "--hostname", "github.com"], for: .pullRequests, outputLimit: 4096)
+        let token = String(decoding: output.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !output.truncated, !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw ReadError.authentication
+        }
+        return token
+    }
+
     func read<Value: Decodable>(
         _ arguments: [String], for kind: GitHubBrowseKind, outputLimit: Int = 2 * 1024 * 1024,
         reportCommandFailure: Bool = false, partialRead: GitHubPartialRead? = nil
@@ -674,6 +691,10 @@ struct GitHubReader: Sendable {
     }
 
     private struct DetailResponse: Decodable {
+        struct Repository: Decodable {
+            let nameWithOwner: String?
+        }
+
         let pullRequest: GitHubPullRequest
         let headRefName: String
         let headRefOid: String
@@ -682,9 +703,10 @@ struct GitHubReader: Sendable {
         let statusCheckRollup: [GitHubCheck]?
         let url: String
         let mergeable: String?
+        let headRepository: Repository?
 
         private enum CodingKeys: CodingKey {
-            case headRefName, headRefOid, baseRefName, body, statusCheckRollup, url, mergeable
+            case headRefName, headRefOid, baseRefName, body, statusCheckRollup, url, mergeable, headRepository
         }
 
         init(from decoder: Decoder) throws {
@@ -697,6 +719,7 @@ struct GitHubReader: Sendable {
             statusCheckRollup = try fields.decodeIfPresent([GitHubCheck].self, forKey: .statusCheckRollup)
             url = try fields.decode(String.self, forKey: .url)
             mergeable = try fields.decodeIfPresent(String.self, forKey: .mergeable)
+            headRepository = try fields.decodeIfPresent(Repository.self, forKey: .headRepository)
         }
     }
 

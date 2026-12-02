@@ -23,6 +23,7 @@ final class ThreadPullRequestTests: XCTestCase {
         let details = try await reader.linkedPullRequestDetails(for: reference)
         XCTAssertEqual(details.reference, reference)
         XCTAssertEqual(details.pullRequest.number, 43)
+        XCTAssertEqual(details.markdownRevision?.repository.slug, "contributor/feature-fork")
         let commands = try fixture.commands()
         XCTAssertEqual(commands.count, 1)
         let command = try XCTUnwrap(commands.first)

@@ -259,10 +259,12 @@ struct PullRequestActivityView: View {
                 editEditor(comment, target: target)
             } else if comment.isMinimized {
                 DisclosureGroup("Minimized comment") {
-                    PullRequestMarkdown(text: comment.body, baseURL: details.url)
+                    PullRequestMarkdown(text: comment.body, baseURL: details.url,
+                                        revision: details.markdownRevision, reader: reader)
                 }
             } else if !comment.body.isEmpty {
-                PullRequestMarkdown(text: comment.body, baseURL: details.url)
+                PullRequestMarkdown(text: comment.body, baseURL: details.url,
+                                    revision: details.markdownRevision, reader: reader)
             }
             reactions(comment, target: target)
             if allowsHandoff && !comment.body.isEmpty {

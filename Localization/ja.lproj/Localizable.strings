@@ -462,6 +462,12 @@
 "This pull request changed on GitHub. Refresh before editing it again." = "GitHub でプルリクエストが更新されました。再読み込みしてから編集してください。";
 "Enter a valid pull request value." = "プルリクエストに有効な値を入力してください。";
 "Image" = "画像";
+"Task" = "タスク";
+"Note" = "補足";
+"Tip" = "ヒント";
+"Important" = "重要";
+"Warning" = "警告";
+"Caution" = "注意";
 "GitHub could not save the pull request change." = "GitHub でプルリクエストの変更を保存できませんでした。";
 "Review requested" = "レビューを依頼済み";
 "Approved" = "承認済み";

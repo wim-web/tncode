@@ -93,11 +93,250 @@ final class PullRequestMarkdownTests: XCTestCase {
         XCTAssertEqual(links["root"], "https://github.com/fixture/workspace/pull/5")
         XCTAssertEqual(links["ref"], "https://example.org/spec")
         XCTAssertEqual(links["https://example.org/hello"], "https://example.org/hello")
-        XCTAssertEqual(links["▧ Screenshot"], "https://example.org/screen.png")
+        XCTAssertEqual(links["Screenshot"], "https://example.org/screen.png")
         XCTAssertEqual(links["Image"], "https://example.org/b.png")
         XCTAssertNil(links["script"])
         XCTAssertNil(links["local"])
         XCTAssertFalse(String(text.characters).contains("onerror"))
-        XCTAssertFalse(text.runs.contains { $0.imageURL != nil })
+        XCTAssertEqual(text.runs.compactMap { $0.imageURL?.absoluteString }, [
+            "https://example.org/screen.png", "https://example.org/b.png"
+        ])
+    }
+
+    func testImagesUseVerifiedHeadRepositoryAndLeaveUnsafeDestinationsAsAltText() throws {
+        let fork = try XCTUnwrap(GitHubRepository(owner: "source", name: "fork"))
+        let head = String(repeating: "abcd", count: 10)
+        let revision = try XCTUnwrap(PullRequestMarkdownRevision(repository: fork, commit: head))
+        let blocks = PullRequestMarkdownBlock.parse("""
+        Ship ![logo](./doc/../my%20logo.png) today
+        [![badge](https://images.example/badge.png)](https://example.org/build)
+
+        ![private screenshot](/user-attachments/assets/abc)
+
+        ![escape](../../other.png) ![disk](file:///tmp/a.png) ![auth](https://a:b@images.example/a.png)
+
+        https://images.example/standalone.jpg
+
+        <img src="https://images.example/hidden.png" onerror="run()">
+
+        `![code](https://images.example/hidden.png)`
+        """, baseURL: url, revision: revision)
+        let images = blocks.flatMap { block -> [(String, String, String?)] in
+            guard case .paragraph(let text) = block.kind else { return [] }
+            return text.runs.compactMap { run in
+                guard let image = run.imageURL else { return nil }
+                return (String(text[run.range].characters), image.absoluteString, run.link?.absoluteString)
+            }
+        }
+        XCTAssertEqual(images.map(\.0), ["logo", "badge", "private screenshot", "https://images.example/standalone.jpg"])
+        XCTAssertEqual(images.map(\.1), [
+            "https://raw.githubusercontent.com/source/fork/\(head)/my%20logo.png",
+            "https://images.example/badge.png",
+            "https://github.com/user-attachments/assets/abc",
+            "https://images.example/standalone.jpg"
+        ])
+        XCTAssertEqual(images[1].2, "https://example.org/build")
+        XCTAssertTrue(paragraphs(blocks).contains("escape disk auth"))
+        XCTAssertTrue(paragraphs(blocks).contains("![code](https://images.example/hidden.png)"))
+
+        let unverified = PullRequestMarkdownBlock.parse("![Alt](image.png)", baseURL: url)
+        guard case .paragraph(let alt) = unverified.first?.kind else { return XCTFail("Missing alt text") }
+        XCTAssertEqual(String(alt.characters), "Alt")
+        XCTAssertNil(alt.runs.first?.imageURL)
+        XCTAssertNil(alt.runs.first?.link)
+        XCTAssertNil(PullRequestMarkdownRevision(repository: fork, commit: "unverified"))
+    }
+
+    func testGitHubImageLinkUsesRawBytesAndOpensTheOriginalPage() throws {
+        let blocks = PullRequestMarkdownBlock.parse("""
+        Before
+        ![diagram](https://github.com/source/fork/blob/main/art.png)
+        After
+        """, baseURL: url)
+        XCTAssertEqual(paragraphs(blocks), ["Before", "diagram", "After"])
+        guard case .paragraph(let image) = blocks.dropFirst().first?.kind
+        else { return XCTFail("Missing image on its own line") }
+        XCTAssertEqual(image.runs.first?.imageURL?.absoluteString, "https://raw.githubusercontent.com/source/fork/main/art.png")
+        XCTAssertEqual(image.runs.first?.link?.absoluteString, "https://github.com/source/fork/blob/main/art.png")
+    }
+
+    func testImageCredentialsAreScopedToGitHubAndRemovedOnRedirect() throws {
+        let raw = try XCTUnwrap(URL(string: "https://raw.githubusercontent.com/source/fork/main/art.png"))
+        let other = try XCTUnwrap(URL(string: "https://raw.githubusercontent.com.example.test/art.png"))
+        let plain = try XCTUnwrap(URL(string: "http://raw.githubusercontent.com/source/fork/main/art.png"))
+        let file = try XCTUnwrap(URL(string: "file:///tmp/art.png"))
+        let port = try XCTUnwrap(URL(string: "https://raw.githubusercontent.com:8443/source/fork/main/art.png"))
+        XCTAssertEqual(PullRequestMarkdownImage.request(for: raw, token: "fixture")?.value(forHTTPHeaderField: "Authorization"),
+                       "Bearer fixture")
+        for untrusted in [other, plain, port] {
+            let request = try XCTUnwrap(PullRequestMarkdownImage.request(for: untrusted, token: "fixture"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        }
+        let redirect = try XCTUnwrap(PullRequestMarkdownImage.redirect(to: other, from: raw))
+        XCTAssertEqual(redirect.url, other)
+        XCTAssertNil(redirect.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(PullRequestMarkdownImage.redirect(to: plain, from: raw))
+        XCTAssertNil(PullRequestMarkdownImage.redirect(to: file, from: raw))
+    }
+
+    func testImageDecoderMakesAnImageAndRejectsHTML() throws {
+        let png = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII="))
+        let image = try XCTUnwrap(PullRequestMarkdownImage.decode(png))
+        XCTAssertEqual(image.width, 1)
+        XCTAssertEqual(image.height, 1)
+        XCTAssertNil(PullRequestMarkdownImage.decode(Data("<img src=file:///tmp/image.png>".utf8)))
+    }
+
+    func testCheckboxEditsOnlyTheExactParsedMarkerInTheCurrentSource() throws {
+        let body = """
+        🧪 decomposed e\u{301}
+
+        1. [ ] Duplicate
+           - [X] Duplicate
+           - \\[ ] Escaped
+           - &#91; ] Entity
+           - `[ ]` Inline code
+
+        > - [ ] Quoted
+
+        ```md
+        - [ ] Fenced
+        ```
+
+            - [ ] Indented
+
+        <!--
+        - [ ] Hidden
+        -->
+
+        -\t[ ] Tab
+        """.replacingOccurrences(of: "\n", with: "\r\n")
+        let tasks = PullRequestMarkdownBlock.parse(body, baseURL: url).compactMap(\.task)
+        XCTAssertEqual(tasks.map(\.isChecked), [false, true, false, false])
+        let nested = try XCTUnwrap(tasks.dropFirst().first)
+        let expected = body.replacingOccurrences(of: "- [X] Duplicate", with: "- [ ] Duplicate")
+        let updated = try XCTUnwrap(nested.settingChecked(false, in: body, expected: body))
+        XCTAssertEqual(Array(updated.utf8), Array(expected.utf8))
+        XCTAssertNil(nested.settingChecked(false, in: updated, expected: body))
+        XCTAssertNil(nested.settingChecked(false, in: body.precomposedStringWithCanonicalMapping, expected: body))
+        XCTAssertNil(nested.settingChecked(true, in: body, expected: body))
+
+        let tab = try XCTUnwrap(tasks.last)
+        XCTAssertEqual(tab.settingChecked(true, in: body, expected: body),
+                       body.replacingOccurrences(of: "-\t[ ] Tab", with: "-\t[x] Tab"))
+    }
+
+    func testGitHubAlertsRecognizeAllVariantsAndPreserveQuotedBody() {
+        let body = """
+        > [!NOTE]
+        > **Emphasis** first.
+
+        > [!tip]
+        >
+        > Next paragraph.
+
+        > [!IMPORTANT]
+
+        > [!WARNING]
+        > Guard.
+
+        > [!CAUTION]
+        > Stop.
+
+        > [!NOTE] same line
+
+        > `[!TIP]`
+
+        ```md
+        > [!CAUTION]
+        ```
+        """
+        let blocks = PullRequestMarkdownBlock.parse(body, baseURL: url)
+        let variants = blocks.compactMap { block -> PullRequestMarkdownAlert? in
+            if case .alert(let variant) = block.kind { return variant }
+            return nil
+        }
+        XCTAssertEqual(variants, [.note, .tip, .important, .warning, .caution])
+        XCTAssertEqual(paragraphs(blocks), ["Emphasis first.", "Next paragraph.", "Guard.", "Stop.", "[!NOTE] same line", "[!TIP]"])
+    }
+
+    func testDetailsNestAndKeepBodyAndFollowingMarkdownInOrder() throws {
+        let body = """
+        Before
+
+        <details open>
+        <summary>🧪 **Results**</summary>
+
+        - [ ] Review
+
+        <details><summary>Inner &amp; more</summary>Nested</details>
+
+        ```html
+        </details>
+        ```
+
+        <!-- <details><summary>Hidden</summary>Secret</details> -->
+        </details>
+
+        ---
+
+        ![](https://images.example/after.png)
+        """
+        let blocks = PullRequestMarkdownBlock.parse(body, baseURL: url)
+        XCTAssertEqual(blocks.count, 4)
+        guard case .disclosure(let detail, let summary, let children) = blocks.dropFirst().first?.kind
+        else { return XCTFail("Missing disclosure") }
+        XCTAssertTrue(detail.expanded)
+        XCTAssertEqual(String(summary.characters), "🧪 Results")
+        XCTAssertEqual(paragraphs(children), ["Review"])
+        let task = try XCTUnwrap(children.first?.task)
+        XCTAssertEqual(task.settingChecked(true, in: body, expected: body),
+                       body.replacingOccurrences(of: "[ ] Review", with: "[x] Review"))
+        guard case .disclosure(let inner, let title, let contents) = children.dropFirst().first?.kind
+        else { return XCTFail("Missing nested disclosure") }
+        XCTAssertFalse(inner.expanded)
+        XCTAssertEqual(String(title.characters), "Inner & more")
+        XCTAssertEqual(paragraphs(contents), ["Nested"])
+        guard case .code(_, let sample) = children.last?.kind else { return XCTFail("Missing literal code") }
+        XCTAssertEqual(sample, "</details>")
+        guard case .rule = blocks.dropFirst(2).first?.kind else { return XCTFail("Missing outer rule") }
+        XCTAssertEqual(paragraphs(blocks).first, "Before")
+    }
+
+    func testGitHubReferencesAndEmojiInProse() throws {
+        let blocks = PullRequestMarkdownBlock.parse("""
+        Fixes #12, other#4, @julius, @team/mobile, **abcdef1** and owner/repo@0123456789abcdef.
+        Ship it :tada: :+1: with `:tada:` and [#13](https://example.com).
+        user@example.com 1234567
+
+        \\#55 #55 other\\#6
+        """, baseURL: url)
+        let text = blocks.reduce(into: AttributedString()) { text, block in
+            if case .paragraph(let prose) = block.kind { text += prose }
+        }
+        let links = Dictionary(text.runs.compactMap { run in
+            run.link.map { (String(text[run.range].characters), $0.absoluteString) }
+        }, uniquingKeysWith: { first, _ in first })
+        XCTAssertEqual(links["#12"], "https://github.com/fixture/workspace/issues/12")
+        XCTAssertEqual(links["other#4"], "https://github.com/other/workspace/issues/4")
+        XCTAssertEqual(links["@julius"], "https://github.com/julius")
+        XCTAssertEqual(links["@team/mobile"], "https://github.com/orgs/team/teams/mobile")
+        XCTAssertEqual(links["abcdef1"], "https://github.com/fixture/workspace/commit/abcdef1")
+        XCTAssertEqual(links["owner/repo@0123456"], "https://github.com/owner/repo/commit/0123456789abcdef")
+        XCTAssertEqual(links["#13"], "https://example.com")
+        XCTAssertNil(links["1234567"])
+        XCTAssertNil(links["other#6"])
+        XCTAssertEqual(links["#55"], "https://github.com/fixture/workspace/issues/55")
+        XCTAssertEqual(text.runs.filter { $0.link == URL(string: "https://github.com/fixture/workspace/issues/55") }.count, 1)
+        XCTAssertTrue(text.runs.contains { $0.link == nil && String(text[$0.range].characters).contains("#55") })
+        XCTAssertTrue(String(text.characters).contains("Ship it 🎉 👍 with :tada:"))
+    }
+
+    private func paragraphs(_ blocks: [PullRequestMarkdownBlock]) -> [String] {
+        blocks.compactMap { block in
+            guard case .paragraph(let text) = block.kind else { return nil }
+            return String(text.characters)
+        }
     }
 }

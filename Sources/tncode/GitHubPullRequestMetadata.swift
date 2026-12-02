@@ -64,7 +64,7 @@ enum GitHubPullRequestMetadataChange: Sendable {
             current = metadata.title == previous
         case .description(let previous, _):
             allowed = metadata.canEdit
-            current = metadata.body == previous
+            current = metadata.body.utf8.elementsEqual(previous.utf8)
         case .base(let previous, _):
             allowed = metadata.canChangeBase
             current = metadata.baseRef == previous

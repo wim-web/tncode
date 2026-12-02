@@ -428,6 +428,7 @@ struct PullRequestCodeView: View {
             PullRequestFileDiffView(
                 file: file, patch: openFile.patch, diff: openFile.diff,
                 reference: details.reference, head: details.headOID, commit: commitOID,
+                markdownRevision: details.markdownRevision, markdownReader: reader,
                 draft: reviewDraft ?? standaloneDraft, canStageNotes: reviewDraft != nil,
                 threads: commitOID == nil ? reviewThreads(for: file) : [],
                 split: split, wrap: wrap, hideWhitespace: hideWhitespace, reveal: lineReveal,

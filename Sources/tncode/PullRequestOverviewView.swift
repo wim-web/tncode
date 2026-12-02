@@ -179,7 +179,7 @@ private struct PullRequestOverviewContent: View {
             if draft != nil {
                 descriptionEditor
             } else {
-                renderedDescription(description)
+                renderedDescription(description, canToggleTasks: metadata?.canEdit == true && !saving)
                     .accessibilityIdentifier("pr-detail-description")
             }
             if saving {
@@ -367,12 +367,17 @@ private struct PullRequestOverviewContent: View {
             }
     }
 
-    private func renderedDescription(_ text: String) -> some View {
+    private func renderedDescription(_ text: String, canToggleTasks: Bool = false) -> some View {
         Group {
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("No description").t3Font(.callout).foregroundStyle(.secondary)
             } else {
-                PullRequestMarkdown(text: text, baseURL: details.url)
+                PullRequestMarkdown(text: text, baseURL: details.url, revision: details.markdownRevision, reader: reader,
+                                    onTaskChange: canToggleTasks ? { task, checked in
+                    guard metadata?.canEdit == true, draft == nil, !saving,
+                          let updated = task.settingChecked(checked, in: description, expected: text) else { return }
+                    write(.description(from: text, to: updated))
+                } : nil)
             }
         }
     }

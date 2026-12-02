@@ -16,6 +16,8 @@ struct PullRequestFileDiffView: View {
     let reference: GitHubPullRequestReference
     let head: String
     let commit: String?
+    var markdownRevision: PullRequestMarkdownRevision? = nil
+    var markdownReader: GitHubReader? = nil
     @ObservedObject var draft: PullRequestReviewDraft
     let canStageNotes: Bool
     let threads: [GitHubPullRequestCodeThread]
@@ -335,7 +337,7 @@ struct PullRequestFileDiffView: View {
                     Button("Open review", action: openReview)
                 }
             }
-            PullRequestMarkdown(text: note.body, baseURL: reference.url)
+            PullRequestMarkdown(text: note.body, baseURL: reference.url, revision: markdownRevision, reader: markdownReader)
         }
         .t3Font(.caption)
         .padding(8)
@@ -348,7 +350,8 @@ struct PullRequestFileDiffView: View {
             ForEach(thread.comments.nodes.compactMap { $0 }) { comment in
                 VStack(alignment: .leading, spacing: 4) {
                     if let author = comment.author { Text(verbatim: "@\(author.login)").t3Font(.caption, weight: .semibold) }
-                    PullRequestMarkdown(text: comment.body, baseURL: reference.url)
+                    PullRequestMarkdown(text: comment.body, baseURL: reference.url,
+                                        revision: markdownRevision, reader: markdownReader)
                 }
                 .padding(.vertical, 3)
             }

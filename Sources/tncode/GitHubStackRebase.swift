@@ -32,11 +32,7 @@ extension GitHubReader {
             }
             return GitHubStackRebase.Target(number: layer.number, repository: repository, branch: layer.headBranch, head: oid)
         }
-        let output = try await capture(["auth", "token", "--hostname", "github.com"], for: .pullRequests, outputLimit: 4096)
-        let token = String(decoding: output.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !output.truncated, !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else {
-            throw ReadError.authentication
-        }
+        let token = try await githubComToken()
         let base = GitHubStackRebase.Branch(repository: stack.reference.repository, name: stack.base)
         let mergedHead = stack.layers.dropLast(layers.count).last?.headOID
         try await GitHubStackRebase(base: base, targets: targets, mergedHead: mergedHead)

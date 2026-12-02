@@ -53,7 +53,7 @@ final class PullRequestMetadataTests: XCTestCase {
         XCTAssertEqual(users.values, [.reviewer(.user(login: "reader"), displayName: "Reader Name")])
         XCTAssertTrue(users.hasMore)
 
-        let description = "@literal\n\n**Markdown** and `code`"
+        let description = "@literal\r\n\r\n**Markdown** and `code`\r\n\r\n  - [ ] Review"
         let edits: [GitHubPullRequestMetadataChange] = [
             .title(from: before.title, to: "Revised title"),
             .description(from: before.body, to: description),
@@ -71,13 +71,20 @@ final class PullRequestMetadataTests: XCTestCase {
         XCTAssertEqual(revised.labels.map(\.name), ["with space/#"])
         XCTAssertEqual(Set(revised.reviewers), [.team(slug: "maintainers"), .user(login: "reader")])
 
+        let task = try XCTUnwrap(PullRequestMarkdownBlock.parse(revised.body, baseURL: fixture.reference.url)
+            .compactMap(\.task).first)
+        let checked = try XCTUnwrap(task.settingChecked(true, in: revised.body, expected: description))
+        try await fixture.reader.changePullRequestMetadata(.description(from: revised.body, to: checked), for: fixture.reference)
+        let saved = try await fixture.reader.pullRequestMetadata(for: fixture.reference)
+        XCTAssertEqual(Array(saved.body.utf8), Array("@literal\r\n\r\n**Markdown** and `code`\r\n\r\n  - [x] Review".utf8))
+
         do {
-            try await fixture.reader.changePullRequestMetadata(.description(from: before.body, to: "stale"), for: fixture.reference)
+            try await fixture.reader.changePullRequestMetadata(.description(from: description, to: "stale"), for: fixture.reference)
             XCTFail("Writing over a concurrent description change should fail")
         } catch GitHubPullRequestMetadataError.changed {}
 
         for edit: GitHubPullRequestMetadataChange in [
-            .description(from: description, to: ""),
+            .description(from: checked, to: ""),
             .label("with space/#", applied: false),
             .reviewer(.user(login: "reader"), requested: false),
             .reviewer(.team(slug: "maintainers"), requested: false),
@@ -88,7 +95,7 @@ final class PullRequestMetadataTests: XCTestCase {
         XCTAssertEqual(final.body, "")
         XCTAssertTrue(final.labels.isEmpty)
         XCTAssertTrue(final.reviewers.isEmpty)
-        XCTAssertEqual(try String(contentsOf: fixture.writeLog, encoding: .utf8).split(separator: "\n").count, 9)
+        XCTAssertEqual(try String(contentsOf: fixture.writeLog, encoding: .utf8).split(separator: "\n").count, 10)
     }
 
     private struct Fixture {
