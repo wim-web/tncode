@@ -362,6 +362,8 @@ struct Conversation: Codable, Identifiable {
     var queuedMessages: [QueuedMessage]?
     var forkOrigin: ForkOrigin?
     var linkedPullRequests: [ThreadPullRequestLink]?
+    var pullRequestWatches: [ThreadPullRequestWatch]?
+    var pullRequestWakes: [PullRequestWatchWake]?
     var linkedIssues: [ThreadIssueLink]?
     var snoozedUntil: Date?
     var modelSelection: ModelSettings?

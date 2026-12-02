@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+case "$*" in
+    *github.com/fixture/other*|*repos/fixture/other*) exit 98 ;;
+esac
+case "$1 $2" in
+    "pr view")
+        number="$3"
+        phase=$(cat "$PR_FIXTURE_DIR/phase")
+        state=OPEN
+        mergeable=MERGEABLE
+        status=IN_PROGRESS
+        if [ "$phase" = changed ]; then
+            mergeable=CONFLICTING
+            status=COMPLETED
+        elif [ "$phase" = merged ]; then
+            state=MERGED
+            status=COMPLETED
+        fi
+        printf '{"number":%s,"title":"Fixture PR","state":"%s","isDraft":false,"author":{"login":"owner"},"headRefName":"branch","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseRefName":"main","body":"Example","url":"https://github.com/fixture/workspace/pull/%s","mergeable":"%s","statusCheckRollup":[{"name":"build","status":"%s","conclusion":"SUCCESS"}]}\n' "$number" "$state" "$number" "$mergeable" "$status"
+        ;;
+    "api user") printf 'owner\n' ;;
+    "api repos/fixture/workspace/issues/42/comments")
+        if [ "$6" = POST ]; then
+            printf 'comment\n' >> "$PR_FIXTURE_DIR/writes"
+        else
+            printf '{"id":1,"login":"reviewer"}\n'
+            [ "$(cat "$PR_FIXTURE_DIR/phase")" = initial ] || printf '{"id":2,"login":"reviewer"}\n'
+        fi
+        ;;
+    "api repos/fixture/workspace/pulls/42/comments"|"api repos/fixture/workspace/pulls/42/reviews") ;;
+    "pr merge")
+        case "$*" in
+            *"--match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"*) printf 'merge\n' >> "$PR_FIXTURE_DIR/writes" ;;
+            *) exit 99 ;;
+        esac
+        ;;
+    *) exit 97 ;;
+esac

@@ -21,7 +21,7 @@ struct GitHubRepository: Hashable, Sendable {
         return components.percentEncodedPath
     }
 
-    fileprivate static func remotePath(_ remote: String, hosts: Set<String>) -> String? {
+    static func remotePath(_ remote: String, hosts: Set<String>) -> String? {
         if let ssh = remote.wholeMatch(of: #/(?i:git)@([^:\/]+):(.+)/#), hosts.contains(ssh.1.lowercased()) {
             return String(ssh.2)
         }
@@ -33,7 +33,7 @@ struct GitHubRepository: Hashable, Sendable {
         return url.path
     }
 
-    fileprivate init?(remotePath path: String) {
+    init?(remotePath path: String) {
         let parts = path.split(separator: "/")
         guard parts.count == 2 else { return nil }
         let name = parts[1].lowercased().hasSuffix(".git") ? parts[1].dropLast(4) : parts[1]
@@ -123,6 +123,7 @@ struct GitHubPullRequestDetails: Sendable {
     let baseRef: String
     let body: String
     let checks: [GitHubCheck]
+    var mergeability: String? = nil
 
     var url: URL { reference.url }
 }
@@ -249,7 +250,7 @@ struct GitHubCheckLog: Sendable {
     let text: String
     let truncated: Bool
 
-    fileprivate init(output: WorkspaceCommand.Output) {
+    fileprivate init(output: WorkspaceCommand.Output, lineLimit: Int) {
         var log = String(decoding: output.bytes, as: UTF8.self)
         log = log.replacingOccurrences(
             of: #"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))|[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]"#,
@@ -259,8 +260,8 @@ struct GitHubCheckLog: Sendable {
         var lines = log.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         if lines.last?.isEmpty == true { lines.removeLast() }
         if output.truncated, lines.count > 1 { lines.removeFirst() }
-        text = lines.suffix(Self.lineLimit).joined(separator: "\n")
-        truncated = output.truncated || lines.count > Self.lineLimit
+        text = lines.suffix(lineLimit).joined(separator: "\n")
+        truncated = output.truncated || lines.count > lineLimit
     }
 }
 
@@ -311,7 +312,7 @@ struct GitHubReader: Sendable {
     func linkedPullRequestDetails(for reference: GitHubPullRequestReference) async throws -> GitHubPullRequestDetails {
         let response: DetailResponse = try await read(
             ["pr", "view", String(reference.number), "--json",
-             GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url",
+             GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,mergeable",
              "--repo", reference.repository.cliName],
             for: .pullRequests
         )
@@ -326,7 +327,8 @@ struct GitHubReader: Sendable {
             headOID: response.headRefOid,
             baseRef: response.baseRefName,
             body: response.body ?? "",
-            checks: response.statusCheckRollup ?? []
+            checks: response.statusCheckRollup ?? [],
+            mergeability: response.mergeable
         )
     }
 
@@ -447,8 +449,9 @@ struct GitHubReader: Sendable {
         return GitHubPullRequestFileCheckout(directory: directory, branch: branch, head: head)
     }
 
-    func checkLog(for check: GitHubCheck, in details: GitHubPullRequestDetails) async throws -> GitHubCheckLog {
-        guard let target = check.logJob(in: details.reference) else {
+    func checkLog(for check: GitHubCheck, in details: GitHubPullRequestDetails,
+                  allowSuccessful: Bool = false, lineLimit: Int = GitHubCheckLog.lineLimit) async throws -> GitHubCheckLog {
+        guard (allowSuccessful || check.hasFailureLog), let target = check.actionsJob, target.repository == details.reference.repository else {
             throw GitHubCheckLogError.unsupported
         }
         let log: GitHubCheckLog
@@ -459,14 +462,14 @@ struct GitHubReader: Sendable {
                 ["api", target.endpoint + "/logs", "--hostname", "github.com", "--method", "GET", "--allow-escape-sequences"],
                 for: .pullRequests, tailLimit: GitHubCheckLog.byteLimit
             )
-            log = GitHubCheckLog(output: output)
+            log = GitHubCheckLog(output: output, lineLimit: lineLimit)
         } catch ReadError.notFound, ReadError.gone, ReadError.readFailed {
             throw GitHubCheckLogError.unavailable
         }
         guard !log.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw GitHubCheckLogError.unavailable
         }
-        try await validateCurrentCheck(target, in: details) { $0.hasFailureLog }
+        try await validateCurrentCheck(target, in: details) { allowSuccessful || $0.hasFailureLog }
         return log
     }
 
@@ -559,7 +562,7 @@ struct GitHubReader: Sendable {
         _ arguments: [String], for kind: GitHubBrowseKind, tailLimit: Int? = nil,
         outputLimit: Int = 2 * 1024 * 1024,
         reportCommandFailure: Bool = false,
-        beforeIssueWrite: (@MainActor () throws -> Void)? = nil
+        beforeLaunch: (@MainActor () throws -> Void)? = nil
     ) async throws -> WorkspaceCommand.Output {
         try Task.checkCancellation()
         let cli = (environment["PATH"] ?? "").split(separator: ":")
@@ -590,7 +593,7 @@ struct GitHubReader: Sendable {
         process.arguments = arguments
         process.environment = childEnvironment
 
-        try await beforeIssueWrite?()
+        try await beforeLaunch?()
         let result: WorkspaceCommand.Capture
         do {
             result = try await WorkspaceCommand.capture(
@@ -624,7 +627,7 @@ struct GitHubReader: Sendable {
             if stderr.contains("http 410") {
                 throw ReadError.gone
             }
-            if beforeIssueWrite != nil, stderr.contains("http 422") || stderr.contains("http 400") {
+            if kind == .issues, beforeLaunch != nil, stderr.contains("http 422") || stderr.contains("http 400") {
                 throw ReadError.issueValidation
             }
             if ["error connecting", "dial tcp", "network is unreachable", "timeout", "no such host"]
@@ -673,9 +676,10 @@ struct GitHubReader: Sendable {
         let body: String?
         let statusCheckRollup: [GitHubCheck]?
         let url: String
+        let mergeable: String?
 
         private enum CodingKeys: CodingKey {
-            case headRefName, headRefOid, baseRefName, body, statusCheckRollup, url
+            case headRefName, headRefOid, baseRefName, body, statusCheckRollup, url, mergeable
         }
 
         init(from decoder: Decoder) throws {
@@ -687,6 +691,7 @@ struct GitHubReader: Sendable {
             body = try fields.decodeIfPresent(String.self, forKey: .body)
             statusCheckRollup = try fields.decodeIfPresent([GitHubCheck].self, forKey: .statusCheckRollup)
             url = try fields.decode(String.self, forKey: .url)
+            mergeable = try fields.decodeIfPresent(String.self, forKey: .mergeable)
         }
     }
 

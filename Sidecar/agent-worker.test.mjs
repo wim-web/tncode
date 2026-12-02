@@ -313,3 +313,28 @@ test("agent-status reports each agent's program and leaves out what the app does
     { type: "done" },
   ]);
 });
+
+test("native agent workers pass PR tool calls to the owning app turn", { timeout: 15_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  for (const provider of ["codex", "claude", "copilot"]) {
+    const worker = startWorker(t, home);
+    const threadID = randomUUID();
+    const turnID = randomUUID();
+    worker.send(openCommand(home, threadID, {
+      config: { provider, model: "fixture" },
+      pullRequestTools: true,
+    }));
+    await worker.next((event) => event.type === "ready");
+    worker.send({ type: "prompt", turnID, text: "read-pr" });
+    const request = await worker.next((event) => event.type === "pullRequestTool");
+    assert.equal(request.threadID, threadID);
+    assert.equal(request.turnID, turnID);
+    assert.deepEqual(JSON.parse(request.argumentsJSON), { number: 42 });
+    worker.send({ ...request, type: "pullRequestToolResult", resultJSON: '{"number":42}' });
+    const finished = await worker.next((event) => event.type === "finished");
+    assert.equal(finished.messages.at(-1).text, '{"number":42}');
+    worker.close();
+    await worker.exited;
+  }
+});

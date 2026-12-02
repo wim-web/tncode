@@ -736,6 +736,10 @@ final class WorkspaceModel: ObservableObject {
     private var connectedThread: ThreadKey?
     /// Turns that keep running in Pi after their thread was left, by thread.
     private var parkedTurns: [UUID: ParkedTurn] = [:]
+    private var pullRequestCalls: [UUID: (PullRequestToolRequest, Task<Void, Never>)] = [:]
+    private var pullRequestApprovals: [String: CheckedContinuation<Bool, Never>] = [:]
+    private var pullRequestWatchLoop: Task<Void, Never>?
+    private var pollingPullRequests = false
     /// Errors from parked turns, shown when their thread is opened again.
     private var parkedErrors: [UUID: String] = [:]
     /// Threads with a turn running in the background, for the sidebar.
@@ -806,6 +810,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     deinit {
+        pullRequestWatchLoop?.cancel()
         snoozeTimer?.invalidate()
         secretSweepTimer?.invalidate()
     }
@@ -1045,6 +1050,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func start() {
+        startPullRequestWatchLoop()
         guard !showingWelcome, process == nil, failedStartupDraftProject == nil else { return }
         if let conversation, project?.isScratch == true || conversation.importedPiSessionID != nil ||
             conversation.forkOrigin != nil || conversation.hasDraftContent ||
@@ -1218,6 +1224,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func shutdown(keepingQueue: Bool = false) {
+        cancelPullRequestCalls(for: connectedThread?.threadID)
         stopTimeout?.cancel()
         stopTimeout = nil
         rejectPendingThreadLink()
@@ -1255,6 +1262,9 @@ final class WorkspaceModel: ObservableObject {
         snoozeTimer?.invalidate()
         snoozeTimer = nil
         nextSnoozeUpdate = nil
+        pullRequestWatchLoop?.cancel()
+        pullRequestWatchLoop = nil
+        for id in pullRequestCalls.keys { cancelPullRequestCall(id) }
         shutdown()
         for turn in parkedTurns.values { turn.worker.close() }
         parkedTurns.removeAll()
@@ -2770,11 +2780,7 @@ final class WorkspaceModel: ObservableObject {
         }
         let conversation = try linkedItemsThread(in: scope, revision: revision)
         guard !conversation.pullRequestLinks.contains(where: { $0.id == details.reference }) else { return }
-        try saveThread(scope.threadID) { thread in
-            thread.linkedPullRequests = thread.pullRequestLinks + [
-                ThreadPullRequestLink(reference: details.reference, title: details.pullRequest.title)
-            ]
-        }
+        try saveThread(scope.threadID) { $0.setPullRequestLink(details) }
     }
 
     func unlinkPullRequest(_ reference: GitHubPullRequestReference, in scope: ThreadGitHubScope) throws {
@@ -2783,7 +2789,10 @@ final class WorkspaceModel: ObservableObject {
         }
         let remaining = conversation.pullRequestLinks.filter { $0.id != reference }
         guard remaining.count != conversation.pullRequestLinks.count else { return }
-        try saveThread(scope.threadID) { $0.linkedPullRequests = remaining.isEmpty ? nil : remaining }
+        try saveThread(scope.threadID) {
+            $0.linkedPullRequests = remaining.isEmpty ? nil : remaining
+            $0.stopPullRequestWatch(reference)
+        }
     }
 
     func linkIssue(_ input: String, in scope: ThreadGitHubScope, repository: GitHubRepository) async throws {
@@ -4634,11 +4643,11 @@ final class WorkspaceModel: ObservableObject {
 
     private func beginTurn(_ text: String, using process: any PiConnection, queuedID: UUID? = nil,
                            skippingCompaction: Bool = false, submissionID: UUID? = nil,
-                           attachments: [ComposerAttachment]? = nil) throws {
+                           attachments: [ComposerAttachment]? = nil, watchWake: Bool = false) throws {
         let turnID = UUID()
         let thread = connectedThread?.threadID ?? conversation?.id
         // Read once: a /clear armed while this message is on its way belongs to the next one.
-        let fresh = thread.map { freshSessionThreads.contains($0) } ?? false
+        let fresh = !watchWake && (thread.map { freshSessionThreads.contains($0) } ?? false)
         let mentioned = threadContexts(in: text)
         try process.send(SendPrompt(turnID: turnID, text: text, queuedID: queuedID,
                                     skipCompaction: skippingCompaction ? true : nil, submissionID: submissionID,
@@ -4669,6 +4678,7 @@ final class WorkspaceModel: ObservableObject {
 
     func cancel() {
         guard phase.canStop, let process, let activeTurnID else { return }
+        cancelPullRequestCalls(for: connectedThread?.threadID)
         pendingToolApproval = nil
         pendingAgentQuestion = nil
         do {
@@ -4703,6 +4713,10 @@ final class WorkspaceModel: ObservableObject {
               approval.threadID == conversation?.id else { return }
         pendingToolApproval = nil
         if decision == .decline { stream.setActivity("") }
+        if let continuation = pullRequestApprovals.removeValue(forKey: requestID) {
+            continuation.resume(returning: decision == .approve)
+            return
+        }
         do {
             try process.send(ToolApprovalResult(approval, decision: decision))
         } catch {
@@ -4846,6 +4860,8 @@ final class WorkspaceModel: ObservableObject {
                                     toolPermission: project.toolPermission, forkMessageID: thread.forkOrigin?.messageID,
                                     requireHistory: imported,
                                     readableThreads: imported ? nil : readableThreads(excluding: thread.id),
+                                    pullRequestTools: !imported && !thread.archived && !thread.workingLocation.needsWorktree
+                                        && config?.supportsTools == true,
                                     launchArgs: config?.provider.isAgent == true ? nil : try launchArguments(for: config),
                                     runtime: config.flatMap {
                                         $0.provider.isAgent ? workspace.preferences(for: $0.provider).agentRuntime : nil
@@ -4906,6 +4922,19 @@ final class WorkspaceModel: ObservableObject {
                               messages: messages, partial: partial, activity: activity, approval: pendingToolApproval,
                               question: pendingAgentQuestion, queueDelivery: queueDelivery,
                               supportsImages: supportsImageInput)
+        installParkedTurn(turn)
+        stopTimeout?.cancel()
+        stopTimeout = nil
+        // Detached first, so the reset that follows leaves the worker running.
+        process = nil
+        activeTurnID = nil
+        pendingToolApproval = nil
+        pendingAgentQuestion = nil
+    }
+
+    private func installParkedTurn(_ turn: ParkedTurn) {
+        let thread = turn.thread
+        let worker = turn.worker
         worker.onEvent = { [weak self, weak worker] event in
             guard let self, let worker, let parked = self.parkedTurns[thread.threadID], parked.worker === worker else { return }
             self.receive(event, parked: parked)
@@ -4917,13 +4946,6 @@ final class WorkspaceModel: ObservableObject {
         }
         parkedTurns[thread.threadID] = turn
         backgroundTurns[thread.threadID] = turn.status
-        stopTimeout?.cancel()
-        stopTimeout = nil
-        // Detached first, so the reset that follows leaves the worker running.
-        process = nil
-        activeTurnID = nil
-        pendingToolApproval = nil
-        pendingAgentQuestion = nil
     }
 
     /// Opening a thread whose turn is still running in the background picks that turn up.
@@ -4933,7 +4955,7 @@ final class WorkspaceModel: ObservableObject {
         messages = turn.messages
         setPartial(turn.partial)
         stream.setActivity(turn.activity)
-        activeTurnID = turn.turnID
+        activeTurnID = turn.phase == .connecting ? nil : turn.turnID
         pendingToolApproval = turn.approval
         pendingAgentQuestion = turn.question
         queueDelivery = turn.queueDelivery
@@ -4960,7 +4982,14 @@ final class WorkspaceModel: ObservableObject {
             }
         case let .modelCatalog(catalog, levels):
             applyPiCatalog(catalog, levels)
+        case let .ready(history, supportsImages, _):
+            deliverParkedPullRequestWake(turn, history: history, supportsImages: supportsImages)
+        case let .pullRequestTool(request):
+            receivePullRequestTool(request, for: turn.thread, from: turn.worker)
+        case let .pullRequestToolCancelled(cancellation):
+            cancelPullRequestTool(cancellation, threadID: id)
         case let .history(history):
+            reconcilePullRequestWakes(history, thread: turn.thread)
             turn.messages = history
             turn.partial = ""
             saveTranscriptSnapshot(history, of: turn.thread)
@@ -4971,6 +5000,10 @@ final class WorkspaceModel: ObservableObject {
             turn.activity = tool
         case let .toolApproval(approval):
             guard turn.phase == .running, approval.turnID == turn.turnID, approval.threadID == id else { return }
+            if let previous = turn.approval,
+               let continuation = pullRequestApprovals.removeValue(forKey: previous.requestID) {
+                continuation.resume(returning: false)
+            }
             turn.approval = approval
             backgroundTurns[id] = turn.status
             wakeThread(turn.thread)
@@ -5009,11 +5042,12 @@ final class WorkspaceModel: ObservableObject {
             turn.queueDelivery.paused = true
         case let .finished(turnID, history, error, _):
             guard turnID == turn.turnID else { return }
+            reconcilePullRequestWakes(history, thread: turn.thread)
             saveTranscriptSnapshot(history, of: turn.thread)
             endParkedTurn(id, error: error)
         case let .fatal(error):
             endParkedTurn(id, error: error)
-        case .ready, .sentAttachment, .compactionSkipped, .forked, .commitMessage, .reviewGuide, .extensionStatus,
+        case .sentAttachment, .compactionSkipped, .forked, .commitMessage, .reviewGuide, .extensionStatus,
              .agentStatus, .statusDone:
             break
         }
@@ -5021,11 +5055,12 @@ final class WorkspaceModel: ObservableObject {
 
     /// Pi has recorded the turn; opening the thread reopens its history and reconciles it.
     private func endParkedTurn(_ threadID: UUID, error: String?) {
+        cancelPullRequestCalls(for: threadID)
         guard let turn = parkedTurns.removeValue(forKey: threadID) else { return }
         turn.worker.close()
         backgroundTurns[threadID] = nil
         turnStartTimes[threadID] = nil
-        recordUnseenTurnEnd(turn.thread, failed: error != nil)
+        if turn.phase != .connecting || error != nil { recordUnseenTurnEnd(turn.thread, failed: error != nil) }
         if let error {
             parkedErrors[threadID] = error
             wakeThread(turn.thread)
@@ -5200,6 +5235,10 @@ final class WorkspaceModel: ObservableObject {
 
     private func receive(_ event: PiEvent, from worker: any PiConnection, account: String?) {
         switch event {
+        case let .pullRequestTool(request):
+            if let thread = connectedThread { receivePullRequestTool(request, for: thread, from: worker) }
+        case let .pullRequestToolCancelled(cancellation):
+            if let thread = connectedThread { cancelPullRequestTool(cancellation, threadID: thread.threadID) }
         case let .sentAttachment(requestID, payload):
             sentAttachmentRequests.removeValue(forKey: requestID)?.resume(returning: payload)
         case let .credential(id, read):
@@ -5222,6 +5261,7 @@ final class WorkspaceModel: ObservableObject {
             sendsAfterReopening = false
             reopeningForSettings = false
             messages = history
+            reconcilePullRequestWakes(history, thread: connectedThread)
             saveTranscriptSnapshot(history, of: connectedThread)
             supportsImageInput = supportsImages
             reconcileQueue(history)
@@ -5246,9 +5286,11 @@ final class WorkspaceModel: ObservableObject {
             }
             drainQueue()
             if sendsAfter { send() }
+            drainPullRequestWakes(connectedThread)
         case let .history(history):
             messages = history
             setPartial("")
+            reconcilePullRequestWakes(history, thread: connectedThread)
             saveTranscriptSnapshot(history, of: connectedThread)
             reconcileComposerSubmission(in: history)
             confirmWorktreePrompt(in: history)
@@ -5260,6 +5302,10 @@ final class WorkspaceModel: ObservableObject {
         case let .toolApproval(approval):
             guard phase == .running, approval.turnID == activeTurnID,
                   approval.threadID == conversation?.id else { return }
+            if let prior = pendingToolApproval,
+               let continuation = pullRequestApprovals.removeValue(forKey: prior.requestID) {
+                continuation.resume(returning: false)
+            }
             pendingToolApproval = approval
             wakeForRuntimeRequest()
         case let .toolApprovalEnded(requestID):
@@ -5318,6 +5364,7 @@ final class WorkspaceModel: ObservableObject {
             finishFork(threadID, failure: error)
         case let .finished(turnID, history, error, handled):
             guard activeTurnID == turnID else { return }
+            cancelPullRequestCalls(for: connectedThread?.threadID)
             stopTimeout?.cancel()
             stopTimeout = nil
             let skipped = queueDelivery.skipAfterTurn
@@ -5334,6 +5381,7 @@ final class WorkspaceModel: ObservableObject {
             activeTurnID = nil
             if let thread = connectedThread?.threadID { turnStartTimes[thread] = nil }
             messages = history
+            reconcilePullRequestWakes(history, thread: connectedThread)
             saveTranscriptSnapshot(history, of: connectedThread)
             setPartial("")
             stream.setActivity("")
@@ -5354,6 +5402,7 @@ final class WorkspaceModel: ObservableObject {
                 connect(keepingThread: true, reopeningForSettings: true)
             } else {
                 drainQueue()
+                if error == nil { drainPullRequestWakes(connectedThread) }
             }
         case let .fatal(error):
             connectionFailed(error)
@@ -5832,6 +5881,344 @@ extension WorkspaceModel {
             sideChatFailed(session, error)
         default:
             break
+        }
+    }
+}
+
+extension WorkspaceModel {
+    func isWatchingPullRequest(_ reference: GitHubPullRequestReference, in scope: ThreadGitHubScope) -> Bool {
+        let key = ThreadKey(projectID: scope.projectID, threadID: scope.threadID)
+        return pullRequestThread(key)?.thread.pullRequestWatches?.contains { $0.reference == reference } == true
+    }
+
+    private func pullRequestThread(_ key: ThreadKey) -> (project: Project, thread: Conversation)? {
+        guard let project = workspace.projects.first(where: { $0.id == key.projectID && $0.detached != true }),
+              let thread = project.conversations.first(where: { $0.id == key.threadID && !$0.archived }),
+              thread.importedPiSessionID == nil, thread.worktreeLaunch == nil,
+              !thread.workingLocation.needsWorktree else { return nil }
+        return (project, thread)
+    }
+
+    private func savePullRequestThread(_ key: ThreadKey, _ edit: (inout Conversation) -> Void) throws {
+        guard let p = workspace.projects.firstIndex(where: { $0.id == key.projectID }),
+              let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == key.threadID }) else {
+            throw WorkspaceError("This pull request's thread is unavailable.")
+        }
+        var updated = workspace
+        edit(&updated.projects[p].conversations[t])
+        try persist(updated, navigation: .replace)
+    }
+
+    private func pullRequestTurnIsRunning(_ key: ThreadKey, turnID: UUID, worker: any PiConnection) -> Bool {
+        if process === worker {
+            return connectedThread == key && phase == .running && activeTurnID == turnID
+        }
+        guard let parked = parkedTurns[key.threadID] else { return false }
+        return parked.worker === worker && parked.thread == key && parked.phase == .running && parked.turnID == turnID
+    }
+
+    private func receivePullRequestTool(_ request: PullRequestToolRequest, for key: ThreadKey, from worker: any PiConnection) {
+        guard request.threadID == key.threadID, pullRequestCalls[request.requestID] == nil,
+              pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker) else { return }
+
+        let task = Task { [weak self, weak worker] in
+            guard let self, let worker else { return }
+            defer { self.pullRequestCalls[request.requestID] = nil }
+            let result: PullRequestToolResult
+            do {
+                let value = try await self.runPullRequestTool(request, key: key, worker: worker)
+                let data = try JSONSerialization.data(withJSONObject: value)
+                guard data.count <= 2 * 1024 * 1024 else { throw GitHubReader.ReadError.responseTooLarge }
+                result = .init(requestID: request.requestID, threadID: key.threadID, turnID: request.turnID,
+                               resultJSON: String(decoding: data, as: UTF8.self), error: nil)
+            } catch is CancellationError {
+                return
+            } catch {
+                result = .init(requestID: request.requestID, threadID: key.threadID, turnID: request.turnID,
+                               resultJSON: nil, error: error.localizedDescription)
+            }
+            guard !Task.isCancelled, self.pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker) else { return }
+            try? worker.send(result)
+        }
+        pullRequestCalls[request.requestID] = (request, task)
+    }
+
+    private func cancelPullRequestCall(_ id: UUID) {
+        guard let call = pullRequestCalls[id] else { return }
+        call.1.cancel()
+        if let continuation = pullRequestApprovals.removeValue(forKey: id.uuidString) {
+            if pendingToolApproval?.requestID == id.uuidString { pendingToolApproval = nil }
+            if let turn = parkedTurns[call.0.threadID], turn.approval?.requestID == id.uuidString {
+                turn.approval = nil
+                backgroundTurns[call.0.threadID] = turn.status
+            }
+            continuation.resume(returning: false)
+        }
+    }
+
+    private func cancelPullRequestCalls(for threadID: UUID?) {
+        guard let threadID else { return }
+        for (id, call) in pullRequestCalls where call.0.threadID == threadID { cancelPullRequestCall(id) }
+    }
+
+    private func cancelPullRequestTool(_ cancellation: PullRequestToolCancellation, threadID: UUID) {
+        guard let existing = pullRequestCalls[cancellation.requestID]?.0,
+              existing.threadID == threadID, cancellation.threadID == threadID,
+              existing.turnID == cancellation.turnID else { return }
+        cancelPullRequestCall(cancellation.requestID)
+    }
+
+    private func approvePullRequestTool(_ request: PullRequestToolRequest, key: ThreadKey, worker: any PiConnection,
+                                        target: String) async -> Bool {
+        let id = request.requestID.uuidString
+        let approval = ToolApproval(requestID: id, threadID: key.threadID, turnID: request.turnID,
+                                    tool: request.name.rawValue, details: "\(target)\n\n\(request.argumentsJSON)")
+        return await withCheckedContinuation { continuation in
+            guard !Task.isCancelled, pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker) else {
+                continuation.resume(returning: false)
+                return
+            }
+            if process === worker, pendingToolApproval == nil {
+                pullRequestApprovals[id] = continuation
+                pendingToolApproval = approval
+                wakeForRuntimeRequest()
+            } else if let turn = parkedTurns[key.threadID], turn.worker === worker, turn.approval == nil {
+                pullRequestApprovals[id] = continuation
+                turn.approval = approval
+                backgroundTurns[key.threadID] = turn.status
+                wakeThread(key)
+            } else {
+                continuation.resume(returning: false)
+            }
+        }
+    }
+
+    private func runPullRequestTool(_ request: PullRequestToolRequest, key: ThreadKey, worker: any PiConnection)
+        async throws -> [String: Any] {
+        guard let state = pullRequestThread(key) else { throw WorkspaceError("This thread's checkout is unavailable.") }
+        let tool = request.name
+        let args = try request.arguments()
+        if tool == .listLinks {
+            let links: [[String: Any]] = state.thread.pullRequestLinks.map { link in
+                let watch = state.thread.pullRequestWatches?.first { $0.reference == link.reference }
+                return ["number": link.reference.number, "url": link.reference.url.absoluteString,
+                        "title": link.title, "watching": watch != nil, "waiting": watch?.waiting ?? false]
+            }
+            return ["pullRequests": links]
+        }
+        let directory = state.thread.workingLocation.directory(in: state.project)
+        let reader = makeGitHubReader(directory)
+        let repository = try await reader.repository()
+        let service = GitHubAgentPullRequests(reader: reader, repository: repository)
+        if tool == .list { return try await service.list(args) }
+        let createTarget = tool == .create ? try await service.createTarget(args) : nil
+        let reference = createTarget == nil ? try await service.reference(for: args) : nil
+        let permission = state.project.toolPermission
+        let validateTurn: GitHubAgentPullRequests.BeforeWrite = {
+            try Task.checkCancellation()
+            guard self.pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker),
+                  let current = self.pullRequestThread(key), current.project.toolPermission == permission,
+                  current.thread.workingLocation.directory(in: current.project) == directory else {
+                throw WorkspaceError("The owning thread's checkout or access changed. Retry the tool.")
+            }
+        }
+        if tool.needsApproval {
+            try validateTurn()
+            if permission != .fullAccess {
+                let target = reference?.url.absoluteString ?? createTarget.map {
+                    "\(repository.cliName)  \($0.branch) → \($0.base)\nCommit \($0.head)"
+                } ?? repository.cliName
+                guard await approvePullRequestTool(request, key: key, worker: worker, target: target) else {
+                    throw WorkspaceError("The pull request change was declined.")
+                }
+            }
+            try validateTurn()
+            _ = try await reader.repository(matching: repository)
+        }
+        if let createTarget {
+            let result = try await service.create(args, target: createTarget, beforeWrite: validateTurn)
+            try validateTurn()
+            try savePullRequestThread(key) { $0.setPullRequestLink(result.0) }
+            return service.representation(result.0).merging(["created": result.created]) { _, created in created }
+        }
+        guard let reference else { throw WorkspaceError("A pull request target is required.") }
+        switch tool {
+        case .read:
+            return try await service.read(reference, input: args)
+        case .logs, .rerun:
+            return try await service.checks(reference, input: args, beforeRerun: tool == .rerun ? validateTurn : nil)
+        case .update, .review, .respond, .merge:
+            let result = try await service.mutate(tool, reference: reference, input: args, beforeWrite: validateTurn)
+            repositoryRevision += 1
+            return result
+        case .link:
+            let details = try await reader.linkedPullRequestDetails(for: reference)
+            try validateTurn()
+            try savePullRequestThread(key) { $0.setPullRequestLink(details) }
+            return service.representation(details)
+        case .unlink, .unwatch:
+            try validateTurn()
+            try savePullRequestThread(key) { thread in
+                thread.stopPullRequestWatch(reference)
+                if tool == .unlink {
+                    let remaining = thread.pullRequestLinks.filter { $0.reference != reference }
+                    thread.linkedPullRequests = remaining.isEmpty ? nil : remaining
+                }
+            }
+            return ["url": reference.url.absoluteString, "watching": false]
+        case .watch:
+            if let watch = pullRequestThread(key)?.thread.pullRequestWatches?.first(where: { $0.reference == reference }) {
+                if let until = args.until, until != watch.until {
+                    try savePullRequestThread(key) { thread in
+                        thread.pullRequestWatches = thread.pullRequestWatches?.map {
+                            $0.id == watch.id ? .init(id: $0.id, reference: $0.reference, until: until, cursor: $0.cursor) : $0
+                        }
+                    }
+                }
+                startPullRequestWatchLoop()
+                return ["url": reference.url.absoluteString, "watching": true,
+                        "waiting": pullRequestThread(key)?.thread.pullRequestWatches?
+                            .first(where: { $0.id == watch.id })?.waiting ?? false]
+            }
+            let snapshot = try await service.watchSnapshot(reference, requireFeedback: true)
+            try validateTurn()
+            guard snapshot.details.pullRequest.state.uppercased() == "OPEN" else {
+                return service.representation(snapshot.details).merging(["watching": false]) { _, value in value }
+            }
+            let watch = ThreadPullRequestWatch(id: UUID(), reference: reference, until: args.until ?? .checks,
+                                               cursor: .init(snapshot))
+            try savePullRequestThread(key) {
+                $0.setPullRequestLink(snapshot.details)
+                if $0.pullRequestWatches?.contains(where: { $0.reference == reference }) != true {
+                    $0.pullRequestWatches = ($0.pullRequestWatches ?? []) + [watch]
+                }
+            }
+            startPullRequestWatchLoop()
+            return service.representation(snapshot.details).merging(["watching": true, "waiting": watch.waiting]) { _, value in value }
+        default:
+            throw WorkspaceError("Unknown pull request action.")
+        }
+    }
+
+    private func startPullRequestWatchLoop() {
+        guard pullRequestWatchLoop == nil, workspace.projects.contains(where: { project in
+            project.conversations.contains {
+                $0.pullRequestWatches?.isEmpty == false || $0.pullRequestWakes?.isEmpty == false
+            }
+        }) else { return }
+        pullRequestWatchLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(45)) } catch { return }
+                guard let self else { return }
+                await self.pollPullRequestWatches()
+            }
+        }
+    }
+
+    func pollPullRequestWatches() async {
+        guard !pollingPullRequests else { return }
+        pollingPullRequests = true
+        defer { pollingPullRequests = false }
+        let targets = workspace.projects.flatMap { project in
+            project.conversations.map { ThreadKey(projectID: project.id, threadID: $0.id) }
+        }
+        for key in targets {
+            guard let state = pullRequestThread(key) else { continue }
+            let directory = state.thread.workingLocation.directory(in: state.project)
+            for watch in state.thread.pullRequestWatches ?? [] {
+                guard !Task.isCancelled else { return }
+                guard let latest = pullRequestThread(key)?.thread.pullRequestWatches?.first(where: { $0.id == watch.id }),
+                      latest.cursor == watch.cursor else { continue }
+                let reader = makeGitHubReader(directory)
+                guard let repository = try? await reader.repository(matching: watch.reference.repository),
+                      let snapshot = try? await GitHubAgentPullRequests(reader: reader, repository: repository)
+                        .watchSnapshot(watch.reference, requireFeedback: false),
+                      !Task.isCancelled,
+                      let current = pullRequestThread(key),
+                      current.thread.workingLocation.directory(in: current.project) == directory,
+                      current.thread.pullRequestLinks.contains(where: { $0.reference == watch.reference }),
+                      current.thread.pullRequestWatches?.contains(where: { $0.id == watch.id && $0.cursor == watch.cursor }) == true else {
+                    continue
+                }
+                let next = watch.cursor.advance(snapshot, reference: watch.reference)
+                if next.cursor != watch.cursor || next.wake != nil {
+                    try? savePullRequestThread(key) { thread in
+                        if next.ended {
+                            thread.pullRequestWatches?.removeAll { $0.id == watch.id }
+                        } else if let index = thread.pullRequestWatches?.firstIndex(where: { $0.id == watch.id }) {
+                            thread.pullRequestWatches?[index].cursor = next.cursor
+                        }
+                        if let wake = next.wake { thread.pullRequestWakes = (thread.pullRequestWakes ?? []) + [wake] }
+                    }
+                }
+            }
+            drainPullRequestWakes(key)
+        }
+    }
+
+    private func reconcilePullRequestWakes(_ history: [ChatMessage], thread key: ThreadKey?) {
+        guard let key, let wakes = pullRequestThread(key)?.thread.pullRequestWakes, !wakes.isEmpty else { return }
+        let recorded = Set(history.compactMap(\.queuedID))
+        let remaining = wakes.filter { !recorded.contains($0.id) }
+        if remaining.count != wakes.count {
+            try? savePullRequestThread(key) { $0.pullRequestWakes = remaining.isEmpty ? nil : remaining }
+        }
+    }
+
+    private func drainPullRequestWakes(_ key: ThreadKey?) {
+        guard let key, let state = pullRequestThread(key), let wake = state.thread.pullRequestWakes?.first,
+              parkedTurns[key.threadID] == nil, let store else { return }
+        if openThreadKey == key {
+            guard phase == .ready, let process, connectedThread == key,
+                  connectedModel?.supportsTools == true,
+                  !operationsInProgress, queueEdit == nil, queuedMessages.isEmpty,
+                  !messages.contains(where: { $0.queuedID == wake.id }) else { return }
+            do {
+                try preparePrompt(in: state.thread)
+                try beginTurn(wake.prompt, using: process, queuedID: wake.id, watchWake: true)
+            } catch {
+                self.error = error.localizedDescription
+            }
+            return
+        }
+        guard connectedThread != key, (state.thread.queuedMessages ?? []).isEmpty else { return }
+        do {
+            let command = try openCommand(project: state.project, thread: state.thread, store: store)
+            guard command.pullRequestTools == true else { return }
+            let worker = try conversationWorker(store, command: command)
+            let turn = ParkedTurn(thread: key, worker: worker, model: command.config, turnID: UUID(),
+                                  phase: .connecting, messages: [], partial: "", activity: "", approval: nil,
+                                  question: nil, queueDelivery: .init(), supportsImages: false)
+            installParkedTurn(turn)
+            do { try worker.send(command) }
+            catch { endParkedTurn(key.threadID, error: error.localizedDescription) }
+        } catch {
+            parkedErrors[key.threadID] = error.localizedDescription
+        }
+    }
+
+    private func deliverParkedPullRequestWake(_ turn: ParkedTurn, history: [ChatMessage], supportsImages: Bool) {
+        guard turn.phase == .connecting else { return }
+        reconcilePullRequestWakes(history, thread: turn.thread)
+        guard let state = pullRequestThread(turn.thread),
+              let wake = state.thread.pullRequestWakes?.first,
+              !history.contains(where: { $0.queuedID == wake.id }),
+              (try? modelSettings(for: state.thread, in: state.project).validated()) == turn.model else {
+            endParkedTurn(turn.thread.threadID, error: nil)
+            return
+        }
+        do {
+            if state.thread.historyModel != turn.model {
+                try savePullRequestThread(turn.thread) { $0.historyModel = turn.model }
+            }
+            try turn.worker.send(SendPrompt(turnID: turn.turnID, text: wake.prompt, queuedID: wake.id))
+            turn.phase = .running
+            turn.messages = history
+            turn.supportsImages = supportsImages
+            turnStartTimes[turn.thread.threadID] = now()
+            wakeThread(turn.thread)
+        } catch {
+            endParkedTurn(turn.thread.threadID, error: error.localizedDescription)
         }
     }
 }

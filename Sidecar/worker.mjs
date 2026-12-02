@@ -10,6 +10,7 @@ import { createExtensionUI } from "./extension-ui.mjs";
 import { applyExtensionFlags, piLaunchOptions } from "./launch-args.mjs";
 import { connectMcpTools } from "./mcp-bridge.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
+import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
 import { createThreadReader, freshContextPrevious, freshContextType, threadContextNote } from "./thread-reader.mjs";
 import { createTncodeExtension, parseCompactCommand, sessionCommands } from "./tncode-extension.mjs";
@@ -82,6 +83,7 @@ let secrets;
 let extensionUI;
 let threadReader;
 let mcpServer;
+let pullRequests;
 let mcpTools;
 let textRequest;
 const steeredMessages = new WeakMap();
@@ -663,7 +665,8 @@ async function open(command) {
     secrets = createSecretRequests({ threadID, currentTurn, emit, redact });
     // tncode's own tools live on its MCP server, which any agent can connect to; Pi reaches them through the bridge.
     try {
-      mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool] });
+      pullRequests = createPullRequestTools({ enabled: command.pullRequestTools === true, threadID, currentTurn, emit, redact });
+      mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools] });
       mcpTools = await connectMcpTools({ server: mcpServerName, config: mcpServer.config });
     } catch {
       closeMcp();
@@ -888,6 +891,7 @@ async function prompt(command) {
     active = undefined;
     questions?.cancel();
     secrets?.cancel();
+    pullRequests?.cancelAll();
     approvals?.cancel();
     extensionUI?.cancel();
     emit({ type: "finished", turnID, messages: history(), error, handled });
@@ -953,6 +957,7 @@ function cancelActive() {
   session?.clearQueue();
   questions?.cancel();
   secrets?.cancel();
+  pullRequests?.cancelAll();
   approvals?.cancel();
   extensionUI?.cancel();
 }
@@ -992,6 +997,8 @@ input.on("line", (line) => {
     readSentAttachment(command);
   } else if (command.type === "steer" || command.type === "skipCompaction") {
     handleQueuedInput(command);
+  } else if (command.type === "pullRequestToolResult") {
+    pullRequests?.respond(command);
   } else if (command.type === "toolApprovalResult") {
     if (!extensionUI?.respondApproval(command)) approvals?.respond(command);
   } else if (command.type === "agentQuestionResult") {

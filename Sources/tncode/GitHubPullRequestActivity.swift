@@ -608,7 +608,7 @@ extension GitHubReader {
         return try await capture(
             ["api", endpoint, "--hostname", "github.com", "--method", "POST",
              "--header", "Content-Type: application/json", "--input", input.path],
-            for: .pullRequests, outputLimit: 12 * 1024 * 1024, beforeIssueWrite: beforeWrite
+            for: .pullRequests, outputLimit: 12 * 1024 * 1024, beforeLaunch: beforeWrite
         )
     }
 
