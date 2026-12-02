@@ -10,7 +10,7 @@ enum GitHubBrowseKind: String, Hashable, Sendable {
     var filters: [GitHubStateFilter] { self == .pullRequests ? [.open, .merged, .closed, .all] : [.open, .closed, .all] }
 }
 
-enum GitHubStateFilter: String, Hashable, Identifiable, Sendable {
+enum GitHubStateFilter: String, Codable, Hashable, Identifiable, Sendable {
     case open, merged, closed, all
 
     var id: Self { self }

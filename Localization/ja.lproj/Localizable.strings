@@ -1126,6 +1126,66 @@
 "Search failed" = "検索に失敗しました";
 "0 matches" = "0 件";
 
+/* Pull request list */
+"Reviewing" = "レビュー担当";
+"Authored" = "作成した PR";
+"Involvement" = "関与";
+"Merge readiness" = "マージ準備状況";
+"Blocked on me" = "自分の対応待ち";
+"Recently updated" = "更新が新しい順";
+"Newest shown" = "表示中の作成が新しい順";
+"Oldest shown" = "表示中の作成が古い順";
+"Largest shown" = "表示中の変更が大きい順";
+"Smallest shown" = "表示中の変更が小さい順";
+"Drafts only" = "下書きのみ";
+"Hide drafts" = "下書きを非表示";
+"Approved" = "承認済み";
+"Changes requested" = "変更リクエストあり";
+"Review required" = "レビューが必要";
+"No reviews" = "レビューなし";
+"Passing" = "成功";
+"Failing" = "失敗";
+"Authored by me" = "自分が作成";
+"Review requested" = "レビューを依頼された PR";
+"Others" = "その他";
+"Reviewer" = "レビュアー";
+"Restore pull request panel" = "プルリクエストパネルを元のサイズに戻す";
+"Maximize pull request panel" = "プルリクエストパネルを最大化";
+"Hide pull request panel" = "プルリクエストパネルを隠す";
+"Close pull request" = "プルリクエストのタブを閉じる";
+"Search pull requests" = "プルリクエストを検索";
+"Refresh pull requests" = "プルリクエストを更新";
+"Loading pull requests…" = "プルリクエストを読み込み中…";
+"Loading more pull requests…" = "さらにプルリクエストを読み込み中…";
+"Load more pull requests" = "さらにプルリクエストを読み込む";
+"No projects with a GitHub repository" = "GitHub リポジトリを持つプロジェクトがありません";
+"No matching pull requests" = "一致するプルリクエストがありません";
+"Merge conflict" = "マージの競合";
+"Checks passing" = "チェックは成功しています";
+"Checks failing" = "チェックに失敗しました";
+"Checks pending" = "チェックの完了待ち";
+"Open or check out in a thread" = "スレッドを開くかチェックアウトする";
+"Filters and sort" = "絞り込みと並べ替え";
+"All repositories" = "すべてのリポジトリ";
+"Sort" = "並べ替え";
+"Review" = "レビュー";
+"Reset pull request filters" = "プルリクエストの絞り込みをリセット";
+"Search filter options" = "絞り込みの候補を検索";
+"Type to find more options" = "入力して候補を絞り込む";
+"Save current view…" = "現在のビューを保存…";
+"Update saved view" = "保存済みビューを更新";
+"Rename view…" = "ビューの名前を変更…";
+"Delete view" = "ビューを削除";
+"Saved pull request views" = "保存済みプルリクエストビュー";
+"Choose a unique name from 1 to 80 characters." = "1〜80 文字の重複しない名前を入力してください。";
+"PRs Requesting My Review" = "自分にレビューを依頼している PR";
+
+"Select pull requests to close" = "閉じるプルリクエストを選択";
+"Close pull request on GitHub" = "GitHub でプルリクエストを閉じる";
+"Close pull requests on GitHub" = "GitHub でプルリクエストを閉じる";
+"Choose the pull requests to close, then confirm." = "閉じるプルリクエストを選択し、確定してください。";
+"Close selected pull requests" = "選択したプルリクエストを閉じる";
+
 /* ThreadLinkedItemsView.swift */
 "Linked items" = "リンクされた項目";
 "Link issue" = "Issue をリンク";

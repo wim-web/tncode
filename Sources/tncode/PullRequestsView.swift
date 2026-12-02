@@ -2,17 +2,39 @@ import SwiftUI
 
 /// T3 Code's Pull requests and Issues pages. The sidebar footer opens them in the main area, where the thread was,
 /// and its Back button returns to the thread.
-struct GitHubUtilityPage: Hashable {
-    let kind: GitHubBrowseKind
-    let scope: ThreadGitHubScope
+enum GitHubUtilityPage: Hashable {
+    case pullRequests(scope: ThreadGitHubScope? = nil)
+    case issues(scope: ThreadGitHubScope)
 
-    var title: String { kind == .pullRequests ? String(localized: "Pull requests") : String(localized: "Issues") }
+    init(kind: GitHubBrowseKind, scope: ThreadGitHubScope) {
+        switch kind {
+        case .pullRequests: self = .pullRequests(scope: scope)
+        case .issues: self = .issues(scope: scope)
+        }
+    }
 }
 
 struct GitHubUtilityPageView: View {
     @ObservedObject var workspace: WorkspaceModel
     let page: GitHubUtilityPage
     var leadingInset: CGFloat = 20
+    var closePullRequest: PullRequestListCloseOperation?
+
+    var body: some View {
+        switch page {
+        case .pullRequests(let scope):
+            PullRequestListPageView(workspace: workspace, openingScope: scope, leadingInset: leadingInset,
+                                    closePullRequest: closePullRequest)
+        case .issues(let scope):
+            GitHubIssuesPageView(workspace: workspace, scope: scope, leadingInset: leadingInset)
+        }
+    }
+}
+
+private struct GitHubIssuesPageView: View {
+    @ObservedObject var workspace: WorkspaceModel
+    let scope: ThreadGitHubScope
+    let leadingInset: CGFloat
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @State private var linking: ThreadGitHubLinkRequest?
@@ -21,24 +43,23 @@ struct GitHubUtilityPageView: View {
     @ObservedObject private var issueSessions: GitHubIssueSessions
     private let reader: GitHubReader
 
-    init(workspace: WorkspaceModel, page: GitHubUtilityPage, leadingInset: CGFloat = 20) {
+    init(workspace: WorkspaceModel, scope: ThreadGitHubScope, leadingInset: CGFloat) {
         self.workspace = workspace
-        self.page = page
+        self.scope = scope
         self.leadingInset = leadingInset
         issueSessions = workspace.gitHubIssueSessions
-        let reader = workspace.gitHubReader(in: page.scope)
+        let reader = workspace.gitHubReader(in: scope)
         self.reader = reader
-        _model = StateObject(wrappedValue: .init(kind: page.kind, reader: reader))
+        _model = StateObject(wrappedValue: .init(kind: .issues, reader: reader))
     }
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
-        let scope = page.scope
         let threadRevision = workspace.threadSelectionRevision
         let repositoryRevision = workspace.repositoryRevision
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text(verbatim: page.title)
+                Text("Issues")
                     .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground)
                     .lineLimit(1)
@@ -49,7 +70,7 @@ struct GitHubUtilityPageView: View {
             .padding(.trailing, 20)
             .frame(height: WorkspaceLayout.headerHeight)
             .background { WindowDragArea() }
-            if page.kind == .issues, let issueLinkError {
+            if let issueLinkError {
                 Text(issueLinkError)
                     .foregroundStyle(.red)
                     .padding(8)
@@ -68,7 +89,7 @@ struct GitHubUtilityPageView: View {
                            changeIssueLink: changeIssueLink)
         }
         .background(palette.canvas)
-        .accessibilityIdentifier(page.kind == .pullRequests ? "pull-requests-page" : "issues-page")
+        .accessibilityIdentifier("issues-page")
         .sheet(item: $linking) { link in
             LinkThreadGitHubItemDialog(workspace: workspace, scope: scope, link: link)
         }
@@ -79,7 +100,7 @@ struct GitHubUtilityPageView: View {
         issueLinkError = nil
         if isLinked {
             do {
-                try workspace.unlinkIssue(reference, in: page.scope)
+                try workspace.unlinkIssue(reference, in: scope)
             } catch {
                 issueLinkError = error.localizedDescription
             }
