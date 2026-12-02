@@ -8,6 +8,7 @@ struct PullRequestActivityView: View {
     let details: GitHubPullRequestDetails
     let mode: Mode
     let revealURL: URL?
+    let lifecycle: GitHubPullRequestLifecycle?
     let refresh: () -> Void
 
     @Environment(\.pullRequestPanelActions) private var actions
@@ -20,13 +21,16 @@ struct PullRequestActivityView: View {
     @State private var reading = false
     @State private var readError: String?
     @State private var reload = 0
+    @State private var confirmingClose = false
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, mode: Mode,
-         revealURL: URL? = nil, session: PullRequestActivitySession, refresh: @escaping () -> Void) {
+         revealURL: URL? = nil, session: PullRequestActivitySession, lifecycle: GitHubPullRequestLifecycle?,
+         refresh: @escaping () -> Void) {
         self.reader = reader
         self.details = details
         self.mode = mode
         self.revealURL = revealURL
+        self.lifecycle = lifecycle
         self.refresh = refresh
         self.session = session
     }
@@ -353,13 +357,52 @@ struct PullRequestActivityView: View {
         VStack(alignment: .leading, spacing: 8) {
             PullRequestMarkdownEditor(text: $session.comment, details: details, mentions: session.mentions)
                 .disabled(session.busy)
-            Button("Post comment") {
-                let body = session.comment
-                write(.comment(body), target: target) { session.comment = "" }
+            HStack {
+                Button("Post comment") { postComment(target) }
+                    .accessibilityIdentifier("pr-post-comment")
+                if let lifecycle, lifecycle.matches(details),
+                   let action = lifecycle.actions.first(where: { $0 == .close || $0 == .reopen }) {
+                    Button {
+                        if action == .close && !confirmingClose {
+                            confirmingClose = true
+                        } else {
+                            confirmingClose = false
+                            postComment(target, followedBy: (action, lifecycle))
+                        }
+                    } label: {
+                        if action == .reopen { Text("Reopen with comment") }
+                        else if confirmingClose { Text("Confirm close?") }
+                        else { Text("Close with comment") }
+                    }
+                    .accessibilityIdentifier("pr-post-comment-with-state")
+                    if confirmingClose {
+                        Button("Cancel") { confirmingClose = false }
+                    }
+                }
             }
             .disabled(session.busy || session.comment.isPullRequestDraftBlank)
-            .accessibilityIdentifier("pr-post-comment")
+            .onChange(of: session.comment) { confirmingClose = false }
         }
+    }
+
+    private func postComment(_ target: GitHubPullRequestActivityTarget,
+                             followedBy change: (action: GitHubPullRequestAction, snapshot: GitHubPullRequestLifecycle)? = nil) {
+        let changeState: (() async throws -> Void)? = change.map { change in
+            {
+                defer { refresh() }
+                _ = try await reader.performPullRequestAction(change.action, on: change.snapshot)
+            }
+        }
+        session.perform {
+            try await session.postComment({ body in
+                if let change {
+                    let current = try await reader.pullRequestLifecycle(for: details.reference)
+                    guard current.matches(details), current.hasSameRevision(as: change.snapshot),
+                          current.actions.contains(change.action) else { throw GitHubPullRequestActionError.changed }
+                }
+                try await reader.writePullRequestActivity(.comment(body), details: details, expected: target)
+            }, then: changeState)
+        } onSuccess: {}
     }
 
     private func replyEditor(_ thread: GitHubPullRequestActivity.Thread,

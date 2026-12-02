@@ -26,11 +26,11 @@ struct PullRequestPanelLink: Equatable {
         guard let link = GitHubPullRequestReference.webLink(url.absoluteString) else { return nil }
         reference = link.reference
         self.url = url
-        let fragment = (url.fragment(percentEncoded: false) ?? "").lowercased()
+        let fragment = GitHubPullRequestReference.normalizedAnchor(in: url) ?? ""
         let path = link.subpath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if fragment.wholeMatch(of: #/diff-[0-9a-f]+(?:[lr][1-9][0-9]*(?:-[lr][1-9][0-9]*)?)?/#) != nil {
             destination = .code(commit: Self.commit(in: path))
-        } else if fragment.wholeMatch(of: #/(?:(?:issuecomment-|pullrequestreview-|discussion_r|r|commitcomment-|event-|comment-)[0-9]+|discussion-diff-[0-9]+(?:[lr][0-9]+(?:-[lr][0-9]+)?)?)/#) != nil {
+        } else if fragment.wholeMatch(of: #/(?:issuecomment-|pullrequestreview-|discussion_r|commitcomment-|event-|comment-)[0-9]+/#) != nil {
             destination = .timeline
         } else {
             switch path {

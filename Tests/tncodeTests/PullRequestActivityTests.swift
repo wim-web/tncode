@@ -4,11 +4,45 @@ import XCTest
 
 @MainActor
 final class PullRequestActivityTests: XCTestCase {
+    func testCommentAndStateChangePreservesOnlyUnpostedDrafts() async throws {
+        let session = PullRequestActivitySession()
+        session.comment = "Ready to close"
+        var posted: [String] = []
+        var transitions = 0
+
+        await assertFails(.rejected) {
+            try await session.postComment({ _ in throw GitHubPullRequestActivityError.rejected },
+                                          then: { transitions += 1 })
+        }
+        XCTAssertEqual(session.comment, "Ready to close")
+        XCTAssertEqual(transitions, 0)
+
+        let failure = GitHubPullRequestActionError.changed
+        await assertFails(.commentPosted(failure.localizedDescription)) {
+            try await session.postComment({ posted.append($0) }, then: {
+                transitions += 1
+                throw failure
+            })
+        }
+        XCTAssertEqual(session.comment, "")
+        await assertFails(.invalidComment) {
+            try await session.postComment({ posted.append($0) }, then: { transitions += 1 })
+        }
+        XCTAssertEqual(posted, ["Ready to close"])
+        XCTAssertEqual(transitions, 1)
+
+        session.comment = "Reopening for review"
+        try await session.postComment({ posted.append($0) }, then: { transitions += 1 })
+        XCTAssertEqual(posted.last, "Reopening for review")
+        XCTAssertEqual(transitions, 2)
+        XCTAssertTrue(session.comment.isEmpty)
+    }
+
     func testTimelineAndNestedRepliesArePagedAndFilterKeepsHumanRepliesToBots() async throws {
         let fixture = try Fixture()
         let top = fixture.comment("comment", kind: "IssueComment", actor: "alice", day: 1)
         let bot = fixture.comment("finding", actor: "checker[bot]", day: 2)
-        let human = fixture.comment("reply", actor: "alice", day: 4)
+        let human = fixture.comment("456", actor: "alice", day: 4)
         var review = fixture.comment("review", kind: "PullRequestReview", actor: "bob", day: 3)
         review["state"] = "CHANGES_REQUESTED"
         let commit: [String: Any] = [
@@ -36,9 +70,12 @@ final class PullRequestActivityTests: XCTestCase {
         XCTAssertEqual(activity.entries.map(\.id), ["comment", "thread", "commit", "review", "resolved"])
         let filter = GitHubPullRequestActivity.Filter(findingsOnly: true, unresolvedOnly: true, showBots: false)
         XCTAssertEqual(activity.entries.filter(filter.includes).map(\.id), ["thread"])
-        let link = try XCTUnwrap(URL(string: fixture.url + "#discussion_rreply"))
-        XCTAssertEqual(activity.entry(for: link)?.id, "thread")
-        XCTAssertNil(activity.entry(for: URL(string: "https://github.com/other/repo/pull/42#discussion_rreply")!))
+        for suffix in ["#discussion_r456", "/files#r456", "/changes#discussion-diff-456R2-R9"] {
+            let link = try XCTUnwrap(URL(string: fixture.url + suffix))
+            XCTAssertEqual(PullRequestPanelLink(link)?.destination, .timeline)
+            XCTAssertEqual(activity.entry(for: link)?.id, "thread")
+        }
+        XCTAssertNil(activity.entry(for: URL(string: "https://github.com/other/repo/pull/42#discussion_r456")!))
         XCTAssertEqual(Set(try fixture.requests()), [
             "Target", "Timeline", "Timeline-timeline-page", "Threads", "Threads-threads-page", "Replies-reply-page"
         ])

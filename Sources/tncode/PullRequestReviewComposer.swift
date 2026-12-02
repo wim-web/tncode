@@ -16,6 +16,19 @@ final class PullRequestActivitySession: ObservableObject {
 
     func findings(for head: String) -> [String] { findingsHead == head ? openFindings : [] }
 
+    func postComment(_ post: (String) async throws -> Void,
+                     then changeState: (() async throws -> Void)? = nil) async throws {
+        let submitted = comment
+        guard !submitted.isPullRequestDraftBlank else { throw GitHubPullRequestActivityError.invalidComment }
+        try await post(submitted)
+        if comment == submitted { comment = "" }
+        do {
+            try await changeState?()
+        } catch {
+            throw GitHubPullRequestActivityError.commentPosted(error.localizedDescription)
+        }
+    }
+
     func record(_ activity: GitHubPullRequestActivity, head: String) {
         var logins = Set<String>()
         var findings: [String] = []

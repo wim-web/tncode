@@ -45,7 +45,7 @@ final class PullRequestDetailsSnapshotTests: XCTestCase {
 
             panel.tab = .timeline
             let timeline = try await capture(host, in: snapshots, name: "pr-timeline-\(width)", expecting: [
-                "Oldest first", "Reviewer notes", "retry budget", "Check timeout logs", "Review changes",
+                "Oldest first", "Reviewer notes", "retry budget", "Check timeout logs", "Close with comment", "Review changes",
             ])
             XCTAssertFalse(timeline.contains("## Reviewer notes"), timeline)
 

@@ -272,12 +272,12 @@ struct GitHubPullRequestActivity: Sendable {
     let entries: [Entry]
 
     func entry(for url: URL) -> Entry? {
-        let anchor = url.fragment
-        guard anchor != nil, GitHubPullRequestReference(url: url.absoluteString) == target.reference else { return nil }
+        guard let anchor = GitHubPullRequestReference.normalizedAnchor(in: url),
+              GitHubPullRequestReference.webLink(url.absoluteString)?.reference == target.reference else { return nil }
         return entries.first { entry in
-            if entry.url?.fragment == anchor { return true }
+            if let url = entry.url, GitHubPullRequestReference.normalizedAnchor(in: url) == anchor { return true }
             guard case .thread(let thread) = entry else { return false }
-            return thread.comments.contains { $0.url.fragment == anchor }
+            return thread.comments.contains { GitHubPullRequestReference.normalizedAnchor(in: $0.url) == anchor }
         }
     }
 }
@@ -438,9 +438,10 @@ struct PullRequestActivityResponse: Decodable {
     }
 }
 
-enum GitHubPullRequestActivityError: LocalizedError {
+enum GitHubPullRequestActivityError: LocalizedError, Equatable {
     case invalidResponse, selectionChanged, headChanged, permissionDenied, invalidComment, invalidRange
     case emptyReview, rejected, acknowledgementLost
+    case commentPosted(String)
 
     var errorDescription: String? {
         switch self {
@@ -453,6 +454,7 @@ enum GitHubPullRequestActivityError: LocalizedError {
         case .emptyReview: String(localized: "Add a review comment or a line comment before submitting.")
         case .rejected: String(localized: "GitHub rejected the pull request change.")
         case .acknowledgementLost: String(localized: "GitHub did not confirm the change. Check the pull request before retrying.")
+        case .commentPosted(let reason): String(localized: "Your comment was posted. Check the pull request state before retrying. \(reason)")
         }
     }
 }

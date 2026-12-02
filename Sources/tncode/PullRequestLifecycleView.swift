@@ -6,7 +6,7 @@ struct PullRequestLifecycleView: View {
     let allowsSinglePullRequestMerge: Bool
     let refreshRevision: Int
     let refresh: () -> Void
-    var conflictsChanged: (Bool) -> Void
+    let lifecycleChanged: (GitHubPullRequestLifecycle?) -> Void
 
     @AppStorage("github.pullRequest.mergeMethod.lastSelected") private var lastMergeMethod = GitHubPullRequestMergeMethod.merge
     @AppStorage private var repositoryDefault: String
@@ -21,13 +21,14 @@ struct PullRequestLifecycleView: View {
     @State private var standaloneMergeAllowed = false
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, allowsSinglePullRequestMerge: Bool,
-         refreshRevision: Int = 0, refresh: @escaping () -> Void, conflictsChanged: @escaping (Bool) -> Void = { _ in }) {
+         refreshRevision: Int = 0, refresh: @escaping () -> Void,
+         lifecycleChanged: @escaping (GitHubPullRequestLifecycle?) -> Void = { _ in }) {
         self.reader = reader
         self.details = details
         self.allowsSinglePullRequestMerge = allowsSinglePullRequestMerge
         self.refreshRevision = refreshRevision
         self.refresh = refresh
-        self.conflictsChanged = conflictsChanged
+        self.lifecycleChanged = lifecycleChanged
         _repositoryDefault = AppStorage(wrappedValue: "", "github.pullRequest.mergeMethod.default.\(details.reference.repository.slug)")
     }
 
@@ -252,13 +253,13 @@ struct PullRequestLifecycleView: View {
     @MainActor
     private func load() async {
         phase = .loading
-        conflictsChanged(false)
+        lifecycleChanged(nil)
         workflowRuns = nil
         do {
             let snapshot = try await reader.pullRequestLifecycle(for: details.reference)
             guard !Task.isCancelled else { return }
             phase = .ready(snapshot)
-            conflictsChanged(snapshot.matches(details) && snapshot.pullRequest.hasConflicts)
+            lifecycleChanged(snapshot.matches(details) ? snapshot : nil)
             if snapshot.matches(details), snapshot.shouldCheckWorkflowRuns {
                 do {
                     let runs = try await reader.pullRequestWorkflowRunsAwaitingApproval(on: snapshot)

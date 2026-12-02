@@ -72,6 +72,14 @@ struct GitHubPullRequestReference: Codable, Hashable, Sendable {
         return (reference, path.4)
     }
 
+    static func normalizedAnchor(in url: URL) -> String? {
+        guard let fragment = url.fragment(percentEncoded: false)?.lowercased(), !fragment.isEmpty else { return nil }
+        if let review = fragment.wholeMatch(of: #/(?:r|discussion-diff-)([0-9]+)(?:[lr][0-9]+(?:-[lr][0-9]+)?)?/#) {
+            return "discussion_r\(review.1)"
+        }
+        return fragment
+    }
+
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
         guard let reference = Self(url: try value.decode(String.self)) else {

@@ -2870,3 +2870,8 @@
 "Show unchanged lines" = "変更されていない行を表示";
 "Open discussion in Timeline" = "タイムラインで会話を開く";
 "Open discussion on GitHub" = "GitHub で会話を開く";
+
+"Close with comment" = "コメントしてクローズ";
+"Confirm close?" = "クローズしますか？";
+"Reopen with comment" = "コメントして再オープン";
+"Your comment was posted. Check the pull request state before retrying. %@" = "コメントを投稿しました。再試行する前に PR の状態を確認してください。%@";

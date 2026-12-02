@@ -173,6 +173,8 @@ Click a PR link in chat to open its thread panel. A link to a comment opens **Ti
 
 In **Summary**, read the formatted description, edit it or the title, manage reviewers and labels, and inspect checks and review threads. **Pull request actions** shows the operations available to your GitHub account for the current head and base branch. Choose a merge method and confirm the PR and commit to merge. For a native GitHub stack, use the stack menu to select the layer to act through.
 
+The comment editor also offers **Close with comment** or **Reopen with comment** when your GitHub account can change the PR state. If GitHub accepts the comment and the state change fails, use **Pull request actions** to retry the state change.
+
 In **Code**, select a file or commit, switch diff layout, mark files viewed, and queue line or range comments. Choose **Review** to submit the notes with a comment, approval, or request for changes. Draft reviews survive relaunch. **Timeline** includes commits, discussions, review verdicts, and changes to the PR.
 
 Enable **Review guides** in **Settings → Source control & issues** to add the **Guide** tab. Select **Write guide** to generate a tour of the displayed revision with the configured model. You can jump to the cited lines, ask about them in chat, and finish a review from the guide.

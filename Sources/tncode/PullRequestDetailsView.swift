@@ -103,13 +103,18 @@ private struct PullRequestDetailContent: View {
     let refresh: () -> Void
 
     @State private var allowsStandaloneMerge = false
-    @State private var hasConflicts = false
+    @State private var lifecycle: GitHubPullRequestLifecycle?
     @State private var canStartThread = false
     @State private var actionError: String?
     @State private var reviewPresented = false
 
     private var tabs: [PullRequestDetailTab] {
         PullRequestDetailTab.allCases.filter { $0 != .guide || workspace?.pullRequestGuideSettings.isEnabled == true }
+    }
+
+    private var hasConflicts: Bool {
+        guard let lifecycle, lifecycle.matches(details) else { return false }
+        return lifecycle.pullRequest.hasConflicts
     }
 
     var body: some View {
@@ -142,7 +147,7 @@ private struct PullRequestDetailContent: View {
                                      allowsSinglePullRequestMerge: $allowsStandaloneMerge, refreshRevision: revision)
                 PullRequestLifecycleView(reader: reader, details: details,
                                          allowsSinglePullRequestMerge: allowsStandaloneMerge, refreshRevision: revision, refresh: refresh,
-                                         conflictsChanged: { hasConflicts = $0 })
+                                         lifecycleChanged: { lifecycle = $0 })
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
             Divider()
@@ -209,7 +214,7 @@ private struct PullRequestDetailContent: View {
                         PullRequestChecksView(reader: reader, details: details, refresh: refresh).id("checks")
                         Divider()
                         PullRequestActivityView(reader: reader, details: details, mode: .summary,
-                                                session: activity, refresh: refresh)
+                                                session: activity, lifecycle: lifecycle, refresh: refresh)
                     }
                     .id(revision)
                     .padding(14)
@@ -222,7 +227,7 @@ private struct PullRequestDetailContent: View {
             }
         case .timeline:
             PullRequestActivityView(reader: reader, details: details, mode: .timeline,
-                                    revealURL: session.revealURL, session: activity, refresh: refresh)
+                                    revealURL: session.revealURL, session: activity, lifecycle: lifecycle, refresh: refresh)
                 .id(revision)
         case .guide:
             if let workspace {
@@ -239,6 +244,10 @@ private struct PullRequestDetailContent: View {
         var result = PullRequestPanelActions()
         result.openFile = { session.openFile($0, line: $1, side: .right) }
         result.openDiffLine = { session.openFile($0, line: $1, side: $2) }
+        result.openDiscussion = { url in
+            guard let link = PullRequestPanelLink(url), link.reference == details.reference, link.destination == .timeline else { return }
+            session.open(link)
+        }
         result.openCommit = session.openCommit
         result.openReview = { reviewPresented = true }
         guard let workspace else { return result }
