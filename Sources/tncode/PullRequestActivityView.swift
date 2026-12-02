@@ -22,13 +22,13 @@ struct PullRequestActivityView: View {
     @State private var reload = 0
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, mode: Mode,
-         revealURL: URL? = nil, refresh: @escaping () -> Void) {
+         revealURL: URL? = nil, session: PullRequestActivitySession, refresh: @escaping () -> Void) {
         self.reader = reader
         self.details = details
         self.mode = mode
         self.revealURL = revealURL
         self.refresh = refresh
-        session = .shared(for: details.reference)
+        self.session = session
     }
 
     private struct Request: Hashable {
@@ -421,7 +421,7 @@ struct PullRequestActivityView: View {
             let result = try await reader.pullRequestActivity(for: details)
             guard !Task.isCancelled else { return }
             activity = result
-            session.recordMentions(result)
+            session.record(result, head: details.headOID)
         } catch {
             guard !Task.isCancelled else { return }
             activity = nil

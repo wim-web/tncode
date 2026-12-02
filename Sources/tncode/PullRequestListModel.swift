@@ -204,12 +204,12 @@ final class PullRequestListModel: ObservableObject {
     }
 
     @discardableResult
-    func show(_ reference: GitHubPullRequestReference) -> Bool {
+    func show(_ reference: GitHubPullRequestReference, borrowing project: PullRequestRepositorySource? = nil) -> Bool {
         if let tab = tabs.first(where: { $0.id == reference }) {
             selected = tab
             return true
         }
-        guard let source = (scopedSources + repositories).first(where: { $0.repository == reference.repository }) else {
+        guard let source = (scopedSources + repositories).first(where: { $0.repository == reference.repository }) ?? project else {
             return false
         }
         let tab = Tab(reference: reference, source: source)

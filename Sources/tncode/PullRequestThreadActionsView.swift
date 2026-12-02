@@ -6,6 +6,7 @@ struct PullRequestThreadActionsView: View {
     var currentThread: DraftProjectScope?
     var hasConflicts = false
     var findings: [String] = []
+    var projectsChanged: ([PromptLinkProject]) -> Void = { _ in }
 
     @Environment(\.openURL) private var openURL
     @State private var matches: (GitHubPullRequestReference, [PromptLinkProject])?
@@ -66,10 +67,12 @@ struct PullRequestThreadActionsView: View {
         }
         .task(id: lookup) {
             matches = nil
+            projectsChanged([])
             do {
                 let projects = try await model.pullRequestProjects(for: details.reference)
                 try Task.checkCancellation()
                 matches = (details.reference, projects)
+                projectsChanged(projects)
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }

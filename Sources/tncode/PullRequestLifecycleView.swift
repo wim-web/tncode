@@ -5,6 +5,7 @@ struct PullRequestLifecycleView: View {
     let details: GitHubPullRequestDetails
     let allowsSinglePullRequestMerge: Bool
     let refresh: () -> Void
+    var conflictsChanged: (Bool) -> Void
 
     @AppStorage("github.pullRequest.mergeMethod.lastSelected") private var lastMergeMethod = GitHubPullRequestMergeMethod.merge
     @AppStorage private var repositoryDefault: String
@@ -19,11 +20,12 @@ struct PullRequestLifecycleView: View {
     @State private var standaloneMergeAllowed = false
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, allowsSinglePullRequestMerge: Bool,
-         refresh: @escaping () -> Void) {
+         refresh: @escaping () -> Void, conflictsChanged: @escaping (Bool) -> Void = { _ in }) {
         self.reader = reader
         self.details = details
         self.allowsSinglePullRequestMerge = allowsSinglePullRequestMerge
         self.refresh = refresh
+        self.conflictsChanged = conflictsChanged
         _repositoryDefault = AppStorage(wrappedValue: "", "github.pullRequest.mergeMethod.default.\(details.reference.repository.slug)")
     }
 
@@ -241,11 +243,13 @@ struct PullRequestLifecycleView: View {
     @MainActor
     private func load() async {
         phase = .loading
+        conflictsChanged(false)
         workflowRuns = nil
         do {
             let snapshot = try await reader.pullRequestLifecycle(for: details.reference)
             guard !Task.isCancelled else { return }
             phase = .ready(snapshot)
+            conflictsChanged(snapshot.matches(details) && snapshot.pullRequest.hasConflicts)
             if snapshot.matches(details), snapshot.shouldCheckWorkflowRuns {
                 do {
                     let runs = try await reader.pullRequestWorkflowRunsAwaitingApproval(on: snapshot)

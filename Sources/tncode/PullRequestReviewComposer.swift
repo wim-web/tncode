@@ -2,15 +2,6 @@ import SwiftUI
 
 @MainActor
 final class PullRequestActivitySession: ObservableObject {
-    private static var sessions: [GitHubPullRequestReference: PullRequestActivitySession] = [:]
-
-    static func shared(for reference: GitHubPullRequestReference) -> PullRequestActivitySession {
-        if let session = sessions[reference] { return session }
-        let session = PullRequestActivitySession()
-        sessions[reference] = session
-        return session
-    }
-
     @Published private(set) var busy = false
     @Published private(set) var revision = 0
     @Published private(set) var error: String?
@@ -20,13 +11,22 @@ final class PullRequestActivitySession: ObservableObject {
     @Published var openReplies: Set<String> = []
     @Published var edits: [String: String] = [:]
 
-    func recordMentions(_ activity: GitHubPullRequestActivity) {
+    private var findingsHead: String?
+    @Published private var openFindings: [String] = []
+
+    func findings(for head: String) -> [String] { findingsHead == head ? openFindings : [] }
+
+    func record(_ activity: GitHubPullRequestActivity, head: String) {
         var logins = Set<String>()
+        var findings: [String] = []
         for entry in activity.entries {
             switch entry {
             case .comment(let comment):
                 if let author = comment.author, !author.isBot { logins.insert(author.login) }
             case .thread(let thread):
+                if !thread.isResolved && !thread.isOutdated {
+                    findings.append("\(thread.path) \(thread.root.url.absoluteString)\n\(thread.root.body)")
+                }
                 for comment in thread.comments {
                     if let author = comment.author, !author.isBot { logins.insert(author.login) }
                 }
@@ -35,6 +35,8 @@ final class PullRequestActivitySession: ObservableObject {
             }
         }
         mentions = logins.sorted()
+        findingsHead = head
+        openFindings = findings
     }
 
     func perform(_ operation: @escaping () async throws -> Void, onSuccess: @escaping () -> Void) {
@@ -62,17 +64,18 @@ struct PullRequestReviewComposer: View {
     let refresh: () -> Void
 
     @ObservedObject private var session: PullRequestActivitySession
+    @Environment(\.dismiss) private var dismiss
     @State private var target: GitHubPullRequestActivityTarget?
     @State private var loadError: String?
     @State private var verdict = GitHubPullRequestReviewVerdict.comment
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, draft: PullRequestReviewDraft,
-         refresh: @escaping () -> Void) {
+         session: PullRequestActivitySession, refresh: @escaping () -> Void) {
         self.reader = reader
         self.details = details
         self.draft = draft
         self.refresh = refresh
-        session = .shared(for: details.reference)
+        self.session = session
     }
 
     private var hasStaleComments: Bool { draft.comments.contains { $0.headOID != details.headOID } }
@@ -131,7 +134,7 @@ struct PullRequestReviewComposer: View {
                 .disabled(session.busy)
             }
             HStack {
-                Button("Cancel") { draft.isPresented = false }
+                Button("Cancel") { dismiss() }
                 if loadError != nil || hasStaleComments {
                     Button("Refresh pull request", action: refresh)
                 }
@@ -177,7 +180,7 @@ struct PullRequestReviewComposer: View {
         } onSuccess: {
             if draft.body == body { draft.body = "" }
             draft.comments.removeAll { comments.contains($0) }
-            draft.isPresented = false
+            dismiss()
             refresh()
         }
     }

@@ -1023,11 +1023,11 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("sidebar-back")
             } else {
                 sidebarUtilityButton("Settings", icon: .settings, id: "model-settings") { model.openSettings() }
+                sidebarUtilityButton("Pull requests", icon: .gitPullRequestArrow, id: "pull-requests") {
+                    utilityPage = .pullRequests(scope: model.gitHubScope)
+                }
+                .disabled(model.blocksLeavingThread)
                 if let scope = model.gitHubScope, scope.canReadRepository {
-                    sidebarUtilityButton("Pull requests", icon: .gitPullRequestArrow, id: "pull-requests") {
-                        utilityPage = .init(kind: .pullRequests, scope: scope)
-                    }
-                    .disabled(model.blocksLeavingThread)
                     sidebarUtilityButton("Issues", icon: .circleDot, id: "issues") {
                         utilityPage = .init(kind: .issues, scope: scope)
                     }
@@ -2018,7 +2018,14 @@ struct WorkspaceView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else if let utilityPage {
                             GitHubUtilityPageView(workspace: model, page: utilityPage,
-                                                  leadingInset: sidebarHidden ? WorkspaceLayout.titlebarContentLeft : 20)
+                                                  leadingInset: sidebarHidden ? WorkspaceLayout.titlebarContentLeft : 20,
+                                                  closePullRequest: { target in
+                                let snapshot = try await target.reader.pullRequestLifecycle(for: target.reference)
+                                guard snapshot.pullRequest.headRefOid == target.headOID else {
+                                    throw GitHubPullRequestActionError.changed
+                                }
+                                _ = try await target.reader.performPullRequestAction(.close, on: snapshot)
+                            })
                                 .id(utilityPage)
                         } else if let project = model.project, let thread = model.conversation {
                             threadWorkspace(project, thread, viewportWidth: viewport.width, size: workspace.size,
@@ -2228,12 +2235,11 @@ struct WorkspaceView: View {
             case .pullRequest(let reference):
                 let scope = ThreadGitHubScope(project: project, thread: thread)
                 PullRequestDetailsView(reader: model.gitHubReader(in: scope), reference: reference,
-                                       canReadCheckout: scope.canReadRepository) {
+                                       panel: model.pullRequestPanels.session(for: reference, in: scope)) {
                     openInBrowserPanel(reference.url, thread: thread.id)
                 }
                 .id(reference)
                 .id(scope)
-                .id(model.repositoryRevision)
             case .terminal(let number):
                 if let group = panel.terminals[.terminal(number)] {
                     rightTerminalSurface(group, tab: .terminal(number), thread: thread.id)
@@ -2312,7 +2318,7 @@ struct WorkspaceView: View {
         }
     }
 
-    private static func requestsExternalLink(_ event: NSEvent?) -> Bool {
+    static func requestsExternalLink(_ event: NSEvent?) -> Bool {
         guard let event else { return false }
         switch event.type {
         case .leftMouseDown, .leftMouseUp, .otherMouseDown, .otherMouseUp:

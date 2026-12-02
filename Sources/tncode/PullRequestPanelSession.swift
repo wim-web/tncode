@@ -63,12 +63,29 @@ final class PullRequestPanelSession: ObservableObject {
         }
         let id = UUID()
         let target: Target
+        let code: PullRequestCodeReveal?
+
+        init(target: Target) {
+            self.target = target
+            switch target {
+            case .url(let link):
+                if case .code = link.destination { code = .init(url: link.url) } else { code = nil }
+            case let .file(path, line, side):
+                code = .init(path: path, line: line, side: side)
+            }
+        }
     }
 
     @Published var tab: PullRequestDetailTab = .summary
     @Published private(set) var reveal: Reveal?
     @Published private(set) var commit: String?
     let draft: PullRequestReviewDraft
+    let activity = PullRequestActivitySession()
+    var codeReveal: PullRequestCodeReveal? { reveal?.code }
+    var revealURL: URL? {
+        if case .url(let link) = reveal?.target { return link.url }
+        return nil
+    }
 
     init(draft: PullRequestReviewDraft) { self.draft = draft }
 
@@ -109,18 +126,22 @@ final class PullRequestPanelSessions {
 
     private let root: URL
     private var drafts: [Key: PullRequestReviewDraft] = [:]
-    private var panels: [UUID: [Key: PullRequestPanelSession]] = [:]
+    private var panels: [UUID?: [Key: PullRequestPanelSession]] = [:]
 
     init(root: URL) { self.root = root }
 
     func session(for reference: GitHubPullRequestReference, in scope: ThreadGitHubScope) -> PullRequestPanelSession {
-        let key = Key(project: scope.projectID, reference: reference)
-        if let panel = panels[scope.threadID]?[key] { return panel }
-        let file = root.appending(path: "pull-request-reviews/\(scope.projectID)/\(reference.repository.slug)/\(reference.number).json")
+        session(for: reference, project: scope.projectID, thread: scope.threadID)
+    }
+
+    func session(for reference: GitHubPullRequestReference, project: UUID, thread: UUID?) -> PullRequestPanelSession {
+        let key = Key(project: project, reference: reference)
+        if let panel = panels[thread]?[key] { return panel }
+        let file = root.appending(path: "pull-request-reviews/\(project)/\(reference.repository.slug)/\(reference.number).json")
         let draft = drafts[key] ?? PullRequestReviewDraft(file: file)
         drafts[key] = draft
         let panel = PullRequestPanelSession(draft: draft)
-        panels[scope.threadID, default: [:]][key] = panel
+        panels[thread, default: [:]][key] = panel
         return panel
     }
 }

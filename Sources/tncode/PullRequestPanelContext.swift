@@ -41,7 +41,6 @@ final class PullRequestReviewDraft: ObservableObject {
     private let file: URL?
     @Published var body = "" { didSet { if body != oldValue { save() } } }
     @Published var comments: [PullRequestLineComment] = [] { didSet { if comments != oldValue { save() } } }
-    @Published var isPresented = false
     @Published private(set) var storageError: String?
 
     init(file: URL? = nil) {

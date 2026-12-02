@@ -10,7 +10,6 @@ struct PullRequestListPageView: View {
     private struct DetailIdentity: Hashable {
         let reference: GitHubPullRequestReference
         let directory: String
-        let revision: Int
     }
 
     @ObservedObject var workspace: WorkspaceModel
@@ -21,6 +20,8 @@ struct PullRequestListPageView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @Environment(\.openURL) private var openURL
+    @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
+    @AppStorage(DiffPreferences.pullRequestLinksOpenInApp) private var openLinksInApp = true
     @FocusState private var searchFocused: Bool
     @State private var refreshID = 0
     @State private var closeSelection: PullRequestListCloseSelection?
@@ -247,10 +248,21 @@ struct PullRequestListPageView: View {
     }
 
     private func detail(_ tab: PullRequestListModel.Tab) -> some View {
-        PullRequestDetailsView(reader: model.reader(for: tab.source), repository: tab.reference.repository,
-                               number: tab.reference.number)
-            .id(DetailIdentity(reference: tab.reference, directory: tab.source.project.directory,
-                               revision: workspace.repositoryRevision))
+        PullRequestDetailsView(reader: model.reader(for: tab.source), reference: tab.reference,
+                               panel: workspace.pullRequestPanels.session(for: tab.reference, project: tab.source.project.projectID,
+                                                                         thread: nil))
+            .id(DetailIdentity(reference: tab.reference, directory: tab.source.project.directory))
+            .environment(\.openWorkspaceContentLink) { url in
+                guard openLinksInApp, !WorkspaceView.requestsExternalLink(NSApp.currentEvent),
+                      let link = PullRequestPanelLink(url), link.destination != .web else {
+                    openWorkspaceContentLink(url)
+                    return
+                }
+                if model.show(link.reference, borrowing: tab.source), let selected = model.selected {
+                    workspace.pullRequestPanels.session(for: link.reference, project: selected.source.project.projectID,
+                                                        thread: nil).open(link)
+                }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

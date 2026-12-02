@@ -68,8 +68,8 @@ struct ThreadLinkedItemsView: View {
                     Divider()
                     switch selection {
                     case .pullRequest(let reference) where pullRequests.contains(where: { $0.id == reference }):
-                        PullRequestDetailsView(reader: reader, reference: reference, canReadCheckout: scope.canReadRepository)
-                            .id(workspace.repositoryRevision)
+                        PullRequestDetailsView(reader: reader, reference: reference,
+                                               panel: workspace.pullRequestPanels.session(for: reference, in: scope))
                             .id(reference)
                     case .issue(let reference) where issues.contains(where: { $0.id == reference }):
                         issueDetails(reference)
