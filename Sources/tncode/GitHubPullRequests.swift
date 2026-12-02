@@ -96,6 +96,25 @@ struct GitHubPullRequest: Decodable, Sendable {
     fileprivate static let fields = "number,title,state,isDraft,author"
 }
 
+struct GitHubPullRequestPreview: Decodable, Sendable {
+    let pullRequest: GitHubPullRequest
+    let url: String
+    let createdAt: Date
+
+    private enum CodingKeys: CodingKey { case url, createdAt }
+
+    init(from decoder: Decoder) throws {
+        pullRequest = try GitHubPullRequest(from: decoder)
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        url = try fields.decode(String.self, forKey: .url)
+        let timestamp = try fields.decode(String.self, forKey: .createdAt)
+        guard let date = ISO8601DateFormatter().date(from: timestamp) else {
+            throw DecodingError.dataCorruptedError(forKey: .createdAt, in: fields, debugDescription: "Invalid GitHub timestamp")
+        }
+        createdAt = date
+    }
+}
+
 struct GitHubPullRequestDetails: Sendable {
     let pullRequest: GitHubPullRequest
     let reference: GitHubPullRequestReference
@@ -309,6 +328,21 @@ struct GitHubReader: Sendable {
             body: response.body ?? "",
             checks: response.statusCheckRollup ?? []
         )
+    }
+
+    func pullRequestPreview(for reference: GitHubPullRequestReference) async throws -> GitHubPullRequestPreview {
+        _ = try await repository(matching: reference.repository)
+        let response: GitHubPullRequestPreview = try await read(
+            ["pr", "view", String(reference.number), "--json", GitHubPullRequest.fields + ",url,createdAt",
+             "--repo", reference.repository.cliName],
+            for: .pullRequests
+        )
+        guard response.pullRequest.number == reference.number,
+              GitHubPullRequestReference(url: response.url) == reference else {
+            throw ReadError.invalidResponse(.pullRequests)
+        }
+        _ = try await repository(matching: reference.repository)
+        return response
     }
 
     func pullRequestFiles(

@@ -37,6 +37,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
         let weight: Font.Weight
         let spacing: CGFloat
         let code: Bool
+        let linkifiesPullRequests: Bool
         let typography: T3Typography
         let themes: T3ThemeChoice
         let colorScheme: ColorScheme
@@ -61,19 +62,21 @@ struct SelectableTranscriptText: NSViewRepresentable {
         // TextKit resolves fonts and Markdown intents in its storage after assignment.
         let input = RenderInput(characters: String(text.characters[...]) as NSString, runs: text.runs, color: color,
                                 size: size, weight: weight, spacing: spacing, code: code,
-                                typography: typography, themes: themes, colorScheme: colorScheme)
+                                linkifiesPullRequests: row != nil && !code, typography: typography,
+                                themes: themes, colorScheme: colorScheme)
         if view.rendered != input {
             view.rendered = input
-            view.setText(styledText())
+            view.setText(styledText(linkifiesPullRequests: input.linkifiesPullRequests), trackPullRequests: row != nil)
         }
         view.configure(row: row, block: block, line: line, cell: cell)
     }
 
-    private func styledText() -> NSAttributedString {
+    private func styledText(linkifiesPullRequests: Bool) -> NSAttributedString {
         let palette = T3Palette(colorScheme, themes)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = spacing
         let content = NSMutableAttributedString(attributedString: NSAttributedString(text))
+        if linkifiesPullRequests { PullRequestChatLink.addMissingLinks(to: content) }
         let full = NSRange(location: 0, length: content.length)
         content.addAttributes([.paragraphStyle: paragraph, .foregroundColor: NSColor(color),
                                .font: code ? typography.codeNSFont : typography.interfaceNSFont(size: size, weight: weight)],

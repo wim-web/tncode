@@ -1268,6 +1268,7 @@
 "Remove from merge queue" = "マージキューから削除";
 "GitHub removed the pull request from the merge queue." = "GitHub がプルリクエストをマージキューから削除しました。";
 "Select a linked item" = "リンクされた項目を選択";
+"Open Pull Request" = "プルリクエストを開く";
 "Copy link" = "リンクをコピー";
 "Copy PR number" = "PR 番号をコピー";
 "Actions for %@ #%lld" = "%@ #%lld のアクション";

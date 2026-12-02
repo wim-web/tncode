@@ -7,7 +7,8 @@ import XCTest
 final class SelectableTranscriptTextTests: XCTestCase {
     func testUpdatingSelectionAddressLeavesTypesetTextIntact() throws {
         _ = NSApplication.shared
-        let text = ChatMarkdownBlock.inline("**返信** 👩🏽‍💻 [link](https://example.org)")
+        let url = try XCTUnwrap(URL(string: "https://github.com/fixture/workspace/pull/42"))
+        let text = ChatMarkdownBlock.inline("**返信** 👩🏽‍💻 \(url.absoluteString)")
         let owner = TranscriptSelectionController()
         func row(_ index: Int) -> some View {
             SelectableTranscriptText(text, color: .primary, line: 2, cell: 3)
@@ -19,6 +20,9 @@ final class SelectableTranscriptTextTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let view = try XCTUnwrap(textRun(in: host))
         let storage = try XCTUnwrap(view.textStorage)
+        let linkRange = (storage.string as NSString).range(of: url.absoluteString)
+        XCTAssertNotEqual(linkRange.location, NSNotFound)
+        XCTAssertEqual(storage.attribute(.link, at: linkRange.location, effectiveRange: nil) as? URL, url)
         let observer = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification,
                                                               object: storage, queue: nil) { _ in
             XCTFail("Moving the selection address rewrote the transcript text")
