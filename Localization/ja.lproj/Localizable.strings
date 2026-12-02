@@ -944,6 +944,24 @@
 /* ThreadLinkedItemsView.swift */
 "Linked items" = "リンクされた項目";
 "Link issue" = "Issue をリンク";
+"Pull request thread actions" = "プルリクエストのスレッド操作";
+"Add pull request to chat" = "プルリクエストをチャットに追加";
+"Start thread" = "スレッドを作成";
+"Check out in new thread" = "新しいスレッドにチェックアウト";
+"Check out in existing draft" = "既存の下書きにチェックアウト";
+"Use a new worktree for the draft “%@”." = "下書き「%@」に新しいワークツリーを使います。";
+"Link to this thread" = "このスレッドにリンク";
+"Unlink from this thread" = "このスレッドのリンクを解除";
+"Linked threads" = "リンクされたスレッド";
+"Unlink pull request" = "プルリクエストのリンクを解除";
+"Copy checkout command" = "チェックアウトコマンドをコピー";
+"Fix checks" = "チェックの失敗を修正";
+"Fix findings" = "レビューの指摘を修正";
+"Resolve conflicts" = "競合を解決";
+"No registered project matches this pull request’s repository." = "このプルリクエストのリポジトリに一致する登録済みプロジェクトがありません。";
+"Finish the current operation and try the pull request action again." = "現在の操作を完了してから、プルリクエストの操作をやり直してください。";
+"The selected thread or checkout changed. Reopen the pull request and try again." = "選択中のスレッドまたはチェックアウトが変更されました。プルリクエストを開き直して再試行してください。";
+"The pull request head changed. Refresh the pull request and confirm the new commit." = "プルリクエストの HEAD が変更されました。プルリクエストを更新し、新しいコミットを確認してください。";
 "Link pull request" = "プルリクエストをリンク";
 "No linked pull requests or issues" = "リンクされたプルリクエストや Issue はありません";
 "Pull requests" = "プルリクエスト";

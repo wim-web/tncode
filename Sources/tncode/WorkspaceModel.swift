@@ -2193,6 +2193,10 @@ final class WorkspaceModel: ObservableObject {
 
     func matchingPromptLinkProjects(for review: PromptLinkReview) async throws -> [PromptLinkProject] {
         try validatePromptLinkReview(review)
+        return try await matchingGitHubProjects(for: review) { try validatePromptLinkReview(review) }
+    }
+
+    func matchingGitHubProjects(for review: PromptLinkReview, validate: () throws -> Void) async throws -> [PromptLinkProject] {
         guard let repository = review.link.repository else { return [] }
         var matches: [PromptLinkProject] = []
         for project in projects.sorted(by: { $0.lastActivity > $1.lastActivity }) {
@@ -2202,7 +2206,7 @@ final class WorkspaceModel: ObservableObject {
                projects.contains(where: candidate.matches) {
                 matches.append(candidate)
             }
-            try validatePromptLinkReview(review)
+            try validate()
         }
         return matches
     }
@@ -2352,46 +2356,64 @@ final class WorkspaceModel: ObservableObject {
         try requirePromptLinkReview(review)
         let reference = try pullRequestReference(for: review)
         let project = target.project
-        guard target.details.reference == reference, project.reviewID == review.id, let store,
+        guard target.details.reference == reference, project.reviewID == review.id, store != nil,
               projects.contains(where: project.matches) else {
             throw WorkspaceError("The selected project changed. Refresh the link before checking out.")
         }
         return try await runGitMutation {
-            let current = try await pullRequestPromptCheckout(for: reference, project: project)
-            guard current.root == target.root else {
-                throw WorkspaceError("The selected Git checkout changed. Refresh the link before checking out.")
+            let result = try await preparePullRequestWorktree(target) {
+                try validatePromptLinkReview(review)
+                guard try linkedPullRequestThread(for: reference) == nil else {
+                    throw WorkspaceError("A thread is already linked to this pull request. Refresh the link to open it.")
+                }
             }
-            if current.details.headOID != target.details.headOID || current.details.headRef != target.details.headRef {
-                return current
-            }
-            try validatePromptLinkReview(review)
-            guard try linkedPullRequestThread(for: reference) == nil else {
-                throw WorkspaceError("A thread is already linked to this pull request. Refresh the link to open it.")
-            }
-            let git = GitWorkspace(path: current.root)
-            try await git.fetchPullRequestCommit(current.details.headOID, from: reference)
-            _ = try await makeGitHubReader(project.path).repository(
-                matching: reference.repository, scope: .promptLink)
-            guard current.root == (try await GitWorkspace(path: project.path).repositoryRoot()) else {
-                throw WorkspaceError("The selected Git checkout changed. Refresh the link before checking out.")
-            }
-            try validatePromptLinkReview(review)
-            let checkout = try await pendingPullRequestCheckout(current, store: store, git: git)
-            let path = try await git.createWorktree(checkout, requireClean: true)
-            try validatePromptLinkReview(review)
+            guard case let .ready(checkout, current) = result else { return result.changedTarget }
 
-            let draft = Conversation(id: checkout.owner, title: "New thread", location: .worktree(path: path, base: checkout.head),
+            let draft = Conversation(id: checkout.owner, title: "New thread", location: .worktree(path: checkout.path, base: checkout.head),
                                  isDraft: true, composerText: review.link.prompt.isEmpty ? nil : review.link.prompt,
                                  linkedPullRequests: [.init(reference: reference, title: current.details.pullRequest.title)])
             var updated = workspace
             let index = try pullRequestProjectIndex(current.project)
-            let pending = updated.projects[index].pendingPullRequestCheckouts?.filter { $0.reference != reference }
-            updated.projects[index].pendingPullRequestCheckouts = pending?.isEmpty == false ? pending : nil
+            clearPendingPullRequestCheckout(checkout, in: &updated.projects[index])
             updated.projects[index].selectDraft(seed: draft)
             updated.selectedProject = project.id
             try finishPullRequestPromptLink(review, with: updated)
             return nil
         }
+    }
+
+    func preparePullRequestWorktree(
+        _ target: PullRequestPromptLinkTarget.Checkout,
+        validate: () throws -> Void
+    ) async throws -> PullRequestWorktreePreparation {
+        guard let store else { throw WorkspaceError("Could not open the workspace.") }
+        let reference = target.details.reference
+        let project = target.project
+        let current = try await pullRequestPromptCheckout(for: reference, project: project)
+        guard current.root == target.root else {
+            throw WorkspaceError("The selected Git checkout changed. Refresh the link before checking out.")
+        }
+        if current.details.headOID != target.details.headOID || current.details.headRef != target.details.headRef {
+            return .changed(current)
+        }
+        try validate()
+        let git = GitWorkspace(path: current.root)
+        try await git.fetchPullRequestCommit(current.details.headOID, from: reference)
+        _ = try await makeGitHubReader(project.path).repository(matching: reference.repository, scope: .promptLink)
+        guard current.root == (try await GitWorkspace(path: project.path).repositoryRoot()) else {
+            throw WorkspaceError("The selected Git checkout changed. Refresh the link before checking out.")
+        }
+        try validate()
+        let checkout = try await pendingPullRequestCheckout(current, store: store, git: git)
+        try validate()
+        _ = try await git.createWorktree(checkout, requireClean: true)
+        try validate()
+        return .ready(checkout, current)
+    }
+
+    func clearPendingPullRequestCheckout(_ checkout: GitWorkspace.PendingCheckout, in project: inout Project) {
+        let pending = project.pendingPullRequestCheckouts?.filter { $0.checkout.owner != checkout.owner }
+        project.pendingPullRequestCheckouts = pending?.isEmpty == false ? pending : nil
     }
 
     private func pullRequestReference(for review: PromptLinkReview) throws -> GitHubPullRequestReference {
@@ -2431,7 +2453,7 @@ final class WorkspaceModel: ObservableObject {
         return .init(project: project, root: root, details: details)
     }
 
-    private func pullRequestProjectIndex(_ project: PromptLinkProject) throws -> Int {
+    func pullRequestProjectIndex(_ project: PromptLinkProject) throws -> Int {
         guard let index = workspace.projects.firstIndex(where: project.matches) else { throw WorkspaceError("The selected project’s folder is unavailable.") }
         return index
     }
@@ -2482,6 +2504,52 @@ final class WorkspaceModel: ObservableObject {
         showArchive = false
         failedStartupDraftProject = nil
         connect()
+    }
+
+    func requirePullRequestThreadNavigation() throws {
+        try checkCanOpenProject()
+        guard queueEdit == nil, pendingThreadLink == nil, promptLinkReview == nil else {
+            throw WorkspaceError("Finish the current operation and try the pull request action again.")
+        }
+    }
+
+    func pullRequestDraftHasNoHistory(_ scope: ThreadGitHubScope) -> Bool {
+        guard let store else { return false }
+        return !store.hasSavedHistory(project: scope.projectID, conversation: scope.threadID)
+    }
+
+    func validatePullRequestRepository(_ repository: GitHubRepository, in project: PromptLinkProject) async throws {
+        _ = try await makeGitHubReader(project.path).repository(matching: repository, scope: .promptLink)
+    }
+
+    func canAddPullRequestContext(to scope: DraftProjectScope?) -> Bool {
+        store != nil && scope != nil && scope == draftProjectScope && canUseQueue && pendingAgentQuestion == nil &&
+            queueEdit == nil && pendingThreadLink == nil && promptLinkReview == nil && !blocksLeavingThread
+    }
+
+    func applyPullRequestComposerText(_ text: String, to scope: DraftProjectScope) throws {
+        guard canAddPullRequestContext(to: scope),
+              draft == text || editDraft(text, in: scope.threadID, preserveDraftOnCredentialMatch: true),
+              savePendingComposer() else {
+            throw WorkspaceError(composerSaveError ?? "The chat isn’t ready to accept input right now.")
+        }
+        revealPullRequestThread()
+    }
+
+    func savePullRequestThreadState(_ state: Workspace, selectingThread: Bool) throws {
+        let oldScope = gitHubScope
+        try persist(state)
+        if selectingThread {
+            let reconnect = gitHubScope != oldScope || phase == .closed || failedStartupDraftProject != nil
+            finishOpeningThreadLink()
+            if reconnect { connect() }
+            if gitHubScope == oldScope { revealPullRequestThread() }
+        }
+    }
+
+    private func revealPullRequestThread() {
+        threadSelectionRevision += 1
+        objectWillChange.send()
     }
 
     @discardableResult
