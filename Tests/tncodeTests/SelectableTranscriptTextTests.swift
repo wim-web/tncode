@@ -1,0 +1,80 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import tncode
+
+@MainActor
+final class SelectableTranscriptTextTests: XCTestCase {
+    func testUpdatingSelectionAddressLeavesTypesetTextIntact() throws {
+        _ = NSApplication.shared
+        let text = ChatMarkdownBlock.inline("**返信** 👩🏽‍💻 [link](https://example.org)")
+        let owner = TranscriptSelectionController()
+        func row(_ index: Int) -> some View {
+            SelectableTranscriptText(text, color: .primary, line: 2, cell: 3)
+                .environment(\.transcriptSelectionRow, .init(owner: owner, index: index))
+                .environment(\.transcriptBlock, 1)
+        }
+        let host = NSHostingView(rootView: row(0))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 60)
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(textRun(in: host))
+        let storage = try XCTUnwrap(view.textStorage)
+        let observer = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification,
+                                                              object: storage, queue: nil) { _ in
+            XCTFail("Moving the selection address rewrote the transcript text")
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        host.rootView = row(1)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.start, .init(row: 1, block: 1, line: 2, cell: 3))
+        XCTAssertTrue(view.owner === owner)
+    }
+
+    func testAttributeAndAppearanceChangesRefreshIdenticalCharacters() throws {
+        _ = NSApplication.shared
+        let url = try XCTUnwrap(URL(string: "https://example.org"))
+        var linked = AttributedString("link")
+        linked.link = url
+        func row(_ text: AttributedString, _ scheme: ColorScheme, _ size: Int) -> some View {
+            SelectableTranscriptText(text, color: .black)
+                .environment(\.colorScheme, scheme)
+                .environment(\.t3Typography, T3Typography(interfaceSize: size))
+        }
+        let host = NSHostingView(rootView: row(AttributedString("link"), .light, 16))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 60)
+        host.layoutSubtreeIfNeeded()
+        let storage = try XCTUnwrap(textRun(in: host)?.textStorage)
+        XCTAssertNil(storage.attribute(.link, at: 0, effectiveRange: nil))
+        host.rootView = row(linked, .light, 16)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(storage.attribute(.link, at: 0, effectiveRange: nil) as? URL, url)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, NSColor(T3Palette.light.link))
+        host.rootView = row(linked, .dark, 16)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, NSColor(T3Palette.dark.link))
+        host.rootView = row(linked, .dark, 20)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual((storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize,
+                       T3Typography(interfaceSize: 20).interfaceNSFont(size: T3Type.body).pointSize)
+    }
+
+    func testReplacementWithDecomposedTextUpdatesSelectionOffsets() throws {
+        _ = NSApplication.shared
+        func row(_ characters: String, line: Int) -> SelectableTranscriptText {
+            SelectableTranscriptText(AttributedString(characters), color: .primary, line: line)
+        }
+        let host = NSHostingView(rootView: row("é", line: 0))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 60)
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(textRun(in: host))
+        XCTAssertEqual(view.string.utf16.count, 1)
+        host.rootView = row("e\u{0301}", line: 1)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.string.utf16.count, 2)
+    }
+
+    private func textRun(in view: NSView) -> TranscriptRunView? {
+        if let run = view as? TranscriptRunView { return run }
+        return view.subviews.lazy.compactMap { self.textRun(in: $0) }.first
+    }
+}
