@@ -104,6 +104,7 @@ enum SettingsAnchor: String {
     case fontSmoothing = "font-smoothing"
     case wordWrap = "word-wrap"
     case hideWhitespaceChanges = "hide-whitespace-changes"
+    case pullRequestLinks = "pull-request-links-open-in-app"
     case sendShortcut = "send-shortcut"
     case followUpBehavior = "follow-up-behavior"
     case accountSignIn = "provider-account-sign-in"
@@ -374,6 +375,8 @@ struct SettingsSearch {
         .init(page: .chat, anchor: .followUpBehavior, title: "Follow-up behavior",
               keywords: "queue steer running turn send default behavior composer"),
         .init(page: .diffs, title: "Diffs & pull requests", keywords: "git changes"),
+        .init(page: .diffs, anchor: .pullRequestLinks, title: "Open pull request links in the app",
+              keywords: "github pr link browser right panel"),
         .init(page: .diffs, anchor: .hideWhitespaceChanges, title: "Hide whitespace changes",
               keywords: "diff ignore spaces edits default"),
         .init(page: .keybindings, title: "Keybindings", keywords: "keyboard shortcuts hotkeys commands bindings json"),

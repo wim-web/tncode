@@ -2433,3 +2433,8 @@
 "This reply was interrupted." = "この返信は中断されました。";
 "%@ (Pi)" = "%@（Pi）";
 "Progress updates" = "作業の経過";
+"Open pull request links in the app" = "PR リンクをアプリ内で開く";
+"Open GitHub pull requests in the thread panel. Command-click a link to open it externally." = "GitHub の PR をスレッドのパネルで開きます。Command キーを押しながらクリックすると、外部ブラウザで開きます。";
+"Reset pull request link handling" = "PR リンクの開き方をリセット";
+"Guide" = "ガイド";
+"Timeline" = "タイムライン";

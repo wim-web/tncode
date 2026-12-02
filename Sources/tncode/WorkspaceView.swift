@@ -25,6 +25,7 @@ struct WorkspaceView: View {
     var workspacePasteboard: NSPasteboard = .general
     var attachmentSavePicker: ChatFileSavePicker = .native
     @Environment(\.openURL) private var openURL
+    @AppStorage(DiffPreferences.pullRequestLinksOpenInApp) private var pullRequestLinksOpenInApp = true
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @Environment(\.t3Typography) private var typography
@@ -458,6 +459,7 @@ struct WorkspaceView: View {
                     }
                     detail(viewport: window.size)
                         .environment(\.openWorkspaceContentLink, openWorkspaceContentLink)
+                        .environment(\.pullRequestWorkspace, model)
                 }
                 .accessibilityHidden(showingSidebarFilters)
                 .overlayPreferenceValue(SidebarProjectsAnchor.self) { anchor in
@@ -2296,15 +2298,26 @@ struct WorkspaceView: View {
     }
 
     private func openWorkspaceContentLink(_ url: URL) {
-        guard let tab = WorkspacePanelTab(pullRequestURL: url), let thread = model.conversation?.id else {
+        guard pullRequestLinksOpenInApp, !Self.requestsExternalLink(NSApp.currentEvent),
+              let link = PullRequestPanelLink(url), let scope = model.gitHubScope else {
             openURL(url)
             return
         }
         if utilityPage != nil { showsPanelOnUtilityPage = true }
-        if tab == .browser {
-            openInBrowserPanel(url, thread: thread)
+        if link.destination == .web {
+            openInBrowserPanel(url, thread: scope.threadID)
         } else {
-            rightPanels[thread, default: .init()].show(tab)
+            model.pullRequestPanels.session(for: link.reference, in: scope).open(link)
+            rightPanels[scope.threadID, default: .init()].show(link.panel)
+        }
+    }
+
+    private static func requestsExternalLink(_ event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .otherMouseDown, .otherMouseUp:
+            return event.buttonNumber == 2 || !event.modifierFlags.intersection([.command, .control]).isEmpty
+        default: return false
         }
     }
 

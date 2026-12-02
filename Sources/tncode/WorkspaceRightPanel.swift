@@ -14,15 +14,6 @@ extension EnvironmentValues {
 enum WorkspacePanelTab: Hashable, Identifiable {
     case browser, files, changes, linkedItems, pullRequest(GitHubPullRequestReference), terminal(Int), sideChat(UUID)
 
-    init?(pullRequestURL url: URL) {
-        guard let link = GitHubPullRequestReference.webLink(url.absoluteString) else { return nil }
-        if (link.subpath.isEmpty || link.subpath == "/") && url.query == nil && url.fragment == nil {
-            self = .pullRequest(link.reference)
-        } else {
-            self = .browser
-        }
-    }
-
     var id: String {
         switch self {
         case .browser: "browser"

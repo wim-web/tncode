@@ -33,7 +33,54 @@ struct PullRequestLineComment: Codable, Identifiable, Equatable {
 
 @MainActor
 final class PullRequestReviewDraft: ObservableObject {
-    @Published var body = ""
-    @Published var comments: [PullRequestLineComment] = []
+    private struct Saved: Codable {
+        let body: String
+        let comments: [PullRequestLineComment]
+    }
+    private let file: URL?
+    @Published var body = "" { didSet { if body != oldValue { save() } } }
+    @Published var comments: [PullRequestLineComment] = [] { didSet { if comments != oldValue { save() } } }
     @Published var isPresented = false
+    @Published private(set) var storageError: String?
+
+    init(file: URL? = nil) {
+        self.file = file
+        guard let file else { return }
+        do {
+            let saved = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: file))
+            body = saved.body
+            comments = saved.comments
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        } catch {
+            storageError = error.localizedDescription
+        }
+    }
+
+    private func save() {
+        guard let file else { return }
+        do {
+            if body.isEmpty && comments.isEmpty {
+                try FileManager.default.removeItem(at: file)
+            } else {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(Saved(body: body, comments: comments)).write(to: file, options: .atomic)
+            }
+            storageError = nil
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            storageError = nil
+        } catch {
+            storageError = error.localizedDescription
+        }
+    }
+}
+
+private struct PullRequestWorkspaceKey: EnvironmentKey {
+    static let defaultValue: WorkspaceModel? = nil
+}
+
+extension EnvironmentValues {
+    var pullRequestWorkspace: WorkspaceModel? {
+        get { self[PullRequestWorkspaceKey.self] }
+        set { self[PullRequestWorkspaceKey.self] = newValue }
+    }
 }

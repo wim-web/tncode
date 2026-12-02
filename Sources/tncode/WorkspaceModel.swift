@@ -210,6 +210,7 @@ final class WorkspaceModel: ObservableObject {
         guard let store = self?.store else { throw WorkspaceError("Could not open the workspace.") }
         return store
     }
+    lazy var pullRequestPanels = PullRequestPanelSessions(root: root)
     private var navigationHistory: [NavigationDirection: [NavigationDestination]] = [:]
     private var promotedDraftLinks: [UUID: UUID] = [:]
     private var fileMentionDrag: FileMentionDrag?

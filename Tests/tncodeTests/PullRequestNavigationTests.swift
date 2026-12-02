@@ -40,21 +40,55 @@ final class PullRequestNavigationTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(model.conversation).pullRequestLinks.isEmpty)
     }
 
-    func testPullRequestLinksChooseTheDetailOrKeepTheirWebDestination() throws {
+    func testPullRequestLinksOpenNativeTabsAtTheLinkedDestination() throws {
         func tab(_ address: String) throws -> WorkspacePanelTab? {
-            WorkspacePanelTab(pullRequestURL: try XCTUnwrap(URL(string: address)))
+            PullRequestPanelLink(try XCTUnwrap(URL(string: address)))?.panel
         }
         let base = "https://github.com/Team/App/pull/42"
         let reference = try XCTUnwrap(GitHubPullRequestReference(url: base))
         XCTAssertEqual(try tab(base), .pullRequest(reference))
         XCTAssertEqual(try tab(base + "/"), .pullRequest(reference))
-        for suffix in ["/files", "/commits/abc", "/checks?check_run_id=17", "#issuecomment-123", "?w=1"] {
-            XCTAssertEqual(try tab(base + suffix), .browser, suffix)
+        let sha = String(repeating: "a", count: 40)
+        let expected: [(String, PullRequestDetailTab)] = [
+            ("/files", .code), ("/commits", .timeline), ("/commits/" + sha, .code),
+            ("/checks?check_run_id=17", .summary), ("#issuecomment-123", .timeline),
+            ("/files#discussion_r12", .timeline), ("/files#diff-1234L1-R2", .code)
+        ]
+        let session = PullRequestPanelSession(draft: .init())
+        for (suffix, destination) in expected {
+            let link = try XCTUnwrap(PullRequestPanelLink(XCTUnwrap(URL(string: base + suffix))))
+            XCTAssertEqual(link.panel, .pullRequest(reference))
+            session.open(link)
+            XCTAssertEqual(session.tab, destination, suffix)
+            if suffix == "/commits/" + sha { XCTAssertEqual(session.commit, sha) }
         }
+        XCTAssertEqual(try tab(base + "/unrecognized"), .browser)
         for url in ["https://github.com/Team/App/issues/42", "https://github.com/Team/App/pull/0",
                     "https://github.com/Team/App/pull/42extra", "https://github.com.example.org/Team/App/pull/42",
                     "https://user@github.com/Team/App/pull/42"] {
             XCTAssertNil(try tab(url), url)
         }
+    }
+
+    func testReviewDraftSurvivesReopeningAndIsIsolatedByPullRequest() throws {
+        let fixture = try ThreadGitHubFixture()
+        let workspace = fixture.open()
+        defer { workspace.terminate() }
+        let scope = try XCTUnwrap(workspace.gitHubScope)
+        let first = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/fixture/workspace/pull/42"))
+        let other = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/fixture/other/pull/42"))
+        let opened = workspace.pullRequestPanels.session(for: first, in: scope)
+        opened.draft.body = "Check the boundary case"
+        opened.draft.comments = [.init(id: UUID(), headOID: "abcd", path: "README.md", line: 2, side: .right, body: "Explain this")]
+        opened.openFile("README.md", line: 2, side: .right)
+        XCTAssertEqual(workspace.pullRequestPanels.session(for: first, in: scope).tab, .code)
+        XCTAssertTrue(workspace.pullRequestPanels.session(for: other, in: scope).draft.comments.isEmpty)
+        let restored = PullRequestPanelSessions(root: workspace.root).session(for: first, in: scope).draft
+        XCTAssertEqual(restored.body, opened.draft.body)
+        XCTAssertEqual(restored.comments, opened.draft.comments)
+        restored.body = ""
+        restored.comments = []
+        XCTAssertNil(restored.storageError)
+        XCTAssertTrue(PullRequestPanelSessions(root: workspace.root).session(for: first, in: scope).draft.body.isEmpty)
     }
 }
