@@ -347,9 +347,17 @@ class TranscriptRunView: NSTextView {
     func measuredSize(for proposal: ProposedViewSize) -> CGSize {
         let width = min(proposal.width ?? .greatestFiniteMagnitude, .greatestFiniteMagnitude)
         if let size = measuredSizes[width] { return size }
-        // The text container tracks the view's installed width, which is still zero during its first measurement.
-        let size = attributedString().boundingRect(with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
-                                                          options: [.usesLineFragmentOrigin, .usesFontLeading]).size
+        // The view's own container tracks its installed frame, which can differ from the proposed width.
+        let container = NSTextContainer(containerSize: CGSize(width: max(1, width), height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        let layout = NSLayoutManager()
+        layout.addTextContainer(container)
+        let storage = NSTextStorage(attributedString: attributedString())
+        storage.addLayoutManager(layout)
+        let size = withExtendedLifetime(storage) {
+            layout.ensureLayout(for: container)
+            return layout.usedRect(for: container).size
+        }
         let measured = CGSize(width: min(width, ceil(size.width)), height: ceil(size.height))
         // A live resize proposes a new width at every step.
         if measuredSizes.count >= 4 { measuredSizes.removeAll() }

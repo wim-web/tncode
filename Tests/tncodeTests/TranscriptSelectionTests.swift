@@ -94,6 +94,32 @@ final class TranscriptSelectionTests: XCTestCase {
         XCTAssertTrue(cells.allSatisfy { $0.frame.width > 0 && $0.frame.width < 50 && $0.frame.height > 0 })
     }
 
+    func testSizingTranscriptTextPreservesWrappingBlankLinesAndSelection() {
+        _ = NSApplication.shared
+        let view = TranscriptRunView()
+        view.frame = NSRect(x: 0, y: 0, width: 320, height: 180)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 5
+        for text in ["", "短い返答", String(repeating: "日本語 👩🏽‍💻 and wrapped text\n", count: 12) + "\n"] {
+            view.setText(NSAttributedString(string: text, attributes: [
+                .font: T3Typography().interfaceNSFont(size: T3Type.body), .paragraphStyle: paragraph
+            ]))
+            let selection = NSRange(location: 0, length: min(3, text.utf16.count))
+            view.setSelectedRange(selection)
+            let liveContainerSize = view.textContainer?.containerSize
+            for width: CGFloat? in [112, 320, nil, 112] {
+                let limit = width ?? .greatestFiniteMagnitude
+                let bounds = view.attributedString().boundingRect(
+                    with: CGSize(width: limit, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading])
+                XCTAssertEqual(view.measuredSize(for: .init(width: width, height: nil)),
+                               CGSize(width: min(limit, ceil(bounds.width)), height: ceil(bounds.height)))
+            }
+            XCTAssertEqual(view.textContainer?.containerSize, liveContainerSize)
+            XCTAssertEqual(view.selectedRange(), selection)
+        }
+    }
+
     func testDraggingPastViewportScrollsAndCopiesThroughLastVisibleCharacter() async throws {
         try requireTestDesktop()
         _ = NSApplication.shared
