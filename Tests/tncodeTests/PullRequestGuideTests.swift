@@ -154,9 +154,9 @@ final class PullRequestGuideTests: XCTestCase {
                     ;;
                 repos/elsewhere/review/pulls/42/files*)
                     /bin/cat <<'JSON'
-            [{"filename":"Sources/Route.swift","status":"modified","additions":3,"deletions":1,
+            [{"filename":"Sources/Route.swift","status":"modified","additions":3,"deletions":1,"patch_too_large":false,
               "patch":"@@ -10,2 +10,2 @@\n context\n-old route\n+new route\n@@ -12,0 +12 @@\n+separate hunk\n@@ -30,0 +30,2 @@\n+truncated"},
-             {"filename":"Tests/cases.bin","status":"modified","additions":0,"deletions":0}]
+             {"filename":"Tests/cases.bin","status":"modified","additions":0,"deletions":0,"patch_too_large":false}]
             JSON
                     ;;
                 *) exit 44 ;;
