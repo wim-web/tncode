@@ -1,6 +1,6 @@
 import Foundation
 
-struct GitHubPullRequestWorkflowRun: Decodable, Identifiable, Sendable {
+struct GitHubWorkflowApprovalRun: Decodable, Identifiable, Sendable {
     struct Source: Decodable, Sendable {
         let fullName: String
 
@@ -30,10 +30,10 @@ struct GitHubPullRequestWorkflowRun: Decodable, Identifiable, Sendable {
 extension GitHubReader {
     func pullRequestWorkflowRunsAwaitingApproval(
         on lifecycle: GitHubPullRequestLifecycle
-    ) async throws -> [GitHubPullRequestWorkflowRun] {
+    ) async throws -> [GitHubWorkflowApprovalRun] {
         struct Runs: Decodable {
             let totalCount: Int
-            let workflowRuns: [GitHubPullRequestWorkflowRun]
+            let workflowRuns: [GitHubWorkflowApprovalRun]
 
             enum CodingKeys: String, CodingKey {
                 case totalCount = "total_count"

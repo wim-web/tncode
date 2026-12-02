@@ -10,7 +10,7 @@ struct PullRequestLifecycleView: View {
     @AppStorage private var repositoryDefault: String
     @State private var currentMethod: GitHubPullRequestMergeMethod?
     @State private var phase = Phase.loading
-    @State private var workflowRuns: Result<[GitHubPullRequestWorkflowRun], Error>?
+    @State private var workflowRuns: Result<[GitHubWorkflowApprovalRun], Error>?
     @State private var confirmation: Confirmation?
     @State private var feedback: Result<GitHubPullRequestActionResult, Error>?
     @State private var isWriting = false
@@ -46,7 +46,7 @@ struct PullRequestLifecycleView: View {
     private struct Confirmation {
         let action: GitHubPullRequestAction
         let snapshot: GitHubPullRequestLifecycle
-        let workflowRuns: [GitHubPullRequestWorkflowRun]
+        let workflowRuns: [GitHubWorkflowApprovalRun]
 
         var message: String {
             let ref = snapshot.reference
@@ -196,7 +196,7 @@ struct PullRequestLifecycleView: View {
 
     private func actionButton(
         _ action: GitHubPullRequestAction, on snapshot: GitHubPullRequestLifecycle,
-        runs: [GitHubPullRequestWorkflowRun] = []
+        runs: [GitHubWorkflowApprovalRun] = []
     ) -> some View {
         Button(action.label) {
             confirmation = Confirmation(action: action, snapshot: snapshot, workflowRuns: runs)
