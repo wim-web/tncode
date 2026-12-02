@@ -350,7 +350,7 @@ final class PiJSONProcess<Event: Decodable> {
 
         let reader = output.fileHandleForReading
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var buffer = Data()
+            var line = Data()
             var bytes = [UInt8](repeating: 0, count: 16_384)
             let decoder = JSONDecoder()
             while true {
@@ -359,14 +359,16 @@ final class PiJSONProcess<Event: Decodable> {
                 }
                 if size < 0 && errno == EINTR { continue }
                 guard size > 0 else { break }
-                buffer.append(contentsOf: bytes.prefix(size))
-                while let end = buffer.firstIndex(of: 10) {
-                    let line = buffer.prefix(upTo: end)
+                var unread = bytes.prefix(size)
+                while let newline = unread.firstIndex(of: 10) {
+                    line.append(contentsOf: unread[..<newline])
                     if let event = try? decoder.decode(Event.self, from: line) {
                         DispatchQueue.main.async { [weak self] in self?.onEvent?(event) }
                     }
-                    buffer.removeSubrange(...end)
+                    line.removeAll()
+                    unread = unread[(newline + 1)...]
                 }
+                line.append(contentsOf: unread)
             }
             DispatchQueue.main.async { [weak self] in self?.onClose?() }
         }
