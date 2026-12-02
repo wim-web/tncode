@@ -131,6 +131,9 @@ struct GitHubPullRequestDetails: Sendable {
     let checks: [GitHubCheck]
     var mergeability: String? = nil
     var headRepository: GitHubRepository? = nil
+    var checksAvailable = true
+    var mergedAt: Date? = nil
+    var closedAt: Date? = nil
 
     var url: URL { reference.url }
 }
@@ -318,7 +321,7 @@ struct GitHubReader: Sendable {
 
     func linkedPullRequestDetails(for reference: GitHubPullRequestReference, includeMergeability: Bool = false)
         async throws -> GitHubPullRequestDetails {
-        let fields = GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository"
+        let fields = GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt"
             + (includeMergeability ? ",mergeable" : "")
         let response: DetailResponse = try await read(
             ["pr", "view", String(reference.number), "--json", fields, "--repo", reference.repository.cliName],
@@ -337,7 +340,10 @@ struct GitHubReader: Sendable {
             body: response.body ?? "",
             checks: response.statusCheckRollup ?? [],
             mergeability: response.mergeable,
-            headRepository: response.headRepository?.nameWithOwner.flatMap(GitHubRepository.init(nameWithOwner:))
+            headRepository: response.headRepository?.nameWithOwner.flatMap(GitHubRepository.init(nameWithOwner:)),
+            checksAvailable: response.statusCheckRollup != nil,
+            mergedAt: response.mergedAt,
+            closedAt: response.closedAt
         )
     }
 
@@ -704,9 +710,11 @@ struct GitHubReader: Sendable {
         let url: String
         let mergeable: String?
         let headRepository: Repository?
+        let mergedAt: Date?
+        let closedAt: Date?
 
         private enum CodingKeys: CodingKey {
-            case headRefName, headRefOid, baseRefName, body, statusCheckRollup, url, mergeable, headRepository
+            case headRefName, headRefOid, baseRefName, body, statusCheckRollup, url, mergeable, headRepository, mergedAt, closedAt
         }
 
         init(from decoder: Decoder) throws {
@@ -720,6 +728,9 @@ struct GitHubReader: Sendable {
             url = try fields.decode(String.self, forKey: .url)
             mergeable = try fields.decodeIfPresent(String.self, forKey: .mergeable)
             headRepository = try fields.decodeIfPresent(Repository.self, forKey: .headRepository)
+            let timestamps = ISO8601DateFormatter()
+            mergedAt = (try? fields.decode(String.self, forKey: .mergedAt)).flatMap { timestamps.date(from: $0) }
+            closedAt = (try? fields.decode(String.self, forKey: .closedAt)).flatMap { timestamps.date(from: $0) }
         }
     }
 

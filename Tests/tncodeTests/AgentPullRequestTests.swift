@@ -304,7 +304,11 @@ final class AgentPullRequestTests: XCTestCase {
             scope = try XCTUnwrap(model.gitHubScope)
             reference = try XCTUnwrap(model.conversation?.pullRequestLinks.first?.reference)
             XCTAssertTrue(model.isWatchingPullRequest(reference, in: scope))
+            let reads = fixture.pullRequestReadCount
             await model.pollPullRequestWatches()
+            XCTAssertEqual(fixture.pullRequestReadCount, reads + 1)
+            let link = try XCTUnwrap(model.conversation?.pullRequestLinks.first)
+            XCTAssertEqual(model.pullRequestStatus(for: link).snapshot?.checks, .pending)
             XCTAssertNil(model.conversation?.pullRequestWakes)
             try fixture.phase("changed")
             await model.pollPullRequestWatches()
@@ -395,6 +399,9 @@ private final class PullRequestAgentFixture {
     }
 
     var writes: String? { try? String(contentsOf: root.appendingPathComponent("writes"), encoding: .utf8) }
+    var pullRequestReadCount: Int {
+        (try? String(contentsOf: root.appendingPathComponent("reads"), encoding: .utf8))?.split(separator: "\n").count ?? 0
+    }
 
     let head = String(repeating: "a", count: 40)
     let url = "https://github.com/fixture/workspace/pull/42"

@@ -4,32 +4,27 @@ enum ThreadPullRequestState: String, Codable {
     case open, closed, merged
 }
 
-struct ThreadPullRequestLink: Codable, Identifiable {
-    struct Snapshot: Codable, Equatable {
-        let state: ThreadPullRequestState
-        let headBranch: String
-        let baseBranch: String
-        let isDraft: Bool
-    }
-
+struct ThreadPullRequestLink: Codable, Equatable, Identifiable {
     let reference: GitHubPullRequestReference
-    let title: String
-    var snapshot: Snapshot? = nil
+    var title: String
+    var linkedAt: Date?
+    var registrationID: UUID?
+    var snapshot: ThreadPullRequestSnapshot?
+
+    var id: GitHubPullRequestReference { reference }
 
     init(reference: GitHubPullRequestReference, title: String) {
         self.reference = reference
         self.title = title
     }
 
-    init(_ details: GitHubPullRequestDetails) {
-        self.init(reference: details.reference, title: details.pullRequest.title)
-        if let state = ThreadPullRequestState(rawValue: details.pullRequest.state.lowercased()) {
-            snapshot = .init(state: state, headBranch: details.headRef, baseBranch: details.baseRef,
-                             isDraft: details.pullRequest.isDraft)
-        }
+    init(_ details: GitHubPullRequestDetails, at date: Date = Date()) {
+        reference = details.reference
+        title = details.pullRequest.title
+        linkedAt = date
+        registrationID = UUID()
+        snapshot = ThreadPullRequestSnapshot(details, at: date)
     }
-
-    var id: GitHubPullRequestReference { reference }
 }
 
 struct ThreadIssueLink: Codable, Identifiable {
@@ -37,6 +32,30 @@ struct ThreadIssueLink: Codable, Identifiable {
     let title: String
 
     var id: GitHubIssueReference { reference }
+}
+
+enum ThreadPullRequestLinkInput {
+    case url(GitHubPullRequestReference)
+    case number(Int)
+
+    init?(_ input: String) {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let reference = GitHubPullRequestReference(url: text) {
+            self = .url(reference)
+        } else if let digits = text.wholeMatch(of: #/#?([0-9]+)/#)?.1, let number = Int(digits), number > 0 {
+            self = .number(number)
+        } else {
+            return nil
+        }
+    }
+
+    func reference(in checkout: GitHubRepository?) -> GitHubPullRequestReference? {
+        switch self {
+        case .url(let reference): return reference
+        case .number(let number):
+            return checkout.flatMap { GitHubPullRequestReference(repository: $0, number: number) }
+        }
+    }
 }
 
 struct ThreadGitHubScope: Hashable {

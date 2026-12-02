@@ -5,6 +5,7 @@ case "$*" in
 esac
 case "$1 $2" in
     "pr view")
+        printf 'view\n' >> "$PR_FIXTURE_DIR/reads"
         number="$3"
         if [ "$number" = 44 ]; then
             echo 'gh: Not Found (HTTP 404)' >&2

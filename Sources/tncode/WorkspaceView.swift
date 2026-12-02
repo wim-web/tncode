@@ -69,6 +69,7 @@ struct WorkspaceView: View {
     @State private var showsPanelOnUtilityPage = false
     @State private var browserPanels: [UUID: ThreadBrowserPreview] = [:]
     @State private var rightPanels: [UUID: WorkspaceRightPanelState] = [:]
+    @State private var proactivePullRequestPanels = ThreadPullRequestPanelObservation()
     @State private var addingPanelSurface: UUID?
     @State private var closingTerminals: TerminalClose?
     @State private var deletingSideChat: SideChatDeletion?
@@ -670,6 +671,14 @@ struct WorkspaceView: View {
         .onChange(of: model.conversation?.id) { _, _ in
             addingPanelSurface = nil
             deletingSideChat = nil
+        }
+        .onChange(of: proactivePullRequestPanelInput, initial: true) { _, input in
+            guard let input else { return }
+            let thread = input.scope.threadID
+            let panel = rightPanels[thread] ?? .init()
+            if let tab = proactivePullRequestPanels.observe(input, panel: panel) {
+                rightPanels[thread, default: .init()].showProactive(tab)
+            }
         }
         .onChange(of: model.threadSelectionRevision) { _, _ in
             expandedProgress.removeAll()
@@ -2327,6 +2336,16 @@ struct WorkspaceView: View {
         }
     }
 
+    private var proactivePullRequestPanelInput: ThreadPullRequestPanelInput? {
+        guard !model.showingWelcome, !model.showingSettings, utilityPage == nil,
+              let scope = model.gitHubScope, let thread = model.conversation,
+              !thread.archived, thread.isDraft != true else { return nil }
+        return ThreadPullRequestPanelInput(
+            scope: scope, references: thread.pullRequestLinks.map(\.reference),
+            enabled: model.workspace.threadPullRequests.proactivePanels, running: model.phase.isRunning
+        )
+    }
+
     static func requestsExternalLink(_ event: NSEvent?) -> Bool {
         guard let event else { return false }
         switch event.type {
@@ -3152,7 +3171,12 @@ struct WorkspaceView: View {
         let links = thread.pullRequestLinks
         let expandedKey = "\(thread.id):pull-requests"
         let expanded = detailsExpanded.contains(expandedKey)
-        ForEach(Array(links.prefix(1))) { link in detailsPullRequestRow(link) }
+        ForEach(Array(links.prefix(1))) { link in
+            detailsPullRequestRow(link)
+                .task(id: model.gitHubScope) {
+                    if let scope = model.gitHubScope { await model.loadSelectedPullRequestStatuses(in: scope) }
+                }
+        }
         if links.count > 1 {
             if expanded {
                 VStack(spacing: 0) {
@@ -3171,11 +3195,18 @@ struct WorkspaceView: View {
     }
 
     private func detailsPullRequestRow(_ link: ThreadPullRequestLink) -> some View {
-        Button { openWorkspaceContentLink(link.reference.url) } label: {
-            ThreadDetailsRowLabel("#\(link.reference.number): \(link.title)", verbatim: true, lucide: .gitPullRequestArrow)
+        let status = model.pullRequestStatus(for: link)
+        let title = status.snapshot?.title ?? link.title
+        let watching = model.gitHubScope.map { model.isWatchingPullRequest(link.reference, in: $0) } ?? false
+        let badges = ThreadPullRequestBadges(status: status, watching: watching)
+        return Button { openWorkspaceContentLink(link.reference.url) } label: {
+            HStack(spacing: 6) {
+                ThreadDetailsRowLabel(title: "#\(link.reference.number): \(title)", verbatim: true) { badges.stateIcon }
+                badges
+            }
         }
         .buttonStyle(ThreadDetailsRowStyle())
-        .help(link.title)
+        .help(title)
         .accessibilityIdentifier("details-pull-request-\(link.reference.number)")
     }
 

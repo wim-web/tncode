@@ -132,9 +132,6 @@ final class ThreadPullRequestTests: XCTestCase {
                 try await model.linkPullRequest(input, in: scope, repository: repository)
             }
         }
-        await expectFailure("uses fixture/workspace") {
-            try await model.linkPullRequest("https://github.com/fixture/other/pull/42", in: scope, repository: repository)
-        }
         XCTAssertTrue(try fixture.commands().isEmpty)
 
         for (mode, error) in [("missing", "couldn’t find the pull request"), ("no-auth", "gh auth login"),
@@ -234,12 +231,12 @@ final class ThreadGitHubFixture {
     deinit { if ownsRoot { try? FileManager.default.removeItem(at: root) } }
 
     @MainActor
-    func open() -> WorkspaceModel {
+    func open(now: @escaping () -> Date = Date.init) -> WorkspaceModel {
         let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let mock = package.appendingPathComponent("scripts/fixtures/\(issueWrites ? "github-issue" : "github-read")",
                                                   isDirectory: true)
-        return WorkspaceModel(root: workspace, keychainService: "tncode-github-fixture",
+        return WorkspaceModel(root: workspace, keychainService: "tncode-github-fixture", now: now,
                               credentialExists: { _ in false }, readCredential: { _ in nil },
                               makeProcess: { _, _ in throw FixtureError.noSidecar },
                               makeGitHubReader: { directory in

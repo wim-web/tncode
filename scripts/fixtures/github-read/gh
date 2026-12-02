@@ -465,13 +465,33 @@ JSON
     "issue view 73 --json number,title,state,author,labels,body,url --repo $expected_repo")
         printf '{"number":73,"title":"Retry slow worker","state":"OPEN","author":null,"labels":[{"name":"bug"},{"name":"needs triage"}],"body":"","url":"https://%s/issues/73"}\n' "$expected_repo"
         ;;
-    "pr view 42 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository --repo $expected_repo")
+    "pr view 42 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt --repo $expected_repo"|\
+    "pr view 42 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt,mergeable --repo $expected_repo")
         if [ "$mode" = missing ]; then
             printf '%s\n' "GraphQL: Could not resolve to a PullRequest with the number of 42." >&2
             exit 1
         fi
         pr_url="https://$expected_repo/pull/42"
         if [ "$mode" = wrong-repo ]; then pr_url="https://github.com/fixture/unrelated/pull/42"; fi
+        case "$mode" in
+            pr-merged|pr-closed|pr-open|pr-pending|pr-unknown|pr-no-checks|pr-undated)
+                status=OPEN
+                merged=null
+                closed=null
+                rollup='[]'
+                case "$mode" in
+                    pr-merged) status=MERGED; merged='"2026-12-01T12:00:00Z"' ;;
+                    pr-closed) status=CLOSED; closed='"2026-12-01T12:00:00Z"' ;;
+                    pr-undated) status=MERGED ;;
+                    pr-unknown) status=UNRECOGNIZED; rollup=null ;;
+                    pr-pending) rollup='[{"name":"build","status":"IN_PROGRESS","conclusion":""}]' ;;
+                    pr-open) rollup='[{"name":"build","status":"COMPLETED","conclusion":"SUCCESS"}]' ;;
+                esac
+                printf '{"number":42,"title":"Checkout status fixture","state":"%s","isDraft":false,"headRefName":"fixture-branch","headRefOid":"%s","baseRefName":"main","statusCheckRollup":%s,"url":"%s","mergedAt":%s,"closedAt":%s}\n' \
+                    "$status" "$head" "$rollup" "$pr_url" "$merged" "$closed"
+                exit
+                ;;
+        esac
         if [ "$mode" = updated ]; then
             printf '{"number":42,"title":"Update checkout (updated)","state":"OPEN","isDraft":false,"author":{"login":"fixture-author"},"headRefName":"new-head","headRefOid":"ffffffffffffffffffffffffffffffffffffffff","baseRefName":"main","body":"Fixture description","statusCheckRollup":[{"name":"build","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://checks.example.invalid/build-new"}],"url":"%s"}\n' "$pr_url"
         elif [ "$checks" != null ]; then
@@ -499,7 +519,8 @@ JSON
 JSON
         fi
         ;;
-    "pr view 43 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository --repo $expected_repo")
+    "pr view 43 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt --repo $expected_repo"|\
+    "pr view 43 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt,mergeable --repo $expected_repo")
         printf '{"number":43,"title":"No checks yet","state":"OPEN","isDraft":false,"author":null,"headRefName":"new-branch","headRefOid":"%s","headRepository":{"nameWithOwner":"contributor/feature-fork"},"baseRefName":"main","body":"","statusCheckRollup":null,"url":"https://%s/pull/43"}\n' "$head" "$expected_repo"
         ;;
     *) printf '%s\n' "Unexpected mock gh arguments: $*" >&2; exit 64 ;;

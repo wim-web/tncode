@@ -167,6 +167,10 @@ final class AppearanceSettingsTests: XCTestCase {
             ("newWorktreesStartFromRemote", { $0.newWorktreesStartFromRemote = false }),
             ("addProjectBaseDirectory", { $0.addProjectBaseDirectory = "/fixture/projects" }),
             ("confirmThreadArchive", { $0.confirmThreadArchive = true }),
+            ("proactivePanels", { $0.threadPullRequestPreferences = .init(proactivePanels: true) }),
+            ("settleOnMerge", { $0.threadPullRequestPreferences = .init(settleOnMerge: true) }),
+            ("inactivityDays", { $0.threadPullRequestPreferences = .init(inactivityDays: 7) }),
+            ("keepPullRequests", { $0.threadPullRequestPreferences = .init(keepPullRequests: true) }),
         ]
         for (label, mutate) in mutations {
             var workspace = clean

@@ -88,6 +88,10 @@ enum SettingsAnchor: String {
     case terminalCloseConfirmation = "terminal-close-confirmation"
     case archive
     case snoozeOptions = "snooze-options"
+    case proactivePullRequestPanels = "proactive-pull-request-panels"
+    case autoSettleOnMerge = "auto-settle-merged-threads"
+    case autoSettleInactivity = "auto-settle-inactive-threads"
+    case autoSettleKeepPullRequests = "auto-settle-keep-pull-requests"
     case addProjectStartsIn = "add-project-starts-in"
     case worktreeLocation = "storage-worktrees-location"
     case startFromRemote = "start-from-origin"
@@ -393,6 +397,14 @@ struct SettingsSearch {
               keywords: "new thread default runtime mode supervised approvals auto accept edits full access"),
         .init(page: .threads, anchor: .newThreads, title: "New threads",
               keywords: "default workspace mode draft local worktree current checkout"),
+        .init(page: .threads, anchor: .proactivePullRequestPanels, title: "Proactive pull request panels",
+              keywords: "automatically open right panel PR linked items"),
+        .init(page: .threads, anchor: .autoSettleOnMerge, title: "Auto-settle merged threads",
+              keywords: "pull request close merge sidebar settled"),
+        .init(page: .threads, anchor: .autoSettleInactivity, title: "Auto-settle inactive threads",
+              keywords: "settle idle sidebar inactivity days"),
+        .init(page: .threads, anchor: .autoSettleKeepPullRequests, title: "Keep threads with a linked pull request",
+              keywords: "keep open pull request exclude idle inactivity settle"),
         .init(page: .threads, anchor: .snoozeOptions, title: "Snooze options",
               keywords: "snooze presets times later tonight tomorrow next week remind"),
         .init(page: .browser, title: "Browser", keywords: "web preview browsing"),

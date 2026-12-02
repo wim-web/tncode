@@ -114,7 +114,12 @@ struct PullRequestWatchWake: Codable, Equatable {
 extension GitHubAgentPullRequests {
     func watchSnapshot(_ reference: GitHubPullRequestReference, requireFeedback: Bool) async throws -> PullRequestWatchSnapshot {
         let details = try await reader.linkedPullRequestDetails(for: reference, includeMergeability: true)
+        return try await watchSnapshot(details, requireFeedback: requireFeedback)
+    }
+
+    func watchSnapshot(_ details: GitHubPullRequestDetails, requireFeedback: Bool) async throws -> PullRequestWatchSnapshot {
         guard details.pullRequest.state.uppercased() == "OPEN" else { return .init(details: details, feedback: nil) }
+        let reference = details.reference
         do {
             let data = try await api(path: "user", extra: ["--jq", ".login"])
             let viewer = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -144,11 +149,14 @@ extension GitHubAgentPullRequests {
 }
 
 extension Conversation {
-    mutating func setPullRequestLink(_ details: GitHubPullRequestDetails) {
-        let link = ThreadPullRequestLink(details)
+    mutating func setPullRequestLink(_ details: GitHubPullRequestDetails, at date: Date = Date()) {
         var links = pullRequestLinks
-        if let index = links.firstIndex(where: { $0.reference == link.reference }) { links[index] = link }
-        else { links.append(link) }
+        if let index = links.firstIndex(where: { $0.reference == details.reference }) {
+            links[index].title = details.pullRequest.title
+            links[index].snapshot = ThreadPullRequestSnapshot(details, at: date)
+        } else {
+            links.append(ThreadPullRequestLink(details, at: date))
+        }
         linkedPullRequests = links
     }
 

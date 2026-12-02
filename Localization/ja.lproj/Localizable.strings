@@ -2821,3 +2821,22 @@
 "Copy thread or pull request link" = "スレッドまたは PR のリンクをコピー";
 "Load new commits" = "新しいコミットを読み込む";
 "New commits are available. You are reviewing %@." = "新しいコミットがあります。現在レビューしているコミットは %@ です。";
+
+"Proactive pull request panels" = "プルリクエストパネルを自動表示";
+"Open the right panel when a thread gets a linked pull request." = "スレッドにプルリクエストがリンクされたとき、右パネルを開きます。";
+"Auto-settle merged threads" = "マージされたスレッドを自動整理";
+"Move a thread to Settled when its linked pull requests finish. Closed pull requests also qualify." = "リンクされたプルリクエストがすべてマージまたはクローズされたとき、スレッドを「対応済み」に移します。";
+"Auto-settle inactive threads" = "操作のないスレッドを自動整理";
+"Move threads to Settled after a period without activity." = "一定期間操作がないスレッドを「対応済み」に移します。";
+"Days before auto-settle" = "自動整理までの日数";
+"%@ days" = "%@ 日";
+"Keep threads with a linked pull request" = "プルリクエストがリンクされたスレッドを維持";
+"Exclude these threads from inactivity-based settlement. Merge and close can still settle them." = "操作がない場合もスレッドを維持します。マージまたはクローズ時の自動整理は適用されます。";
+"Enter a GitHub pull request URL or a number from this thread’s checkout." = "GitHub プルリクエストの URL、またはこのスレッドのチェックアウトにある番号を入力してください。";
+"Enter the full GitHub pull request URL when the checkout repository is unavailable." = "チェックアウトのリポジトリを取得できない場合は、GitHub プルリクエストの完全な URL を入力してください。";
+"Reading pull request status…" = "プルリクエストの状態を取得中…";
+"Pull request status unavailable" = "プルリクエストの状態を取得できません";
+"Last known pull request status" = "最後に取得したプルリクエストの状態";
+"Watching pull request" = "プルリクエストを監視中";
+"Check status unknown" = "チェックの状態が不明です";
+"Head commit %@" = "先頭コミット %@";

@@ -620,6 +620,7 @@ struct Workspace: Codable {
     var model = ModelSettings()
     var commitWriting: CommitWritingSettings?
     var pullRequestGuide: PullRequestGuideSettings?
+    var threadPullRequestPreferences: ThreadPullRequestPreferences?
     var welcomeCompleted: Bool?
     var addProjectBaseDirectory: String?
     var confirmThreadArchive: Bool?
@@ -655,6 +656,7 @@ struct Workspace: Codable {
     var effectiveSnoozeOptions: [ThreadSnoozeSchedule.Option] {
         snoozeOptions ?? ThreadSnoozeSchedule.defaultOptions
     }
+    var threadPullRequests: ThreadPullRequestPreferences { threadPullRequestPreferences ?? .defaults }
 
     private struct DeviceDefaultSetting {
         let name: () -> String
@@ -678,6 +680,18 @@ struct Workspace: Codable {
         .init(name: { String(localized: "Archive confirmation") },
               isChanged: { $0.confirmThreadArchive == true },
               reset: { $0.confirmThreadArchive = nil }),
+        .init(name: { String(localized: "Proactive pull request panels") },
+              isChanged: { $0.threadPullRequests.proactivePanels },
+              reset: { $0.threadPullRequestPreferences?.proactivePanels = false }),
+        .init(name: { String(localized: "Auto-settle merged threads") },
+              isChanged: { $0.threadPullRequests.settleOnMerge },
+              reset: { $0.threadPullRequestPreferences?.settleOnMerge = false }),
+        .init(name: { String(localized: "Auto-settle inactive threads") },
+              isChanged: { $0.threadPullRequests.inactivityDays != nil },
+              reset: { $0.threadPullRequestPreferences?.inactivityDays = nil }),
+        .init(name: { String(localized: "Keep threads with a linked pull request") },
+              isChanged: { $0.threadPullRequests.keepPullRequests },
+              reset: { $0.threadPullRequestPreferences?.keepPullRequests = false }),
     ]
 
     var changedDeviceSettingNames: [String] {
