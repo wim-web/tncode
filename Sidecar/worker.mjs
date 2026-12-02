@@ -13,6 +13,7 @@ import { createSecretRequests } from "./secret-requests.mjs";
 import { createThreadReader, freshContextPrevious, freshContextType, threadContextNote } from "./thread-reader.mjs";
 import { createTncodeExtension, parseCompactCommand, sessionCommands } from "./tncode-extension.mjs";
 import { fileChangeTools, installToolApproval, toolPermissions } from "./tool-approval.mjs";
+import { createWorkerOutput } from "./worker-output.mjs";
 const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = process.stderr.write.bind(process.stderr);
 
@@ -54,7 +55,7 @@ function offeredThinkingLevels(model) {
 }
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-const emit = (event) => { if (connected) write(JSON.stringify(event) + "\n"); };
+const { emit, close: closeOutput } = createWorkerOutput(write);
 const pendingCredentials = new Map();
 const redacted = "[API key removed]";
 const savedLoginProviders = new Map([
@@ -990,6 +991,7 @@ input.on("error", () => input.close());
 process.stdout.on("error", () => input.close());
 input.on("close", () => {
   connected = false;
+  closeOutput();
   commitRequest?.abort();
   cancelActive();
   closeMcp();

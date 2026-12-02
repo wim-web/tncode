@@ -76,6 +76,44 @@ test("progress reopens separately from the final reply", async (t) => {
   reopened.close();
 });
 
+test("streamed snapshots arrive in order with activity, questions and the interrupted history", { timeout: 10000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID();
+  const turnID = randomUUID();
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, threadID));
+  await worker.next((event) => event.type === "notice");
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID, text: "stream" });
+  const next = () => worker.next(() => true);
+  assert.equal((await next()).type, "history");
+  assert.equal((await next()).mode, "steer");
+  assert.deepEqual(await next(), { type: "partial", text: "A" });
+  assert.deepEqual(await next(), { type: "partial", text: "ABC" });
+  assert.deepEqual(await next(), { type: "activity", text: "read" });
+  assert.deepEqual(await next(), { type: "partial", text: "D" });
+  assert.deepEqual(await next(), { type: "partial", text: "DEF" });
+  const question = await next();
+  assert.equal(question.type, "agentQuestion");
+  worker.send({
+    type: "agentQuestionResult", scope: question.scope, decision: "answer",
+    answers: [{ questionID: "1", kind: "options", selected: [0] }],
+  });
+  assert.equal((await next()).type, "agentQuestionEnded");
+  assert.deepEqual(await next(), { type: "partial", text: "G" });
+  assert.deepEqual(await next(), { type: "partial", text: "GHI" });
+  worker.send({ type: "cancel", turnID });
+  assert.deepEqual(await next(), { type: "partial", text: "GHIJ" });
+  assert.equal((await next()).mode, "waiting");
+  const finished = await next();
+  assert.equal(finished.type, "finished");
+  assert.deepEqual([finished.messages.at(-1).text, finished.messages.at(-1).incompleteReply], ["GHIJ", "interrupted"]);
+  worker.close();
+  await worker.exited;
+  assert.deepEqual(worker.events, []);
+});
+
 test("an agent thread runs turns, keeps tncode's own history and reopens the agent's session", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
