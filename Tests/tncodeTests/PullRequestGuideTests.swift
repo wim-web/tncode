@@ -147,7 +147,7 @@ final class PullRequestGuideTests: XCTestCase {
         let executable = root.appendingPathComponent("gh")
         let script = #"""
             #!/bin/sh
-            printf '%s\n' "$*" >> "$GUIDE_LOG"
+            printf '%s %s %s %s %s %s\n' "$1" "$2" "$3" "$4" "$5" "$6" >> "$GUIDE_LOG"
             case "$2" in
                 repos/elsewhere/review/pulls/42)
                     printf '{"number":42,"html_url":"https://github.com/elsewhere/review/pull/42","head":{"sha":"%s"},"base":{"sha":"base-one"},"changed_files":2}\n' "$(/bin/cat "$GUIDE_HEAD")"
