@@ -92,7 +92,7 @@ struct PullRequestWatchWake: Codable, Equatable {
 
 extension GitHubAgentPullRequests {
     func watchSnapshot(_ reference: GitHubPullRequestReference, requireFeedback: Bool) async throws -> PullRequestWatchSnapshot {
-        let details = try await reader.linkedPullRequestDetails(for: reference)
+        let details = try await reader.linkedPullRequestDetails(for: reference, includeMergeability: true)
         guard details.pullRequest.state.uppercased() == "OPEN" else { return .init(details: details, feedback: nil) }
         do {
             let data = try await api(path: "user", extra: ["--jq", ".login"])

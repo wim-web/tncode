@@ -309,11 +309,12 @@ struct GitHubReader: Sendable {
         return details
     }
 
-    func linkedPullRequestDetails(for reference: GitHubPullRequestReference) async throws -> GitHubPullRequestDetails {
+    func linkedPullRequestDetails(for reference: GitHubPullRequestReference, includeMergeability: Bool = false)
+        async throws -> GitHubPullRequestDetails {
+        let fields = GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url"
+            + (includeMergeability ? ",mergeable" : "")
         let response: DetailResponse = try await read(
-            ["pr", "view", String(reference.number), "--json",
-             GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,mergeable",
-             "--repo", reference.repository.cliName],
+            ["pr", "view", String(reference.number), "--json", fields, "--repo", reference.repository.cliName],
             for: .pullRequests
         )
         guard response.pullRequest.number == reference.number,

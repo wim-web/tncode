@@ -157,7 +157,7 @@ struct GitHubAgentPullRequests {
     }
 
     func read(_ reference: GitHubPullRequestReference, input: PullRequestToolArguments) async throws -> [String: Any] {
-        let details = try await reader.linkedPullRequestDetails(for: reference)
+        let details = try await reader.linkedPullRequestDetails(for: reference, includeMergeability: true)
         var result = representation(details)
         for section in Set(input.include ?? []) {
             switch section {
@@ -291,7 +291,7 @@ struct GitHubAgentPullRequests {
         default:
             throw WorkspaceError("Unknown pull request write.")
         }
-        return representation(try await reader.linkedPullRequestDetails(for: reference))
+        return representation(try await reader.linkedPullRequestDetails(for: reference, includeMergeability: true))
     }
 
     private func update(_ details: GitHubPullRequestDetails, input: PullRequestToolArguments,
