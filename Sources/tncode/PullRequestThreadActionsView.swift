@@ -7,6 +7,7 @@ struct PullRequestThreadActionsView: View {
     var hasConflicts = false
     var findings: [String] = []
     var projectsChanged: ([PromptLinkProject]) -> Void = { _ in }
+    var compact = false
 
     @Environment(\.openURL) private var openURL
     @State private var matches: (GitHubPullRequestReference, [PromptLinkProject])?
@@ -55,8 +56,19 @@ struct PullRequestThreadActionsView: View {
                 Button("Copy checkout command") { copy(details.checkoutCommand) }
                 Button("Open on GitHub") { openURL(details.url) }
             } label: {
-                Label("Pull request thread actions", systemImage: "ellipsis.circle")
+                HStack(spacing: 4) {
+                    LucideIcon(.gitBranch, size: 14)
+                    if !compact { Text("Check out").t3Font(size: 12, weight: .medium) }
+                    LucideIcon(.chevronDown, size: 10)
+                }
+                .padding(.horizontal, 4)
+                .frame(minHeight: 24)
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Pull request thread actions")
+            .accessibilityLabel("Pull request thread actions")
             .accessibilityIdentifier("pr-thread-actions")
             if let error, checkout == nil {
                 Text(error)

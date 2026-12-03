@@ -2875,3 +2875,12 @@
 "Confirm close?" = "クローズしますか？";
 "Reopen with comment" = "コメントして再オープン";
 "Your comment was posted. Check the pull request state before retrying. %@" = "コメントを投稿しました。再試行する前に PR の状態を確認してください。%@";
+"All checks passed" = "すべてのチェックに合格";
+"Checks unavailable" = "チェックを取得できません";
+"Merge" = "マージ";
+"Ready for review" = "レビュー準備完了";
+"1 file" = "1 ファイル";
+"updated %@" = "更新 %@";
+"Back to pull requests" = "プルリクエスト一覧に戻る";
+"Collapse pull request panel" = "プルリクエストパネルを折りたたむ";
+"Receives changes from" = "変更元のブランチ";

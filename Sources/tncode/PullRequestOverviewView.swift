@@ -4,26 +4,13 @@ struct PullRequestOverviewTitle: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
     let refresh: () -> Void
-
-    var body: some View {
-        PullRequestTitleEditor(reader: reader, details: details, refresh: refresh)
-            .id(details.reference)
-    }
-}
-
-private struct PullRequestTitleEditor: View {
-    let reader: GitHubReader
-    let details: GitHubPullRequestDetails
-    let refresh: () -> Void
-    @State private var metadata: GitHubPullRequestMetadata?
+    let metadata: GitHubPullRequestMetadata?
     @State private var draft: PullRequestTextDraft?
     @State private var saving = false
     @State private var error: String?
-    @State private var savedTitle: String?
-    @State private var visible = false
     @FocusState private var focused: Bool
 
-    private var title: String { savedTitle ?? metadata?.title ?? details.pullRequest.title }
+    private var title: String { metadata?.title ?? details.pullRequest.title }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -50,12 +37,13 @@ private struct PullRequestTitleEditor: View {
                 .disabled(saving)
             } else {
                 HStack(spacing: 6) {
-                    Text(verbatim: "#\(details.reference.number) \(title)")
-                        .t3Font(.title3, weight: .semibold)
+                    Text(verbatim: title)
+                        .t3Font(size: 16, weight: .semibold)
                         .lineLimit(1)
                         .help(title)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("pr-detail-title")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if metadata?.canEdit == true {
                         PullRequestOverviewEditButton(label: "Edit title", id: "pr-edit-title") {
                             draft = PullRequestTextDraft(text: title)
@@ -68,14 +56,6 @@ private struct PullRequestTitleEditor: View {
                 Text(verbatim: error).foregroundStyle(.red).t3Font(.caption)
                     .accessibilityIdentifier("pr-title-error")
             }
-        }
-        .onAppear { visible = true }
-        .onDisappear { visible = false }
-        .task(id: details.pullRequest.title) {
-            let loaded = try? await reader.pullRequestMetadata(for: details.reference)
-            guard !Task.isCancelled else { return }
-            metadata = loaded
-            savedTitle = nil
         }
     }
 
@@ -95,9 +75,8 @@ private struct PullRequestTitleEditor: View {
             defer { saving = false }
             do {
                 try await reader.changePullRequestMetadata(.title(from: draft.original, to: next), for: details.reference)
-                savedTitle = next
                 self.draft = nil
-                if visible { refresh() }
+                refresh()
             } catch {
                 self.error = error.localizedDescription
             }
@@ -109,268 +88,173 @@ struct PullRequestOverviewView: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
     let refresh: () -> Void
+    let metadata: GitHubPullRequestMetadata?
+    let error: String?
+    let retry: () -> Void
+    @Binding var descriptionExpanded: Bool
 
-    var body: some View {
-        PullRequestOverviewContent(reader: reader, details: details, refresh: refresh)
-            .id(details.reference)
-    }
-}
-
-private struct PullRequestOverviewContent: View {
-    private struct Snapshot: Equatable {
-        let title: String
-        let body: String
-        let base: String
-        let headOID: String
-        let retry: Int
-    }
-
-    let reader: GitHubReader
-    let details: GitHubPullRequestDetails
-    let refresh: () -> Void
-    @State private var metadata: GitHubPullRequestMetadata?
-    @State private var loadError: String?
-    @State private var writeError: String?
-    @State private var retry = 0
-    @State private var picker: GitHubPullRequestMetadataPicker?
     @State private var draft: PullRequestTextDraft?
     @State private var preview = false
+    @State private var writeError: String?
     @State private var saving = false
-    @State private var visible = false
     @FocusState private var bodyFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var themes
 
     private var palette: T3Palette { T3Palette(colorScheme, themes) }
     private var description: String { metadata?.body ?? details.body }
-    private var base: String { metadata?.baseRef ?? details.baseRef }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 7) {
-                attribution
-                branchRow
-                if let metadata {
+        VStack(alignment: .leading, spacing: 0) {
+            if let metadata {
+                VStack(alignment: .leading, spacing: 8) {
                     reviewerRow(metadata)
                     labelRow(metadata)
-                } else if let loadError {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(verbatim: loadError).foregroundStyle(.secondary)
-                        Button("Retry") { retry += 1 }.buttonStyle(T3SmallButtonStyle())
-                    }
-                    .t3Font(.callout)
-                    .accessibilityIdentifier("pr-metadata-error")
+                }
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+            } else if let error {
+                HStack {
+                    Text(verbatim: error).foregroundStyle(palette.mutedForeground)
+                    Button("Retry", action: retry).buttonStyle(T3SmallButtonStyle(kind: .ghost, height: 24))
+                }
+                .t3Font(size: 12)
+                .padding(.top, 10)
+                .accessibilityIdentifier("pr-metadata-error")
+            }
+            PullRequestSummarySection("Description", isExpanded: $descriptionExpanded) {
+                if draft != nil {
+                    descriptionEditor
                 } else {
-                    ProgressView().controlSize(.small).accessibilityLabel("Loading pull request metadata")
-                }
-            }
-            Divider()
-            HStack(spacing: 6) {
-                Text("Description").t3Font(.headline).accessibilityAddTraits(.isHeader)
-                if metadata?.canEdit == true && draft == nil {
-                    PullRequestOverviewEditButton(label: "Edit description", id: "pr-edit-description") {
-                        draft = PullRequestTextDraft(text: description)
-                        preview = false
-                        bodyFocused = true
+                    HStack(alignment: .top, spacing: 4) {
+                        renderedDescription(description, canToggleTasks: metadata?.canEdit == true && !saving)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("pr-detail-description")
+                        if metadata?.canEdit == true {
+                            PullRequestOverviewEditButton(label: "Edit description", id: "pr-edit-description") {
+                                draft = PullRequestTextDraft(text: description)
+                                preview = false
+                                bodyFocused = true
+                            }
+                            .disabled(saving)
+                        }
                     }
-                    .disabled(saving)
                 }
-            }
-            if draft != nil {
-                descriptionEditor
-            } else {
-                renderedDescription(description, canToggleTasks: metadata?.canEdit == true && !saving)
-                    .accessibilityIdentifier("pr-detail-description")
-            }
-            if saving {
-                ProgressView().controlSize(.small).accessibilityLabel("Saving changes")
-            }
-            if let writeError {
-                Text(verbatim: writeError).foregroundStyle(.red).t3Font(.callout)
-                    .accessibilityIdentifier("pr-metadata-write-error")
+                if saving {
+                    ProgressView().controlSize(.small).accessibilityLabel("Saving changes")
+                }
+                if let writeError {
+                    Text(verbatim: writeError).foregroundStyle(palette.destructiveForeground).t3Font(size: 12)
+                        .accessibilityIdentifier("pr-metadata-write-error")
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear { visible = true }
-        .onDisappear { visible = false }
-        .task(id: Snapshot(title: details.pullRequest.title, body: details.body, base: details.baseRef,
-                           headOID: details.headOID, retry: retry)) {
-            await load()
-        }
-    }
-
-    private var attribution: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                authorAndTime
-                diffStats
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                authorAndTime
-                diffStats
-            }
-        }
-        .t3Font(.callout)
-    }
-
-    @ViewBuilder
-    private var authorAndTime: some View {
-        HStack(spacing: 6) {
-            if let author = metadata?.author ?? details.pullRequest.author?.login, !author.isEmpty {
-                Label("@\(author)", systemImage: "person.circle")
-            }
-            if let date = metadata?.createdAt {
-                Text(date, format: .dateTime.month().day().year())
-                    .help(date.formatted(date: .long, time: .shortened))
-            }
-        }
-        .foregroundStyle(.secondary)
-    }
-
-    @ViewBuilder
-    private var diffStats: some View {
-        if let metadata {
-            HStack(spacing: 6) {
-                Text("Files changed (\(metadata.changedFiles))")
-                    .foregroundStyle(.secondary)
-                Text(verbatim: "+\(metadata.additions.formatted())").foregroundStyle(palette.success)
-                Text(verbatim: "−\(metadata.deletions.formatted())").foregroundStyle(palette.destructiveForeground)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("pr-diff-stats")
-        }
-    }
-
-    private var branchRow: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.triangle.branch")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            branch(details.headRef)
-            Image(systemName: "arrow.right")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            branch(base).accessibilityIdentifier("pr-base-branch")
-            if metadata?.canChangeBase == true {
-                editPicker(.base, label: "Edit base branch")
-            }
-        }
-        .t3Font(.callout)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Pull request branches")
-    }
-
-    private func branch(_ ref: String) -> some View {
-        Text(verbatim: ref)
-            .t3Font(.callout, design: .monospaced)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help(ref)
-            .textSelection(.enabled)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
     }
 
     private func reviewerRow(_ metadata: GitHubPullRequestMetadata) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Label("Reviewers", systemImage: "person.2").t3Font(.callout, weight: .medium)
-                if metadata.canRequestReview { editPicker(.reviewers, label: "Edit reviewers") }
-            }
-            if metadata.reviewers.isEmpty && metadata.reviews.isEmpty {
-                Text("No reviewers").foregroundStyle(.secondary)
-            } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 5) {
-                        ForEach(metadata.reviewers, id: \.self) { reviewer in
-                            badge(icon: "hourglass", name: "@\(reviewer.name)", color: .secondary)
-                                .accessibilityValue("Review requested")
-                        }
-                        ForEach(Array(metadata.reviews.enumerated()), id: \.offset) { _, review in
-                            if let login = review.author?.login,
-                               !metadata.reviewers.contains(.user(login: login)) {
-                                reviewBadge(review.state, login: login)
+        metadataRow("Reviewers", icon: "person.2") {
+            HStack(spacing: 5) {
+                if metadata.reviewers.isEmpty && metadata.reviews.isEmpty {
+                    Text("None").foregroundStyle(palette.mutedForeground)
+                } else {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 2) {
+                            ForEach(metadata.reviewers, id: \.self) { reviewer in
+                                PullRequestAvatar(login: reviewer.name)
+                                    .accessibilityValue("Review requested")
+                                    .help(reviewer.name)
+                            }
+                            ForEach(Array(metadata.reviews.enumerated()), id: \.offset) { _, review in
+                                if let login = review.author?.login,
+                                   !metadata.reviewers.contains(.user(login: login)) {
+                                    reviewBadge(review.state, login: login)
+                                }
                             }
                         }
                     }
+                    .scrollIndicators(.hidden)
+                    .accessibilityIdentifier("pr-requested-reviewers")
                 }
-                .scrollIndicators(.hidden)
-                .accessibilityIdentifier("pr-requested-reviewers")
+                if metadata.canRequestReview { editPicker(.reviewers, label: "Edit reviewers") }
             }
         }
-        .t3Font(.callout)
     }
 
     private func labelRow(_ metadata: GitHubPullRequestMetadata) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Label("Labels", systemImage: "tag").t3Font(.callout, weight: .medium)
-                if metadata.canLabel { editPicker(.labels, label: "Edit labels") }
-            }
-            if metadata.labels.isEmpty {
-                Text("No labels").foregroundStyle(.secondary)
-            } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 5) {
-                        ForEach(metadata.labels, id: \.name) { label in
-                            badge(icon: "circle.fill", name: label.name, color: label.displayColor ?? .secondary)
+        metadataRow("Labels", icon: "tag") {
+            HStack(spacing: 5) {
+                if metadata.labels.isEmpty {
+                    Text("None").foregroundStyle(palette.mutedForeground)
+                } else {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 4) {
+                            ForEach(metadata.labels, id: \.name) { label in
+                                let color = label.displayColor ?? palette.mutedForeground
+                                Text(verbatim: label.name)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                                    .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(color.opacity(0.3)) }
+                                    .help(label.name)
+                            }
                         }
                     }
+                    .scrollIndicators(.hidden)
+                    .accessibilityIdentifier("pr-applied-labels")
                 }
-                .scrollIndicators(.hidden)
-                .accessibilityIdentifier("pr-applied-labels")
+                if metadata.canLabel { editPicker(.labels, label: "Edit labels") }
             }
         }
-        .t3Font(.callout)
     }
 
-    private func badge(icon: String, name: String, color: Color) -> some View {
-        Label {
-            Text(verbatim: name)
-        } icon: {
-            Image(systemName: icon).foregroundStyle(color).accessibilityHidden(true)
+    private func metadataRow<Content: View>(
+        _ label: LocalizedStringKey, icon: String, @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(spacing: 8) {
+            Label(label, systemImage: icon)
+                .foregroundStyle(palette.mutedForeground)
+                .frame(minWidth: 96, alignment: .leading)
+                .fixedSize()
+            content()
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(.secondary.opacity(0.12), in: Capsule())
+        .t3Font(size: 12)
+        .frame(minHeight: 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
-    private func reviewBadge(_ state: GitHubPullRequestMetadata.Review.Outcome, login: String) -> some View {
-        let name = "@\(login)"
-        switch state {
-        case .approved:
-            badge(icon: "checkmark", name: name, color: palette.success).accessibilityValue("Approved")
-        case .changesRequested:
-            badge(icon: "exclamationmark", name: name, color: palette.warning).accessibilityValue("Changes requested")
-        case .commented:
-            badge(icon: "bubble", name: name, color: .secondary).accessibilityValue("Commented")
-        case .dismissed, .pending:
-            EmptyView()
+    private func reviewBadge(_ outcome: GitHubPullRequestMetadata.Review.Outcome, login: String) -> some View {
+        let presentation: (LucideGlyph, Color, String) = switch outcome {
+        case .approved: (.circleCheck, palette.success, String(localized: "Approved"))
+        case .changesRequested: (.circleAlert, palette.destructiveForeground, String(localized: "Changes requested"))
+        case .commented: (.messageSquare, palette.mutedForeground, String(localized: "Commented"))
+        case .dismissed, .pending: (.circleDot, palette.mutedForeground, "")
         }
-    }
-
-    private func editPicker(_ kind: GitHubPullRequestMetadataPicker, label: LocalizedStringKey) -> some View {
-        PullRequestOverviewEditButton(label: label, id: "pr-edit-\(kind.rawValue)") { picker = kind }
-            .disabled(saving)
-            .popover(isPresented: Binding(
-                get: { picker == kind },
-                set: { if !$0, picker == kind { picker = nil } }
-            )) {
-                if let metadata {
-                    PullRequestOverviewPicker(reader: reader, reference: details.reference, kind: kind, metadata: metadata) {
-                        picker = nil
-                        write($0)
-                    }
-                }
+        return PullRequestAvatar(login: login)
+            .overlay { Circle().strokeBorder(presentation.1) }
+            .overlay(alignment: .bottomTrailing) {
+                LucideIcon(presentation.0, size: 8)
+                    .foregroundStyle(presentation.1)
+                    .background(palette.canvas, in: Circle())
+                    .offset(x: 2, y: 1)
             }
+            .padding(.trailing, 3)
+            .help("\(login) · \(presentation.2)")
+            .accessibilityValue(presentation.2)
+    }
+
+    @ViewBuilder private func editPicker(_ kind: GitHubPullRequestMetadataPicker, label: LocalizedStringKey) -> some View {
+        if let metadata {
+            PullRequestMetadataPickerButton(reader: reader, details: details, kind: kind, metadata: metadata,
+                                            label: label, refresh: refresh)
+                .disabled(saving)
+        }
     }
 
     private func renderedDescription(_ text: String, canToggleTasks: Bool = false) -> some View {
         Group {
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("No description").t3Font(.callout).foregroundStyle(.secondary)
+                Text("No description").italic().t3Font(size: 12).foregroundStyle(palette.mutedForeground)
             } else {
                 PullRequestMarkdown(text: text, baseURL: details.url, revision: details.markdownRevision, reader: reader,
                                     onTaskChange: canToggleTasks ? { task, checked in
@@ -428,19 +312,6 @@ private struct PullRequestOverviewContent: View {
         writeError = nil
     }
 
-    private func load() async {
-        do {
-            let latest = try await reader.pullRequestMetadata(for: details.reference)
-            guard !Task.isCancelled else { return }
-            metadata = latest
-            loadError = nil
-        } catch {
-            guard !Task.isCancelled else { return }
-            metadata = nil
-            loadError = error.localizedDescription
-        }
-    }
-
     private func write(_ change: GitHubPullRequestMetadataChange) {
         guard !saving else { return }
         saving = true
@@ -450,8 +321,7 @@ private struct PullRequestOverviewContent: View {
             do {
                 try await reader.changePullRequestMetadata(change, for: details.reference)
                 if case .description = change { draft = nil }
-                await load()
-                if visible { refresh() }
+                refresh()
             } catch {
                 writeError = error.localizedDescription
             }
@@ -475,11 +345,107 @@ private struct PullRequestOverviewEditButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) { Image(systemName: "pencil") }
-            .buttonStyle(T3IconButtonStyle(size: 22))
+        Button(action: action) { LucideIcon(.pencil, size: 12) }
+            .buttonStyle(T3IconButtonStyle(size: 20))
             .help(Text(label))
             .accessibilityLabel(Text(label))
             .accessibilityIdentifier(id)
+    }
+}
+
+struct PullRequestMetadataPickerButton: View {
+    let reader: GitHubReader
+    let details: GitHubPullRequestDetails
+    let kind: GitHubPullRequestMetadataPicker
+    let metadata: GitHubPullRequestMetadata
+    let label: LocalizedStringKey
+    let refresh: () -> Void
+    @State private var presented = false
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        Button { presented = true } label: {
+            LucideIcon(kind == .base ? .pencil : .plus, size: 12)
+        }
+        .buttonStyle(T3IconButtonStyle(size: 20))
+        .disabled(saving)
+        .help(Text(label))
+        .accessibilityLabel(Text(label))
+        .accessibilityIdentifier("pr-edit-\(kind.rawValue)")
+        .popover(isPresented: $presented) {
+            PullRequestOverviewPicker(reader: reader, reference: details.reference, kind: kind, metadata: metadata) { change in
+                presented = false
+                saving = true
+                Task { @MainActor in
+                    defer { saving = false }
+                    do {
+                        try await reader.changePullRequestMetadata(change, for: details.reference)
+                        refresh()
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+            }
+        }
+        .alert(Text(label), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            if let error { Text(verbatim: error) }
+        }
+    }
+}
+
+struct PullRequestSummarySection<Content: View>: View {
+    let title: LocalizedStringKey
+    @Binding var isExpanded: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var themes
+    @ViewBuilder let content: () -> Content
+
+    init(_ title: LocalizedStringKey, isExpanded: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        _isExpanded = isExpanded
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { isExpanded.toggle() } label: {
+                HStack(spacing: 6) {
+                    Text(title).t3Font(size: 12, weight: .medium)
+                    LucideIcon(isExpanded ? .chevronDown : .chevronRight, size: 12).opacity(0.6)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(T3Palette(colorScheme, themes).mutedForeground)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 6, content: content)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 8)
+            }
+        }
+    }
+}
+
+struct PullRequestAvatar: View {
+    let login: String
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, themes)
+        Text(verbatim: String(login.prefix(1)).uppercased())
+            .t3Font(size: 9, weight: .semibold)
+            .foregroundStyle(palette.mutedForeground)
+            .frame(width: 18, height: 18)
+            .background(palette.accentFill, in: Circle())
+            .accessibilityLabel(Text(verbatim: login))
     }
 }
 

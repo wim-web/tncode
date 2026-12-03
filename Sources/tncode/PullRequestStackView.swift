@@ -5,8 +5,11 @@ struct PullRequestStackView: View {
     let details: GitHubPullRequestDetails
     let refresh: () -> Void
     let refreshRevision: Int
+    let compact: Bool
     @Binding private var allowsSinglePullRequestMerge: Bool
     @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var themes
     @State private var load: Load = .loading
     @State private var retry = 0
     @State private var confirmation: Confirmation?
@@ -14,49 +17,32 @@ struct PullRequestStackView: View {
     @State private var feedback: Feedback?
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, refresh: @escaping () -> Void,
-         allowsSinglePullRequestMerge: Binding<Bool> = .constant(false), refreshRevision: Int = 0) {
+         allowsSinglePullRequestMerge: Binding<Bool> = .constant(false), refreshRevision: Int = 0, compact: Bool = false) {
         self.reader = reader
         self.details = details
         self.refresh = refresh
         self.refreshRevision = refreshRevision
+        self.compact = compact
         _allowsSinglePullRequestMerge = allowsSinglePullRequestMerge
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        Group {
             switch load {
-            case .loading:
-                ProgressView("Checking stack membership…")
-                    .controlSize(.small)
-                    .t3Font(.caption)
-            case .absent:
+            case .loading, .absent:
                 EmptyView()
             case .failed(let message):
-                retryRow(message)
+                Button { retry += 1 } label: { LucideIcon(.refreshCw, size: 14) }
+                    .buttonStyle(T3IconButtonStyle(size: 24))
+                    .help(message)
+                    .accessibilityLabel("Retry stack lookup")
+                    .accessibilityIdentifier("pr-stack-retry")
             case .found(let stack, let access):
-                HStack(spacing: 8) {
-                    stackMenu(stack, access: access)
-                    if running {
-                        ProgressView().controlSize(.small)
-                            .accessibilityLabel("Running stack action")
-                    } else if access.autoMergeArmed {
-                        Label("Stack auto-merge enabled", systemImage: "clock")
-                            .t3Font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if case .unavailable(let message) = access {
-                    retryRow(message)
-                }
-            }
-            if let feedback {
-                Text(verbatim: feedback.message)
-                    .t3Font(.caption)
-                    .foregroundStyle(feedback.failed ? Color.orange : Color.secondary)
-                    .accessibilityIdentifier("pr-stack-result")
+                stackMenu(stack, access: access)
             }
         }
-        .task(id: LoadKey(reference: details.reference, head: details.headOID, retry: retry, refreshRevision: refreshRevision)) {
+        .task(id: LoadKey(reference: details.reference, directory: reader.directory, head: details.headOID,
+                          retry: retry, refreshRevision: refreshRevision)) {
             await discover()
         }
         .confirmationDialog(
@@ -97,6 +83,14 @@ struct PullRequestStackView: View {
             } header: {
                 Text("Base branch \(stack.base)")
             }
+            if let feedback {
+                Text(verbatim: feedback.message).accessibilityIdentifier("pr-stack-result")
+            }
+            if case .unavailable(let message) = access {
+                Text(verbatim: message)
+                Button("Retry stack lookup") { retry += 1 }
+                    .accessibilityIdentifier("pr-stack-retry")
+            }
             if case .available(let access) = access {
                 Section {
                     if stack.canMergeLayers && access.canMerge && !access.autoMergeArmed {
@@ -114,9 +108,28 @@ struct PullRequestStackView: View {
                 }
             }
         } label: {
-            Label("Stack #\(stack.number) · \(stack.selectedIndex + 1) of \(stack.layers.count)", systemImage: "square.stack")
-                .t3Font(.callout)
+            let palette = T3Palette(colorScheme, themes)
+            HStack(spacing: 4) {
+                if running {
+                    ProgressView().controlSize(.small).accessibilityLabel("Running stack action")
+                } else {
+                    LucideIcon(access.autoMergeArmed ? .clock : .layers, size: 14)
+                }
+                if !compact {
+                    Text("Stack #\(stack.number) · \(stack.selectedIndex + 1) of \(stack.layers.count)")
+                        .t3Font(size: 12, weight: .medium)
+                }
+                LucideIcon(.chevronDown, size: 11)
+            }
+            .foregroundStyle(palette.mutedForeground)
+            .padding(.horizontal, 5)
+            .frame(minHeight: 24)
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Stack #\(stack.number) · \(stack.selectedIndex + 1) of \(stack.layers.count)")
+        .accessibilityLabel("Stack #\(stack.number) · \(stack.selectedIndex + 1) of \(stack.layers.count)")
         .accessibilityIdentifier("pr-stack-menu")
         .disabled(running)
     }
@@ -146,17 +159,6 @@ struct PullRequestStackView: View {
         }
     }
 
-    private func retryRow(_ message: String) -> some View {
-        HStack {
-            Text(verbatim: message)
-                .t3Font(.caption)
-                .foregroundStyle(.secondary)
-            Button("Retry stack lookup") { requestRefresh() }
-                .disabled(running)
-                .accessibilityIdentifier("pr-stack-retry")
-        }
-    }
-
     private func confirm(_ action: GitHubStackAction, stack: GitHubPullRequestStack) {
         confirmation = Confirmation(action: action, stack: stack, shownHead: details.headOID)
     }
@@ -174,14 +176,9 @@ struct PullRequestStackView: View {
                 feedback = Feedback(message: error.localizedDescription, failed: true)
             }
             running = false
-            requestRefresh()
+            allowsSinglePullRequestMerge = false
+            refresh()
         }
-    }
-
-    private func requestRefresh() {
-        allowsSinglePullRequestMerge = false
-        retry += 1
-        refresh()
     }
 
     private func discover() async {
@@ -224,6 +221,7 @@ struct PullRequestStackView: View {
 
     private struct LoadKey: Hashable {
         let reference: GitHubPullRequestReference
+        let directory: String
         let head: String
         let retry: Int
         let refreshRevision: Int

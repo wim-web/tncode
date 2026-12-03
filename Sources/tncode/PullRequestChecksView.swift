@@ -1,33 +1,104 @@
 import SwiftUI
 
+struct PullRequestChecksStatus: View {
+    let details: GitHubPullRequestDetails
+    @Binding var isPresented: Bool
+    let compact: Bool
+    let workflowResult: Result<GitHubPullRequestWorkflowRuns, Error>?
+    let revealChecks: () -> Void
+
+    private var workflowSignals: [GitHubPullRequestWorkflowRun] {
+        guard case .success(let page) = workflowResult else { return [] }
+        return page.runs.filter { run in
+            (run.phase == .pending || run.phase == .actionRequired) && !details.checks.contains {
+                $0.phase == run.phase && $0.actionsJob?.repository == details.reference.repository &&
+                    $0.actionsJob?.runID == run.id
+            }
+        }
+    }
+
+    private var phases: [GitHubCheck.Phase] { details.checks.map(\.phase) + workflowSignals.map(\.phase) }
+
+    private var phase: GitHubCheck.Phase {
+        GitHubCheck.Phase.allCases.first { phases.contains($0) } ?? .unknown
+    }
+
+    private var label: String {
+        switch phase {
+        case .completed: String(localized: "All checks passed")
+        case .unknown where !details.checksAvailable: String(localized: "Checks unavailable")
+        case .unknown where details.checks.isEmpty: String(localized: "No checks reported")
+        default: phase.countLabel(phases.count(where: { $0 == phase }))
+        }
+    }
+
+    var body: some View {
+        Button { isPresented.toggle() } label: {
+            ViewThatFits(in: .horizontal) {
+                if !compact {
+                    HStack(spacing: 6) {
+                        CheckPhaseIcon(phase: phase)
+                        Text(verbatim: label).lineLimit(1)
+                    }
+                    .fixedSize()
+                }
+                CheckPhaseIcon(phase: phase)
+            }
+            .t3Font(size: 12)
+            .foregroundStyle(.secondary)
+            .frame(minWidth: 14, minHeight: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open checks summary")
+        .accessibilityValue(label)
+        .accessibilityIdentifier("pr-checks-summary")
+        .help(label)
+        .t3Popup(isPresented: $isPresented, placement: .init(align: .end)) {
+            VStack(alignment: .leading, spacing: 6) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(details.checks.enumerated()), id: \.offset) { index, check in
+                            PullRequestCheckStatusRow(check: check, id: index, compact: true)
+                        }
+                        ForEach(workflowSignals) { run in
+                            PullRequestWorkflowRow(run: run, compact: true)
+                        }
+                        if phases.isEmpty { Text(verbatim: label).foregroundStyle(.secondary) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 245)
+                Button("Checks") {
+                    isPresented = false
+                    revealChecks()
+                }
+                .buttonStyle(T3SmallButtonStyle(kind: .ghost, height: 24))
+            }
+            .t3Font(size: 12)
+            .padding(8)
+            .frame(width: 272)
+            .t3PopupSurface()
+        }
+    }
+}
+
 struct PullRequestChecksView: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
     let refresh: () -> Void
+    let canRerun: Bool
+    let workflowResult: Result<GitHubPullRequestWorkflowRuns, Error>?
+    let retryWorkflow: () -> Void
 
     @Environment(\.pullRequestPanelActions) private var actions
-    @State private var showPopover = false
-    @State private var showCompleted = false
     @State private var selectedLog: CheckRow?
     @State private var rerunning: Int?
     @State private var rerunError: Error?
-    @State private var workflowResult: Result<GitHubPullRequestWorkflowRuns, Error>?
-    @State private var workflowRetry = 0
 
     private var groups: [GitHubCheck.Phase: [CheckRow]] {
         Dictionary(grouping: details.checks.enumerated().map { CheckRow(id: $0.offset, check: $0.element) }) {
             $0.check.phase
-        }
-    }
-
-    private var workflowSignals: [GitHubPullRequestWorkflowRun] {
-        guard case .success(let page) = workflowResult else { return [] }
-        let signals = page.runs.filter { $0.phase == .pending || $0.phase == .actionRequired }
-        return signals.filter { run in
-            !details.checks.contains { check in
-                check.phase == run.phase && check.actionsJob?.repository == details.reference.repository &&
-                    check.actionsJob?.runID == run.id
-            }
         }
     }
 
@@ -43,11 +114,9 @@ struct PullRequestChecksView: View {
                 .id(selectedLog.id)
             } else {
                 HStack {
-                    Text("Checks").t3Font(.headline)
-                    if !details.checks.isEmpty || !workflowSignals.isEmpty { summaryButton }
                     Spacer()
-                    Button(action: refresh) { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(T3SmallButtonStyle(kind: .ghost))
+                    Button(action: refresh) { LucideIcon(.refreshCw, size: 14) }
+                        .buttonStyle(T3IconButtonStyle(size: 24))
                         .help("Refresh checks")
                         .accessibilityLabel("Refresh checks")
                         .accessibilityIdentifier("pr-checks-refresh")
@@ -59,98 +128,30 @@ struct PullRequestChecksView: View {
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("pr-check-rerun-error")
                 }
-                checkGroups(compact: false)
+                checkGroups
                 workflows
             }
         }
-        .task(id: workflowRetry) { await loadWorkflows() }
     }
 
-    private var summaryButton: some View {
-        let groups = self.groups
-        let signals = Dictionary(grouping: workflowSignals, by: \.phase)
-        let phase = GitHubCheck.Phase.allCases.first { groups[$0] != nil || signals[$0] != nil } ?? .unknown
-        let count = (groups[phase]?.count ?? 0) + (signals[phase]?.count ?? 0)
-        return Button {
-            showCompleted = false
-            showPopover.toggle()
-        } label: {
-            HStack(spacing: 5) {
-                CheckPhaseIcon(phase: phase)
-                Text(phase.countLabel(count))
-            }
-        }
-        .buttonStyle(T3SmallButtonStyle())
-        .accessibilityLabel("Open checks summary")
-        .accessibilityValue(phase.countLabel(count))
-        .accessibilityIdentifier("pr-checks-summary")
-        .t3Popup(isPresented: $showPopover, placement: T3PopupPlacement(align: .start)) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !details.checks.isEmpty { checkGroups(compact: true) }
-                    ForEach(workflowSignals) { workflowRow($0, compact: true) }
-                }
-                .padding(12)
-            }
-            .frame(width: 330)
-            .frame(maxHeight: 310)
-            .t3PopupSurface()
-        }
-    }
-
-    private func checkGroups(compact: Bool) -> some View {
-        let groups = self.groups
-        let canCollapse = compact && groups[.completed] != nil && (groups.count > 1 || !workflowSignals.isEmpty)
-        return VStack(alignment: .leading, spacing: 10) {
+    private var checkGroups: some View {
+        VStack(alignment: .leading, spacing: 2) {
             if details.checks.isEmpty {
-                Text("No checks reported")
+                Text(details.checksAvailable ? "No checks reported" : "Checks unavailable")
+                    .t3Font(size: 12)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("pr-checks-empty")
             }
             ForEach(GitHubCheck.Phase.allCases, id: \.self) { phase in
-                if let rows = groups[phase], phase != .completed || showCompleted || !canCollapse {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(phase.countLabel(rows.count))
-                            .t3Font(.caption, weight: .semibold)
-                            .foregroundStyle(.secondary)
-                        ForEach(rows) { row in
-                            checkRow(row, compact: compact)
+                if let rows = groups[phase] {
+                    ForEach(rows) { row in
+                        VStack(alignment: .leading, spacing: 0) {
+                            PullRequestCheckStatusRow(check: row.check, id: row.id, compact: false)
+                            checkActions(row)
                         }
                     }
                 }
             }
-            if canCollapse {
-                Button(showCompleted ? "Hide completed checks" : "Show completed checks") { showCompleted.toggle() }
-                    .buttonStyle(T3SmallButtonStyle(kind: .ghost))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func checkRow(_ row: CheckRow, compact: Bool) -> some View {
-        let check = row.check
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                CheckPhaseIcon(phase: check.phase)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: check.name).t3Font(.callout)
-                    if let workflow = check.workflowName, !workflow.isEmpty {
-                        Text(verbatim: workflow).t3Font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 4)
-                Text(verbatim: check.statusLabel)
-                    .t3Font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier(compact ? "pr-check-summary-status-\(row.id)" : "pr-check-status-\(row.id)")
-                if let url = check.url {
-                    Link(destination: url) { Image(systemName: "arrow.up.right.square") }
-                        .help("Open check details")
-                        .accessibilityLabel("Open check details for \(check.name)")
-                        .accessibilityIdentifier(compact ? "pr-check-summary-open-\(row.id)" : "pr-check-open-\(row.id)")
-                }
-            }
-            if !compact { checkActions(row) }
         }
     }
 
@@ -167,7 +168,7 @@ struct PullRequestChecksView: View {
                         .accessibilityIdentifier("pr-check-log-\(row.id)")
                 }
                 if check.phase == .failed {
-                    if canReadLog {
+                    if canReadLog && canRerun {
                         Button(rerunning == row.id ? "Rerunning…" : "Rerun job") {
                             guard rerunning == nil else { return }
                             rerunError = nil
@@ -191,17 +192,17 @@ struct PullRequestChecksView: View {
 
     @ViewBuilder
     private var workflows: some View {
-        Text("GitHub Actions runs").t3Font(.headline)
+        Text("GitHub Actions runs").t3Font(size: 12, weight: .medium).foregroundStyle(.secondary)
             .padding(.top, 4)
         switch workflowResult {
         case nil:
-            ProgressView("Loading workflow runs…")
+            ProgressView("Loading workflow runs…").controlSize(.small).t3Font(size: 12)
         case .failure(let error):
             HStack {
                 Text("Couldn’t load workflow runs. \(error.localizedDescription)")
                     .t3Font(.caption)
                     .foregroundStyle(.secondary)
-                Button("Retry") { workflowRetry += 1 }
+                Button("Retry", action: retryWorkflow)
             }
         case .success(let page):
             if page.runs.isEmpty {
@@ -209,7 +210,7 @@ struct PullRequestChecksView: View {
                     .t3Font(.caption)
                     .foregroundStyle(.secondary)
             }
-            ForEach(page.runs) { workflowRow($0, compact: false) }
+            ForEach(page.runs) { PullRequestWorkflowRow(run: $0, compact: false) }
             if page.isPartial {
                 Text("Showing workflow runs from the latest results.")
                     .t3Font(.caption)
@@ -218,38 +219,11 @@ struct PullRequestChecksView: View {
         }
     }
 
-    private func workflowRow(_ run: GitHubPullRequestWorkflowRun, compact: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            CheckPhaseIcon(phase: run.phase)
-            Link(run.name, destination: run.url).t3Font(.callout)
-                .accessibilityIdentifier(compact ? "pr-workflow-summary-run-\(run.id)" : "pr-workflow-run-\(run.id)")
-            Spacer(minLength: 4)
-            if run.phase == .actionRequired {
-                Text("Approval required")
-            } else {
-                Text(run.status.isEmpty ? String(localized: "Unknown status") : GitHubCheck.statusLabel(run.status))
-            }
-        }
-        .t3Font(.caption)
-    }
-
     private func fixPrompt(for row: CheckRow) -> String {
         let check = row.check
         let request = String(localized: "Investigate and fix the failing check \(row.title) for pull request \(details.url.absoluteString) at commit \(details.headOID).")
         guard let url = check.url else { return request }
         return request + "\n\n" + url.absoluteString
-    }
-
-    private func loadWorkflows() async {
-        workflowResult = nil
-        do {
-            let page = try await reader.workflowRuns(in: details)
-            try Task.checkCancellation()
-            workflowResult = .success(page)
-        } catch {
-            guard !Task.isCancelled else { return }
-            workflowResult = .failure(error)
-        }
     }
 
     private func rerun(_ check: GitHubCheck) async {
@@ -276,6 +250,72 @@ struct PullRequestChecksView: View {
     }
 }
 
+private struct PullRequestWorkflowRow: View {
+    let run: GitHubPullRequestWorkflowRun
+    let compact: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            CheckPhaseIcon(phase: run.phase)
+            Link(run.name, destination: run.url).t3Font(.callout)
+                .accessibilityIdentifier(compact ? "pr-workflow-summary-run-\(run.id)" : "pr-workflow-run-\(run.id)")
+            Spacer(minLength: 4)
+            if run.phase == .actionRequired {
+                Text("Approval required")
+            } else {
+                Text(run.status.isEmpty ? String(localized: "Unknown status") : GitHubCheck.statusLabel(run.status))
+            }
+        }
+        .t3Font(.caption)
+    }
+
+}
+
+private struct PullRequestCheckStatusRow: View {
+    let check: GitHubCheck
+    let id: Int
+    let compact: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var themes
+    @State private var hovered = false
+
+    var body: some View {
+        Group {
+            if let url = check.url {
+                Link(destination: url) { row }
+                    .buttonStyle(.plain)
+                    .help("Open check details")
+                    .accessibilityLabel("Open check details for \(check.name)")
+                    .accessibilityIdentifier(compact ? "pr-check-summary-open-\(id)" : "pr-check-open-\(id)")
+            } else {
+                row
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(hovered && check.url != nil ? T3Palette(colorScheme, themes).accentFill : .clear,
+                    in: RoundedRectangle(cornerRadius: 6))
+        .onHover { hovered = $0 }
+    }
+
+    private var row: some View {
+        HStack(alignment: .top, spacing: 8) {
+            CheckPhaseIcon(phase: check.phase)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: check.name)
+                if let workflow = check.workflowName, !workflow.isEmpty {
+                    Text(verbatim: workflow).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(verbatim: check.statusLabel)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier(compact ? "pr-check-summary-status-\(id)" : "pr-check-status-\(id)")
+        }
+        .t3Font(size: 12)
+        .contentShape(Rectangle())
+    }
+}
+
 private extension GitHubCheck.Phase {
     func countLabel(_ count: Int) -> String {
         switch self {
@@ -290,20 +330,20 @@ private extension GitHubCheck.Phase {
 
 private struct CheckPhaseIcon: View {
     let phase: GitHubCheck.Phase
-
-    private var style: (icon: String, color: Color) {
-        switch phase {
-        case .failed: ("xmark.circle", .red)
-        case .actionRequired: ("exclamationmark.circle", .orange)
-        case .pending: ("clock", .orange)
-        case .completed: ("checkmark.circle", .green)
-        case .unknown: ("questionmark.circle", .secondary)
-        }
-    }
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var themes
 
     var body: some View {
-        Image(systemName: style.icon)
-            .foregroundStyle(style.color)
+        let palette = T3Palette(colorScheme, themes)
+        let appearance: (LucideGlyph, Color) = switch phase {
+        case .failed: (.circleX, palette.destructiveForeground)
+        case .actionRequired: (.circleAlert, palette.warning)
+        case .pending: (.clock, palette.warning)
+        case .completed: (.circleCheck, palette.success)
+        case .unknown: (.circleDot, palette.mutedForeground)
+        }
+        LucideIcon(appearance.0, size: 14)
+            .foregroundStyle(appearance.1)
             .accessibilityHidden(true)
     }
 }
