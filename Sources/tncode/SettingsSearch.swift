@@ -4,6 +4,7 @@ import Foundation
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general, threads, appearance, chat, project, model, sourceControl = "source-control"
     case diffs, keybindings, worktrees, usage, browser, labs, archived, about
+    case automation = "scheduled-tasks"
 
     var id: String { rawValue }
 
@@ -19,6 +20,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .diffs: String(localized: "Diffs & pull requests")
         case .keybindings: String(localized: "Keybindings")
         case .worktrees: String(localized: "Worktrees")
+        case .automation: String(localized: "Scheduled tasks")
         case .usage: String(localized: "Usage")
         case .browser: String(localized: "Browser")
         case .labs: String(localized: "Labs")
@@ -39,6 +41,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .diffs: "plus.forwardslash.minus"
         case .keybindings: "keyboard"
         case .worktrees: "folder"
+        case .automation: "clock"
         case .usage: "chart.bar"
         case .browser: "globe"
         case .labs: "flask"
@@ -64,7 +67,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     /// Navigation groups in T3 Code's order. Untitled groups are separated by space only.
     static let navigationGroups: [(title: String?, pages: [SettingsPage])] = [
         (nil, [.general, .appearance, .chat, .diffs, .keybindings]),
-        ("Agents", [.model, .threads, .browser]),
+        ("Agents", [.model, .threads, .automation, .browser]),
         ("Code", [.project, .sourceControl, .worktrees]),
         (nil, [.labs, .about, .archived])
     ]
@@ -419,6 +422,7 @@ struct SettingsSearch {
               keywords: "commit messages pull request text branch names model"),
         .init(page: .sourceControl, anchor: .reviewGuides, title: "Review guides",
               keywords: "pull request guide model writer instructions code review"),
+        .init(page: .automation, title: "Scheduled tasks", keywords: "automation recurring GitHub trigger issue pull request"),
         .init(page: .worktrees, title: "Worktrees", keywords: "checkout creation"),
         .init(page: .worktrees, anchor: .worktreeLocation, title: "Worktree location",
               keywords: "worktree location folder directory path drive external disk"),

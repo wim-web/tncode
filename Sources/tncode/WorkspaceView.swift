@@ -1494,7 +1494,7 @@ struct WorkspaceView: View {
     /// resolveSidebarFolderDot: the most urgent state among a closed folder's threads.
     private func folderDot(_ hidden: [SidebarThread]) -> Color? {
         let states = hidden.map {
-            SidebarRowState(turn: model.turnStatus(of: $0.id), result: $0.thread.unseenTurnEnd,
+            SidebarRowState(turn: model.turnStatus(of: $0.id, automationApproval: $0.thread.automationRun?.stage == .waitingForApproval), result: $0.thread.unseenTurnEnd,
                             worktreeLaunch: $0.thread.worktreeLaunch, woke: false)
         }
         if states.contains(where: { $0.status == .input || $0.status == .approval }) { return palette.warning }
@@ -1608,7 +1608,7 @@ struct WorkspaceView: View {
         let rename = inlineRename.flatMap { !$0.inHeader && $0.threadID == link.id ? $0 : nil }
         let row = SidebarRowContext(
             threadID: link.id, projectID: project.id, variant: variant, selected: selected,
-            state: SidebarRowState(turn: model.turnStatus(of: link.id), result: thread.unseenTurnEnd,
+            state: SidebarRowState(turn: model.turnStatus(of: link.id, automationApproval: thread.automationRun?.stage == .waitingForApproval), result: thread.unseenTurnEnd,
                                    worktreeLaunch: thread.worktreeLaunch, woke: wokeAt != nil),
             wokeAt: wokeAt, workingSince: model.workingSince(link.id), unsent: !selected && thread.hasUnsentMessage,
             isDraft: thread.isDraft == true, pinned: thread.threadShelf == .pinned, title: thread.displayTitle,
@@ -3260,7 +3260,7 @@ struct WorkspaceView: View {
     /// The thread this one was forked from, then the threads forked from it.
     private func detailsLineage(_ project: Project, _ thread: Conversation) -> [DetailsRelation] {
         func status(_ conversation: Conversation) -> ThreadRelationshipIcon.Status {
-            if model.turnStatus(of: conversation.id) != nil { return .running }
+            if model.turnStatus(of: conversation.id, automationApproval: conversation.automationRun?.stage == .waitingForApproval) != nil { return .running }
             return conversation.isDraft == true ? .other : .done
         }
         var relations: [DetailsRelation] = []
@@ -4399,6 +4399,14 @@ struct WorkspaceView: View {
                             model.respond(to: approval.requestID, with: $0)
                         }
                     }
+                    if let approval = model.automationApproval, let directory = model.workingDirectory {
+                        ToolApprovalCard(approval: approval, directory: directory) {
+                            model.decideAutomation(approval, decision: $0)
+                        }
+                    }
+                    if let failure = thread.automationRun?.failure {
+                        SettingsMessage(failure)
+                    }
                     if let question, question.request.secret == nil {
                         AgentQuestionCard(request: question.request, submitting: question.submitting, error: question.error,
                                           respond: { model.respond(to: question.request.scope, with: $0) }, stop: model.cancel)
@@ -4511,7 +4519,7 @@ struct WorkspaceView: View {
             if showsPermissions && model.effectiveModel.supportsTools {
                 // A mode the thread's provider lacks shows, and runs, as Supervised (Pi has no Auto).
                 let provider = model.effectiveModel.provider
-                let permission = project.toolPermission.compatible(with: provider)
+                let permission = model.toolPermission(for: thread, in: project).compatible(with: provider)
                 Button { showingPermissions.toggle() } label: {
                     HStack(spacing: 6) {
                         LucideIcon(permission.t3Glyph, size: 12)
@@ -4523,7 +4531,7 @@ struct WorkspaceView: View {
                                                active: showingPermissions))
                 .help(Text("Permissions: \(permission.title). \(permission.summary)"))
                 .accessibilityLabel(Text("Permissions: \(permission.title)"))
-                .disabled(model.operationsInProgress)
+                .disabled(model.operationsInProgress || thread.automationRun?.context != nil)
                 .accessibilityIdentifier("tool-permissions")
                 // ComposerContextPermissions: a menu popup above the trigger, at its trailing edge.
                 .t3Popup(isPresented: $showingPermissions, placement: T3PopupPlacement(side: .top, align: .end)) {
@@ -4830,9 +4838,11 @@ struct WorkspaceView: View {
                 providers: picker.providers, favorites: model.favoriteModels, current: current,
                 currentName: model.effectiveModelName, effort: model.effort(for: current),
                 options: model.modelOptions(for: current), disabled: !model.canChooseComposerModel,
-                permission: current.supportsTools ? model.project?.toolPermission.compatible(with: current.provider) : nil,
+                permission: current.supportsTools ? model.project.map {
+                    model.toolPermission(for: model.conversation, in: $0).compatible(with: current.provider)
+                } : nil,
                 permissionModes: ToolPermission.offered(by: current.provider),
-                permissionDisabled: model.operationsInProgress,
+                permissionDisabled: model.operationsInProgress || model.conversation?.automationRun?.context != nil,
                 choose: { option in
                     if model.chooseComposerModel(option, in: picker.scope) { refreshComposerModelPicker() }
                 }, chooseLevel: { level in

@@ -10,6 +10,7 @@ import { createExtensionUI } from "./extension-ui.mjs";
 import { applyExtensionFlags, piLaunchOptions } from "./launch-args.mjs";
 import { connectMcpTools } from "./mcp-bridge.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
+import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
 import { createThreadReader, freshContextPrevious, freshContextType, threadContextNote } from "./thread-reader.mjs";
@@ -84,6 +85,7 @@ let extensionUI;
 let threadReader;
 let mcpServer;
 let pullRequests;
+let automations;
 let mcpTools;
 let textRequest;
 const steeredMessages = new WeakMap();
@@ -666,7 +668,9 @@ async function open(command) {
     // tncode's own tools live on its MCP server, which any agent can connect to; Pi reaches them through the bridge.
     try {
       pullRequests = createPullRequestTools({ enabled: command.pullRequestTools === true, threadID, currentTurn, emit, redact });
-      mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools] });
+      automations = createAutomationTools({ enabled: command.automationTools === true, context: command.automationContext,
+        threadID, currentTurn, emit, redact });
+      mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools, ...automations.tools] });
       mcpTools = await connectMcpTools({ server: mcpServerName, config: mcpServer.config });
     } catch {
       closeMcp();
@@ -892,6 +896,7 @@ async function prompt(command) {
     questions?.cancel();
     secrets?.cancel();
     pullRequests?.cancelAll();
+    automations?.cancelAll();
     approvals?.cancel();
     extensionUI?.cancel();
     emit({ type: "finished", turnID, messages: history(), error, handled });
@@ -958,6 +963,7 @@ function cancelActive() {
   questions?.cancel();
   secrets?.cancel();
   pullRequests?.cancelAll();
+  automations?.cancelAll();
   approvals?.cancel();
   extensionUI?.cancel();
 }
@@ -997,6 +1003,8 @@ input.on("line", (line) => {
     readSentAttachment(command);
   } else if (command.type === "steer" || command.type === "skipCompaction") {
     handleQueuedInput(command);
+  } else if (command.type === "automationToolResult") {
+    automations?.respond(command);
   } else if (command.type === "pullRequestToolResult") {
     pullRequests?.respond(command);
   } else if (command.type === "toolApprovalResult") {

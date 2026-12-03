@@ -1,0 +1,267 @@
+import SwiftUI
+
+struct AutomationSettingsView: View {
+    @ObservedObject var model: WorkspaceModel
+    let preferredProject: UUID?
+    @Environment(\.closeSettings) private var closeSettings
+    @State private var editor: AutomationTask?
+    @State private var deleteTarget: AutomationTask?
+    @State private var error: String?
+
+    var body: some View {
+        SettingsSection("Scheduled tasks", plain: true) {
+            if model.automationTasks.isEmpty {
+                SettingsRow("No scheduled tasks", description: "Tasks run while tncode is open.") { EmptyView() }
+            } else {
+                SettingsSection {
+                    ForEach(model.automationTasks) { task in
+                        if task.id != model.automationTasks.first?.id { SettingsDivider() }
+                        taskRow(task)
+                    }
+                }
+                SettingsMessage(String(localized: "Tasks run while tncode is open."), isError: false)
+                    .padding(.horizontal, 16)
+            }
+            if let error { SettingsMessage(error).padding(.horizontal, 16) }
+        } trailing: {
+            Button("New task", systemImage: "plus") { newTask() }
+                .disabled(model.projects.isEmpty)
+        }
+        .sheet(item: $editor) { task in
+            AutomationEditor(model: model, task: task, isNew: !model.automationTasks.contains { $0.id == task.id })
+        }
+        .confirmationDialog("Delete this scheduled task?", isPresented: Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } }
+        ), presenting: deleteTarget) { task in
+            Button("Delete", role: .destructive) { perform { try model.deleteAutomation(task.id) } }
+        } message: { task in
+            Text(verbatim: task.title)
+        }
+    }
+
+    private func taskRow(_ task: AutomationTask) -> some View {
+        let project = model.projects.first { $0.id == task.projectID }
+        return SettingsRow(task.title, description: task.prompt) {
+            HStack(spacing: 12) {
+                SettingsSwitch("Enable scheduled task", isOn: Binding(get: { task.enabled }, set: { enabled in
+                    var updated = task
+                    updated.enabled = enabled
+                    perform { try model.saveAutomation(updated) }
+                }))
+                Menu {
+                    Button("Edit task") { editor = task }
+                    if !task.trigger.isGitHub {
+                        Button("Run now") { perform { try model.runAutomationNow(task.id) } }
+                    }
+                    if let id = task.lastThreadID, project?.conversations.contains(where: { $0.id == id && !$0.archived }) == true {
+                        Button("Open latest run") {
+                            model.selectConversation(id, in: task.projectID)
+                            if model.conversation?.id == id { closeSettings() }
+                        }
+                    }
+                    Divider()
+                    Button("Delete", role: .destructive) { deleteTarget = task }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("Scheduled task actions")
+            }
+        } detail: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: [project?.displayTitle ?? String(localized: "Project unavailable"),
+                                timing(task)].joined(separator: " · "))
+                    .t3Font(.caption)
+                    .foregroundStyle(.secondary)
+                if let run = project?.conversations.first(where: { $0.id == task.lastThreadID })?.automationRun {
+                    Text(verbatim: run.statusTitle).t3Font(.caption).foregroundStyle(.secondary)
+                    if let failure = run.failure { SettingsMessage(failure) }
+                }
+                if let message = model.automationErrors[task.id] { SettingsMessage(message) }
+            }
+        }
+    }
+
+    private func timing(_ task: AutomationTask) -> String {
+        if !task.enabled { return String(localized: "Paused") }
+        if let next = task.nextRunAt {
+            return String(localized: "Next run: \(next.formatted(date: .abbreviated, time: .shortened))")
+        }
+        if case let .github(kind, label) = task.trigger {
+            return label.isEmpty ? kind.title : kind.title + " · " + label
+        }
+        return String(localized: "No upcoming run")
+    }
+
+    private func newTask() {
+        guard let project = model.projects.first(where: { $0.id == preferredProject }) ?? model.projects.first else { return }
+        editor = AutomationTask(projectID: project.id, prompt: "",
+                                trigger: .fixedTime(hour: 9, minute: 0, weekdays: [], timeZone: TimeZone.current.identifier))
+    }
+
+    private func perform(_ action: () throws -> Void) {
+        do {
+            try action()
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct AutomationEditor: View {
+    enum Kind: String, Identifiable, CaseIterable {
+        case fixedTime, once, interval, issue, pullRequest
+
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .fixedTime: String(localized: "Fixed time")
+            case .once: String(localized: "Once")
+            case .interval: String(localized: "Interval")
+            case .issue: AutomationGitHubKind.issue.title
+            case .pullRequest: AutomationGitHubKind.pullRequest.title
+            }
+        }
+    }
+
+    @ObservedObject var model: WorkspaceModel
+    let isNew: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var task: AutomationTask
+    @State private var kind: Kind
+    @State private var date: Date
+    @State private var time: Date
+    @State private var weekdays: Set<Int> = []
+    @State private var timeZone: TimeZone = .current
+    @State private var interval: Double = 3600
+    @State private var label = ""
+    @State private var fixPrompt: String
+    @State private var error: String?
+
+    init(model: WorkspaceModel, task: AutomationTask, isNew: Bool) {
+        self.model = model
+        self.isNew = isNew
+        _task = State(initialValue: task)
+        _fixPrompt = State(initialValue: task.fixPrompt ?? "")
+        let tomorrow = Date().addingTimeInterval(86_400)
+        _date = State(initialValue: tomorrow)
+        _time = State(initialValue: Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) ?? tomorrow)
+        switch task.trigger {
+        case .once(let time):
+            _kind = State(initialValue: .once)
+            _date = State(initialValue: time)
+        case let .fixedTime(hour, minute, weekdays, zone):
+            _kind = State(initialValue: .fixedTime)
+            var calendar = Calendar.current
+            calendar.timeZone = TimeZone(identifier: zone) ?? .current
+            _timeZone = State(initialValue: calendar.timeZone)
+            _weekdays = State(initialValue: weekdays)
+            _time = State(initialValue: calendar.date(bySettingHour: hour, minute: minute, second: 0, of: tomorrow) ?? tomorrow)
+        case .interval(let seconds):
+            _kind = State(initialValue: .interval)
+            _interval = State(initialValue: seconds)
+        case let .github(event, label):
+            _kind = State(initialValue: event == .issue ? .issue : .pullRequest)
+            _label = State(initialValue: label)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(isNew ? "New task" : "Edit task").t3Font(.title3, weight: .semibold)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    TextField("Task name", text: $task.title)
+                    Picker("Project", selection: $task.projectID) {
+                        if !model.projects.contains(where: { $0.id == task.projectID }) {
+                            Text("Project unavailable").tag(task.projectID)
+                        }
+                        ForEach(model.projects) { project in
+                            Text(verbatim: project.displayTitle).tag(project.id)
+                        }
+                    }
+                    Picker("Trigger", selection: $kind) {
+                        ForEach(Kind.allCases) { value in Text(verbatim: value.title).tag(value) }
+                    }
+                    triggerFields
+                    promptEditor("Prompt", text: $task.prompt)
+                    promptEditor("Fix prompt after approval (optional)", text: $fixPrompt)
+                    Toggle("Enable scheduled task", isOn: $task.enabled)
+                }
+            }
+            if let error { SettingsMessage(error) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") { save() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(task.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .t3Font(.callout)
+        .padding(20)
+        .frame(width: 540, height: 600)
+    }
+
+    @ViewBuilder
+    private var triggerFields: some View {
+        switch kind {
+        case .once:
+            DatePicker("Run at", selection: $date)
+        case .fixedTime:
+            DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute)
+                .environment(\.timeZone, timeZone)
+            Text(verbatim: timeZone.identifier).t3Font(.caption).foregroundStyle(.secondary)
+            HStack {
+                ForEach(Array(Calendar.current.shortWeekdaySymbols.enumerated()), id: \.offset) { day, name in
+                    Toggle(isOn: Binding(get: { weekdays.isEmpty || weekdays.contains(day) }, set: { enabled in
+                        if weekdays.isEmpty { weekdays = Set(0...6) }
+                        if enabled { weekdays.insert(day) }
+                        else if weekdays.count > 1 { weekdays.remove(day) }
+                    })) { Text(verbatim: name) }
+                    .toggleStyle(.button)
+                }
+            }
+        case .interval:
+            TextField("Interval in seconds", value: $interval, format: .number)
+        case .issue, .pullRequest:
+            TextField("GitHub label (optional)", text: $label)
+        }
+    }
+
+    private func promptEditor(_ title: LocalizedStringKey, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+            TextEditor(text: text)
+                .accessibilityLabel(Text(title))
+                .frame(minHeight: 74)
+                .border(.quaternary)
+        }
+    }
+
+    private func save() {
+        var draft = task
+        switch kind {
+        case .once: draft.trigger = .once(date)
+        case .interval: draft.trigger = .interval(seconds: interval)
+        case .fixedTime:
+            var calendar = Calendar.current
+            calendar.timeZone = timeZone
+            let clock = calendar.dateComponents([.hour, .minute], from: time)
+            draft.trigger = .fixedTime(hour: clock.hour ?? 9, minute: clock.minute ?? 0,
+                                       weekdays: weekdays.count == 7 ? [] : weekdays, timeZone: timeZone.identifier)
+        case .issue: draft.trigger = .github(kind: .issue, label: label)
+        case .pullRequest: draft.trigger = .github(kind: .pullRequest, label: label)
+        }
+        draft.fixPrompt = fixPrompt
+        do {
+            try model.saveAutomation(draft)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

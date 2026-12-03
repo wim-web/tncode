@@ -737,9 +737,14 @@ final class WorkspaceModel: ObservableObject {
     /// Turns that keep running in Pi after their thread was left, by thread.
     private var parkedTurns: [UUID: ParkedTurn] = [:]
     private var pullRequestCalls: [UUID: (PullRequestToolRequest, Task<Void, Never>)] = [:]
-    private var pullRequestApprovals: [String: CheckedContinuation<Bool, Never>] = [:]
+    private var appToolApprovals: [String: CheckedContinuation<Bool, Never>] = [:]
     private var pullRequestWatchLoop: Task<Void, Never>?
     private var pollingPullRequests = false
+    private var automationCalls: [UUID: (AutomationToolRequest, Task<Void, Never>)] = [:]
+    private var automationLoop: Task<Void, Never>?
+    private var automationGitHubPoll: Task<Void, Never>?
+    private var nextAutomationPoll: Date?
+    @Published private(set) var automationErrors: [UUID: String] = [:]
     @Published private var pullRequestStatuses: [GitHubPullRequestReference: (status: ThreadPullRequestStatus, checkedAt: Date)] = [:]
     @Published private var discoveredBranchLinks: (checkout: ThreadPullRequestDiscoveryRequest.Checkout, links: [ThreadPullRequestLink])?
     private var pullRequestStackReads: (checkout: ThreadPullRequestDiscoveryRequest.Checkout, results: [GitHubPullRequestReference: StackRead])?
@@ -814,6 +819,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     deinit {
+        automationLoop?.cancel()
+        automationGitHubPoll?.cancel()
         pullRequestWatchLoop?.cancel()
         snoozeTimer?.invalidate()
         secretSweepTimer?.invalidate()
@@ -844,6 +851,7 @@ final class WorkspaceModel: ObservableObject {
             workspace.model = withSavedLogin(workspace.model)
             try? store.recoverHistory(in: workspace)
             self.store = store
+            recoverInterruptedAutomations()
             refreshSnoozes()
             startSecretSweep()
             showingWelcome = workspace.projects.isEmpty && workspace.welcomeCompleted != true
@@ -939,9 +947,9 @@ final class WorkspaceModel: ObservableObject {
     var blocksLeavingThread: Bool { gitMutationInProgress || preparingWorktree || forkRequest != nil }
 
     /// The sidebar status of a thread whose turn is running, open or in the background.
-    func turnStatus(of threadID: UUID) -> BackgroundTurnStatus? {
-        guard conversation?.id == threadID else { return backgroundTurns[threadID] }
-        guard phase.isRunning else { return nil }
+    func turnStatus(of threadID: UUID, automationApproval: Bool = false) -> BackgroundTurnStatus? {
+        if let status = backgroundTurns[threadID] { return status }
+        if conversation?.id != threadID || !phase.isRunning { return automationApproval ? .pendingApproval : nil }
         if pendingToolApproval != nil { return .pendingApproval }
         return pendingAgentQuestion != nil ? .awaitingInput : .working
     }
@@ -1055,6 +1063,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func start() {
+        startAutomationLoop()
         startPullRequestWatchLoop()
         guard !showingWelcome, process == nil, failedStartupDraftProject == nil else { return }
         if let conversation, project?.isScratch == true || conversation.importedPiSessionID != nil ||
@@ -1230,6 +1239,7 @@ final class WorkspaceModel: ObservableObject {
 
     func shutdown(keepingQueue: Bool = false) {
         cancelPullRequestCalls(for: connectedThread?.threadID)
+        cancelAutomationCalls(for: connectedThread?.threadID)
         stopTimeout?.cancel()
         stopTimeout = nil
         rejectPendingThreadLink()
@@ -1269,7 +1279,12 @@ final class WorkspaceModel: ObservableObject {
         nextSnoozeUpdate = nil
         pullRequestWatchLoop?.cancel()
         pullRequestWatchLoop = nil
+        automationLoop?.cancel()
+        automationLoop = nil
+        automationGitHubPoll?.cancel()
+        automationGitHubPoll = nil
         for id in pullRequestCalls.keys { cancelPullRequestCall(id) }
+        for id in automationCalls.keys { cancelAutomationCall(id) }
         for run in agentGuideRuns.values { run.cancel() }
         shutdown()
         for turn in parkedTurns.values { turn.worker.close() }
@@ -3234,8 +3249,12 @@ final class WorkspaceModel: ObservableObject {
         try? saveThread(thread.id) { $0.snoozedUntil = current }
     }
 
+    func toolPermission(for thread: Conversation?, in project: Project) -> ToolPermission {
+        thread?.automationRun?.context == nil ? project.toolPermission : .supervised
+    }
+
     func setToolPermission(_ permission: ToolPermission) {
-        guard !operationsInProgress, let p = selectedProjectIndex,
+        guard conversation?.automationRun?.context == nil, !operationsInProgress, let p = selectedProjectIndex,
               workspace.projects[p].toolPermission != permission else { return }
         guard save({ $0.projects[p].toolPermission = permission }) else { return }
         // Reopen with the new tools behind the open thread instead of clearing it.
@@ -4702,8 +4721,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func beginTurn(_ text: String, using process: any PiConnection, queuedID: UUID? = nil,
                            skippingCompaction: Bool = false, submissionID: UUID? = nil,
-                           attachments: [ComposerAttachment]? = nil, watchWake: Bool = false) throws {
-        let turnID = UUID()
+                           attachments: [ComposerAttachment]? = nil, watchWake: Bool = false, turnID: UUID = UUID()) throws {
         let thread = connectedThread?.threadID ?? conversation?.id
         // Read once: a /clear armed while this message is on its way belongs to the next one.
         let fresh = !watchWake && (thread.map { freshSessionThreads.contains($0) } ?? false)
@@ -4738,6 +4756,7 @@ final class WorkspaceModel: ObservableObject {
     func cancel() {
         guard phase.canStop, let process, let activeTurnID else { return }
         cancelPullRequestCalls(for: connectedThread?.threadID)
+        cancelAutomationCalls(for: connectedThread?.threadID)
         pendingToolApproval = nil
         pendingAgentQuestion = nil
         do {
@@ -4772,7 +4791,7 @@ final class WorkspaceModel: ObservableObject {
               approval.threadID == conversation?.id else { return }
         pendingToolApproval = nil
         if decision == .decline { stream.setActivity("") }
-        if let continuation = pullRequestApprovals.removeValue(forKey: requestID) {
+        if let continuation = appToolApprovals.removeValue(forKey: requestID) {
             continuation.resume(returning: decision == .approve)
             return
         }
@@ -4906,6 +4925,10 @@ final class WorkspaceModel: ObservableObject {
     private func openCommand(project: Project, thread: Conversation, store: WorkspaceStore) throws -> OpenConversation {
         let imported = thread.importedPiSessionID != nil
         let config = imported ? nil : try modelSettings(for: thread, in: project).validated()
+        let automationContext = thread.automationRun?.context
+        if automationContext != nil, config?.supportsTools != true {
+            throw WorkspaceError("Choose a model with tool support for GitHub tasks.")
+        }
         let history = store.history(project: project.id, conversation: thread.id)
         // Threads from tncode's earlier Codex route keep their history only in Codex, under a mapping this version
         // does not read.
@@ -4916,11 +4939,15 @@ final class WorkspaceModel: ObservableObject {
                                     sessionDir: history.path,
                                     threadID: thread.id.uuidString,
                                     config: config,
-                                    toolPermission: project.toolPermission, forkMessageID: thread.forkOrigin?.messageID,
+                                    toolPermission: toolPermission(for: thread, in: project),
+                                    forkMessageID: thread.forkOrigin?.messageID,
                                     requireHistory: imported,
                                     readableThreads: imported ? nil : readableThreads(excluding: thread.id),
                                     pullRequestTools: !imported && !thread.archived && !thread.workingLocation.needsWorktree
-                                        && config?.supportsTools == true,
+                                        && thread.automationRun?.context == nil && config?.supportsTools == true,
+                                    automationTools: !imported && !thread.archived && !project.isScratch &&
+                                        thread.automationRun == nil && config?.supportsTools == true,
+                                    automationContext: automationContext,
                                     launchArgs: config?.provider.isAgent == true ? nil : try launchArguments(for: config),
                                     runtime: config.flatMap {
                                         $0.provider.isAgent ? workspace.preferences(for: $0.provider).agentRuntime : nil
@@ -5042,7 +5069,15 @@ final class WorkspaceModel: ObservableObject {
         case let .modelCatalog(catalog, levels):
             applyPiCatalog(catalog, levels)
         case let .ready(history, supportsImages, _):
-            deliverParkedPullRequestWake(turn, history: history, supportsImages: supportsImages)
+            if automationState(turn.thread)?.thread.automationRun?.stage.isQueued == true {
+                deliverParkedAutomation(turn, history: history, supportsImages: supportsImages)
+            } else {
+                deliverParkedPullRequestWake(turn, history: history, supportsImages: supportsImages)
+            }
+        case let .automationTool(request):
+            receiveAutomationTool(request, for: turn.thread, worker: turn.worker)
+        case let .automationToolCancelled(cancellation):
+            cancelAutomationTool(cancellation, threadID: id)
         case let .pullRequestTool(request):
             receivePullRequestTool(request, for: turn.thread, from: turn.worker)
         case let .pullRequestToolCancelled(cancellation):
@@ -5060,7 +5095,7 @@ final class WorkspaceModel: ObservableObject {
         case let .toolApproval(approval):
             guard turn.phase == .running, approval.turnID == turn.turnID, approval.threadID == id else { return }
             if let previous = turn.approval,
-               let continuation = pullRequestApprovals.removeValue(forKey: previous.requestID) {
+               let continuation = appToolApprovals.removeValue(forKey: previous.requestID) {
                 continuation.resume(returning: false)
             }
             turn.approval = approval
@@ -5101,6 +5136,7 @@ final class WorkspaceModel: ObservableObject {
             turn.queueDelivery.paused = true
         case let .finished(turnID, history, error, _):
             guard turnID == turn.turnID else { return }
+            finishAutomationTurn(turn.thread, turnID: turnID, failure: error, completed: turn.phase == .running)
             reconcilePullRequestWakes(history, thread: turn.thread)
             saveTranscriptSnapshot(history, of: turn.thread)
             endParkedTurn(id, error: error)
@@ -5115,11 +5151,16 @@ final class WorkspaceModel: ObservableObject {
     /// Pi has recorded the turn; opening the thread reopens its history and reconciles it.
     private func endParkedTurn(_ threadID: UUID, error: String?) {
         cancelPullRequestCalls(for: threadID)
+        cancelAutomationCalls(for: threadID)
         guard let turn = parkedTurns.removeValue(forKey: threadID) else { return }
+        if let error { failAutomation(turn.thread, message: error) }
         turn.worker.close()
         backgroundTurns[threadID] = nil
         turnStartTimes[threadID] = nil
-        if turn.phase != .connecting || error != nil { recordUnseenTurnEnd(turn.thread, failed: error != nil) }
+        if turn.phase != .connecting || error != nil {
+            let failed = error != nil || automationState(turn.thread)?.thread.automationRun?.stage == .failed
+            recordUnseenTurnEnd(turn.thread, failed: failed)
+        }
         if let error {
             parkedErrors[threadID] = error
             wakeThread(turn.thread)
@@ -5177,6 +5218,7 @@ final class WorkspaceModel: ObservableObject {
     private func connectionFailed(_ message: String) {
         if let pending = pendingThreadLink, pending.worker === process { rejectPendingThreadLink(message) }
         let interruptedTurn = phase.isRunning ? connectedThread : nil
+        if let connectedThread { failAutomation(connectedThread, message: message) }
         shutdown()
         if let interruptedTurn, !workspaceViewed { recordUnseenTurnEnd(interruptedTurn, failed: true) }
         // A snapshot stands in only while the worker opens the thread; a thread that did not open shows none.
@@ -5294,6 +5336,10 @@ final class WorkspaceModel: ObservableObject {
 
     private func receive(_ event: PiEvent, from worker: any PiConnection, account: String?) {
         switch event {
+        case let .automationTool(request):
+            if let key = connectedThread { receiveAutomationTool(request, for: key, worker: worker) }
+        case let .automationToolCancelled(cancellation):
+            if let key = connectedThread { cancelAutomationTool(cancellation, threadID: key.threadID) }
         case let .pullRequestTool(request):
             if let thread = connectedThread { receivePullRequestTool(request, for: thread, from: worker) }
         case let .pullRequestToolCancelled(cancellation):
@@ -5343,6 +5389,7 @@ final class WorkspaceModel: ObservableObject {
             if !confirmWorktreePrompt(in: history), preparingWorktree {
                 submitWorktreePrompt(using: worker)
             }
+            if let connectedThread, deliverSelectedAutomation(connectedThread, worker: worker) { return }
             drainQueue()
             if sendsAfter { send() }
             drainPullRequestWakes(connectedThread)
@@ -5362,7 +5409,7 @@ final class WorkspaceModel: ObservableObject {
             guard phase == .running, approval.turnID == activeTurnID,
                   approval.threadID == conversation?.id else { return }
             if let prior = pendingToolApproval,
-               let continuation = pullRequestApprovals.removeValue(forKey: prior.requestID) {
+               let continuation = appToolApprovals.removeValue(forKey: prior.requestID) {
                 continuation.resume(returning: false)
             }
             pendingToolApproval = approval
@@ -5423,7 +5470,11 @@ final class WorkspaceModel: ObservableObject {
             finishFork(threadID, failure: error)
         case let .finished(turnID, history, error, handled):
             guard activeTurnID == turnID else { return }
+            if let connectedThread {
+                finishAutomationTurn(connectedThread, turnID: turnID, failure: error, completed: phase == .running)
+            }
             cancelPullRequestCalls(for: connectedThread?.threadID)
+            cancelAutomationCalls(for: connectedThread?.threadID)
             stopTimeout?.cancel()
             stopTimeout = nil
             let skipped = queueDelivery.skipAfterTurn
@@ -5446,7 +5497,10 @@ final class WorkspaceModel: ObservableObject {
             stream.setActivity("")
             repositoryRevision += 1
             phase = .ready
-            if !workspaceViewed, let thread = connectedThread { recordUnseenTurnEnd(thread, failed: error != nil) }
+            if !workspaceViewed, let thread = connectedThread {
+                let failed = error != nil || automationState(thread)?.thread.automationRun?.stage == .failed
+                recordUnseenTurnEnd(thread, failed: failed)
+            }
             if error != nil { wakeForRuntimeRequest() }
             reconcileComposerSubmission(in: history, ended: true, handled: handled && error == nil)
             reconcileQueue(history)
@@ -6067,7 +6121,7 @@ extension WorkspaceModel {
         try persist(updated, navigation: .replace)
     }
 
-    private func pullRequestTurnIsRunning(_ key: ThreadKey, turnID: UUID, worker: any PiConnection) -> Bool {
+    private func appToolTurnIsRunning(_ key: ThreadKey, turnID: UUID, worker: any PiConnection) -> Bool {
         if process === worker {
             return connectedThread == key && phase == .running && activeTurnID == turnID
         }
@@ -6077,7 +6131,7 @@ extension WorkspaceModel {
 
     private func receivePullRequestTool(_ request: PullRequestToolRequest, for key: ThreadKey, from worker: any PiConnection) {
         guard request.threadID == key.threadID, pullRequestCalls[request.requestID] == nil,
-              pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker) else { return }
+              appToolTurnIsRunning(key, turnID: request.turnID, worker: worker) else { return }
 
         let task = Task { [weak self, weak worker] in
             guard let self, let worker else { return }
@@ -6095,7 +6149,7 @@ extension WorkspaceModel {
                 result = .init(requestID: request.requestID, threadID: key.threadID, turnID: request.turnID,
                                resultJSON: nil, error: error.localizedDescription)
             }
-            guard !Task.isCancelled, self.pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker) else { return }
+            guard !Task.isCancelled, self.appToolTurnIsRunning(key, turnID: request.turnID, worker: worker) else { return }
             try? worker.send(result)
         }
         pullRequestCalls[request.requestID] = (request, task)
@@ -6104,14 +6158,17 @@ extension WorkspaceModel {
     private func cancelPullRequestCall(_ id: UUID) {
         guard let call = pullRequestCalls[id] else { return }
         call.1.cancel()
-        if let continuation = pullRequestApprovals.removeValue(forKey: id.uuidString) {
-            if pendingToolApproval?.requestID == id.uuidString { pendingToolApproval = nil }
-            if let turn = parkedTurns[call.0.threadID], turn.approval?.requestID == id.uuidString {
-                turn.approval = nil
-                backgroundTurns[call.0.threadID] = turn.status
-            }
-            continuation.resume(returning: false)
+        cancelAppToolApproval(id, threadID: call.0.threadID)
+    }
+
+    private func cancelAppToolApproval(_ id: UUID, threadID: UUID) {
+        guard let continuation = appToolApprovals.removeValue(forKey: id.uuidString) else { return }
+        if pendingToolApproval?.requestID == id.uuidString { pendingToolApproval = nil }
+        if let turn = parkedTurns[threadID], turn.approval?.requestID == id.uuidString {
+            turn.approval = nil
+            backgroundTurns[threadID] = turn.status
         }
+        continuation.resume(returning: false)
     }
 
     private func cancelPullRequestCalls(for threadID: UUID?) {
@@ -6131,17 +6188,22 @@ extension WorkspaceModel {
         let id = request.requestID.uuidString
         let approval = ToolApproval(requestID: id, threadID: key.threadID, turnID: request.turnID,
                                     tool: request.name.rawValue, details: "\(target)\n\n\(request.argumentsJSON)")
+        return await approveAppTool(approval, key: key, worker: worker)
+    }
+
+    private func approveAppTool(_ approval: ToolApproval, key: ThreadKey, worker: any PiConnection) async -> Bool {
+        let id = approval.requestID
         return await withCheckedContinuation { continuation in
-            guard !Task.isCancelled, pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker) else {
+            guard !Task.isCancelled, appToolTurnIsRunning(key, turnID: approval.turnID, worker: worker) else {
                 continuation.resume(returning: false)
                 return
             }
             if process === worker, pendingToolApproval == nil {
-                pullRequestApprovals[id] = continuation
+                appToolApprovals[id] = continuation
                 pendingToolApproval = approval
                 wakeForRuntimeRequest()
             } else if let turn = parkedTurns[key.threadID], turn.worker === worker, turn.approval == nil {
-                pullRequestApprovals[id] = continuation
+                appToolApprovals[id] = continuation
                 turn.approval = approval
                 backgroundTurns[key.threadID] = turn.status
                 wakeThread(key)
@@ -6182,7 +6244,7 @@ extension WorkspaceModel {
         let permission = state.project.toolPermission
         let validateTurn: GitHubAgentPullRequests.BeforeWrite = {
             try Task.checkCancellation()
-            guard self.pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker),
+            guard self.appToolTurnIsRunning(key, turnID: request.turnID, worker: worker),
                   let current = self.pullRequestThread(key), current.project.toolPermission == permission,
                   current.thread.workingLocation.directory(in: current.project) == directory else {
                 throw WorkspaceError("The owning thread's checkout or access changed. Retry the tool.")
@@ -6726,6 +6788,8 @@ extension WorkspaceModel {
               thread.composerText?.isEmpty != false, (thread.composerAttachments ?? []).isEmpty,
               (thread.queuedMessages ?? []).isEmpty, (thread.pullRequestWatches ?? []).isEmpty,
               (thread.pullRequestWakes ?? []).isEmpty, parkedTurns[thread.id] == nil,
+              thread.automationRun?.stage == nil || thread.automationRun?.stage == .finished ||
+                  thread.automationRun?.stage == .declined || thread.automationRun?.stage == .failed,
               !TerminalSessionView.hasRunningJobs(in: thread.id),
               pendingAttachmentImports[attachmentTarget(for: thread.id)] == nil, fileSaves.pendingFiles(for: thread.id).isEmpty,
               !(thread.sideChats ?? []).contains(where: { !$0.draft.isEmpty || !($0.attachments ?? []).isEmpty || $0.submissionID != nil }),
@@ -6794,13 +6858,7 @@ extension WorkspaceModel {
         do {
             let command = try openCommand(project: state.project, thread: state.thread, store: store)
             guard command.pullRequestTools == true else { return }
-            let worker = try conversationWorker(store, command: command)
-            let turn = ParkedTurn(thread: key, worker: worker, model: command.config, turnID: UUID(),
-                                  phase: .connecting, messages: [], partial: "", activity: "", approval: nil,
-                                  question: nil, queueDelivery: .init(), supportsImages: false)
-            installParkedTurn(turn)
-            do { try worker.send(command) }
-            catch { endParkedTurn(key.threadID, error: error.localizedDescription) }
+            try startBackgroundTurn(key, command: command, store: store)
         } catch {
             parkedErrors[key.threadID] = error.localizedDescription
         }
@@ -6829,5 +6887,411 @@ extension WorkspaceModel {
         } catch {
             endParkedTurn(turn.thread.threadID, error: error.localizedDescription)
         }
+    }
+}
+
+extension WorkspaceModel {
+    var automationTasks: [AutomationTask] { workspace.automationTasks ?? [] }
+
+    @discardableResult
+    func saveAutomation(_ draft: AutomationTask) throws -> AutomationTask {
+        guard projects.contains(where: { $0.id == draft.projectID }) else {
+            throw WorkspaceError("Choose a registered project.")
+        }
+        let previous = automationTasks.first { $0.id == draft.id }
+        return try saveApprovedAutomation(draft.configured(replacing: previous, at: now()), previous: previous)
+    }
+
+    func deleteAutomation(_ id: UUID) throws {
+        var updated = workspace
+        updated.automationTasks = automationTasks.filter { $0.id != id }
+        try persist(updated, navigation: .replace)
+        automationErrors[id] = nil
+    }
+
+    func runAutomationNow(_ id: UUID) throws {
+        guard let index = automationTasks.firstIndex(where: { $0.id == id }),
+              !automationTasks[index].trigger.isGitHub else { return }
+        try enqueueTimedAutomation(at: index, manual: true)
+        drainAutomationRuns()
+    }
+
+    private func enqueueTimedAutomation(at index: Int, manual: Bool) throws {
+        let task = automationTasks[index]
+        var updated = workspace
+        guard let project = updated.projects.firstIndex(where: { $0.id == task.projectID && $0.detached != true }) else {
+            throw WorkspaceError("The scheduled task’s project is unavailable.")
+        }
+        let date = now()
+        let thread = updated.addAutomationRun(for: task, projectIndex: project, at: date)
+        updated.automationTasks?[index].lastThreadID = thread
+        if !manual, let scheduled = task.nextRunAt {
+            updated.automationTasks?[index].nextRunAt = task.trigger.nextRun(after: date, since: scheduled)
+        }
+        try persist(updated, navigation: .replace)
+    }
+
+    private func startAutomationLoop() {
+        guard automationLoop == nil else { return }
+        automationLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                guard self != nil else { return }
+                self?.advanceAutomations()
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+    }
+
+    func advanceAutomations() {
+        let date = now()
+        for (index, task) in automationTasks.enumerated() where task.enabled && task.nextRunAt.map({ $0 <= date }) == true {
+            do {
+                try enqueueTimedAutomation(at: index, manual: false)
+                automationErrors[task.id] = nil
+            } catch {
+                automationErrors[task.id] = error.localizedDescription
+            }
+        }
+        drainAutomationRuns()
+        guard automationGitHubPoll == nil, nextAutomationPoll.map({ $0 <= date }) ?? true,
+              automationTasks.contains(where: { $0.enabled && $0.trigger.isGitHub }) else { return }
+        nextAutomationPoll = date.addingTimeInterval(60)
+        automationGitHubPoll = Task { [weak self] in
+            await self?.pollGitHubAutomations()
+            self?.automationGitHubPoll = nil
+        }
+    }
+
+    func pollGitHubAutomations() async {
+        for task in automationTasks where task.enabled && task.trigger.isGitHub {
+            guard !Task.isCancelled else { return }
+            do {
+                try await pollGitHubAutomation(task)
+                if automationTasks.contains(where: { $0.id == task.id }) { automationErrors[task.id] = nil }
+            } catch is CancellationError {
+                return
+            } catch {
+                if automationTasks.contains(where: { $0.id == task.id }) { automationErrors[task.id] = error.localizedDescription }
+            }
+        }
+        drainAutomationRuns()
+    }
+
+    private func pollGitHubAutomation(_ task: AutomationTask) async throws {
+        guard case let .github(kind, label) = task.trigger, var cursor = task.cursor else { return }
+        guard let project = projects.first(where: { $0.id == task.projectID }) else {
+            throw WorkspaceError("The scheduled task’s project is unavailable.")
+        }
+        let reader = makeGitHubReader(project.path)
+        let repository = try await reader.repository()
+        if let pinned = cursor.repository, pinned != repository.slug {
+            throw WorkspaceError("The project’s GitHub repository changed. Create a new task for this repository.")
+        }
+        let items = try await reader.automationItems(in: repository, after: cursor)
+        _ = try await reader.repository(matching: repository)
+        var updated = workspace
+        guard let taskIndex = automationTasks.firstIndex(of: task),
+              let projectIndex = updated.projects.firstIndex(where: {
+                  $0.id == project.id && $0.path == project.path && $0.detached != true
+              }) else { return }
+
+        cursor.repository = repository.slug
+        var lastThread = task.lastThreadID
+        for item in items {
+            cursor.record(item)
+            if item.matches(kind: kind, label: label), let context = item.context(in: repository) {
+                lastThread = updated.addAutomationRun(for: task, projectIndex: projectIndex, at: now(), context: context)
+            }
+        }
+        if cursor != task.cursor {
+            updated.automationTasks?[taskIndex].cursor = cursor
+            updated.automationTasks?[taskIndex].lastThreadID = lastThread
+            try persist(updated, navigation: .replace)
+        }
+    }
+
+    private func automationState(_ key: ThreadKey) -> (project: Project, thread: Conversation)? {
+        guard let project = projects.first(where: { $0.id == key.projectID }),
+              let thread = project.conversations.first(where: { $0.id == key.threadID && !$0.archived }),
+              thread.automationRun != nil else { return nil }
+        return (project, thread)
+    }
+
+    private func recoverInterruptedAutomations() {
+        var updated = workspace
+        var changed = false
+        for project in updated.projects.indices {
+            for thread in updated.projects[project].conversations.indices {
+                guard var run = updated.projects[project].conversations[thread].automationRun,
+                      let turnID = run.stage.turnID else { continue }
+                run.conclude(turnID: turnID, failure: String(localized: "The app closed before this run finished."))
+                updated.projects[project].conversations[thread].automationRun = run
+                updated.projects[project].conversations[thread].unseenTurnEnd = .failed
+                changed = true
+            }
+        }
+        if changed {
+            do { try persist(updated, navigation: .replace) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func storeAutomationRun(_ run: AutomationRun, in key: ThreadKey, model: ModelSettings? = nil) throws {
+        var updated = workspace
+        guard let project = updated.projects.firstIndex(where: { $0.id == key.projectID }),
+              let thread = updated.projects[project].conversations.firstIndex(where: { $0.id == key.threadID }) else {
+            throw WorkspaceError("The scheduled task’s thread is unavailable.")
+        }
+        updated.projects[project].conversations[thread].automationRun = run
+        if let model { updated.projects[project].conversations[thread].historyModel = model }
+        if run.stage == .failed { updated.projects[project].conversations[thread].unseenTurnEnd = .failed }
+        try persist(updated, navigation: .replace)
+    }
+
+    private func drainAutomationRuns() {
+        guard let store else { return }
+        var availableSlots = 4 - parkedTurns.values.count { automationState($0.thread) != nil }
+        for project in projects {
+            for thread in project.conversations where !thread.archived && thread.automationRun?.stage.isQueued == true {
+                let key = ThreadKey(projectID: project.id, threadID: thread.id)
+                guard parkedTurns[thread.id] == nil else { continue }
+                if key == openThreadKey {
+                    if phase == .ready, let process, connectedThread == key {
+                        _ = deliverSelectedAutomation(key, worker: process)
+                    } else if phase == .closed && !operationsInProgress {
+                        connect(keepingThread: true)
+                    }
+                    continue
+                }
+                guard connectedThread != key, availableSlots > 0 else { continue }
+                do {
+                    let command = try openCommand(project: project, thread: thread, store: store)
+                    try startBackgroundTurn(key, command: command, store: store)
+                    availableSlots -= 1
+                } catch {
+                    failAutomation(key, message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func startBackgroundTurn(_ key: ThreadKey, command: OpenConversation, store: WorkspaceStore) throws {
+        let worker = try conversationWorker(store, command: command)
+        let turn = ParkedTurn(thread: key, worker: worker, model: command.config, turnID: UUID(),
+                              phase: .connecting, messages: [], partial: "", activity: "", approval: nil,
+                              question: nil, queueDelivery: .init(), supportsImages: false)
+        installParkedTurn(turn)
+        do { try worker.send(command) }
+        catch { endParkedTurn(key.threadID, error: error.localizedDescription) }
+    }
+
+    private func claimAutomation(_ key: ThreadKey, turnID: UUID, model: ModelSettings?) throws -> String? {
+        guard let state = automationState(key), var run = state.thread.automationRun,
+              let prompt = run.claim(turnID: turnID) else { return nil }
+        // Saving the claim before transmission gives each stage at-most-once delivery across restarts.
+        try storeAutomationRun(run, in: key, model: model)
+        return prompt
+    }
+
+    private func deliverParkedAutomation(_ turn: ParkedTurn, history: [ChatMessage], supportsImages: Bool) {
+        guard turn.phase == .connecting else { return }
+        do {
+            guard let prompt = try claimAutomation(turn.thread, turnID: turn.turnID, model: turn.model) else {
+                endParkedTurn(turn.thread.threadID, error: nil)
+                return
+            }
+            try turn.worker.send(SendPrompt(turnID: turn.turnID, text: prompt))
+            turn.phase = .running
+            turn.messages = history
+            turn.supportsImages = supportsImages
+            turnStartTimes[turn.thread.threadID] = now()
+        } catch {
+            endParkedTurn(turn.thread.threadID, error: error.localizedDescription)
+        }
+    }
+
+    private func deliverSelectedAutomation(_ key: ThreadKey, worker: any PiConnection) -> Bool {
+        guard phase == .ready, !operationsInProgress, queueEdit == nil,
+              automationState(key)?.thread.automationRun?.stage.isQueued == true else { return false }
+        do {
+            let turnID = UUID()
+            guard let prompt = try claimAutomation(key, turnID: turnID, model: connectedModel) else { return false }
+            try beginTurn(prompt, using: worker, watchWake: true, turnID: turnID)
+        } catch {
+            failAutomation(key, message: error.localizedDescription)
+        }
+        return true
+    }
+
+    private func finishAutomationTurn(_ key: ThreadKey, turnID: UUID, failure: String?, completed: Bool) {
+        guard var run = automationState(key)?.thread.automationRun, run.stage.turnID == turnID else { return }
+        let failure = failure ?? (completed ? nil : String(localized: "The scheduled turn stopped before it finished."))
+        run.conclude(turnID: turnID, failure: failure)
+        do { try storeAutomationRun(run, in: key) }
+        catch { self.error = error.localizedDescription }
+        if run.stage == .waitingForApproval { wakeThread(key) }
+    }
+
+    private func failAutomation(_ key: ThreadKey, message: String) {
+        guard var run = automationState(key)?.thread.automationRun,
+              run.stage.isQueued || run.stage.turnID != nil else { return }
+        run.stage = .failed
+        run.failure = message
+        do { try storeAutomationRun(run, in: key) }
+        catch { self.error = error.localizedDescription }
+    }
+
+    var automationApproval: ToolApproval? {
+        guard !phase.isRunning, let conversation, let run = conversation.automationRun,
+              run.stage == .waitingForApproval, let prompt = run.fixPrompt else { return nil }
+        return ToolApproval(requestID: run.id.uuidString, threadID: conversation.id, turnID: run.id,
+                            tool: "automation", details: prompt, title: String(localized: "Run the configured fix?"))
+    }
+
+    func decideAutomation(_ approval: ToolApproval, decision: ToolApprovalDecision) {
+        guard let key = openThreadKey, key.threadID == approval.threadID,
+              let current = automationApproval, current.requestID == approval.requestID,
+              var run = conversation?.automationRun else { return }
+        run.decide(decision)
+        do {
+            try storeAutomationRun(run, in: key)
+            if decision == .approve { drainAutomationRuns() }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+extension WorkspaceModel {
+    private func receiveAutomationTool(_ request: AutomationToolRequest, for key: ThreadKey, worker: any PiConnection) {
+        guard request.threadID == key.threadID, automationCalls[request.requestID] == nil,
+              appToolTurnIsRunning(key, turnID: request.turnID, worker: worker) else { return }
+        let task = Task { [weak self, weak worker] in
+            guard let self, let worker else { return }
+            defer { self.automationCalls[request.requestID] = nil }
+            var result = AutomationToolResult(request)
+            do {
+                let value = try await self.runAutomationTool(request, key: key, worker: worker)
+                let data = try JSONSerialization.data(withJSONObject: value)
+                guard data.count <= 2 * 1024 * 1024 else {
+                    throw WorkspaceError("The task list is too large. Request a specific scheduled task.")
+                }
+                result.resultJSON = String(decoding: data, as: UTF8.self)
+            } catch {
+                result.error = error.localizedDescription
+            }
+            guard !Task.isCancelled, self.appToolTurnIsRunning(key, turnID: request.turnID, worker: worker) else { return }
+            try? worker.send(result)
+        }
+        automationCalls[request.requestID] = (request, task)
+    }
+
+    private func cancelAutomationCall(_ id: UUID) {
+        guard let call = automationCalls[id] else { return }
+        call.1.cancel()
+        cancelAppToolApproval(id, threadID: call.0.threadID)
+    }
+
+    private func cancelAutomationCalls(for threadID: UUID?) {
+        guard let threadID else { return }
+        for (id, call) in automationCalls where call.0.threadID == threadID { cancelAutomationCall(id) }
+    }
+
+    private func cancelAutomationTool(_ cancellation: AutomationToolCancellation, threadID: UUID) {
+        guard let request = automationCalls[cancellation.requestID]?.0, request.threadID == threadID,
+              cancellation.threadID == threadID, cancellation.turnID == request.turnID else { return }
+        cancelAutomationCall(cancellation.requestID)
+    }
+
+    private func runAutomationTool(_ request: AutomationToolRequest, key: ThreadKey, worker: any PiConnection)
+        async throws -> [String: Any] {
+        guard let source = projects.first(where: { $0.id == key.projectID }),
+              let thread = source.conversations.first(where: { $0.id == key.threadID && !$0.archived }),
+              thread.automationRun == nil else { throw WorkspaceError("Scheduled task tools are unavailable in this thread.") }
+        let input = try request.arguments()
+        guard let target = projects.first(where: { $0.id == (input.projectId ?? source.id) }) else {
+            throw WorkspaceError("Choose a registered project.")
+        }
+        let tasks = automationTasks.filter { $0.projectID == target.id }
+        let existing = tasks.first { $0.id == input.scheduledTaskId }
+        switch request.name {
+        case .list:
+            return ["tasks": tasks.filter { input.scheduledTaskId == nil || $0.id == input.scheduledTaskId }.map(automationToolFields)]
+        case .save:
+            guard input.scheduledTaskId == nil || existing != nil,
+                  let prompt = input.prompt ?? existing?.prompt,
+                  let trigger = try input.schedule?.trigger() ?? existing?.trigger else {
+                throw WorkspaceError("Provide a prompt and schedule for a new task, or choose an existing task.")
+            }
+            let draft = AutomationTask(id: existing?.id ?? UUID(), projectID: target.id,
+                                       title: input.title ?? existing?.title ?? "", prompt: prompt,
+                                       fixPrompt: input.fixPrompt ?? existing?.fixPrompt,
+                                       trigger: trigger, enabled: input.enabled ?? existing?.enabled ?? true)
+            let validated = try draft.configured(replacing: existing, at: now())
+            let preview = try JSONSerialization.data(withJSONObject: automationToolFields(validated),
+                                                     options: [.prettyPrinted, .sortedKeys])
+            let approval = ToolApproval(requestID: request.requestID.uuidString, threadID: key.threadID,
+                                        turnID: request.turnID, tool: request.name.rawValue,
+                                        details: "\(target.displayTitle)\n\n" + String(decoding: preview, as: UTF8.self),
+                                        title: String(localized: "Save this scheduled task?"))
+            try await requireAutomationToolApproval(approval, for: existing, key: key, worker: worker)
+            // A once schedule can become due while the user reviews its configuration.
+            return automationToolFields(try saveApprovedAutomation(validated, previous: existing))
+        case .delete:
+            guard let existing else { throw WorkspaceError("Choose an existing scheduled task.") }
+            let approval = ToolApproval(requestID: request.requestID.uuidString, threadID: key.threadID,
+                                        turnID: request.turnID, tool: request.name.rawValue,
+                                        details: "\(target.displayTitle)\n\n\(existing.title)\n\(existing.prompt)",
+                                        title: String(localized: "Delete this scheduled task?"))
+            try await requireAutomationToolApproval(approval, for: existing, key: key, worker: worker)
+            try deleteAutomation(existing.id)
+            return ["scheduledTaskId": existing.id.uuidString, "deleted": true]
+        }
+    }
+
+    private func saveApprovedAutomation(_ task: AutomationTask, previous: AutomationTask?) throws -> AutomationTask {
+        guard projects.contains(where: { $0.id == task.projectID }),
+              automationTasks.first(where: { $0.id == task.id }) == previous else {
+            throw WorkspaceError("The scheduled task changed. Review it and try again.")
+        }
+        var updated = workspace
+        var tasks = automationTasks
+        if let index = tasks.firstIndex(where: { $0.id == task.id }) { tasks[index] = task }
+        else { tasks.append(task) }
+        updated.automationTasks = tasks
+        try persist(updated, navigation: .replace)
+        automationErrors[task.id] = nil
+        return task
+    }
+
+    private func requireAutomationToolApproval(_ approval: ToolApproval, for existing: AutomationTask?,
+                                               key: ThreadKey, worker: any PiConnection) async throws {
+        guard await approveAppTool(approval, key: key, worker: worker),
+              !Task.isCancelled, appToolTurnIsRunning(key, turnID: approval.turnID, worker: worker) else {
+            throw WorkspaceError("The scheduled task change was not approved.")
+        }
+        if let existing, automationTasks.first(where: { $0.id == existing.id }) != existing {
+            throw WorkspaceError("The scheduled task changed. Review it and try again.")
+        }
+    }
+
+    private func automationToolFields(_ task: AutomationTask) -> [String: Any] {
+        let stage = projects.first { $0.id == task.projectID }?.conversations.first { $0.id == task.lastThreadID }?
+            .automationRun?.stage
+        let status: String
+        switch stage {
+        case .none: status = "never"
+        case .finished, .declined: status = "succeeded"
+        case .failed: status = "failed"
+        case .waitingForApproval: status = "waitingForApproval"
+        default: status = "running"
+        }
+        return [
+            "scheduledTaskId": task.id.uuidString, "projectId": task.projectID.uuidString,
+            "prompt": task.prompt, "title": task.title, "enabled": task.enabled, "schedule": task.trigger.toolFields,
+            "fixPrompt": task.fixPrompt as Any? ?? NSNull(),
+            "nextRunAt": task.nextRunAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull(),
+            "lastThreadId": task.lastThreadID?.uuidString as Any? ?? NSNull(), "lastRunStatus": status
+        ]
     }
 }
