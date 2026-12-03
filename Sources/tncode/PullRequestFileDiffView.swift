@@ -16,7 +16,18 @@ struct PullRequestFileDiffView: View {
     }
 
     private struct HunkAnchor: Hashable {
+        let path: String
         let id: Int
+    }
+
+    private struct LineAnchor: Hashable {
+        let path: String
+        let id: Int
+    }
+
+    private struct RevealScroll: Equatable {
+        let request: UUID?
+        let row: Int?
     }
 
     private enum ContextIntent {
@@ -44,6 +55,9 @@ struct PullRequestFileDiffView: View {
     let wrap: Bool
     let hideWhitespace: Bool
     let reveal: PullRequestCodeReveal.Target?
+    let revealID: UUID?
+    let viewportWidth: CGFloat
+    let proxy: ScrollViewProxy
     let retry: () -> Void
     let loadContext: (PullRequestDiff) async throws -> PullRequestDiffContext
     let revisionChanged: (Error) -> Void
@@ -78,8 +92,8 @@ struct PullRequestFileDiffView: View {
             if let editor { noteEditor(editor) }
             if let selection, editor == nil { selectionActions(selection) }
         }
-        .task {
-            guard let diff, context == nil, mayExpandContext(diff),
+        .task(id: revealID) {
+            guard let diff, mayExpandContext(diff),
                   revealAddresses.contains(where: { address in
                       !diff.hunks.contains { $0.lines.contains { $0.address(on: address.side) == address } }
                   }) else { return }
@@ -140,7 +154,9 @@ struct PullRequestFileDiffView: View {
         let lineWidth = wrap ? 0 : lines.lazy.map {
             ceil((($0.text.replacingOccurrences(of: "\t", with: "    ")) as NSString).size(withAttributes: [.font: font]).width)
         }.max() ?? 0
-        let gutterWidth = max(36, ceil(font.maximumAdvancement.width * 4))
+        let highestLine = diff.hunks.last.map { max($0.new.upperBound, $0.old.upperBound) } ?? 1
+        let gutterWidth = max(24, ceil(("0" as NSString).size(withAttributes: [.font: font]).width * CGFloat(String(highestLine).count)) + 4)
+        let contentWidth = max(viewportWidth, split ? 2 * (gutterWidth + lineWidth + 16) : 2 * gutterWidth + lineWidth + 16)
 
         return VStack(alignment: .leading, spacing: 6) {
             if let (error, intent) = contextFailure {
@@ -161,65 +177,64 @@ struct PullRequestFileDiffView: View {
                 Text("The linked line is outside the displayed diff.")
                     .t3Font(.caption).foregroundStyle(.secondary)
             }
-            GeometryReader { viewport in
-                let contentWidth = max(viewport.size.width, split ? 2 * (gutterWidth + lineWidth + 36) : 2 * gutterWidth + lineWidth + 36)
-                ScrollViewReader { proxy in
-                    VStack(alignment: .leading, spacing: 4) {
-                        if hunks.count(where: { !$0.1.isEmpty }) > 1 {
-                            Menu("Jump to hunk") {
-                                ForEach(hunks.filter { !$0.1.isEmpty }, id: \.0.id) { hunk, _ in
-                                    Button {
-                                        proxy.scrollTo(HunkAnchor(id: hunk.id), anchor: .top)
-                                    } label: {
-                                        Text(verbatim: hunk.header)
-                                    }
-                                }
-                            }
-                            .fixedSize()
-                            .t3Font(.caption)
-                        }
-                        ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                ForEach(0...hunks.count, id: \.self) { index in
-                                    if context == nil, showExpanders,
-                                       gaps[index] != nil || index == hunks.count {
-                                        contextControl(before: index, hunkCount: hunks.count, gap: gaps[index],
-                                                       range: gaps[index]?.new, width: viewport.size.width)
-                                    }
-                                    ForEach(sections[index]) { section in
-                                        switch section {
-                                        case .hidden(let range):
-                                            contextControl(before: index, hunkCount: hunks.count, gap: gaps[index],
-                                                           range: range, width: viewport.size.width)
-                                        case .lines(_, let lines):
-                                            ForEach(lines) { line in
-                                                annotatedRow(.init(old: line, new: line), diff: diff, annotations: annotations,
-                                                             contentWidth: contentWidth, viewportWidth: viewport.size.width, gutterWidth: gutterWidth)
-                                            }
-                                        }
-                                    }
-                                    if index < hunks.count, !hunks[index].1.isEmpty {
-                                        let (hunk, rows) = hunks[index]
-                                        hunkHeader(hunk).id(HunkAnchor(id: hunk.id))
-                                        ForEach(rows) { row in
-                                            annotatedRow(row, diff: diff, annotations: annotations,
-                                                         contentWidth: contentWidth, viewportWidth: viewport.size.width, gutterWidth: gutterWidth)
-                                        }
-                                    }
-                                }
-                                if hunks.allSatisfy({ $0.1.isEmpty }) && expandedLines.isEmpty {
-                                    Text("No diff lines to display.").t3Font(.caption).foregroundStyle(.secondary).padding(8)
-                                }
-                                unplacedAnnotations(orphanThreads, orphanNotes)
-                                    .frame(width: viewport.size.width, alignment: .leading)
-                            }
-                            .frame(width: contentWidth, alignment: .leading)
-                        }
-                        .accessibilityIdentifier("pr-file-diff-text")
-                        .task(id: revealRow) {
-                            if let revealRow { proxy.scrollTo(revealRow, anchor: .center) }
+            if hunks.count(where: { !$0.1.isEmpty }) > 1 {
+                Menu("Jump to hunk") {
+                    ForEach(hunks.filter { !$0.1.isEmpty }, id: \.0.id) { hunk, _ in
+                        Button {
+                            proxy.scrollTo(HunkAnchor(path: file.path, id: hunk.id), anchor: .top)
+                        } label: {
+                            Text(verbatim: hunk.header)
                         }
                     }
+                }
+                .fixedSize()
+                .t3Font(.caption)
+            }
+            let content = LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(0...hunks.count, id: \.self) { index in
+                    if context == nil, showExpanders,
+                       gaps[index] != nil || index == hunks.count {
+                        contextControl(before: index, hunkCount: hunks.count, gap: gaps[index],
+                                       range: gaps[index]?.new, width: viewportWidth)
+                    }
+                    ForEach(sections[index]) { section in
+                        switch section {
+                        case .hidden(let range):
+                            contextControl(before: index, hunkCount: hunks.count, gap: gaps[index],
+                                           range: range, width: viewportWidth)
+                        case .lines(_, let lines):
+                            ForEach(lines) { line in
+                                annotatedRow(.init(old: line, new: line), diff: diff, annotations: annotations,
+                                             contentWidth: contentWidth, viewportWidth: viewportWidth, gutterWidth: gutterWidth)
+                            }
+                        }
+                    }
+                    if index < hunks.count, !hunks[index].1.isEmpty {
+                        let (hunk, rows) = hunks[index]
+                        if hunks.count > 1 { hunkHeader(hunk).id(HunkAnchor(path: file.path, id: hunk.id)) }
+                        ForEach(rows) { row in
+                            annotatedRow(row, diff: diff, annotations: annotations,
+                                         contentWidth: contentWidth, viewportWidth: viewportWidth, gutterWidth: gutterWidth)
+                        }
+                    }
+                }
+                if hunks.allSatisfy({ $0.1.isEmpty }) && expandedLines.isEmpty {
+                    Text("No diff lines to display.").t3Font(.caption).foregroundStyle(.secondary).padding(8)
+                }
+                unplacedAnnotations(orphanThreads, orphanNotes)
+                    .frame(width: viewportWidth, alignment: .leading)
+            }
+            .frame(width: contentWidth, alignment: .leading)
+            Group {
+                if wrap { content }
+                else { ScrollView(.horizontal) { content } }
+            }
+            .accessibilityIdentifier("pr-file-diff-text")
+            .task(id: RevealScroll(request: revealID, row: revealRow)) {
+                if let revealRow {
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(LineAnchor(path: file.path, id: revealRow), anchor: .center)
                 }
             }
         }
@@ -238,7 +253,7 @@ struct PullRequestFileDiffView: View {
                 }
             }
         }
-        .id(row.id)
+        .id(LineAnchor(path: file.path, id: row.id))
     }
 
     private var revealAddresses: [Address] { [reveal?.start, reveal?.end].compactMap { $0 } }
@@ -338,8 +353,11 @@ struct PullRequestFileDiffView: View {
             }
         } else if let line = row.new ?? row.old {
             HStack(alignment: .top, spacing: 0) {
-                gutter(line.address(on: .left), width: gutterWidth, diff: diff)
-                gutter(line.address(on: .right), width: gutterWidth, diff: diff)
+                Rectangle().fill(changeColor(line)).frame(width: 3)
+                if line.kind == .context {
+                    gutter(line.address(on: .left), width: gutterWidth, diff: diff)
+                }
+                gutter(line.address(on: line.kind == .removal ? .left : .right), width: gutterWidth, diff: diff)
                 lineText(line)
             }
             .background(lineColor(line))
@@ -361,12 +379,14 @@ struct PullRequestFileDiffView: View {
     }
 
     private func lineText(_ line: PullRequestDiff.Line) -> some View {
-        Text(verbatim: line.marker + " " + line.text.replacingOccurrences(of: "\t", with: "    "))
+        Text(verbatim: line.text.isEmpty ? " " : line.text.replacingOccurrences(of: "\t", with: "    "))
             .t3CodeFont()
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .accessibilityLabel(Text(verbatim: line.marker + " " + line.text))
             .accessibilityIdentifier("pr-file-diff-line-\(line.id)")
     }
 
@@ -408,11 +428,19 @@ struct PullRequestFileDiffView: View {
         return address.side == start.side && (min(start.number, end.number)...max(start.number, end.number)).contains(address.number)
     }
 
+    private func changeColor(_ line: PullRequestDiff.Line) -> Color {
+        switch line.kind {
+        case .context: .clear
+        case .addition: .green
+        case .removal: .red
+        }
+    }
+
     private func lineColor(_ line: PullRequestDiff.Line) -> Color {
         switch line.kind {
         case .context: .clear
-        case .addition: .green.opacity(0.13)
-        case .removal: .red.opacity(0.13)
+        case .addition: .green.opacity(0.09)
+        case .removal: .red.opacity(0.08)
         }
     }
 

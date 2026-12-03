@@ -277,6 +277,87 @@ final class PullRequestCodeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testPanelPrefetchJoinsOpenAndRevisitingFileUsesTheSamePatch() async throws {
+        let fixture = try Fixture()
+        let session = PullRequestCodeSession()
+        try fixture.setMode("slow-page")
+        async let warm: Void = session.prefetch(reader: fixture.reader, details: fixture.details)
+        async let open: Void = session.activate(reader: fixture.reader, details: fixture.details, selectedCommit: nil, reveal: nil)
+        _ = await (warm, open)
+        let file = try XCTUnwrap(session.files.first)
+        let requests = try fixture.requests()
+        XCTAssertEqual(requests.filter { $0.contains("/files?") }.count, 1)
+        XCTAssertEqual(requests.filter { $0.hasSuffix("pulls/18") }.count, 2)
+        XCTAssertFalse(requests.contains("graphql"))
+
+        XCTAssertTrue(session.isFolded(file.path))
+        let reveal = PullRequestCodeReveal(path: file.path, line: 1)
+        await session.activate(reader: fixture.reader, details: fixture.details, selectedCommit: nil, reveal: reveal)
+        let first = try XCTUnwrap(session.selection)
+        let document = session.document(for: file)
+        XCTAssertFalse(session.isFolded(file.path))
+        XCTAssertEqual(document.diff?.hunks.first?.lines.last?.text, "after")
+        await session.activate(reader: fixture.reader, details: fixture.details, selectedCommit: nil, reveal: reveal)
+        XCTAssertEqual(session.selection, first)
+        XCTAssertTrue(session.document(for: file) === document)
+        await session.activate(reader: fixture.reader, details: fixture.details, selectedCommit: nil,
+                               reveal: PullRequestCodeReveal(path: file.path, line: 1))
+        XCTAssertNotEqual(session.selection?.id, first.id)
+        XCTAssertEqual(try fixture.requests(), requests)
+    }
+
+    @MainActor
+    func testDetailsRevisionSkipsRedundantReadAndRejectsBaseMovement() async throws {
+        let fixture = try Fixture()
+        var details = fixture.details
+        details.baseOID = String(repeating: "c", count: 40)
+        details.changedFiles = 2
+        let session = PullRequestCodeSession()
+        await session.prefetch(reader: fixture.reader, details: details)
+        XCTAssertEqual(session.files.count, 2)
+        XCTAssertEqual(try fixture.requests(), [
+            "repos/foreign/repo/pulls/18/files?per_page=30&page=1",
+            "repos/foreign/repo/pulls/18",
+        ])
+        // A different base with the same head starts a new read. The fixture still serves the old base.
+        details.baseOID = String(repeating: "d", count: 40)
+        await session.prefetch(reader: fixture.reader, details: details)
+        XCTAssertTrue(session.files.isEmpty)
+        XCTAssertTrue(session.pageError is GitHubPullRequestFilesError)
+        try fixture.setMode("base-moved")
+        await session.activate(reader: fixture.reader, details: details, selectedCommit: nil, reveal: nil)
+        XCTAssertEqual(session.snapshot?.base, details.baseOID)
+    }
+
+    @MainActor
+    func testPanelRetainsManualCommitAcrossTabVisitsAndRetriesFailedPrefetch() async throws {
+        let fixture = try Fixture()
+        let session = PullRequestCodeSession()
+        try fixture.setMode("page-failure")
+        await session.prefetch(reader: fixture.reader, details: fixture.details)
+        XCTAssertNotNil(session.pageError)
+        XCTAssertTrue(session.files.isEmpty)
+        try fixture.setMode("default")
+        await session.activate(reader: fixture.reader, details: fixture.details, selectedCommit: nil, reveal: nil)
+        XCTAssertNil(session.pageError)
+        session.selectCommit(Fixture.commit)
+        await session.loadSelection(reader: fixture.reader, details: fixture.details)
+        XCTAssertEqual(session.files.map(\.path), ["commit.swift"])
+        session.select(path: "commit.swift")
+        let requests = try fixture.requests()
+        await session.activate(reader: fixture.reader, details: fixture.details, selectedCommit: nil, reveal: nil)
+        XCTAssertEqual(session.commitOID, Fixture.commit)
+        XCTAssertEqual(session.selection?.path, "commit.swift")
+        XCTAssertEqual(try fixture.requests(), requests)
+        session.invalidate()
+        XCTAssertNil(session.selection)
+        XCTAssertTrue(session.files.isEmpty)
+        await session.prefetch(reader: fixture.reader, details: fixture.details)
+        XCTAssertEqual(session.files.count, 2)
+        XCTAssertGreaterThan(try fixture.requests().count, requests.count)
+    }
+
     private func expandedLines(_ context: PullRequestDiffContext, before index: Int) -> [PullRequestDiff.Line] {
         context.sections(before: index).flatMap { section in
             if case .lines(_, let lines) = section { return lines }
@@ -328,6 +409,11 @@ final class PullRequestCodeTests: XCTestCase {
             try Data(mode.utf8).write(to: root.appendingPathComponent("mode"))
         }
 
+        func requests() throws -> [String] {
+            try String(contentsOf: root.appendingPathComponent("requests"), encoding: .utf8)
+                .split(separator: "\n").map(String.init)
+        }
+
         func mutations() throws -> String {
             try String(contentsOf: root.appendingPathComponent("mutations"), encoding: .utf8)
         }
@@ -353,6 +439,7 @@ final class PullRequestCodeTests: XCTestCase {
                 wrong-repo) url=https://github.com/other/repo/pull/18 ;;
                 head-moved) head=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
             esac
+            printf '%s\n' "$2" >> "$PR_CODE_FIXTURE/requests"
             case "$2" in
                 repos/foreign/repo/pulls/18)
                     case "$7" in
@@ -370,6 +457,8 @@ final class PullRequestCodeTests: XCTestCase {
                     esac
                     ;;
                 'repos/foreign/repo/pulls/18/files?per_page=30&page=1')
+                    if [ "$mode" = slow-page ]; then sleep 0.1; fi
+                    if [ "$mode" = page-failure ]; then exit 1; fi
                     if [ "$mode" = move-during-page ]; then printf head-moved > "$PR_CODE_FIXTURE/mode"; fi
                     printf '%s' '[{"filename":"@path with space.swift","previous_filename":"old ? #é.swift","status":"renamed","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-before\n+after","patch_too_large":false},{"filename":"asset.bin","status":"modified","additions":0,"deletions":0,"patch_too_large":false}]'
                     ;;

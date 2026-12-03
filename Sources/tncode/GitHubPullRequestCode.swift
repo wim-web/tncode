@@ -82,20 +82,46 @@ struct GitHubCodeConnection<Node: Decodable & Sendable>: Decodable, Sendable {
 
 extension GitHubReader {
     func pullRequestCodeRevision(in details: GitHubPullRequestDetails) async throws -> GitHubPullRequestCodeRevision {
-        let revision = try await pullRequestRemoteCodeReader().fileRevision(for: details.reference)
-        guard revision.head.sha == details.headOID else { throw GitHubPullRequestFilesError.revisionChanged }
+        let revision: GitHubPullRequestFileRevision
+        if let base = details.baseOID, let count = details.changedFiles {
+            guard count >= 0 else { throw ReadError.invalidResponse(.pullRequests) }
+            revision = GitHubPullRequestFileRevision(number: details.reference.number, htmlURL: details.url.absoluteString,
+                                                      head: .init(sha: details.headOID), base: .init(sha: base), changedFiles: count)
+        } else {
+            revision = try await pullRequestRemoteCodeReader().fileRevision(for: details.reference)
+            guard revision.head.sha == details.headOID,
+                  details.baseOID.map({ $0 == revision.base.sha }) ?? true,
+                  details.changedFiles.map({ $0 == revision.changedFiles }) ?? true else {
+                throw GitHubPullRequestFilesError.revisionChanged
+            }
+        }
         guard Self.isCodeCommit(revision.head.sha), Self.isCodeCommit(revision.base.sha) else {
             throw ReadError.invalidResponse(.pullRequests)
         }
         return GitHubPullRequestCodeRevision(reference: details.reference, revision: revision)
     }
 
+    func firstPullRequestCodePage(in details: GitHubPullRequestDetails) async throws
+        -> (GitHubPullRequestCodeRevision, GitHubPullRequestCodePage) {
+        let revision = try await pullRequestCodeRevision(in: details)
+        let page = try await readCodeFiles(in: revision, commit: nil, page: 1)
+        return (revision, page)
+    }
+
     func validatePullRequestCodeRevision(_ snapshot: GitHubPullRequestCodeRevision) async throws {
         let current = try await pullRequestRemoteCodeReader().fileRevision(for: snapshot.reference)
-        guard current == snapshot.revision else { throw GitHubPullRequestFilesError.revisionChanged }
+        guard current.head.sha == snapshot.head, current.base.sha == snapshot.base,
+              current.changedFiles == snapshot.revision.changedFiles else { throw GitHubPullRequestFilesError.revisionChanged }
     }
 
     func pullRequestCodeFiles(
+        in snapshot: GitHubPullRequestCodeRevision, commit: GitHubPullRequestCodeCommit?, page: Int
+    ) async throws -> GitHubPullRequestCodePage {
+        try await validatePullRequestCodeRevision(snapshot)
+        return try await readCodeFiles(in: snapshot, commit: commit, page: page)
+    }
+
+    private func readCodeFiles(
         in snapshot: GitHubPullRequestCodeRevision, commit: GitHubPullRequestCodeCommit?, page: Int
     ) async throws -> GitHubPullRequestCodePage {
         let endpoint = try codeEndpoint(snapshot, commit: commit)
@@ -103,7 +129,6 @@ extension GitHubReader {
         let limit = GitHubPullRequestFilePage.fileLimit
         guard page > 0, page <= limit / pageSize else { throw ReadError.invalidResponse(.pullRequests) }
 
-        try await validatePullRequestCodeRevision(snapshot)
         let remote = pullRequestRemoteCodeReader()
         let total = commit == nil ? snapshot.revision.changedFiles : nil
         let remaining = min(total ?? limit, limit) - (page - 1) * pageSize
