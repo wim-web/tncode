@@ -8,6 +8,7 @@ import { agentProviders, openAgentTranscript } from "./agent-transcript.mjs";
 import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
+import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
@@ -73,6 +74,7 @@ let threadReader;
 let mcpServer;
 let pullRequests;
 let delegation;
+let automations;
 let commitRequest;
 
 function currentTurn() {
@@ -174,7 +176,9 @@ async function open(command) {
   try {
     pullRequests = createPullRequestTools({ enabled: command.pullRequestTools === true, threadID, currentTurn, emit, redact });
     delegation = createDelegationTools({ enabled: command.delegationTools === true, threadID, currentTurn, emit, redact });
-    mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools, ...delegation.tools] });
+    automations = createAutomationTools({ enabled: command.automationTools === true, context: command.automationContext,
+      threadID, currentTurn, emit, redact });
+    mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools, ...delegation.tools, ...automations.tools] });
   } catch {
     throw new Error("tncode's tools could not start.");
   }
@@ -352,6 +356,7 @@ async function prompt(command) {
     secrets?.cancel();
     pullRequests?.cancelAll();
     delegation?.cancelAll();
+    automations?.cancelAll();
     settleApproval();
     emit({ type: "finished", turnID, messages: transcript.history(), error, handled: false });
   }
@@ -380,6 +385,7 @@ function stopActive() {
   secrets?.cancel();
   pullRequests?.cancelAll();
   delegation?.cancelAll();
+  automations?.cancelAll();
   settleApproval();
   active.controller.abort();
 }
@@ -425,6 +431,9 @@ input.on("line", (line) => {
       return;
     case "delegationToolResult":
       delegation?.respond(command);
+      break;
+    case "automationToolResult":
+      automations?.respond(command);
       return;
     case "pullRequestToolResult":
       pullRequests?.respond(command);

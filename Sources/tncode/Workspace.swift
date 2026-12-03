@@ -366,6 +366,7 @@ struct Conversation: Codable, Identifiable {
     var pullRequestWatches: [ThreadPullRequestWatch]?
     var pullRequestWakes: [PullRequestWatchWake]?
     var linkedIssues: [ThreadIssueLink]?
+    var automationRun: AutomationRun?
     var snoozedUntil: Date?
     var modelSelection: ModelSettings?
     var historyModel: ModelSettings?
@@ -596,6 +597,7 @@ struct Project: Codable, Identifiable {
 }
 
 struct Workspace: Codable {
+    var automationTasks: [AutomationTask]?
     var activeProject: Project? {
         projects.first { $0.id == selectedProject && $0.detached != true }
     }

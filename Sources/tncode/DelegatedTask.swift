@@ -194,6 +194,6 @@ extension ToolPermission {
 
 extension Conversation {
     func toolPermission(in project: Project) -> ToolPermission {
-        project.toolPermission.limited(by: delegatedPermission ?? .fullAccess)
+        automationRun?.context == nil ? project.toolPermission.limited(by: delegatedPermission ?? .fullAccess) : .supervised
     }
 }

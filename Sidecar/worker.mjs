@@ -10,6 +10,7 @@ import { createExtensionUI } from "./extension-ui.mjs";
 import { applyExtensionFlags, piLaunchOptions } from "./launch-args.mjs";
 import { connectMcpTools } from "./mcp-bridge.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
+import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
@@ -86,6 +87,7 @@ let threadReader;
 let mcpServer;
 let pullRequests;
 let delegation;
+let automations;
 let mcpTools;
 let textRequest;
 const steeredMessages = new WeakMap();
@@ -669,7 +671,9 @@ async function open(command) {
     try {
       pullRequests = createPullRequestTools({ enabled: command.pullRequestTools === true, threadID, currentTurn, emit, redact });
       delegation = createDelegationTools({ enabled: command.delegationTools === true, threadID, currentTurn, emit, redact });
-      mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools, ...delegation.tools] });
+      automations = createAutomationTools({ enabled: command.automationTools === true, context: command.automationContext,
+        threadID, currentTurn, emit, redact });
+      mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools, ...delegation.tools, ...automations.tools] });
       mcpTools = await connectMcpTools({ server: mcpServerName, config: mcpServer.config });
     } catch {
       closeMcp();
@@ -896,6 +900,7 @@ async function prompt(command) {
     secrets?.cancel();
     pullRequests?.cancelAll();
     delegation?.cancelAll();
+    automations?.cancelAll();
     approvals?.cancel();
     extensionUI?.cancel();
     emit({ type: "finished", turnID, messages: history(), error, handled });
@@ -963,6 +968,7 @@ function cancelActive() {
   secrets?.cancel();
   pullRequests?.cancelAll();
   delegation?.cancelAll();
+  automations?.cancelAll();
   approvals?.cancel();
   extensionUI?.cancel();
 }
@@ -1004,6 +1010,8 @@ input.on("line", (line) => {
     handleQueuedInput(command);
   } else if (command.type === "delegationToolResult") {
     delegation?.respond(command);
+  } else if (command.type === "automationToolResult") {
+    automations?.respond(command);
   } else if (command.type === "pullRequestToolResult") {
     pullRequests?.respond(command);
   } else if (command.type === "toolApprovalResult") {
