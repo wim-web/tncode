@@ -93,12 +93,21 @@ enum AppEditionSeed {
             let index = root.appendingPathComponent(name)
             guard let data = try? Data(contentsOf: index),
                   var workspace = try? JSONDecoder().decode(Workspace.self, from: data) else { continue }
-            var moved = false
-            for position in workspace.projects.indices where workspace.projects[position].path.hasPrefix(fromScratch) {
-                workspace.projects[position].path = toScratch + workspace.projects[position].path.dropFirst(fromScratch.count)
-                moved = true
+            var changed = false
+            for position in workspace.projects.indices {
+                if workspace.projects[position].path.hasPrefix(fromScratch) {
+                    workspace.projects[position].path = toScratch + workspace.projects[position].path.dropFirst(fromScratch.count)
+                    changed = true
+                }
+                for thread in workspace.projects[position].conversations.indices {
+                    let conversation = workspace.projects[position].conversations[thread]
+                    guard conversation.pullRequestWatches != nil || conversation.pullRequestWakes != nil else { continue }
+                    workspace.projects[position].conversations[thread].pullRequestWatches = nil
+                    workspace.projects[position].conversations[thread].pullRequestWakes = nil
+                    changed = true
+                }
             }
-            guard moved else { continue }
+            guard changed else { continue }
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
             try encoder.encode(workspace).write(to: index, options: .atomic)
