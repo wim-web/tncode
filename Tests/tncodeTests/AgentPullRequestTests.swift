@@ -406,6 +406,48 @@ final class AgentPullRequestTests: XCTestCase {
         XCTAssertNil(fixture.writes)
     }
 
+    func testWatchReadsPendingActionsAndMergeQueueRemovalWithoutChangingGreenChecks() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        try fixture.phase("watch-signals")
+        try fixture.watchSignalResponses(approvalPending: false, queueRemoved: false)
+        let wake: PullRequestWatchWake
+        do {
+            let model = fixture.open()
+            let worker = try XCTUnwrap(fixture.workers.last)
+            _ = try worker.start(in: model)
+            let scope = try XCTUnwrap(model.gitHubScope)
+            let reference = try XCTUnwrap(GitHubPullRequestReference(url: fixture.url))
+            try await model.linkPullRequest(fixture.url, in: scope, repository: nil)
+            try await model.setPullRequestWatching(true, reference: reference, in: scope)
+            XCTAssertNil(model.conversation?.pullRequestWakes)
+
+            try fixture.watchSignalResponses(approvalPending: true, queueRemoved: true)
+            await model.pollPullRequestWatches()
+            let link = try XCTUnwrap(model.conversation?.pullRequestLinks.first)
+            XCTAssertEqual(model.pullRequestStatus(for: link).snapshot?.checks, .passed)
+            wake = try XCTUnwrap(model.conversation?.pullRequestWakes?.first)
+            XCTAssertEqual(wake.changes, [
+                "Checks are waiting for approval or action from a maintainer.",
+                "The pull request was removed from the merge queue without merging: Queue checks failed.",
+            ])
+
+            try fixture.watchSignalResponses(approvalPending: nil, queueRemoved: nil)
+            await model.pollPullRequestWatches()
+            try fixture.watchSignalResponses(approvalPending: false, queueRemoved: false)
+            await model.pollPullRequestWatches()
+            try fixture.watchSignalResponses(approvalPending: true, queueRemoved: true)
+            XCTAssertEqual(model.conversation?.pullRequestWakes, [wake])
+            XCTAssertEqual(worker.prompts.count, 1)
+            XCTAssertTrue(model.terminate())
+        }
+
+        let reopened = fixture.open(connect: false)
+        await reopened.pollPullRequestWatches()
+        XCTAssertEqual(fixture.savedOwner(reopened)?.pullRequestWakes, [wake])
+        XCTAssertNil(fixture.writes)
+    }
+
     func testDiscoversOnlyTheTrackedForkBranchAndMemoizesUntilCheckoutChanges() async throws {
         let fixture = try PullRequestAgentFixture()
         defer { fixture.close() }
@@ -616,6 +658,26 @@ private final class PullRequestAgentFixture {
 
     func phase(_ value: String) throws {
         try value.write(to: root.appendingPathComponent("phase"), atomically: true, encoding: .utf8)
+    }
+
+    func watchSignalResponses(approvalPending: Bool?, queueRemoved: Bool?) throws {
+        if let approvalPending {
+            let run: [String: Any] = [
+                "id": 123, "name": "CI", "status": "completed", "conclusion": "action_required", "head_sha": head,
+                "head_branch": "branch", "head_repository": ["full_name": "contributor/workspace"], "pull_requests": []
+            ]
+            let runs = approvalPending ? [run] : []
+            try json(["total_count": runs.count, "workflow_runs": runs], to: "watch-runs.json")
+        } else {
+            try FileManager.default.removeItem(at: root.appendingPathComponent("watch-runs.json"))
+        }
+        if let queueRemoved {
+            let event = ["id": "removed", "createdAt": "2026-01-01T00:00:00Z", "reason": "  Queue checks failed  "]
+            let timeline = ["nodes": queueRemoved ? [event] : []]
+            try json(["data": ["repository": ["pullRequest": ["state": "OPEN", "timelineItems": timeline]]]], to: "watch-queue.json")
+        } else {
+            try FileManager.default.removeItem(at: root.appendingPathComponent("watch-queue.json"))
+        }
     }
 
     func open(connect: Bool = true) -> WorkspaceModel {
