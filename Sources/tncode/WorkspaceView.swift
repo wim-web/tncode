@@ -3701,6 +3701,17 @@ struct WorkspaceView: View {
                             .foregroundStyle(palette.mutedForeground)
                             .padding(.bottom, 16)
                     }
+                    if let parent = model.delegationParent(of: thread.id) {
+                        Button {
+                            model.selectConversation(parent.threadID, in: parent.projectID)
+                        } label: {
+                            Label("Open parent thread", systemImage: "arrow.up.left")
+                                .t3Font(size: 12)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 12)
+                    }
+                    let tasks = model.delegatedTasks(for: thread.id)
                     let messages = model.messages
                     let notices = model.threadNotices[thread.id] ?? []
                     let agentProvider = model.effectiveModel.provider.isAgent
@@ -3756,9 +3767,17 @@ struct WorkspaceView: View {
                         }
                         .equatable()
                         .id(TranscriptAnchor.message(message.id))
+                        let delegated = tasks.filter { $0.parentMessageID == message.id }
+                        if !delegated.isEmpty {
+                            DelegatedTaskActivityView(model: model, tasks: delegated)
+                        }
                         ForEach(notices.filter { $0.afterMessageID == message.id }) { notice in
                             noticeRow(notice.notice)
                         }
+                    }
+                    let unanchoredTasks = tasks.filter { task in !messages.contains { $0.id == task.parentMessageID } }
+                    if !unanchoredTasks.isEmpty {
+                        DelegatedTaskActivityView(model: model, tasks: unanchoredTasks)
                     }
                     ForEach(notices.filter { notice in
                         !messages.contains { $0.id == notice.afterMessageID }
@@ -4511,7 +4530,7 @@ struct WorkspaceView: View {
             if showsPermissions && model.effectiveModel.supportsTools {
                 // A mode the thread's provider lacks shows, and runs, as Supervised (Pi has no Auto).
                 let provider = model.effectiveModel.provider
-                let permission = project.toolPermission.compatible(with: provider)
+                let permission = thread.toolPermission(in: project).compatible(with: provider)
                 Button { showingPermissions.toggle() } label: {
                     HStack(spacing: 6) {
                         LucideIcon(permission.t3Glyph, size: 12)
@@ -4527,7 +4546,7 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("tool-permissions")
                 // ComposerContextPermissions: a menu popup above the trigger, at its trailing edge.
                 .t3Popup(isPresented: $showingPermissions, placement: T3PopupPlacement(side: .top, align: .end)) {
-                    ComposerPermissionsPopover(selection: permission, modes: ToolPermission.offered(by: provider)) {
+                    ComposerPermissionsPopover(selection: permission, modes: model.offeredThreadPermissions(by: provider)) {
                         model.setToolPermission($0)
                         showingPermissions = false
                     }
@@ -4830,8 +4849,8 @@ struct WorkspaceView: View {
                 providers: picker.providers, favorites: model.favoriteModels, current: current,
                 currentName: model.effectiveModelName, effort: model.effort(for: current),
                 options: model.modelOptions(for: current), disabled: !model.canChooseComposerModel,
-                permission: current.supportsTools ? model.project?.toolPermission.compatible(with: current.provider) : nil,
-                permissionModes: ToolPermission.offered(by: current.provider),
+                permission: current.supportsTools ? model.currentThreadPermission.compatible(with: current.provider) : nil,
+                permissionModes: model.offeredThreadPermissions(by: current.provider),
                 permissionDisabled: model.operationsInProgress,
                 choose: { option in
                     if model.chooseComposerModel(option, in: picker.scope) { refreshComposerModelPicker() }

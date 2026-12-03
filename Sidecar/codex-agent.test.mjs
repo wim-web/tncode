@@ -195,6 +195,16 @@ test("every turn carries its permission mode, and the user's search and summary 
   assert.deepEqual(turns.map(({ effort, summary }) => [effort, summary]), Array(3).fill(["xhigh", "detailed"]));
 });
 
+test("delegated Plan mode reaches Codex's collaboration settings", async (t) => {
+  const f = fixture(t);
+  const { agent } = await session(t, f, { interactionMode: "plan", effort: "high" });
+  await agent.turn({ text: "ping" });
+  assert.deepEqual(f.requests("turn/start")[0].params.collaborationMode, {
+    mode: "plan",
+    settings: { model: "gpt-test", reasoning_effort: "high" },
+  });
+});
+
 test("a saved thread resumes without its turns, unarchiving it first when Codex archived it", async (t) => {
   const f = fixture(t, { CODEX_FIXTURE_ARCHIVED: "1" });
   const { agent, host: fake } = await session(t, f, { session: "thread-saved", model: "text-only" });

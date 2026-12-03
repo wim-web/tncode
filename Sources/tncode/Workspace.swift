@@ -378,6 +378,8 @@ struct Conversation: Codable, Identifiable {
     /// A turn that ended while the user wasn't viewing the thread. Saved, as T3 Code keeps a thread's last visit, so
     /// Done and Failed outlast a restart.
     var unseenTurnEnd: UnseenTurnEnd?
+    var delegatedPermission: ToolPermission?
+    var delegatedInteractionMode: DelegationInteractionMode?
 
     var workingLocation: ThreadLocation { location ?? .project }
     /// Untitled drafts store the English placeholder title; show it in the interface language.
@@ -643,6 +645,7 @@ struct Workspace: Codable {
     var projectGroups: [ProjectGroup]?
     /// Whether the grouped sidebar's last heading, the projects in no group, is closed.
     var ungroupedProjectsCollapsed: Bool?
+    var delegatedTasks: [DelegatedTask]?
 
     var startNewWorktreesFromRemote: Bool { newWorktreesStartFromRemote ?? true }
     /// Where new threads in `project` start: its own Workspace setting, else the one for All projects.
