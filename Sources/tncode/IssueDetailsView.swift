@@ -478,13 +478,14 @@ struct IssueDetailsView: View {
             option != current && loaded.statuses?.allows(option, for: issue) == true
         } ?? []
         if loaded.writeBlocked == nil, !options.isEmpty {
-            Menu {
-                ForEach(options, id: \.name) { state in
-                    Button(state.label) { submit(.state(state), loaded: loaded) }
+            T3MenuButton(placement: T3PopupPlacement(align: .start), items: {
+                options.map { state in
+                    T3MenuItem(title: state.label, isVerbatim: true, action: { submit(.state(state), loaded: loaded) })
                 }
-            } label: {
+            }) { _ in
                 Label(current.label, systemImage: issue.isClosed ? "checkmark.circle" : "circle.dotted")
             }
+            .buttonStyle(T3SmallButtonStyle())
             .help("Change issue state")
             .disabled(session.locked || loading)
             .accessibilityIdentifier("issue-detail-state")
@@ -497,18 +498,35 @@ struct IssueDetailsView: View {
     private func membership(_ collection: GitHubIssueCollection, activity: GitHubIssueActivity, loaded: Loaded) -> some View {
         let members = collection.members(of: activity)
         let isLabels = collection == .labels
-        let names = members.nodes.map { isLabels ? $0.name : "@\($0.name)" }
         let canTriage = loaded.writeBlocked == nil && loaded.snapshot?.canTriage == true
         let label = isLabels ? String(localized: "Change labels") : String(localized: "Change assignees")
         let pickerShown = Binding(get: { memberPicker == collection }, set: { memberPicker = $0 ? collection : nil })
         return HStack(spacing: 8) {
             Label(isLabels ? String(localized: "Labels") : String(localized: "Assignees"),
                   systemImage: isLabels ? "tag" : "person.2")
-            Text(names.isEmpty ? String(localized: "None") : names.joined(separator: ", "))
+                .frame(minWidth: 96, alignment: .leading)
                 .foregroundStyle(.secondary)
+            if members.nodes.isEmpty {
+                Text("None").foregroundStyle(.secondary)
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 5) {
+                        ForEach(members.nodes) { member in
+                            if isLabels {
+                                GitHubLabelBadge(label: .init(name: member.name, color: member.color))
+                            } else {
+                                PullRequestAvatar(login: member.name)
+                                Text(verbatim: member.name).lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
                 .accessibilityIdentifier("issue-detail-\(collection.rawValue)")
+            }
             if canTriage {
-                Button { memberPicker = collection } label: { Image(systemName: "plus.circle") }
+                Button { memberPicker = collection } label: { LucideIcon(.plus, size: 12) }
+                    .buttonStyle(T3IconButtonStyle(size: 20))
                     .help(label)
                     .accessibilityLabel(label)
                     .accessibilityIdentifier("issue-change-\(collection.rawValue)")
@@ -522,7 +540,8 @@ struct IssueDetailsView: View {
                     }
             }
         }
-        .t3Font(.callout)
+        .t3Font(size: 12)
+        .frame(minHeight: 24)
     }
 
     private func issueActions(_ loaded: Loaded) -> some View {

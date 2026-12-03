@@ -7,6 +7,7 @@ struct GitHubIssueMemberPicker: View {
     let repository: GitHubRepository
     let change: (GitHubIssueMember, Bool) -> Void
 
+    @FocusState private var focused: Bool
     @State private var query = ""
     @State private var options: [GitHubIssueMember] = []
     @State private var cursor: String?
@@ -16,20 +17,21 @@ struct GitHubIssueMemberPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField(collection == .labels ? "Search labels" : "Search assignees", text: $query)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(T3TextFieldStyle())
+                .focused($focused)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(candidates) { member in
                         let selected = current.nodes.contains { $0.id == member.id }
                         Button { change(member, !selected) } label: {
                             HStack {
-                                Image(systemName: selected ? "checkmark.square.fill" : "square")
                                 Text(verbatim: collection == .labels ? member.name : "@\(member.name)")
                                 Spacer()
+                                if selected { LucideIcon(.check, size: 14) }
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(T3MenuRowStyle())
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
@@ -47,7 +49,9 @@ struct GitHubIssueMemberPicker: View {
         }
         .t3Font(.callout)
         .padding(12)
-        .frame(width: 260, height: 270)
+        .frame(width: 280, height: 270, alignment: .topLeading)
+        .submitScope()
+        .defaultFocus($focused, true)
         .task(id: query) { await load(query) }
     }
 

@@ -185,6 +185,10 @@ Open **Linked items** from the right panel's + menu (L). **Link pull request** a
 
 From either Issue detail view, edit the title or description and select **Save**, or enter a comment and select **Comment**. If GitHub’s acknowledgement is lost, **Check result** reads the issue for the submitted text. The app keeps the pending comment through relaunch and enables submission again when it can confirm the new comment.
 
+Use the controls beside **Labels** and **Assignees** to add or remove a label or person. Open the issue's state menu to choose one of the repository's available statuses. **Close issue** and **Reopen issue** follow your GitHub account's permissions. You can also ask the agent to file an issue, link it to the thread, comment on it, or change its state. For example, “File an issue for the failing import and link it here.”
+
+Ask an agent to watch a PR to resume the thread when GitHub reports changes. A workflow awaiting maintainer approval wakes the thread once for that commit. If an unmerged PR leaves the merge queue, the thread receives GitHub's reason when one is available. Watches run while tncode is open and resume after relaunch.
+
 For a failed GitHub Actions check, choose **View log** to read up to the last 200 lines and 96 KiB of the selected job. **Retry** fetches it again after access is restored.
 
 Pull Requests uses the GitHub CLI (`gh`) on the app's PATH or in a standard Homebrew or MacPorts location. Sign in to GitHub CLI from Terminal before opening the list. The app uses the checkout's GitHub.com `origin` fetch remote or its sole GitHub.com fetch repository.
