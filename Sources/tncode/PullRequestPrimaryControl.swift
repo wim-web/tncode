@@ -125,6 +125,7 @@ struct PullRequestPrimaryButton: View {
                     confirmation.cancel()
                     return escape
                 }
+                .frame(width: 0, height: 0)
             }
         }
         .onChange(of: focused) { if !focused { confirmation.cancel() } }
@@ -258,6 +259,10 @@ struct PullRequestPrimaryBadge: View {
 private struct PullRequestConfirmationDismiss: NSViewRepresentable {
     let cancel: () -> Void
 
+    final class Anchor: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
     final class Coordinator {
         var mouse: Any?
         var blur: NSObjectProtocol?
@@ -266,7 +271,7 @@ private struct PullRequestConfirmationDismiss: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
-        let anchor = NSView()
+        let anchor = Anchor()
         context.coordinator.mouse = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
             [weak anchor] event in
             guard let anchor, let window = anchor.window else { return event }
