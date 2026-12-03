@@ -11,6 +11,81 @@ final class PullRequestActivitySession: ObservableObject {
     @Published var openReplies: Set<String> = []
     @Published var edits: [String: String] = [:]
 
+    @Published private(set) var readError: String?
+    @Published private(set) var reading = false
+    @Published private var snapshot: GitHubPullRequestActivity?
+    private var directory: String?
+    private var reference: GitHubPullRequestReference?
+    private var head: String?
+    private var updatedAt: Date?
+    private var readTask: Task<Void, Never>?
+    private var generation = UUID()
+
+    func activity(for details: GitHubPullRequestDetails) -> GitHubPullRequestActivity? {
+        guard reference == details.reference, head == details.headOID, updatedAt == details.updatedAt else { return nil }
+        return snapshot
+    }
+
+    func invalidateRead() {
+        clearRead()
+        revision += 1
+    }
+
+    private func clearRead() {
+        generation = UUID()
+        readTask?.cancel()
+        readTask = nil
+        snapshot = nil
+        readError = nil
+        reading = false
+        mentions = []
+        findingsHead = nil
+        openFindings = []
+    }
+
+    func prefetch(reader: GitHubReader, details: GitHubPullRequestDetails) async {
+        guard !Task.isCancelled else { return }
+        if reference != details.reference || head != details.headOID || updatedAt != details.updatedAt || directory != reader.directory {
+            clearRead()
+            reference = details.reference
+            head = details.headOID
+            updatedAt = details.updatedAt
+            directory = reader.directory
+        }
+        if let readTask {
+            await readTask.value
+            return
+        }
+        if snapshot != nil && readError == nil { return }
+
+        let generation = self.generation
+        reading = true
+        readError = nil
+        let task = Task { [weak self] in
+            do {
+                _ = try await reader.pullRequestActivity(for: details) { [weak self] page in
+                    guard let self, self.generation == generation else { return }
+                    self.snapshot = page
+                    self.record(page, head: details.headOID)
+                }
+            } catch {
+                guard let self, self.generation == generation else { return }
+                if let error = error as? GitHubPullRequestActivityError,
+                   error == .headChanged || error == .selectionChanged {
+                    self.snapshot = nil
+                    self.mentions = []
+                    self.openFindings = []
+                }
+                self.readError = error.localizedDescription
+            }
+            guard let self, self.generation == generation else { return }
+            self.reading = false
+            self.readTask = nil
+        }
+        readTask = task
+        await task.value
+    }
+
     private var findingsHead: String?
     @Published private var openFindings: [String] = []
 
@@ -29,7 +104,7 @@ final class PullRequestActivitySession: ObservableObject {
         }
     }
 
-    func record(_ activity: GitHubPullRequestActivity, head: String) {
+    private func record(_ activity: GitHubPullRequestActivity, head: String) {
         var logins = Set<String>()
         var findings: [String] = []
         for entry in activity.entries {
@@ -64,7 +139,7 @@ final class PullRequestActivitySession: ObservableObject {
             } catch {
                 self.error = error.localizedDescription
             }
-            revision += 1
+            invalidateRead()
         }
     }
 }

@@ -134,6 +134,8 @@ struct GitHubPullRequestActivity: Sendable {
 
         let oid: String
         let messageHeadline: String
+        let additions: Int?
+        let deletions: Int?
         let committedDate: Date
         let author: Author?
     }
@@ -459,48 +461,83 @@ enum GitHubPullRequestActivityError: LocalizedError, Equatable {
     }
 }
 
-extension GitHubReader {
-    func pullRequestActivity(for details: GitHubPullRequestDetails) async throws -> GitHubPullRequestActivity {
-        let target = try await pullRequestActivityTarget(for: details)
-        async let events = activityTimeline(for: details, target: target)
-        async let threads = activityThreads(for: details, target: target)
-        let entries = try await events + threads.map(Activity.Entry.thread)
-        var ids = Set<String>()
-        return Activity(target: target, entries: entries.filter { ids.insert($0.id).inserted }.sorted {
+@MainActor
+private final class ActivityPages {
+    let target: GitHubPullRequestActivityTarget
+    let onPage: (@MainActor @Sendable (Activity) -> Void)?
+    private var entries: [String: Activity.Entry] = [:]
+
+    init(target: GitHubPullRequestActivityTarget, onPage: (@MainActor @Sendable (Activity) -> Void)?) {
+        self.target = target
+        self.onPage = onPage
+    }
+
+    func merge(_ page: [Activity.Entry]) {
+        for entry in page { entries[entry.id] = entry }
+        onPage?(snapshot())
+    }
+
+    func snapshot() -> Activity {
+        Activity(target: target, entries: entries.values.sorted {
             $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date
         })
+    }
+}
+
+extension GitHubReader {
+    func pullRequestActivity(for details: GitHubPullRequestDetails,
+                             onPage: (@MainActor @Sendable (GitHubPullRequestActivity) -> Void)? = nil)
+        async throws -> GitHubPullRequestActivity {
+        let response = try await timelinePage(for: details, before: nil)
+        let target = try response.target(for: details)
+        let result = await ActivityPages(target: target, onPage: onPage)
+        guard let page = response.repository?.pullRequest?.timelineItems else {
+            throw GitHubPullRequestActivityError.invalidResponse
+        }
+        await result.merge(page.nodes.compactMap { $0?.entry })
+        async let timeline: Void = olderTimeline(after: page, details: details, target: target, result: result)
+        async let threads: Void = activityThreads(for: details, target: target, result: result)
+        _ = try await (timeline, threads)
+        return await result.snapshot()
     }
 
     func pullRequestActivityTarget(for details: GitHubPullRequestDetails) async throws -> GitHubPullRequestActivityTarget {
         try await readActivity("PullRequestActivityTarget", details: details).target(for: details)
     }
 
-    private func activityTimeline(for details: GitHubPullRequestDetails,
-                                  target: GitHubPullRequestActivityTarget) async throws -> [Activity.Entry] {
+    private func timelinePage(for details: GitHubPullRequestDetails, before cursor: String?) async throws -> PullRequestActivityResponse {
+        try await readActivity(
+            "PullRequestActivityTimeline", details: details, cursorVariable: "before", cursor: cursor,
+            fields: """
+            timelineItems(last: 25, before: $before) {
+              pageInfo { hasNextPage: hasPreviousPage endCursor: startCursor }
+              nodes { \(Self.activityTimelineFields) }
+            }
+            """
+        )
+    }
+
+    private func olderTimeline(after firstPage: Page<TimelineNode>, details: GitHubPullRequestDetails,
+                               target: GitHubPullRequestActivityTarget, result: ActivityPages) async throws {
         var pages = Pages()
-        var entries: [Activity.Entry] = []
-        repeat {
-            let response = try await readActivity(
-                "PullRequestActivityTimeline", details: details, hasCursor: true, cursor: pages.cursor,
-                fields: "timelineItems(first: 25, after: $after) { \(Self.activityPage) nodes { \(Self.activityTimelineFields) } }"
-            )
+        try pages.advance(past: firstPage)
+        while let cursor = pages.cursor {
+            let response = try await timelinePage(for: details, before: cursor)
             try response.validate(in: details, against: target)
             guard let page = response.repository?.pullRequest?.timelineItems else {
                 throw GitHubPullRequestActivityError.invalidResponse
             }
-            entries.append(contentsOf: page.nodes.compactMap { $0?.entry })
+            await result.merge(page.nodes.compactMap { $0?.entry })
             try pages.advance(past: page)
-        } while pages.cursor != nil
-        return entries
+        }
     }
 
     private func activityThreads(for details: GitHubPullRequestDetails,
-                                 target: GitHubPullRequestActivityTarget) async throws -> [Activity.Thread] {
+                                 target: GitHubPullRequestActivityTarget, result: ActivityPages) async throws {
         var pages = Pages()
-        var threads: [Activity.Thread] = []
         repeat {
             let response = try await readActivity(
-                "PullRequestActivityThreads", details: details, hasCursor: true, cursor: pages.cursor, fields: """
+                "PullRequestActivityThreads", details: details, cursorVariable: "after", cursor: pages.cursor, fields: """
                 reviewThreads(first: 25, after: $after) {
                   \(Self.activityPage)
                   nodes {
@@ -515,27 +552,28 @@ extension GitHubReader {
             guard let page = response.repository?.pullRequest?.reviewThreads else {
                 throw GitHubPullRequestActivityError.invalidResponse
             }
-            for thread in page.nodes.compactMap({ $0 }) {
-                let comments = try await activityThreadComments(thread, details: details, target: target)
-                if let resolved = Activity.Thread(page: thread, comments: comments) { threads.append(resolved) }
+            let threads = page.nodes.compactMap { $0 }
+            await result.merge(threads.compactMap { thread in
+                var ids = Set<String>()
+                let comments = thread.comments.nodes.compactMap { $0 }.filter { $0.isPublished && ids.insert($0.id).inserted }
+                return Activity.Thread(page: thread, comments: comments).map(Activity.Entry.thread)
+            })
+            for thread in threads where thread.comments.pageInfo.hasNextPage {
+                try await activityThreadComments(thread, details: details, target: target, result: result)
             }
             try pages.advance(past: page)
         } while pages.cursor != nil
-        return threads
     }
 
     private func activityThreadComments(_ thread: ThreadPage, details: GitHubPullRequestDetails,
-                                        target: GitHubPullRequestActivityTarget) async throws -> [Activity.Comment] {
+                                        target: GitHubPullRequestActivityTarget, result: ActivityPages) async throws {
         var pages = Pages()
-        var page = thread.comments
         var ids = Set<String>()
-        var comments: [Activity.Comment] = []
-        while true {
-            comments.append(contentsOf: page.nodes.compactMap { $0 }.filter { $0.isPublished && ids.insert($0.id).inserted })
-            try pages.advance(past: page)
-            guard let cursor = pages.cursor else { return comments }
+        var comments = thread.comments.nodes.compactMap { $0 }.filter { $0.isPublished && ids.insert($0.id).inserted }
+        try pages.advance(past: thread.comments)
+        while let cursor = pages.cursor {
             let response = try await readActivity(
-                "PullRequestActivityReplies", details: details, hasCursor: true, cursor: cursor, subjectID: thread.id,
+                "PullRequestActivityReplies", details: details, cursorVariable: "after", cursor: cursor, subjectID: thread.id,
                 subjectFields: """
                 ... on PullRequestReviewThread {
                   parent: pullRequest { id }
@@ -548,20 +586,24 @@ extension GitHubReader {
                   node.id == thread.id, node.parent?.id == target.id, let next = node.comments else {
                 throw GitHubPullRequestActivityError.selectionChanged
             }
-            page = next
+            comments.append(contentsOf: next.nodes.compactMap { $0 }.filter { $0.isPublished && ids.insert($0.id).inserted })
+            if let updated = Activity.Thread(page: thread, comments: comments) {
+                await result.merge([.thread(updated)])
+            }
+            try pages.advance(past: next)
         }
     }
 
-    func readActivity(_ operation: String, details: GitHubPullRequestDetails, hasCursor: Bool = false,
+    func readActivity(_ operation: String, details: GitHubPullRequestDetails, cursorVariable: String? = nil,
                       cursor: String? = nil, fields: String = "", subjectID: String? = nil,
                       subjectFields: String = "") async throws -> PullRequestActivityResponse {
         let parts = details.reference.repository.slug.split(separator: "/")
         var variables: [String: Any] = ["owner": String(parts[0]), "name": String(parts[1]), "number": details.reference.number]
         var declarations = "$owner: String!, $name: String!, $number: Int!"
         var subject = ""
-        if hasCursor {
-            declarations += ", $after: String"
-            variables["after"] = cursor
+        if let cursorVariable {
+            declarations += ", $\(cursorVariable): String"
+            variables[cursorVariable] = cursor
         }
         if let subjectID {
             declarations += ", $subjectId: ID!"
@@ -648,7 +690,7 @@ extension GitHubReader {
         ... on IssueComment { \(activityCommentFields) }
         ... on PullRequestReview { \(activityCommentFields) state submittedAt }
         ... on PullRequestCommit {
-          id commit { oid messageHeadline committedDate author { name user { \(actorFields) } } }
+          id commit { oid messageHeadline committedDate additions deletions author { name user { \(actorFields) } } }
         }
         ... on ClosedEvent { id actor { \(actorFields) } createdAt url }
         ... on ReopenedEvent { id actor { \(actorFields) } createdAt }

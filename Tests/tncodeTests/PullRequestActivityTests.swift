@@ -77,8 +77,112 @@ final class PullRequestActivityTests: XCTestCase {
         }
         XCTAssertNil(activity.entry(for: URL(string: "https://github.com/other/repo/pull/42#discussion_r456")!))
         XCTAssertEqual(Set(try fixture.requests()), [
-            "Target", "Timeline", "Timeline-timeline-page", "Threads", "Threads-threads-page", "Replies-reply-page"
+            "Timeline", "Timeline-timeline-page", "Threads", "Threads-threads-page", "Replies-reply-page"
         ])
+    }
+
+    func testFirstPageAndThreadRootsAppearWhileOlderPagesAndNestedRepliesAreBlocked() async throws {
+        let fixture = try Fixture()
+        let recent = fixture.comment("recent", kind: "IssueComment", day: 5)
+        let older = fixture.comment("older", kind: "IssueComment", day: 1)
+        try fixture.response("Timeline", fields: ["timelineItems": fixture.page([recent], next: "older")])
+        try fixture.response("Timeline-older", fields: ["timelineItems": fixture.page([older])])
+        try fixture.response("Threads", fields: ["reviewThreads": fixture.page([
+            fixture.thread("thread", comments: fixture.page([fixture.comment("root", day: 2)], next: "more")),
+        ])])
+        try fixture.response("Replies-more", node: [
+            "__typename": "PullRequestReviewThread", "id": "thread", "parent": ["id": "pr"],
+            "comments": fixture.page([fixture.comment("123", day: 4)])
+        ])
+        let gates = ["Timeline-older.hold", "Replies-more.hold"].map { fixture.directory.appendingPathComponent($0) }
+        for url in gates { try Data().write(to: url) }
+        defer { for url in gates { try? FileManager.default.removeItem(at: url) } }
+        let session = PullRequestActivitySession()
+        let prefetch = Task { await session.prefetch(reader: fixture.reader, details: fixture.details) }
+        try await waitUntil { session.activity(for: fixture.details)?.entries.map(\.id) == ["thread", "recent"] }
+        let timeline = Task { await session.prefetch(reader: fixture.reader, details: fixture.details) }
+        prefetch.cancel()
+        XCTAssertTrue(session.reading)
+        for url in gates { try FileManager.default.removeItem(at: url) }
+        await timeline.value
+        await prefetch.value
+        let activity = try XCTUnwrap(session.activity(for: fixture.details))
+        XCTAssertEqual(activity.entries.map(\.id), ["older", "thread", "recent"])
+        let link = try XCTUnwrap(URL(string: fixture.url + "#discussion_r123"))
+        XCTAssertEqual(activity.entry(for: link)?.id, "thread")
+        XCTAssertFalse(session.reading)
+        let initial = try fixture.requests().sorted()
+        XCTAssertEqual(initial, ["Timeline", "Timeline-older", "Threads", "Replies-more"].sorted())
+        await session.prefetch(reader: fixture.reader, details: fixture.details)
+        XCTAssertEqual(try fixture.requests().sorted(), initial)
+
+        let openedAt = try Date("2026-01-03T00:00:00Z", strategy: .iso8601)
+        let rows = PullRequestTimelineRow.ordered(activity.entries, openedAt: openedAt, newestFirst: true)
+        XCTAssertEqual(rows.map(\.id), ["group-recent", "lifecycle-opened", "thread", "group-older"])
+        XCTAssertTrue(rows[0].contains("recent"))
+    }
+
+    func testRetriesIncompleteActivityAndInvalidatesAfterSameHeadWrite() async throws {
+        let fixture = try Fixture()
+        let session = PullRequestActivitySession()
+        try fixture.response("Timeline", fields: ["timelineItems": fixture.page([])])
+        try fixture.response("Threads")
+        await session.prefetch(reader: fixture.reader, details: fixture.details)
+        XCTAssertNotNil(session.readError)
+        try fixture.response("Threads", fields: ["reviewThreads": fixture.page([])])
+        await session.prefetch(reader: fixture.reader, details: fixture.details)
+        XCTAssertNil(session.readError)
+        let target = try XCTUnwrap(session.activity(for: fixture.details)?.target)
+        session.comment = "Current draft"
+        try fixture.response("Subject", fields: ["locked": true])
+        let post = {
+            try await session.postComment { body in
+                try await fixture.reader.writePullRequestActivity(.comment(body), details: fixture.details,
+                                                                  expected: target, receipts: fixture.receipts)
+            }
+        }
+        session.perform(post, onSuccess: {})
+        try await waitUntil { !session.busy }
+        XCTAssertNotNil(session.error)
+        XCTAssertEqual(session.comment, "Current draft")
+        XCTAssertFalse(try fixture.requests().contains("Write"))
+
+        try fixture.response("Subject")
+        try fixture.writeJSON(["data": ["payload": ["commentEdge": ["node": [
+            "id": "posted", "issueParent": ["id": "pr"]
+        ]]]]], to: "Write.json")
+        session.perform(post, onSuccess: {})
+        try await waitUntil { !session.busy }
+        XCTAssertNil(session.error)
+        XCTAssertNil(session.activity(for: fixture.details))
+        XCTAssertEqual(session.comment, "")
+        try fixture.response("Timeline", fields: ["timelineItems": fixture.page([
+            fixture.comment("posted", kind: "IssueComment", day: 6)
+        ])])
+        await session.prefetch(reader: fixture.reader, details: fixture.details)
+        XCTAssertEqual(session.activity(for: fixture.details)?.entries.map(\.id), ["posted"])
+        XCTAssertEqual(try fixture.requests().filter { $0 == "Write" }.count, 1)
+
+        var refreshed = fixture.details
+        refreshed.updatedAt = Date()
+        XCTAssertNil(session.activity(for: refreshed))
+        try fixture.response("Timeline", fields: ["timelineItems": fixture.page([])])
+        await session.prefetch(reader: fixture.reader, details: refreshed)
+        XCTAssertEqual(session.activity(for: refreshed)?.entries.count, 0)
+        session.invalidateRead()
+        try fixture.response("Threads", fields: ["headRefOid": String(repeating: "b", count: 40)])
+        await session.prefetch(reader: fixture.reader, details: refreshed)
+        XCTAssertEqual(session.readError, GitHubPullRequestActivityError.headChanged.localizedDescription)
+        XCTAssertNil(session.activity(for: refreshed))
+    }
+
+    private func waitUntil(_ ready: () -> Bool) async throws {
+        enum WaitError: Error { case timedOut }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !ready() {
+            guard ContinuousClock.now < deadline else { throw WaitError.timedOut }
+            try await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     func testReviewPinsHeadAndSubmitsAllNotesInOneRequest() async throws {
@@ -304,7 +408,12 @@ final class PullRequestActivityTests: XCTestCase {
                         test "$(/usr/bin/plutil -extract variables.owner raw -o - "$input")" = fixture
                         test "$(/usr/bin/plutil -extract variables.name raw -o - "$input")" = activity
                         test "$(/usr/bin/plutil -extract variables.number raw -o - "$input")" = 42
-                        cursor=$(/usr/bin/plutil -extract variables.after raw -o - "$input" 2>/dev/null) || cursor=''
+                        field=after
+                        if [ "$op" = Timeline ]; then
+                            field=before
+                            case "$query" in *'timelineItems(last: 25, before: $before)'*) ;; *) exit 66 ;; esac
+                        fi
+                        cursor=$(/usr/bin/plutil -extract "variables.$field" raw -o - "$input" 2>/dev/null) || cursor=''
                         if [ -n "$cursor" ]; then op="$op-$cursor"; fi
                     fi
                     ;;
@@ -313,6 +422,7 @@ final class PullRequestActivityTests: XCTestCase {
             esac
             printf '%s\n' "$op" >> requests
             /bin/cp "$input" "$op.request"
+            while [ -f "$op.hold" ]; do /bin/sleep 0.02; done
             /bin/cat "$op.json"
             """#
     }
