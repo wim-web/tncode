@@ -75,7 +75,8 @@ struct PullRequestDetailsView: View {
                     .task(id: loadedRevision) {
                         async let discussion: Void = session.activity.prefetch(reader: reader, details: details)
                         if session.tab != .code {
-                            await session.code.prefetch(reader: reader, details: details)
+                            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                            if session.tab != .code { await session.code.prefetch(reader: reader, details: details) }
                         }
                         await discussion
                     }
