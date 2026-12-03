@@ -59,7 +59,7 @@ export async function verifyIssueLinks(driver, { conversation, quit, launch }) {
   press("linked-issue-unlink");
   await until(() => savedIssues().length === 1 && visible(row) && visible(issueRow(71)), "unlink kept the distinct issue and pull request");
   press(row);
-  await until(() => value("pr-detail-title").includes("#42 Update checkout"), "the same-number fixture pull request still opens");
+  await until(() => value("pr-detail-title").includes("Update checkout") && visible("pr-open"), "the same-number fixture pull request still opens");
   assert.deepEqual(savedIssues(), [issue(71)]);
   assert.deepEqual(conversation().linkedPullRequests.map(item => item.reference), [reference]);
 }
@@ -83,7 +83,7 @@ export async function linkFixturePullRequest(driver, conversation) {
     assert.deepEqual(conversation().linkedPullRequests.map(l => l.reference), [reference]);
   }
   press(row);
-  await until(() => value("pr-detail-title").includes("#42 Update checkout"), "linked PR detail");
+  await until(() => value("pr-detail-title").includes("Update checkout") && visible("pr-open"), "linked PR detail");
   for (const [action, text] of [["linked-pr-copy-link", reference], ["linked-pr-copy-number", "#42"]]) {
     await chooseAction(driver, action);
     await until(() => checkCopy(text), "copied " + text + " to the fixture pasteboard");

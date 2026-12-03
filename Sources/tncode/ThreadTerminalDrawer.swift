@@ -203,7 +203,7 @@ struct ThreadTerminalDrawer: View {
 
     private func paneView(_ pane: Int, presented: Bool) -> some View {
         let active = drawer.activePane == pane
-        return ThreadTerminal(directory: drawer.id.path, number: pane, visible: presented,
+        return ThreadTerminal(location: drawer.id, number: pane, visible: presented,
                               focusRequest: presented && active ? drawer.focusRequest : nil,
                               onFocus: { if drawer.activePane != pane { drawer.select(pane) } },
                               onCycle: { drawer.cycle(by: $0) },

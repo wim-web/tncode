@@ -93,13 +93,14 @@ struct ThreadBrowserPreview {
         }
     }
 
-    mutating func addTab(profile: BrowserProfile) {
+    mutating func addTab(profile: BrowserProfile, opening url: URL? = nil) {
         let dataStore = dataStores[profile] ?? WKWebsiteDataStore.nonPersistent()
         dataStores[profile] = dataStore
         let tab = BrowserPreviewSession(profile: profile, dataStore: dataStore, searchDefaults: searchDefaults)
         tabs.append(tab)
         selectTab(tab.id)
         isVisible = true
+        if let url { tab.load(url) }
     }
 
     mutating func selectTab(_ id: UUID) {
@@ -329,7 +330,7 @@ final class BrowserPreviewSession: NSObject, Identifiable, ObservableObject, WKN
         webView.pageZoom = CGFloat(percent) / 100
     }
 
-    private func load(_ url: URL) {
+    fileprivate func load(_ url: URL) {
         address = url.absoluteString
         problem = nil
         retryURL = nil

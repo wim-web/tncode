@@ -151,7 +151,7 @@ final class TranscriptSelectionController {
     weak var surface: TranscriptSelectionSurface.View?
     private let views = NSHashTable<TranscriptRunView>.weakObjects()
     private var range: TranscriptDragRange?
-    private var press: (point: NSPoint, link: URL?)?
+    private var press: (point: NSPoint, open: (() -> Void)?)?
     private var dragPoint: NSPoint?
     private var monitor: Any?
     private var timer: Timer?
@@ -174,7 +174,16 @@ final class TranscriptSelectionController {
         let point = view.convert(event.locationInWindow, from: nil)
         let anchor = view.position(at: point)
         range = .init(anchor: anchor, extent: anchor)
-        press = (event.locationInWindow, view.link(at: point))
+        let open = view.link(at: point).flatMap { url -> (() -> Void)? in
+            if PullRequestChatLink(url) != nil {
+                guard let destination = PullRequestChatLink.destination(editing: false, modifiers: event.modifierFlags) else {
+                    return nil
+                }
+                return { [weak surface] in surface?.pullRequestActions?.open(url, in: destination) }
+            }
+            return { [weak surface] in surface?.openLink?(url) }
+        }
+        press = (event.locationInWindow, open)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
             guard let self, event.window === self.surface?.window else { return event }
             if event.type == .leftMouseDown {
@@ -191,10 +200,10 @@ final class TranscriptSelectionController {
         guard let press else { return }
         let point = event.locationInWindow
         if event.type == .leftMouseUp {
+            let open = dragPoint == nil ? press.open : nil
             if dragPoint != nil { extend(to: point) }
-            let link = dragPoint == nil ? press.link : nil
             endTracking()
-            if let link { surface?.openLink?(link) }
+            open?()
             return
         }
         if dragPoint == nil {
@@ -289,7 +298,6 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
     let bottomInset: CGFloat
     let pasteboard: NSPasteboard
     let document: TranscriptSelectionDocument
-    @Environment(\.openURL) private var openURL
 
     final class View: NSView, NSUserInterfaceValidations {
         weak var owner: TranscriptSelectionController?
@@ -297,7 +305,8 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         var bottomInset: CGFloat = 0
         var pasteboard: NSPasteboard = .general
         var document: TranscriptSelectionDocument?
-        var openLink: ((URL) -> Void)?
+        var pullRequestActions: PullRequestLinkActions?
+        var openLink: ((URL) -> Void)? { pullRequestActions?.openWorkspace }
         override var acceptsFirstResponder: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -324,7 +333,7 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         view.pasteboard = pasteboard
         owner.update(from: view.document, to: document)
         view.document = document
-        view.openLink = { openURL($0) }
+        view.pullRequestActions = PullRequestLinkActions(environment: context.environment, pasteboard: pasteboard)
         owner.surface = view
     }
 
@@ -336,9 +345,10 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
     }
 }
 
-class TranscriptRunView: NSTextView {
+class TranscriptRunView: PullRequestLinkTextView {
     weak var owner: TranscriptSelectionController?
     var start = TranscriptTextPosition(row: 0)
+    override var pullRequestActions: PullRequestLinkActions? { owner?.surface?.pullRequestActions }
     private var dragHighlight: NSRange?
     /// The current text's sizes by proposed width. SwiftUI proposes the same width many times over while it lays
     /// a transcript out, and each measurement lays out the whole text.
@@ -366,9 +376,19 @@ class TranscriptRunView: NSTextView {
     }
 
     /// Replaces the text. Every change to it comes through here, so no size measured for the old text is reused.
-    func setText(_ text: NSAttributedString) {
+    func setText(_ text: NSAttributedString, trackPullRequests: Bool = true) {
         textStorage?.setAttributedString(text)
         measuredSizes.removeAll()
+        var hasPullRequest = false
+        if trackPullRequests {
+            text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+                if let url = value as? URL, PullRequestChatLink(url) != nil {
+                    hasPullRequest = true
+                    stop.pointee = true
+                }
+            }
+        }
+        setPullRequestLinkTracking(hasPullRequest)
     }
 
     func configure(row: TranscriptSelectionRow?, block: Int, line: Int = 0, cell: Int = 0) {
@@ -403,24 +423,24 @@ class TranscriptRunView: NSTextView {
     }
 
     func link(at point: NSPoint) -> URL? {
-        guard let layoutManager, let textContainer else { return nil }
-        let location = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
-        let glyph = layoutManager.glyphIndex(for: location, in: textContainer)
-        guard glyph < layoutManager.numberOfGlyphs,
-              layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: textContainer).contains(location) else { return nil }
-        let index = layoutManager.characterIndexForGlyph(at: glyph)
+        guard let index = characterIndex(onGlyphAt: point) else { return nil }
         return textStorage?.attribute(.link, at: index, effectiveRange: nil) as? URL
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard dragHighlight != nil, let surface = owner?.surface else { return super.menu(for: event) }
-        let menu = NSMenu()
-        let copy = menu.addItem(withTitle: String(localized: "Copy"), action: #selector(TranscriptSelectionSurface.View.copy(_:)), keyEquivalent: "")
-        copy.target = surface
-        return menu
+        let link = pullRequestActions == nil ? nil : pullRequestLink(at: event)?.link
+        if dragHighlight != nil, let surface = owner?.surface {
+            let menu = NSMenu()
+            let copy = menu.addItem(withTitle: String(localized: "Copy"), action: #selector(TranscriptSelectionSurface.View.copy(_:)), keyEquivalent: "")
+            copy.target = surface
+            return link.map { addPullRequestMenu(to: menu, for: $0) } ?? menu
+        }
+        if let link { return addPullRequestMenu(to: NSMenu(), for: link) }
+        return super.menu(for: event)
     }
 
     override func mouseDown(with event: NSEvent) {
+        dismissPullRequestPreview()
         if let owner, owner.surface?.window != nil, event.clickCount == 1, !event.modifierFlags.contains(.control) {
             owner.begin(event, in: self)
         } else {

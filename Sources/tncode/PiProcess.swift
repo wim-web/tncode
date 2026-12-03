@@ -87,6 +87,8 @@ enum PiEvent: Decodable {
     case sentAttachment(requestID: UUID, ComposerAttachment.Payload?)
     case partial(String)
     case activity(String)
+    case pullRequestTool(PullRequestToolRequest)
+    case pullRequestToolCancelled(PullRequestToolCancellation)
     case toolApproval(ToolApproval)
     case toolApprovalEnded(requestID: String)
     case notice(PiNotice)
@@ -101,6 +103,7 @@ enum PiEvent: Decodable {
     /// `handled` is a message Pi took without recording it: /compact or an extension's command.
     case finished(turnID: UUID, [ChatMessage], error: String?, handled: Bool = false)
     case commitMessage(String)
+    case reviewGuide(String)
     case fatal(String)
     /// agent-status.mjs: one agent's program checked, then `statusDone`.
     case agentStatus(AgentStatus)
@@ -113,9 +116,9 @@ enum PiEvent: Decodable {
     private enum Capability: String, CodingKey { case supportsImages }
     private enum Kind: String, Decodable {
         case credential, modelCatalog, ready, history, sentImage, sentFile, partial, activity, toolApproval, finished, fatal
-        case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage
+        case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage, reviewGuide
         case inputMode, queueRejected, compactionSkipped, forked
-        case toolApprovalEnded, notice, extensionStatus
+        case toolApprovalEnded, notice, extensionStatus, pullRequestTool, pullRequestToolCancelled
         case agentStatus, done
     }
     private enum Operation: String, Decodable { case exists, read }
@@ -153,6 +156,8 @@ enum PiEvent: Decodable {
                                    try? fields.decode(ComposerAttachment.Payload.self, forKey: kind == .sentImage ? .image : .file))
         case .partial: self = .partial(try fields.decode(String.self, forKey: .text))
         case .activity: self = .activity(try fields.decode(String.self, forKey: .text))
+        case .pullRequestTool: self = .pullRequestTool(try PullRequestToolRequest(from: decoder))
+        case .pullRequestToolCancelled: self = .pullRequestToolCancelled(try PullRequestToolCancellation(from: decoder))
         case .toolApproval: self = .toolApproval(try ToolApproval(from: decoder))
         case .toolApprovalEnded: self = .toolApprovalEnded(requestID: try fields.decode(String.self, forKey: .requestID))
         case .notice: self = .notice(try PiNotice(from: decoder))
@@ -182,6 +187,7 @@ enum PiEvent: Decodable {
                              error: try fields.decodeIfPresent(String.self, forKey: .error),
                              handled: try fields.decodeIfPresent(Bool.self, forKey: .handled) ?? false)
         case .commitMessage: self = .commitMessage(try fields.decode(String.self, forKey: .text))
+        case .reviewGuide: self = .reviewGuide(try fields.decode(String.self, forKey: .text))
         case .fatal: self = .fatal(try fields.decode(String.self, forKey: .error))
         case .agentStatus: self = .agentStatus(try AgentStatus(from: decoder))
         case .done: self = .statusDone
@@ -207,6 +213,7 @@ struct OpenConversation: Encodable, Equatable {
     var sideChatSource: SideChatSource?
     /// The threads read_thread (tncode's MCP server) may open when a message mentions them.
     var readableThreads: [PiThreadContext]?
+    var pullRequestTools: Bool? = nil
     /// The model's instance's Launch arguments, checked by `PiLaunchArguments`.
     var launchArgs: [String]?
     /// How Codex, Claude or GitHub Copilot starts; nil for Pi.
@@ -264,6 +271,14 @@ struct GenerateCommitMessage: Encodable {
     let relatedSubjects: String
     /// How Codex or Claude starts; nil for Pi.
     var runtime: AgentRuntime? = nil
+}
+
+struct GeneratePullRequestGuide: Encodable {
+    let type = "generateReviewGuide"
+    let config: ModelSettings
+    let context: String
+    let instructions: String
+    let runtime: AgentRuntime?
 }
 
 struct CredentialResult: Encodable {

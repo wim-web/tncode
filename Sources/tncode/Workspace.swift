@@ -362,6 +362,9 @@ struct Conversation: Codable, Identifiable {
     var queuedMessages: [QueuedMessage]?
     var forkOrigin: ForkOrigin?
     var linkedPullRequests: [ThreadPullRequestLink]?
+    var dismissedPullRequests: Set<GitHubPullRequestReference>?
+    var pullRequestWatches: [ThreadPullRequestWatch]?
+    var pullRequestWakes: [PullRequestWatchWake]?
     var linkedIssues: [ThreadIssueLink]?
     var snoozedUntil: Date?
     var modelSelection: ModelSettings?
@@ -617,6 +620,8 @@ struct Workspace: Codable {
     var lastUsedProject: UUID?
     var model = ModelSettings()
     var commitWriting: CommitWritingSettings?
+    var pullRequestGuide: PullRequestGuideSettings?
+    var threadPullRequestPreferences: ThreadPullRequestPreferences?
     var welcomeCompleted: Bool?
     var addProjectBaseDirectory: String?
     var confirmThreadArchive: Bool?
@@ -652,6 +657,7 @@ struct Workspace: Codable {
     var effectiveSnoozeOptions: [ThreadSnoozeSchedule.Option] {
         snoozeOptions ?? ThreadSnoozeSchedule.defaultOptions
     }
+    var threadPullRequests: ThreadPullRequestPreferences { threadPullRequestPreferences ?? .defaults }
 
     private struct DeviceDefaultSetting {
         let name: () -> String
@@ -675,6 +681,18 @@ struct Workspace: Codable {
         .init(name: { String(localized: "Archive confirmation") },
               isChanged: { $0.confirmThreadArchive == true },
               reset: { $0.confirmThreadArchive = nil }),
+        .init(name: { String(localized: "Proactive pull request panels") },
+              isChanged: { $0.threadPullRequests.proactivePanels },
+              reset: { $0.threadPullRequestPreferences?.proactivePanels = false }),
+        .init(name: { String(localized: "Auto-settle merged threads") },
+              isChanged: { $0.threadPullRequests.settleOnMerge },
+              reset: { $0.threadPullRequestPreferences?.settleOnMerge = false }),
+        .init(name: { String(localized: "Auto-settle inactive threads") },
+              isChanged: { $0.threadPullRequests.inactivityDays != nil },
+              reset: { $0.threadPullRequestPreferences?.inactivityDays = nil }),
+        .init(name: { String(localized: "Keep threads with a linked pull request") },
+              isChanged: { $0.threadPullRequests.keepPullRequests },
+              reset: { $0.threadPullRequestPreferences?.keepPullRequests = false }),
     ]
 
     var changedDeviceSettingNames: [String] {
@@ -824,6 +842,25 @@ final class WorkspaceStore {
     private var previousIndex: URL { root.appendingPathComponent(Self.previousIndexName) }
     private var pendingHistory: URL { root.appendingPathComponent(".pending-fork.json") }
     var config: URL { root.appendingPathComponent("pi-config", isDirectory: true) }
+
+    private func pullRequestGuideFile(for reference: GitHubPullRequestReference) -> URL {
+        let key = SHA256.hash(data: Data(reference.url.absoluteString.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return root.appendingPathComponent("review-guide-\(key).json")
+    }
+
+    func loadPullRequestGuide(for reference: GitHubPullRequestReference) throws -> PullRequestGuide? {
+        guard let data = try read(pullRequestGuideFile(for: reference)) else { return nil }
+        guard let guide = try? JSONDecoder().decode(PullRequestGuide.self, from: data),
+              guide.reference == reference, guide.stops.indices.contains(guide.position) else {
+            throw PullRequestGuideError.invalidSavedGuide
+        }
+        return guide
+    }
+
+    func savePullRequestGuide(_ guide: PullRequestGuide) throws {
+        try write(JSONEncoder().encode(guide), to: pullRequestGuideFile(for: guide.reference))
+    }
 
     func load(restoringPrevious: Bool = false, initialModel: @autoclosure () -> ModelSettings = ModelSettings()) throws -> Workspace {
         let current = try read(index)

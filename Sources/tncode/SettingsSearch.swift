@@ -88,6 +88,10 @@ enum SettingsAnchor: String {
     case terminalCloseConfirmation = "terminal-close-confirmation"
     case archive
     case snoozeOptions = "snooze-options"
+    case proactivePullRequestPanels = "proactive-pull-request-panels"
+    case autoSettleOnMerge = "auto-settle-merged-threads"
+    case autoSettleInactivity = "auto-settle-inactive-threads"
+    case autoSettleKeepPullRequests = "auto-settle-keep-pull-requests"
     case addProjectStartsIn = "add-project-starts-in"
     case worktreeLocation = "storage-worktrees-location"
     case startFromRemote = "start-from-origin"
@@ -104,6 +108,7 @@ enum SettingsAnchor: String {
     case fontSmoothing = "font-smoothing"
     case wordWrap = "word-wrap"
     case hideWhitespaceChanges = "hide-whitespace-changes"
+    case pullRequestLinks = "pull-request-links-open-in-app"
     case sendShortcut = "send-shortcut"
     case followUpBehavior = "follow-up-behavior"
     case accountSignIn = "provider-account-sign-in"
@@ -114,6 +119,7 @@ enum SettingsAnchor: String {
     case apiKey = "key-input"
     case commitWritingStyle = "commit-writing-style"
     case commitWriterModel = "source-control-writer-model"
+    case reviewGuides = "review-guides"
     case searchEngine = "browser-search-engine"
     case customSearchURL = "browser-custom-search-url"
     case appVersion = "app-version"
@@ -374,6 +380,8 @@ struct SettingsSearch {
         .init(page: .chat, anchor: .followUpBehavior, title: "Follow-up behavior",
               keywords: "queue steer running turn send default behavior composer"),
         .init(page: .diffs, title: "Diffs & pull requests", keywords: "git changes"),
+        .init(page: .diffs, anchor: .pullRequestLinks, title: "Open pull request links in the app",
+              keywords: "github pr link browser right panel"),
         .init(page: .diffs, anchor: .hideWhitespaceChanges, title: "Hide whitespace changes",
               keywords: "diff ignore spaces edits default"),
         .init(page: .keybindings, title: "Keybindings", keywords: "keyboard shortcuts hotkeys commands bindings json"),
@@ -389,6 +397,14 @@ struct SettingsSearch {
               keywords: "new thread default runtime mode supervised approvals auto accept edits full access"),
         .init(page: .threads, anchor: .newThreads, title: "New threads",
               keywords: "default workspace mode draft local worktree current checkout"),
+        .init(page: .threads, anchor: .proactivePullRequestPanels, title: "Proactive pull request panels",
+              keywords: "automatically open right panel PR linked items"),
+        .init(page: .threads, anchor: .autoSettleOnMerge, title: "Auto-settle merged threads",
+              keywords: "pull request close merge sidebar settled"),
+        .init(page: .threads, anchor: .autoSettleInactivity, title: "Auto-settle inactive threads",
+              keywords: "settle idle sidebar inactivity days"),
+        .init(page: .threads, anchor: .autoSettleKeepPullRequests, title: "Keep threads with a linked pull request",
+              keywords: "keep open pull request exclude idle inactivity settle"),
         .init(page: .threads, anchor: .snoozeOptions, title: "Snooze options",
               keywords: "snooze presets times later tonight tomorrow next week remind"),
         .init(page: .browser, title: "Browser", keywords: "web preview browsing"),
@@ -401,6 +417,8 @@ struct SettingsSearch {
               keywords: "commit messages pull request titles descriptions conventions conventional custom instructions"),
         .init(page: .sourceControl, anchor: .commitWriterModel, title: "Source control writer model",
               keywords: "commit messages pull request text branch names model"),
+        .init(page: .sourceControl, anchor: .reviewGuides, title: "Review guides",
+              keywords: "pull request guide model writer instructions code review"),
         .init(page: .worktrees, title: "Worktrees", keywords: "checkout creation"),
         .init(page: .worktrees, anchor: .worktreeLocation, title: "Worktree location",
               keywords: "worktree location folder directory path drive external disk"),

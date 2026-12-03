@@ -83,6 +83,9 @@ final class PullRequestCheckLogTests: XCTestCase {
             return (value as? String) ?? node.accessibilityLabel?()
         }
 
+        _ = try await waitFor("pr-checks-section") { text($0) == "Collapsed" }
+        XCTAssertNil(element("pr-check-log-1"))
+        try await press("pr-checks-section")
         try await press("pr-check-log-1")
         _ = try await waitFor("pr-check-log-error") { text($0)?.contains("denied access") == true }
         _ = try await waitFor("pr-check-log-open")
@@ -91,6 +94,8 @@ final class PullRequestCheckLogTests: XCTestCase {
         let log = try await waitFor("pr-check-log-text")
         XCTAssertEqual(text(log), "Tests / build\nONLY-TESTS-61002")
         try await press("pr-check-log-back")
+        _ = try await waitFor("pr-check-log-1")
+        XCTAssertNil(element("pr-check-log-text"))
 
         try mode("check-logs-held")
         try await press("pr-check-log-0")
@@ -102,6 +107,8 @@ final class PullRequestCheckLogTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: started.path))
         selection.number = 43
+        _ = try await waitFor("pr-detail-title") { text($0) == "No checks yet" }
+        try await press("pr-checks-section")
         _ = try await waitFor("pr-checks-empty")
         try Data().write(to: gate.appendingPathExtension("release"))
         XCTAssertNil(element("pr-check-log-text"))

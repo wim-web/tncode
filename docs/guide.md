@@ -167,11 +167,21 @@ With the page focused, press ⌘F or choose **Find on page**. Return and ⇧Retu
 
 An unfinished custom search URL stays editable after you save it. Until the URL contains a usable `%s` placeholder, address-bar searches use DuckDuckGo. **Reset** beside **Search engine** restores DuckDuckGo and clears the custom URL.
 
-Select **Pull requests** or **Issues** at the bottom of the sidebar to list them for the selected thread's checkout; **Back** returns to the thread. Search by text or a filter such as `label:bug`, choose a state, and use **Load more** for the next page. Choose a PR to read its description, branches, and checks, or an Issue to read its author, labels, and body.
+Select **Pull requests** at the bottom of the sidebar to browse PRs across your registered GitHub.com projects. Filter by project, people, labels, review or check status, and save a view to reuse its filters. Each PR opens in its own tab. **Issues** lists issues for the current checkout. **Back** returns to the conversation.
 
-In the PR list, **Author** and **Labels** let you search the repository's available choices. Choose **Anyone** or **Clear labels** to remove that filter while keeping the others.
+Click a PR link in chat to open its thread panel. A link to a comment opens **Timeline**. A link to a changed line opens **Code**. Command-click opens GitHub. **Settings → Diffs & pull requests** controls where ordinary clicks open.
 
-Open **Linked items** from the right panel's + menu (L), choose **Link pull request** or **Link issue**, then enter the number or URL for the checkout's GitHub repository. **Link to thread** in Issue details fills in the issue URL. The links stay with the selected thread across relaunch. Select a linked issue to read it, copy its URL or unlink it.
+In **Summary**, read the formatted description, edit it or the title, manage reviewers and labels, and inspect checks and review threads. **Pull request actions** shows the operations available to your GitHub account for the current head and base branch. Choose a merge method and confirm the PR and commit to merge. For a native GitHub stack, use the stack menu to select the layer to act through.
+
+The comment editor also offers **Close with comment** or **Reopen with comment** when your GitHub account can change the PR state. If GitHub accepts the comment and the state change fails, use **Pull request actions** to retry the state change.
+
+**Code** opens with the changed files folded. Expand a path to read its diff, or use the file-tree button to jump to a file. You can switch commits and diff layouts, mark files viewed, and queue line or range comments. The speech-bubble button at the bottom right opens **Comment** and **Review**. Submit a review to send queued notes with a comment, approval, or request for changes. Draft reviews survive relaunch.
+
+**Timeline** shows the newest events first and groups comments into expandable conversations. Follow a link to a comment to open its group directly. Moving between **Code** and **Timeline** reuses the loaded diff and history. Choose **Refresh pull request** in the actions menu to read the current state again.
+
+Enable **Review guides** in **Settings → Source control & issues** to add the **Guide** tab. Select **Write guide** to generate a tour of the displayed revision with the configured model. You can jump to the cited lines, ask about them in chat, and finish a review from the guide.
+
+Open **Linked items** from the right panel's + menu (L). **Link pull request** accepts a GitHub.com PR URL or a PR number from the thread's checkout. **Link issue** accepts an issue in that checkout. **Link to thread** in Issue details fills in the issue URL. The links stay with the selected thread across relaunch.
 
 From either Issue detail view, edit the title or description and select **Save**, or enter a comment and select **Comment**. If GitHub’s acknowledgement is lost, **Check result** reads the issue for the submitted text. The app keeps the pending comment through relaunch and enables submission again when it can confirm the new comment.
 

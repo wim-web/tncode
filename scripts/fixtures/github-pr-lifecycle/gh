@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const fixture = process.env.GH_LIFECYCLE_FIXTURE;
+const root = JSON.parse(fs.readFileSync(fixture, "utf8"));
+const state = root.repository.pullRequest;
+const fields = Object.fromEntries(args.flatMap((arg, index) => {
+  if (!["-f", "-F", "--raw-field", "--field"].includes(arg)) return [];
+  const field = args[index + 1];
+  const separator = field.indexOf("=");
+  return [[field.slice(0, separator), field.slice(separator + 1)]];
+}));
+const query = fields.query ?? "";
+
+function log(operation) {
+  fs.appendFileSync(fixture + ".log", JSON.stringify({ operation, fields }) + "\n");
+}
+
+function reply(data) {
+  console.log(JSON.stringify(data));
+}
+
+function save() {
+  fs.writeFileSync(fixture, JSON.stringify(root));
+}
+
+function graphql(data) {
+  reply({ data });
+}
+
+function ghError(message) {
+  if (root.tabReadDelayMs) fs.appendFileSync(fixture + ".errors", message + "\n");
+  console.error("gh: " + message);
+  process.exit(1);
+}
+
+function holdWrite() {
+  if (!root.holdWrite) return;
+  fs.writeFileSync(fixture + ".started", "");
+  const delay = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; attempt < 300; attempt++) {
+    if (fs.existsSync(fixture + ".release")) return;
+    Atomics.wait(delay, 0, 0, 10);
+  }
+  ghError("The fixture did not release this write.");
+}
+
+function readDetailsPanel() {
+  if (root.tabReadDelayMs) {
+    let operation = args[0] === "pr" ? "detail" : args.find(arg => arg.startsWith("repos/"));
+    if (!operation) {
+      const document = args.includes("--input")
+        ? JSON.parse(fs.readFileSync(args[args.indexOf("--input") + 1], "utf8")).query
+        : query;
+      operation = /query\s+(\w+)/.exec(document)?.[1] ?? /entries: (\w+)/.exec(document)?.[1] ?? "graphql";
+    }
+    fs.appendFileSync(fixture + ".reads", operation + "\n");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, root.tabReadDelayMs);
+  }
+  const page = (nodes = []) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } });
+  const base = "a".repeat(40);
+  const record = { ...state, number: 42, locked: false, baseRefOid: base, changedFiles: 1,
+    createdAt: "2026-11-01T12:00:00Z", updatedAt: "2026-11-02T12:00:00Z", ...root.detailsPanel };
+  const repository = { ...root.repository, isArchived: false, isPrivate: false };
+  const endpoint = "repos/fixture/work/pulls/42";
+  const file = {
+    filename: "Sources/Checkout.swift", status: "modified", additions: 1, deletions: 1,
+    patch: "@@ -1 +1 @@\n-retryLimit = 2\n+retryLimit = 5", patch_too_large: false,
+  };
+  if (args[0] === "pr" && args[1] === "view" && args[2] === "42" && args[6] === "github.com/fixture/work") {
+    reply({ ...record, statusCheckRollup: [{ context: "Checkout tests", state: "SUCCESS" }] });
+  } else if (args[0] !== "api") {
+    ghError("Unexpected pull request snapshot command.");
+  } else if (query.startsWith("query PullRequestLifecycle")) {
+    graphql({ repository });
+  } else if (query.startsWith("query NativePullRequestMetadata(")) {
+    graphql({ repository: { ...repository, pullRequest: {
+      ...record, createdAt: "2026-11-01T12:00:00Z", additions: 1, deletions: 1, changedFiles: 1,
+    } } });
+  } else if (args[1] === "graphql" && args.includes("--input")) {
+    const request = JSON.parse(fs.readFileSync(args[args.indexOf("--input") + 1], "utf8"));
+    switch (/^query (\w+)\(/.exec(request.query)?.[1]) {
+    case "PullRequestActivityTarget": break;
+    case "PullRequestActivityTimeline":
+      if (root.holdOlderTimeline && request.variables.before === "older") {
+        fs.writeFileSync(fixture + ".older-started", "");
+        const delay = new Int32Array(new SharedArrayBuffer(4));
+        for (let attempt = 0; attempt < 1500 && !fs.existsSync(fixture + ".older-release"); attempt++) {
+          Atomics.wait(delay, 0, 0, 10);
+        }
+        if (!fs.existsSync(fixture + ".older-release")) ghError("The fixture did not release the older page.");
+        record.timelineItems = page();
+        break;
+      }
+      record.timelineItems = page([{
+        __typename: "PullRequestCommit", id: "PR_commit",
+        commit: { oid: state.headRefOid, messageHeadline: record.title, committedDate: "2026-11-01T11:58:00Z",
+          additions: 1, deletions: 1, author: { name: "fixture-author", user: { login: "fixture-author", __typename: "User" } } },
+      }, {
+        __typename: "IssueComment", id: "IC_checkout", url: record.url + "#issuecomment-42",
+        body: "## Reviewer notes\n\nThe **retry budget** looks right.\n\n- Check timeout logs",
+        author: { login: "fixture-reviewer", __typename: "User" }, createdAt: "2026-11-02T12:00:00Z",
+        isMinimized: false, viewerCanUpdate: false, viewerCanReact: true,
+      }]);
+      if (root.holdOlderTimeline) record.timelineItems.pageInfo = { hasNextPage: true, endCursor: "older" };
+      break;
+    case "PullRequestActivityThreads":
+      record.reviewThreads = page();
+      break;
+    default: ghError("Unexpected pull request snapshot GraphQL operation.");
+    }
+    graphql({ viewer: { id: "U_viewer" }, repository: { ...repository, pullRequest: record } });
+  } else if (args[1] === "--hostname" && args[4] === "GET" && args[5] === "repos/fixture/work/stacks?pull_request=42") {
+    reply([]);
+  } else if (args[1] === "repos/fixture/work/actions/runs" && args[5] === "GET") {
+    reply({ total_count: 0, workflow_runs: [] });
+  } else if (args[1] === endpoint && args[5] === "GET") {
+    reply({ number: 42, html_url: record.url, head: { sha: state.headRefOid }, base: { sha: base }, changed_files: 1 });
+  } else if (args[1] === endpoint + "/files?per_page=30&page=1" && args[5] === "GET") {
+    reply([file]);
+  } else if (args[1] === "graphql" && query.startsWith("query(")) {
+    const pages = {
+      commits: page([{ commit: { oid: state.headRefOid, messageHeadline: record.title } }]),
+      files: page([{ path: file.filename, viewerViewedState: "UNVIEWED" }]),
+      reviewThreads: page(),
+    };
+    const field = /entries: (commits|files|reviewThreads)\(/.exec(query)?.[1];
+    if (!field) ghError("Unexpected pull request snapshot code query.");
+    reply({ id: state.id, url: record.url, headRefOid: state.headRefOid, baseRefOid: base, entries: pages[field] });
+  } else {
+    ghError("Unexpected pull request snapshot API operation.");
+  }
+}
+
+if (root.detailsPanel) {
+  readDetailsPanel();
+  process.exit(0);
+}
+
+if (args[0] !== "api" || args[2] !== "--hostname" || args[3] !== "github.com") {
+  ghError("Unexpected bundled fixture command.");
+}
+if (query.startsWith("query PullRequestLifecycle")) {
+  log("snapshot");
+  if (fields.owner !== "fixture" || fields.name !== "work" || fields.number !== "42") {
+    ghError("Wrong pull request.");
+  }
+  graphql({ repository: root.repository });
+} else if (query.startsWith("query PullRequestBranchComparison")) {
+  log("comparison");
+  graphql({ repository: { pullRequest: {
+    headRefOid: state.headRefOid,
+    baseRefName: state.baseRefName,
+    baseRef: { compare: { behindBy: root.behindBy } },
+  } } });
+} else if (query.startsWith("query PullRequestWorkflowHeads")) {
+  log("workflowHeads");
+  const node = { number: 42, headRefOid: state.headRefOid, headRepository: state.headRepository };
+  const nodes = root.ambiguousWorkflows ? [node, { ...node, number: 47 }] : [node];
+  graphql({ repository: { pullRequests: { nodes, pageInfo: { hasNextPage: false } } } });
+} else if (query.startsWith("mutation")) {
+  const operation = /action: (\w+)/.exec(query)?.[1];
+  log(operation);
+  holdWrite();
+  if (root.mutationError) ghError(root.mutationError);
+  if (root.unconfirmed) {
+    graphql({ action: null });
+    process.exit(0);
+  }
+  switch (operation) {
+  case "mergePullRequest":
+  case "updatePullRequestBranch":
+  case "enablePullRequestAutoMerge":
+  case "updateRefs":
+    if (fields.head !== state.headRefOid) ghError("Head changed (HTTP 409)");
+    break;
+  default:
+    break;
+  }
+
+  switch (operation) {
+  case "mergePullRequest":
+    state.state = "MERGED";
+    break;
+  case "enablePullRequestAutoMerge":
+    if (state.isMergeQueueEnabled) state.isInMergeQueue = true;
+    else state.autoMergeRequest = { mergeMethod: fields.method };
+    break;
+  case "disablePullRequestAutoMerge":
+    state.autoMergeRequest = null;
+    break;
+  case "updatePullRequestBranch":
+    state.headRefOid = "4".repeat(40);
+    state.headRef.target.oid = state.headRefOid;
+    root.behindBy = 0;
+    break;
+  case "markPullRequestReadyForReview":
+    state.isDraft = false;
+    break;
+  case "convertPullRequestToDraft":
+    state.isDraft = true;
+    break;
+  case "closePullRequest":
+    state.state = "CLOSED";
+    break;
+  case "reopenPullRequest":
+    state.state = "OPEN";
+    break;
+  case "updatePullRequest":
+    state.maintainerCanModify = fields.allow === "true";
+    break;
+  case "updateRefs":
+    if (fields.head !== state.headRef?.target?.oid) ghError("Source ref changed.");
+    state.headRef = null;
+    save();
+    graphql({ action: { clientMutationId: fields.request } });
+    process.exit(0);
+    break;
+  case "dequeuePullRequest":
+    state.isInMergeQueue = false;
+    save();
+    graphql({ action: { clientMutationId: fields.request } });
+    process.exit(0);
+    break;
+  case "revertPullRequest":
+    graphql({ action: { target: { ...state, id: "PR_revert", url: "https://github.com/fixture/work/pull/43", state: "OPEN" } } });
+    process.exit(0);
+    break;
+  default:
+    ghError("Unknown mutation " + operation);
+  }
+  save();
+  graphql({ action: { target: state } });
+} else if (args[1] === "repos/fixture/work/actions/runs" && args[5] === "GET") {
+  log("workflowRuns");
+  const runs = root.workflowRuns ?? [];
+  reply({ total_count: runs.length, workflow_runs: runs });
+} else if (/^repos\/fixture\/work\/actions\/runs\/[0-9]+\/approve$/.test(args[1]) && args[5] === "POST") {
+  const id = Number(/\/(\d+)\/approve$/.exec(args[1])[1]);
+  log("workflowApprove:" + id);
+  root.workflowRuns = root.workflowRuns.filter((run) => run.id !== id);
+  if (root.workflowHeadAfterApproval) state.headRefOid = root.workflowHeadAfterApproval;
+  save();
+} else {
+  ghError("Unexpected fixture API operation.");
+}

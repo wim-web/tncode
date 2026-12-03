@@ -16,10 +16,13 @@ struct ThreadLinkedItemsView: View {
     @State private var selection: Selection?
     @State private var selectionRevision = UUID()
     @State private var error: String?
+    @State private var watchRequests: Set<GitHubPullRequestReference> = []
 
     var body: some View {
         let thread = workspace.gitHubScope == scope ? workspace.conversation : nil
-        let pullRequests = thread?.pullRequestLinks ?? []
+        let pullRequests = workspace.selectedPullRequestLinks(in: scope)
+        let discovery = workspace.pullRequestDiscoveryRequest(in: scope)
+        let canWatch = workspace.canStartPullRequestWatch(in: scope)
         let issues = thread?.issueLinks ?? []
         VStack(spacing: 0) {
             HStack {
@@ -33,7 +36,7 @@ struct ThreadLinkedItemsView: View {
                 Button { onLink(.pullRequest) } label: {
                     Label("Link pull request", systemImage: "plus")
                 }
-                .disabled(!scope.canReadRepository)
+                .disabled(thread?.archived != false)
                 .accessibilityIdentifier("linked-pr-add")
             }
             .padding(16)
@@ -59,7 +62,7 @@ struct ThreadLinkedItemsView: View {
                             }
                             if !pullRequests.isEmpty {
                                 if !issues.isEmpty { sectionHeading("Pull requests") }
-                                ForEach(pullRequests) { pullRequestRow($0) }
+                                ForEach(pullRequests) { pullRequestRow($0, canWatch: canWatch, archived: thread?.archived == true) }
                             }
                         }
                         .padding(4)
@@ -68,15 +71,14 @@ struct ThreadLinkedItemsView: View {
                     Divider()
                     switch selection {
                     case .pullRequest(let reference) where pullRequests.contains(where: { $0.id == reference }):
-                        PullRequestDetailsView(reader: reader, repository: reference.repository, number: reference.number)
-                            .id(workspace.repositoryRevision)
+                        PullRequestDetailsView(reader: reader, reference: reference,
+                                               panel: workspace.pullRequestPanels.session(for: reference, in: scope))
                             .id(reference)
                     case .issue(let reference) where issues.contains(where: { $0.id == reference }):
                         issueDetails(reference)
                             .id(reference)
                     default:
-                        Text(scope.canReadRepository || !issues.isEmpty
-                             ? "Select a linked item" : "Create the worktree to read pull request details.")
+                        Text("Select a linked item")
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -85,6 +87,11 @@ struct ThreadLinkedItemsView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("linked-items")
+        .task(id: discovery) {
+            if let discovery { await workspace.discoverSelectedPullRequests(discovery) }
+            guard !Task.isCancelled else { return }
+            await workspace.loadSelectedPullRequestStatuses(in: scope)
+        }
     }
 
     private func sectionHeading(_ title: String) -> some View {
@@ -139,21 +146,28 @@ struct ThreadLinkedItemsView: View {
         }
     }
 
-    private func pullRequestRow(_ link: ThreadPullRequestLink) -> some View {
+    private func pullRequestRow(_ link: ThreadPullRequestLink, canWatch: Bool, archived: Bool) -> some View {
         let reference = link.reference
         let identifier = "\(reference.repository.slug)-\(reference.number)"
         let selected = selection == .pullRequest(reference)
+        let status = workspace.pullRequestStatus(for: link)
+        let watching = workspace.isWatchingPullRequest(reference, in: scope)
         return HStack(spacing: 6) {
             Button { select(.pullRequest(reference)) } label: {
-                rowLabel(link.title, repository: reference.repository, number: reference.number)
+                let badges = ThreadPullRequestBadges(status: status, watching: watching)
+                HStack(spacing: 6) {
+                    badges.stateIcon
+                    rowLabel(status.snapshot?.title ?? link.title, repository: reference.repository, number: reference.number,
+                             source: link.source?.label, stack: link.stackPosition)
+                    badges
+                }
             }
             .buttonStyle(.plain)
-            .disabled(!scope.canReadRepository)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("linked-pr-row-\(identifier)")
 
             T3MenuButton(placement: T3PopupPlacement(align: .end), items: {
-                [.item("Open on GitHub", icon: .lucide(.arrowUpRight), identifier: "linked-pr-open") {
+                var items: [T3MenuItem] = [.item("Open on GitHub", icon: .lucide(.arrowUpRight), identifier: "linked-pr-open") {
                     openURL(reference.url)
                  },
                  .item("Copy link", icon: .lucide(.link), identifier: "linked-pr-copy-link") {
@@ -161,11 +175,22 @@ struct ThreadLinkedItemsView: View {
                  },
                  .item("Copy PR number", icon: .lucide(.copy), identifier: "linked-pr-copy-number") {
                     copy("#\(reference.number)")
-                 },
-                 .separator,
-                 .item("Unlink from thread", identifier: "linked-pr-unlink") {
-                    unlink(.pullRequest(reference)) { try workspace.unlinkPullRequest(reference, in: scope) }
                  }]
+                if !archived {
+                    items.append(.separator)
+                    if watching || (canWatch && status.snapshot?.state != .merged && status.snapshot?.state != .closed) {
+                        items.append(.item(watching ? "Stop watching" : "Watch for changes",
+                                           disabled: watchRequests.contains(reference),
+                                           identifier: watching ? "linked-pr-unwatch" : "linked-pr-watch") {
+                            setWatching(!watching, reference: reference)
+                        })
+                    }
+                    items.append(.item(link.canDismiss ? "Dismiss from thread" : "Unlink from thread",
+                                       identifier: "linked-pr-unlink") {
+                        unlink(.pullRequest(reference)) { try workspace.unlinkPullRequest(reference, in: scope) }
+                    })
+                }
+                return items
             }) { _ in
                 LucideIcon(.ellipsis, size: 16)
             }
@@ -178,7 +203,8 @@ struct ThreadLinkedItemsView: View {
         .background(selected ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
     }
 
-    private func rowLabel(_ title: String, repository: GitHubRepository, number: Int) -> some View {
+    private func rowLabel(_ title: String, repository: GitHubRepository, number: Int, source: String? = nil,
+                          stack: ThreadPullRequestLink.StackPosition? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: title)
                 .t3Font(.callout, weight: .medium)
@@ -187,6 +213,16 @@ struct ThreadLinkedItemsView: View {
                 .t3Font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            if let source {
+                Text(verbatim: source)
+                    .t3Font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let stack {
+                Text("Stack #\(stack.number) · \(stack.layer) of \(stack.count)")
+                    .t3Font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -195,6 +231,21 @@ struct ThreadLinkedItemsView: View {
     private func copy(_ text: String) {
         pasteboard.clearContents()
         error = pasteboard.setString(text, forType: .string) ? nil : String(localized: "Couldn’t copy to the clipboard.")
+    }
+
+    private func setWatching(_ watching: Bool, reference: GitHubPullRequestReference) {
+        guard watchRequests.insert(reference).inserted else { return }
+        error = nil
+        Task {
+            defer { watchRequests.remove(reference) }
+            do {
+                try await workspace.setPullRequestWatching(watching, reference: reference, in: scope)
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     private func unlink(_ item: Selection, perform operation: () throws -> Void) {
@@ -232,7 +283,7 @@ struct LinkThreadGitHubItemDialog: View {
     private struct Request {
         let id = UUID()
         let input: String
-        let repository: GitHubRepository
+        let repository: GitHubRepository?
     }
 
     let workspace: WorkspaceModel
@@ -259,34 +310,57 @@ struct LinkThreadGitHubItemDialog: View {
     private var fieldLabel: String {
         link.kind == .issues ? String(localized: "Issue URL or number") : String(localized: "Pull request URL or number")
     }
+    private var preview: GitHubPullRequestReference? {
+        ThreadPullRequestLinkInput(reference)?.reference(in: repository)
+    }
+    private var canSubmit: Bool {
+        if link.kind == .pullRequests { return preview != nil }
+        return repository != nil && !reference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         let work = request
         VStack(alignment: .leading, spacing: 12) {
             Text("Link \(itemName)").t3Font(.title3, weight: .semibold)
-            Text("Enter the URL or number of an existing \(itemName) from this thread’s checkout.")
-                .foregroundStyle(.secondary)
-            if let repository {
-                Text(verbatim: repository.cliName)
-                    .t3Font(.caption, design: .monospaced)
-                    .accessibilityIdentifier("\(prefix)-repository")
-            } else if let repositoryError {
-                Text(repositoryError)
-                    .foregroundStyle(.red)
-                    .accessibilityIdentifier("\(prefix)-repository-error")
-                Button("Retry") { retry += 1 }
-                    .accessibilityIdentifier("\(prefix)-repository-retry")
+            if link.kind == .pullRequests {
+                Text("Enter a GitHub pull request URL or a number from this thread’s checkout.")
+                    .foregroundStyle(.secondary)
             } else {
-                ProgressView("Reading checkout…")
-                    .controlSize(.small)
+                Text("Enter the URL or number of an existing \(itemName) from this thread’s checkout.")
+                    .foregroundStyle(.secondary)
+            }
+            if link.kind == .issues || preview == nil {
+                if let repository {
+                    Text(verbatim: repository.cliName)
+                        .t3Font(.caption, design: .monospaced)
+                        .accessibilityIdentifier("\(prefix)-repository")
+                } else if let repositoryError {
+                    Text(repositoryError)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("\(prefix)-repository-error")
+                    if scope.canReadRepository {
+                        Button("Retry") { retry += 1 }
+                            .accessibilityIdentifier("\(prefix)-repository-retry")
+                    }
+                } else {
+                    ProgressView("Reading checkout…")
+                        .controlSize(.small)
+                }
             }
             TextField(link.kind == .issues ? "Issue URL or #42" : "Pull request URL or #42", text: $reference)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel(fieldLabel)
                 .accessibilityIdentifier("\(prefix)-reference")
                 .focused($referenceFocused)
-                .disabled(repository == nil || work != nil)
+                .disabled((link.kind == .issues && repository == nil) || work != nil)
                 .onSubmit(submit)
+                .onChange(of: reference) { _, _ in error = nil }
+            if link.kind == .pullRequests, let preview {
+                Text(verbatim: "\(preview.repository.cliName) #\(preview.number)")
+                    .t3Font(.caption, design: .monospaced)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("\(prefix)-preview")
+            }
             if let error {
                 Text(error)
                     .foregroundStyle(.red)
@@ -305,7 +379,7 @@ struct LinkThreadGitHubItemDialog: View {
                     .accessibilityIdentifier("\(prefix)-cancel")
                 Button("Link", action: submit)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(repository == nil || work != nil || reference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSubmit || work != nil)
                     .accessibilityIdentifier("\(prefix)-submit")
             }
         }
@@ -313,12 +387,18 @@ struct LinkThreadGitHubItemDialog: View {
         .frame(width: 440)
         .interactiveDismissDisabled(work != nil)
         .task(id: retry) {
+            if link.kind == .pullRequests { referenceFocused = true }
             repositoryError = nil
+            repository = nil
+            guard scope.canReadRepository else {
+                repositoryError = String(localized: "Enter the full GitHub pull request URL when the checkout repository is unavailable.")
+                return
+            }
             do {
                 let resolved = try await workspace.gitHubRepository(in: scope)
                 guard !Task.isCancelled else { return }
                 repository = resolved
-                referenceFocused = true
+                if link.kind == .issues { referenceFocused = true }
             } catch {
                 guard !Task.isCancelled else { return }
                 repositoryError = error.localizedDescription
@@ -331,7 +411,9 @@ struct LinkThreadGitHubItemDialog: View {
                 case .pullRequest:
                     try await workspace.linkPullRequest(work.input, in: scope, repository: work.repository)
                 case .issue:
-                    try await workspace.linkIssue(work.input, in: scope, repository: work.repository)
+                    if let repository = work.repository {
+                        try await workspace.linkIssue(work.input, in: scope, repository: repository)
+                    }
                 }
                 guard !Task.isCancelled else { return }
                 dismiss()
@@ -345,7 +427,7 @@ struct LinkThreadGitHubItemDialog: View {
     }
 
     private func submit() {
-        guard let repository, request == nil, !reference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard request == nil, canSubmit else { return }
         error = nil
         request = Request(input: reference, repository: repository)
     }

@@ -116,12 +116,12 @@ export async function verifySidebarPersistence(driver, { root, git, launch, quit
   press("pull-requests");
   await until(() => visible("pr-row-42"), "pull request from Gamma's checkout");
   press("pr-row-42");
-  await until(() => visible("pr-check-log-1"), "selected PR checks");
+  await until(() => visible("pr-checks-section"), "selected PR checks disclosure");
   await verifyCheckLog(driver, stateFile, logFile, gamma.path);
   await verifyPRCode(driver, stateFile, logFile, gamma.path);
   dismiss("pr-close");
   await until(() => current() && !has("pr-close"), "return from failed job logs to Gamma's draft");
   await quit();
   record("PR #42's second check reported a denied Actions log. Retry displayed ONLY-TESTS-61002 from job 61002 in Gamma's checkout. Back returned to its checks, and closing the panel restored the draft.");
-  record("Code loaded PR #42's forge patch, the rename's old path and separate patch, and no prior text for a binary file. Paging loaded file 31. A changed head cleared the old patch until Refresh loaded seven current files.");
+  record("Code opened the regular, renamed and binary files and paged through file 31. Cached patches stayed readable until a fresh read detected the changed head, then refresh loaded seven current files.");
 }

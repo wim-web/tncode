@@ -365,6 +365,8 @@ struct KeybindingCommand: RawRepresentable, Hashable, Comparable {
     static let threadPanelToggle = Self("threadPanel.toggle")
     static let rightPanelNew = Self("rightPanel.new")
     static let rightPanelClose = Self("rightPanel.close")
+    static let pullRequestCopyNumber = Self("pullRequest.copyNumber")
+    static let threadCopyReference = Self("thread.copyReference")
     static let terminalSplit = Self("terminal.split")
     static let terminalSplitVertical = Self("terminal.splitVertical")
     static let terminalNew = Self("terminal.new")
@@ -437,6 +439,8 @@ struct KeybindingCommand: RawRepresentable, Hashable, Comparable {
             .init(key: "ctrl+alt+[", command: "terminal.previous", when: "terminalFocus && !isMac"),
             .init(key: "ctrl+alt+]", command: "terminal.next", when: "terminalFocus && !isMac"),
             .init(key: "mod+w", command: "rightPanel.close", when: "!terminalFocus"),
+            .init(key: "mod+shift+k", command: "pullRequest.copyNumber", when: "!terminalFocus"),
+            .init(key: "mod+shift+c", command: "thread.copyReference", when: "!terminalFocus"),
             .init(key: "mod+d", command: "diff.toggle", when: "!terminalFocus"),
             .init(key: "mod+f", command: "preview.find", when: "previewFocus"),
             .init(key: "mod+k", command: "commandPalette.toggle", when: "!terminalFocus"),
@@ -506,6 +510,8 @@ struct KeybindingCommand: RawRepresentable, Hashable, Comparable {
         "rightPanel.new": "Right Panel: New",
         "threadPanel.toggle": "Thread Panel: Toggle",
         "rightPanel.close": "Right Panel: Close",
+        "pullRequest.copyNumber": "Pull request: Copy number",
+        "thread.copyReference": "Copy thread or pull request link",
         "diff.toggle": "Diff: Toggle",
         "preview.find": "Preview: Find on Page",
         "commandPalette.toggle": "Command Palette: Toggle",

@@ -1,7 +1,18 @@
 import SwiftUI
 
+private struct OpenWorkspaceContentLinkKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (URL) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    @MainActor var openWorkspaceContentLink: @MainActor (URL) -> Void {
+        get { self[OpenWorkspaceContentLinkKey.self] ?? openURL.callAsFunction }
+        set { self[OpenWorkspaceContentLinkKey.self] = newValue }
+    }
+}
+
 enum WorkspacePanelTab: Hashable, Identifiable {
-    case browser, files, changes, linkedItems, terminal(Int), sideChat(UUID)
+    case browser, files, changes, linkedItems, pullRequest(GitHubPullRequestReference), terminal(Int), sideChat(UUID)
 
     var id: String {
         switch self {
@@ -9,6 +20,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .files: "files"
         case .changes: "changes"
         case .linkedItems: "linked-items"
+        case .pullRequest(let reference): "pr-\(reference.repository.slug)-\(reference.number)"
         case .terminal(let number): "terminal-\(number)"
         case .sideChat(let id): "side-chat-\(id)"
         }
@@ -20,6 +32,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .files: String(localized: "Files")
         case .changes: String(localized: "Diff")
         case .linkedItems: String(localized: "Linked items")
+        case .pullRequest(let reference): "#\(reference.number) · \(reference.repository.slug)"
         case .terminal(let number): String(localized: "Terminal \(number)")
         case .sideChat: String(localized: "Side chat")
         }
@@ -32,6 +45,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .files: .files
         case .changes: .fileDiff
         case .linkedItems: .link2
+        case .pullRequest: .gitPullRequestArrow
         case .terminal: .squareTerminal
         case .sideChat: .messagesSquare
         }
@@ -44,6 +58,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .files: "folder"
         case .changes: "doc.text"
         case .linkedItems: "link"
+        case .pullRequest: "arrow.triangle.branch"
         case .terminal: "terminal"
         case .sideChat: "bubble.left.and.bubble.right"
         }
@@ -59,7 +74,10 @@ struct WorkspaceRightPanelState {
         var canSplit: Bool { panes.count < ThreadTerminal.maxPanesPerGroup }
     }
 
-    var isOpen = false
+    var isOpen = false {
+        didSet { if isOpen != oldValue { interactionRevision += 1 } }
+    }
+    private(set) var interactionRevision = 0
     private(set) var tabs: [WorkspacePanelTab] = []
     private(set) var selected: WorkspacePanelTab?
     private(set) var terminals: [WorkspacePanelTab: TerminalGroup] = [:]
@@ -71,10 +89,17 @@ struct WorkspaceRightPanelState {
     var visibleTerminal: TerminalGroup? { visibleTab.flatMap { terminals[$0] } }
 
     mutating func show(_ tab: WorkspacePanelTab) {
+        interactionRevision += 1
         if !tabs.contains(tab) { tabs.append(tab) }
         isOpen = true
         selected = tab
         if terminals[tab] != nil { focusRequest += 1 }
+    }
+
+    mutating func showProactive(_ tab: WorkspacePanelTab) {
+        let revision = interactionRevision
+        show(tab)
+        interactionRevision = revision
     }
 
     mutating func addTerminal(_ number: Int, at location: ThreadTerminalLocation) {
@@ -123,6 +148,7 @@ struct WorkspaceRightPanelState {
     }
 
     mutating func close(_ targets: [WorkspacePanelTab]) {
+        if tabs.contains(where: targets.contains) { interactionRevision += 1 }
         let index = selected.flatMap { tabs.firstIndex(of: $0) }
         tabs.removeAll { targets.contains($0) }
         for tab in targets { terminals.removeValue(forKey: tab) }
@@ -138,6 +164,39 @@ struct WorkspaceRightPanelState {
         guard let from = tabs.firstIndex(of: tab), let to = tabs.firstIndex(of: target), from != to else { return }
         tabs.remove(at: from)
         tabs.insert(tab, at: to)
+    }
+}
+
+struct ThreadPullRequestPanelInput: Equatable {
+    let scope: ThreadGitHubScope
+    let references: [GitHubPullRequestReference]
+    let enabled: Bool
+    let running: Bool
+}
+
+struct ThreadPullRequestPanelObservation {
+    private struct Entry {
+        let references: [GitHubPullRequestReference]
+        let running: Bool
+        let panelRevision: Int
+    }
+
+    private var entries: [ThreadGitHubScope: Entry] = [:]
+
+    mutating func observe(_ input: ThreadPullRequestPanelInput, panel: WorkspaceRightPanelState) -> WorkspacePanelTab? {
+        let previous = entries[input.scope]
+        let revision = (input.running && previous?.running != true) || previous == nil
+            ? panel.interactionRevision : previous?.panelRevision ?? panel.interactionRevision
+        entries[input.scope] = Entry(references: input.references, running: input.running, panelRevision: revision)
+        guard let first = input.references.first, input.references != previous?.references,
+              revision == panel.interactionRevision else { return nil }
+        if let old = previous?.references.first, first != old, !input.references.contains(old),
+           panel.visibleTab == .pullRequest(old) {
+            return .pullRequest(first)
+        }
+        guard input.enabled else { return nil }
+        let tab: WorkspacePanelTab = input.references.count == 1 ? .pullRequest(first) : .linkedItems
+        return panel.tabs.contains(tab) ? nil : tab
     }
 }
 
@@ -163,7 +222,7 @@ struct RightPanelBounds: PreferenceKey {
 /// tab holds two or more terminals.
 struct WorkspaceTerminalGroupView: View {
     let group: WorkspaceRightPanelState.TerminalGroup
-    let directory: String
+    let location: ThreadTerminalLocation
     let bounds: CGRect?
     let focusRequest: Int
     let select: (Int) -> Void
@@ -183,7 +242,7 @@ struct WorkspaceTerminalGroupView: View {
             layout {
                 ForEach(Array(group.panes.enumerated()), id: \.element) { index, pane in
                     let active = pane == group.selectedPane
-                    ThreadTerminal(directory: directory, number: pane, visible: visible,
+                    ThreadTerminal(location: location, number: pane, visible: visible,
                                    focusRequest: visible && active ? focusRequest : nil,
                                    onFocus: { if !active { select(pane) } }, onCycle: cycle,
                                    identifier: "right-terminal-pane-\(pane)", onCommand: { command($0, pane) },

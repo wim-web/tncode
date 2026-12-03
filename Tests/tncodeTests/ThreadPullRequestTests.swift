@@ -5,6 +5,32 @@ import XCTest
 
 @MainActor
 final class ThreadPullRequestTests: XCTestCase {
+    func testLinkedDetailsFetchTheRequestedPullRequestFromAnotherRepository() async throws {
+        let fixture = try ThreadGitHubFixture()
+        fixture.expectedRepository = "github.com/fixture/other"
+        let model = fixture.open()
+        defer { model.terminate() }
+        let scope = try XCTUnwrap(model.gitHubScope)
+        let reader = model.gitHubReader(in: scope)
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/fixture/other/pull/43"))
+
+        let checkout = try await reader.repository()
+        XCTAssertEqual(checkout.slug, "fixture/workspace")
+        await expectFailure("repository changed") {
+            try await reader.pullRequestDetails(for: reference.number, in: reference.repository)
+        }
+
+        let details = try await reader.linkedPullRequestDetails(for: reference)
+        XCTAssertEqual(details.reference, reference)
+        XCTAssertEqual(details.pullRequest.number, 43)
+        XCTAssertEqual(details.markdownRevision?.repository.slug, "contributor/feature-fork")
+        let commands = try fixture.commands()
+        XCTAssertEqual(commands.count, 1)
+        let command = try XCTUnwrap(commands.first)
+        XCTAssertTrue(command.contains("|pr view 43 --json "), String(command))
+        XCTAssertTrue(command.hasSuffix("--repo github.com/fixture/other"), String(command))
+    }
+
     func testProjectSwitchMovesADraftContainingOnlyAPullRequestLink() async throws {
         let fixture = try ThreadGitHubFixture()
         let source: ThreadGitHubScope
@@ -106,9 +132,6 @@ final class ThreadPullRequestTests: XCTestCase {
                 try await model.linkPullRequest(input, in: scope, repository: repository)
             }
         }
-        await expectFailure("uses fixture/workspace") {
-            try await model.linkPullRequest("https://github.com/fixture/other/pull/42", in: scope, repository: repository)
-        }
         XCTAssertTrue(try fixture.commands().isEmpty)
 
         for (mode, error) in [("missing", "couldn’t find the pull request"), ("no-auth", "gh auth login"),
@@ -208,12 +231,12 @@ final class ThreadGitHubFixture {
     deinit { if ownsRoot { try? FileManager.default.removeItem(at: root) } }
 
     @MainActor
-    func open() -> WorkspaceModel {
+    func open(now: @escaping () -> Date = Date.init) -> WorkspaceModel {
         let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let mock = package.appendingPathComponent("scripts/fixtures/\(issueWrites ? "github-issue" : "github-read")",
                                                   isDirectory: true)
-        return WorkspaceModel(root: workspace, keychainService: "tncode-github-fixture",
+        return WorkspaceModel(root: workspace, keychainService: "tncode-github-fixture", now: now,
                               credentialExists: { _ in false }, readCredential: { _ in nil },
                               makeProcess: { _, _ in throw FixtureError.noSidecar },
                               makeGitHubReader: { directory in

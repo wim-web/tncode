@@ -5,6 +5,7 @@ struct GitHubPullRequestFile: Decodable, Sendable {
         case text(String, partial: Bool)
         case unavailable
         case tooLarge
+        case binary
     }
 
     static let byteLimit = 32 * 1024
@@ -26,13 +27,17 @@ struct GitHubPullRequestFile: Decodable, Sendable {
         if patchTooLarge { return .tooLarge }
         guard let patchText, !patchText.isEmpty else { return .unavailable }
         guard patchText.utf8.count <= Self.byteLimit else { return .tooLarge }
+        return textPatch(patchText)
+    }
+
+    func textPatch(_ text: String) -> Patch {
         var added = 0
         var removed = 0
-        for line in patchText.utf8.split(separator: 10) {
+        for line in text.utf8.split(separator: 10) {
             if line.first == 43 { added += 1 }
             if line.first == 45 { removed += 1 }
         }
-        return .text(patchText, partial: added < additions || removed < deletions)
+        return .text(text, partial: added < additions || removed < deletions)
     }
 
     var statusLabel: String {

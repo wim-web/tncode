@@ -24,6 +24,8 @@ struct WorkspaceView: View {
     var browserDefaults: UserDefaults = .standard
     var workspacePasteboard: NSPasteboard = .general
     var attachmentSavePicker: ChatFileSavePicker = .native
+    @Environment(\.openURL) private var openURL
+    @AppStorage(DiffPreferences.pullRequestLinksOpenInApp) private var pullRequestLinksOpenInApp = true
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @Environment(\.t3Typography) private var typography
@@ -64,8 +66,10 @@ struct WorkspaceView: View {
     @State private var linkingGitHubItem: ThreadGitHubLinkRequest?
     private static let detailSpace = "workspace-detail"
     @State private var utilityPage: GitHubUtilityPage?
+    @State private var showsPanelOnUtilityPage = false
     @State private var browserPanels: [UUID: ThreadBrowserPreview] = [:]
     @State private var rightPanels: [UUID: WorkspaceRightPanelState] = [:]
+    @State private var proactivePullRequestPanels = ThreadPullRequestPanelObservation()
     @State private var addingPanelSurface: UUID?
     @State private var closingTerminals: TerminalClose?
     @State private var deletingSideChat: SideChatDeletion?
@@ -332,6 +336,7 @@ struct WorkspaceView: View {
             // Leaving the thread a utility page opened over returns to the main app, as T3 Code's routes do.
             .onChange(of: model.threadSelectionRevision) { _, _ in utilityPage = nil }
             .onChange(of: model.conversation?.id) { _, _ in utilityPage = nil }
+            .onChange(of: utilityPage) { _, _ in showsPanelOnUtilityPage = false }
     }
 
     private var commandPaletteOverlay: some View {
@@ -454,6 +459,8 @@ struct WorkspaceView: View {
                         .zIndex(1)
                     }
                     detail(viewport: window.size)
+                        .environment(\.openWorkspaceContentLink, openWorkspaceContentLink)
+                        .environment(\.pullRequestWorkspace, model)
                 }
                 .accessibilityHidden(showingSidebarFilters)
                 .overlayPreferenceValue(SidebarProjectsAnchor.self) { anchor in
@@ -530,7 +537,16 @@ struct WorkspaceView: View {
                 let command = model.keybindings.config.command(for: event, in: keybindingContext(in: window))
                 if handleFindKey(event, command: command, in: window) { return true }
                 let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-                if command == .rightPanelClose, acceptsWorkspaceKeys(in: window), let thread = model.conversation?.id,
+                if command == .threadCopyReference, utilityPage == nil, acceptsWorkspaceKeys(in: window),
+                   let project = model.project, let thread = model.conversation, thread.isDraft != true {
+                    if !event.isARepeat {
+                        do { try model.copyThreadReference(thread.id, in: project.id, to: workspacePasteboard) }
+                        catch { model.error = error.localizedDescription }
+                    }
+                    return true
+                }
+                if command == .rightPanelClose, (utilityPage == nil || showsPanelOnUtilityPage),
+                   acceptsWorkspaceKeys(in: window), let thread = model.conversation?.id,
                    let tab = rightPanels[thread]?.visibleTab {
                     if !event.isARepeat { requestRightPanelClose([tab], in: thread) }
                     return true
@@ -655,6 +671,14 @@ struct WorkspaceView: View {
         .onChange(of: model.conversation?.id) { _, _ in
             addingPanelSurface = nil
             deletingSideChat = nil
+        }
+        .onChange(of: proactivePullRequestPanelInput, initial: true) { _, input in
+            guard let input else { return }
+            let thread = input.scope.threadID
+            let panel = rightPanels[thread] ?? .init()
+            if let tab = proactivePullRequestPanels.observe(input, panel: panel) {
+                rightPanels[thread, default: .init()].showProactive(tab)
+            }
         }
         .onChange(of: model.threadSelectionRevision) { _, _ in
             expandedProgress.removeAll()
@@ -1017,11 +1041,11 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("sidebar-back")
             } else {
                 sidebarUtilityButton("Settings", icon: .settings, id: "model-settings") { model.openSettings() }
+                sidebarUtilityButton("Pull requests", icon: .gitPullRequestArrow, id: "pull-requests") {
+                    utilityPage = .pullRequests(scope: model.gitHubScope)
+                }
+                .disabled(model.blocksLeavingThread)
                 if let scope = model.gitHubScope, scope.canReadRepository {
-                    sidebarUtilityButton("Pull requests", icon: .gitPullRequestArrow, id: "pull-requests") {
-                        utilityPage = .init(kind: .pullRequests, scope: scope)
-                    }
-                    .disabled(model.blocksLeavingThread)
                     sidebarUtilityButton("Issues", icon: .circleDot, id: "issues") {
                         utilityPage = .init(kind: .issues, scope: scope)
                     }
@@ -1976,8 +2000,9 @@ struct WorkspaceView: View {
     }
 
     private func rightPanelPlacement(viewportWidth: CGFloat, area: CGSize) -> RightPanelPlacement? {
-        guard utilityPage == nil, model.failedStartupDraftProject == nil, let project = model.project,
-              let thread = model.conversation, let panel = rightPanels[thread.id], panel.isOpen else { return nil }
+        guard utilityPage == nil || showsPanelOnUtilityPage, model.failedStartupDraftProject == nil,
+              let project = model.project, let thread = model.conversation,
+              let panel = rightPanels[thread.id], panel.isOpen else { return nil }
         let layout = WorkspaceLayout(
             viewportWidth: viewportWidth,
             workspaceSize: area,
@@ -2011,7 +2036,14 @@ struct WorkspaceView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else if let utilityPage {
                             GitHubUtilityPageView(workspace: model, page: utilityPage,
-                                                  leadingInset: sidebarHidden ? WorkspaceLayout.titlebarContentLeft : 20)
+                                                  leadingInset: sidebarHidden ? WorkspaceLayout.titlebarContentLeft : 20,
+                                                  closePullRequest: { target in
+                                let snapshot = try await target.reader.pullRequestLifecycle(for: target.reference)
+                                guard snapshot.pullRequest.headRefOid == target.headOID else {
+                                    throw GitHubPullRequestActionError.changed
+                                }
+                                _ = try await target.reader.performPullRequestAction(.close, on: snapshot)
+                            })
                                 .id(utilityPage)
                         } else if let project = model.project, let thread = model.conversation {
                             threadWorkspace(project, thread, viewportWidth: viewport.width, size: workspace.size,
@@ -2218,6 +2250,19 @@ struct WorkspaceView: View {
                 }
             case .linkedItems:
                 linkedItemsPanel(thread)
+            case .pullRequest(let reference):
+                let scope = ThreadGitHubScope(project: project, thread: thread)
+                PullRequestDetailsView(reader: model.gitHubReader(in: scope), reference: reference,
+                                       panel: model.pullRequestPanels.session(for: reference, in: scope),
+                                       onBack: {
+                                           utilityPage = .pullRequests(scope: scope)
+                                           showsPanelOnUtilityPage = false
+                                       },
+                                       onClose: { hideRightPanel(thread.id) }) {
+                    openInBrowserPanel(reference.url, thread: thread.id)
+                }
+                .id(reference)
+                .id(scope)
             case .terminal(let number):
                 if let group = panel.terminals[.terminal(number)] {
                     rightTerminalSurface(group, tab: .terminal(number), thread: thread.id)
@@ -2237,7 +2282,7 @@ struct WorkspaceView: View {
     private func linkedItemsPanel(_ thread: Conversation) -> some View {
         if let scope = model.gitHubScope, scope.threadID == thread.id {
             let revision = model.threadSelectionRevision
-            ThreadLinkedItemsView(workspace: model, scope: scope, reader: model.gitHubReader(in: scope),
+            ThreadLinkedItemsView(workspace: model, scope: scope, reader: model.linkedGitHubReader(in: scope),
                                   pasteboard: workspacePasteboard,
                                   issueSelectionIsCurrent: {
                                       model.gitHubScope == scope && model.threadSelectionRevision == revision
@@ -2256,7 +2301,7 @@ struct WorkspaceView: View {
 
     private var linkedItemsAvailable: Bool {
         guard let scope = model.gitHubScope else { return false }
-        return scope.canReadRepository || model.conversation?.hasGitHubLinks == true
+        return model.conversation?.archived == false || scope.canReadRepository || model.conversation?.hasGitHubLinks == true
     }
 
     @ViewBuilder
@@ -2279,6 +2324,45 @@ struct WorkspaceView: View {
         } else {
             SideChatMissingPane(close: { closeRightPanelTabs([.sideChat(scope.id)], in: scope.parentID) })
         }
+    }
+
+    private func openWorkspaceContentLink(_ url: URL) {
+        guard pullRequestLinksOpenInApp, !Self.requestsExternalLink(NSApp.currentEvent),
+              let link = PullRequestPanelLink(url), let scope = model.gitHubScope else {
+            openURL(url)
+            return
+        }
+        if utilityPage != nil { showsPanelOnUtilityPage = true }
+        if link.destination == .web {
+            openInBrowserPanel(url, thread: scope.threadID)
+        } else {
+            model.pullRequestPanels.session(for: link.reference, in: scope).open(link)
+            rightPanels[scope.threadID, default: .init()].show(link.panel)
+        }
+    }
+
+    private var proactivePullRequestPanelInput: ThreadPullRequestPanelInput? {
+        guard !model.showingWelcome, !model.showingSettings, utilityPage == nil,
+              let scope = model.gitHubScope, let thread = model.conversation,
+              !thread.archived, thread.isDraft != true else { return nil }
+        return ThreadPullRequestPanelInput(
+            scope: scope, references: thread.pullRequestLinks.map(\.reference),
+            enabled: model.workspace.threadPullRequests.proactivePanels, running: model.phase.isRunning
+        )
+    }
+
+    static func requestsExternalLink(_ event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .otherMouseDown, .otherMouseUp:
+            return event.buttonNumber == 2 || !event.modifierFlags.intersection([.command, .control]).isEmpty
+        default: return false
+        }
+    }
+
+    private func openInBrowserPanel(_ url: URL, thread: UUID) {
+        browserPanel(for: thread).wrappedValue.addTab(profile: .standard, opening: url)
+        rightPanels[thread, default: .init()].show(.browser)
     }
 
     private func browserPanel(for thread: UUID) -> Binding<ThreadBrowserPreview> {
@@ -3092,7 +3176,12 @@ struct WorkspaceView: View {
         let links = thread.pullRequestLinks
         let expandedKey = "\(thread.id):pull-requests"
         let expanded = detailsExpanded.contains(expandedKey)
-        ForEach(Array(links.prefix(1))) { link in detailsPullRequestRow(link) }
+        ForEach(Array(links.prefix(1))) { link in
+            detailsPullRequestRow(link)
+                .task(id: model.gitHubScope) {
+                    if let scope = model.gitHubScope { await model.loadSelectedPullRequestStatuses(in: scope) }
+                }
+        }
         if links.count > 1 {
             if expanded {
                 VStack(spacing: 0) {
@@ -3111,11 +3200,18 @@ struct WorkspaceView: View {
     }
 
     private func detailsPullRequestRow(_ link: ThreadPullRequestLink) -> some View {
-        Button { NSWorkspace.shared.open(link.reference.url) } label: {
-            ThreadDetailsRowLabel("#\(link.reference.number): \(link.title)", verbatim: true, lucide: .gitPullRequestArrow)
+        let status = model.pullRequestStatus(for: link)
+        let title = status.snapshot?.title ?? link.title
+        let watching = model.gitHubScope.map { model.isWatchingPullRequest(link.reference, in: $0) } ?? false
+        let badges = ThreadPullRequestBadges(status: status, watching: watching)
+        return Button { openWorkspaceContentLink(link.reference.url) } label: {
+            HStack(spacing: 6) {
+                ThreadDetailsRowLabel(title: "#\(link.reference.number): \(title)", verbatim: true) { badges.stateIcon }
+                badges
+            }
         }
         .buttonStyle(ThreadDetailsRowStyle())
-        .help(link.title)
+        .help(title)
         .accessibilityIdentifier("details-pull-request-\(link.reference.number)")
     }
 
@@ -3415,7 +3511,7 @@ struct WorkspaceView: View {
                     ForEach(panel.tabs) { tab in
                         if let group = panel.terminals[tab] {
                             let visible = location == activeTerminal && panel.visibleTab == tab
-                            WorkspaceTerminalGroupView(group: group, directory: location.path,
+                            WorkspaceTerminalGroupView(group: group, location: location,
                                                        bounds: visible ? bounds : nil, focusRequest: panel.focusRequest,
                                                        select: { rightPanels[thread]?.selectPane($0, in: tab) },
                                                        cycle: { rightPanels[thread]?.cycle(by: $0) ?? false },

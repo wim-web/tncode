@@ -61,6 +61,10 @@ entries.push({
   id: "t3code", name: "T3 Code", version: "0.1.12", license: "MIT",
   texts: textFile("ThirdPartyNotices/T3-Code.txt", "LICENSE"),
 });
+entries.push({
+  id: "gemoji", name: "GitHub Emoji", version: "fadaeaf1", license: "MIT",
+  texts: textFile("ThirdPartyNotices/Gemoji.txt", "LICENSE"),
+});
 
 // Lucide's icons are drawn from the outlines in Sources/tncode/LucideIcons.generated.swift.
 entries.push({

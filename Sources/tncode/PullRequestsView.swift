@@ -2,17 +2,39 @@ import SwiftUI
 
 /// T3 Code's Pull requests and Issues pages. The sidebar footer opens them in the main area, where the thread was,
 /// and its Back button returns to the thread.
-struct GitHubUtilityPage: Hashable {
-    let kind: GitHubBrowseKind
-    let scope: ThreadGitHubScope
+enum GitHubUtilityPage: Hashable {
+    case pullRequests(scope: ThreadGitHubScope? = nil)
+    case issues(scope: ThreadGitHubScope)
 
-    var title: String { kind == .pullRequests ? String(localized: "Pull requests") : String(localized: "Issues") }
+    init(kind: GitHubBrowseKind, scope: ThreadGitHubScope) {
+        switch kind {
+        case .pullRequests: self = .pullRequests(scope: scope)
+        case .issues: self = .issues(scope: scope)
+        }
+    }
 }
 
 struct GitHubUtilityPageView: View {
     @ObservedObject var workspace: WorkspaceModel
     let page: GitHubUtilityPage
     var leadingInset: CGFloat = 20
+    var closePullRequest: PullRequestListCloseOperation?
+
+    var body: some View {
+        switch page {
+        case .pullRequests(let scope):
+            PullRequestListPageView(workspace: workspace, openingScope: scope, leadingInset: leadingInset,
+                                    closePullRequest: closePullRequest)
+        case .issues(let scope):
+            GitHubIssuesPageView(workspace: workspace, scope: scope, leadingInset: leadingInset)
+        }
+    }
+}
+
+private struct GitHubIssuesPageView: View {
+    @ObservedObject var workspace: WorkspaceModel
+    let scope: ThreadGitHubScope
+    let leadingInset: CGFloat
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @State private var linking: ThreadGitHubLinkRequest?
@@ -21,24 +43,23 @@ struct GitHubUtilityPageView: View {
     @ObservedObject private var issueSessions: GitHubIssueSessions
     private let reader: GitHubReader
 
-    init(workspace: WorkspaceModel, page: GitHubUtilityPage, leadingInset: CGFloat = 20) {
+    init(workspace: WorkspaceModel, scope: ThreadGitHubScope, leadingInset: CGFloat) {
         self.workspace = workspace
-        self.page = page
+        self.scope = scope
         self.leadingInset = leadingInset
         issueSessions = workspace.gitHubIssueSessions
-        let reader = workspace.gitHubReader(in: page.scope)
+        let reader = workspace.gitHubReader(in: scope)
         self.reader = reader
-        _model = StateObject(wrappedValue: .init(kind: page.kind, reader: reader))
+        _model = StateObject(wrappedValue: .init(kind: .issues, reader: reader))
     }
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
-        let scope = page.scope
         let threadRevision = workspace.threadSelectionRevision
         let repositoryRevision = workspace.repositoryRevision
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text(verbatim: page.title)
+                Text("Issues")
                     .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground)
                     .lineLimit(1)
@@ -49,7 +70,7 @@ struct GitHubUtilityPageView: View {
             .padding(.trailing, 20)
             .frame(height: WorkspaceLayout.headerHeight)
             .background { WindowDragArea() }
-            if page.kind == .issues, let issueLinkError {
+            if let issueLinkError {
                 Text(issueLinkError)
                     .foregroundStyle(.red)
                     .padding(8)
@@ -68,7 +89,7 @@ struct GitHubUtilityPageView: View {
                            changeIssueLink: changeIssueLink)
         }
         .background(palette.canvas)
-        .accessibilityIdentifier(page.kind == .pullRequests ? "pull-requests-page" : "issues-page")
+        .accessibilityIdentifier("issues-page")
         .sheet(item: $linking) { link in
             LinkThreadGitHubItemDialog(workspace: workspace, scope: scope, link: link)
         }
@@ -79,7 +100,7 @@ struct GitHubUtilityPageView: View {
         issueLinkError = nil
         if isLinked {
             do {
-                try workspace.unlinkIssue(reference, in: page.scope)
+                try workspace.unlinkIssue(reference, in: scope)
             } catch {
                 issueLinkError = error.localizedDescription
             }
@@ -607,237 +628,6 @@ private struct PullRequestFilterChoices: View {
         } catch {
             guard !Task.isCancelled else { return }
             answer = (request, .failed(error.localizedDescription))
-        }
-    }
-}
-
-struct PullRequestDetailsView: View {
-    let reader: GitHubReader
-    let repository: GitHubRepository
-    let number: Int
-    @State private var retry = 0
-    @State private var content: GitHubDetailLoad<GitHubPullRequestDetails> = .loading
-    @State private var selectedCheckIndex: Int?
-    @State private var showingCode = false
-
-    var body: some View {
-        Group {
-            switch content {
-            case .loading:
-                ProgressView("Loading #\(number)…")
-            case .failed(let message):
-                VStack(spacing: 12) {
-                    Text(message)
-                        .multilineTextAlignment(.center)
-                        .accessibilityIdentifier("pr-detail-error")
-                    Button("Retry") { retry += 1 }
-                        .accessibilityIdentifier("pr-detail-retry")
-                }
-                .padding(24)
-            case .loaded(let details):
-                if let index = selectedCheckIndex, details.checks.indices.contains(index) {
-                    PullRequestCheckLogView(
-                        reader: reader, details: details, check: details.checks[index]
-                    ) {
-                        selectedCheckIndex = nil
-                    } refresh: {
-                        selectedCheckIndex = nil
-                        retry += 1
-                    }
-                    .id(index)
-                } else {
-                    VStack(spacing: 0) {
-                        HStack {
-                            Button("Summary") { showingCode = false }
-                                .accessibilityAddTraits(showingCode ? [] : .isSelected)
-                                .accessibilityIdentifier("pr-tab-summary")
-                            Button("Code") { showingCode = true }
-                                .accessibilityAddTraits(showingCode ? .isSelected : [])
-                                .accessibilityIdentifier("pr-tab-code")
-                            Spacer()
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
-                        Divider()
-                        if showingCode {
-                            PullRequestCodeView(reader: reader, details: details) { retry += 1 }
-                        } else {
-                            ScrollView {
-                                summary(details)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: retry) { await load() }
-    }
-
-    private func summary(_ details: GitHubPullRequestDetails) -> some View {
-        let item = details.pullRequest
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(verbatim: "#\(item.number) \(item.title)")
-                .t3Font(.title3, weight: .semibold)
-                .accessibilityIdentifier("pr-detail-title")
-            HStack {
-                Text(item.stateLabel)
-                if let login = item.author?.login, !login.isEmpty {
-                    Text(verbatim: "· @\(login)")
-                }
-            }
-            .t3Font(.callout)
-            .foregroundStyle(.secondary)
-            Text(verbatim: "\(details.headRef) → \(details.baseRef)")
-                .t3Font(.caption, design: .monospaced)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-            Link(destination: details.url) {
-                Label("Open on GitHub", systemImage: "arrow.up.right.square")
-            }
-            .accessibilityIdentifier("pr-open")
-            Divider()
-            Text("Checks").t3Font(.headline)
-            if details.checks.isEmpty {
-                Text("No checks reported")
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("pr-checks-empty")
-            }
-            ForEach(Array(details.checks.enumerated()), id: \.offset) { index, check in
-                checkRow(check, index: index)
-            }
-            if !details.body.isEmpty {
-                Divider()
-                Text("Description").t3Font(.headline)
-                Text(verbatim: details.body).textSelection(.enabled)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-    }
-
-    private func checkRow(_ check: GitHubCheck, index: Int) -> some View {
-        let title = [check.workflowName, check.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " / ")
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: check.name).t3Font(.callout)
-                if let workflow = check.workflowName, !workflow.isEmpty {
-                    Text(verbatim: workflow).t3Font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 4)
-            Text(verbatim: check.statusLabel)
-                .t3Font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("pr-check-status-\(index)")
-            if check.hasFailureLog {
-                Button("View log") { selectedCheckIndex = index }
-                    .accessibilityLabel("View log for \(title)")
-                    .accessibilityIdentifier("pr-check-log-\(index)")
-            }
-            if let url = check.url {
-                Link(destination: url) { Image(systemName: "arrow.up.right.square") }
-                    .help("Open check details")
-                    .accessibilityLabel("Open check details for \(check.name)")
-                    .accessibilityIdentifier("pr-check-open-\(index)")
-            }
-        }
-    }
-
-    @MainActor
-    private func load() async {
-        guard !Task.isCancelled else { return }
-        content = .loading
-        selectedCheckIndex = nil
-        do {
-            let details = try await reader.pullRequestDetails(for: number, in: repository)
-            guard !Task.isCancelled else { return }
-            content = .loaded(details)
-        } catch {
-            guard !Task.isCancelled else { return }
-            content = .failed(error.localizedDescription)
-        }
-    }
-}
-
-private struct PullRequestCheckLogView: View {
-    let reader: GitHubReader
-    let details: GitHubPullRequestDetails
-    let check: GitHubCheck
-    let back: () -> Void
-    let refresh: () -> Void
-    @State private var retry = 0
-    @State private var result: Result<GitHubCheckLog, Error>?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Button(action: back) { Label("Back to checks", systemImage: "chevron.left") }
-                    .accessibilityIdentifier("pr-check-log-back")
-                Spacer()
-                if let url = check.url {
-                    Link(destination: url) { Label("Open check details", systemImage: "arrow.up.right.square") }
-                        .accessibilityIdentifier("pr-check-log-open")
-                }
-            }
-            Text(verbatim: check.name)
-                .t3Font(.title3, weight: .semibold)
-                .accessibilityIdentifier("pr-check-log-title")
-            if let workflow = check.workflowName, !workflow.isEmpty {
-                Text(verbatim: workflow)
-                    .t3Font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Divider()
-            switch result {
-            case nil:
-                ProgressView("Loading job log…")
-                    .accessibilityIdentifier("pr-check-log-loading")
-            case .success(let log):
-                if log.truncated {
-                    Text("Showing the end of this log.")
-                        .t3Font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("pr-check-log-truncated")
-                }
-                ScrollView {
-                    Text(verbatim: log.text)
-                        .t3Font(.caption, design: .monospaced)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("pr-check-log-text")
-                }
-            case .failure(let error):
-                Text(error.localizedDescription)
-                    .accessibilityIdentifier("pr-check-log-error")
-                switch error as? GitHubCheckLogError {
-                case .unsupported:
-                    EmptyView()
-                case .checkChanged, .checkoutChanged:
-                    Button("Refresh pull request", action: refresh)
-                        .accessibilityIdentifier("pr-check-log-refresh")
-                default:
-                    Button("Retry") { retry += 1 }
-                        .accessibilityIdentifier("pr-check-log-retry")
-                }
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .task(id: retry) { await load() }
-    }
-
-    @MainActor
-    private func load() async {
-        guard !Task.isCancelled else { return }
-        result = nil
-        do {
-            let log = try await reader.checkLog(for: check, in: details)
-            guard !Task.isCancelled else { return }
-            result = .success(log)
-        } catch {
-            guard !Task.isCancelled else { return }
-            result = .failure(error)
         }
     }
 }

@@ -402,6 +402,169 @@ final class PullRequestPromptLinkTests: XCTestCase {
 }
 
 @MainActor
+final class PullRequestThreadActionsTests: XCTestCase {
+    func testLinkAndOpenExistingDraftAndAppendContextToPinnedComposer() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let model = fixture.open()
+        defer { model.terminate() }
+        let details = try await details(in: fixture, model: model)
+        let projects = try await model.pullRequestProjects(for: details.reference)
+        XCTAssertEqual(projects.map(\.id), [fixture.project.id])
+        let targets = model.pullRequestThreadTargets(for: details.reference, in: projects)
+        XCTAssertEqual(targets.map(\.id), [fixture.mainDraft.id])
+        let target = try XCTUnwrap(targets.first)
+
+        try model.setPullRequestThreadLink(details, linked: true, in: target)
+        try model.setPullRequestThreadLink(details, linked: true, in: target)
+        XCTAssertEqual(model.conversation?.id, fixture.unrelatedDraft.id)
+        try model.openPullRequestThread(target, for: details.reference)
+        XCTAssertEqual(model.conversation?.id, fixture.mainDraft.id)
+        XCTAssertEqual(model.conversation?.pullRequestLinks.map(\.reference), [details.reference])
+        let scope = try XCTUnwrap(model.draftProjectScope)
+        try model.addPullRequestContext("Explain this review finding.", details: details, to: scope)
+        XCTAssertGreaterThan(model.threadSelectionRevision, scope.revision)
+        XCTAssertTrue(model.draft.hasPrefix("Keep my local edit\n\n"))
+        XCTAssertTrue(model.draft.contains("Repository: fixture/repo"))
+        XCTAssertTrue(model.draft.contains("Reviewed head commit: \(fixture.oldHead)"))
+        XCTAssertTrue(model.draft.hasSuffix("Explain this review finding."))
+        XCTAssertNil(model.conversation?.composerSubmission)
+        XCTAssertThrowsError(try model.addPullRequestContext("Stale action", details: details, to: scope))
+        XCTAssertFalse(model.draft.contains("Stale action"))
+
+        try model.setPullRequestThreadLink(details, linked: false, in: target)
+        XCTAssertTrue(model.conversation?.pullRequestLinks.isEmpty == true)
+        XCTAssertThrowsError(try model.openPullRequestThread(target, for: details.reference))
+        XCTAssertEqual(details.checkoutCommand, "gh pr checkout 17 --repo github.com/fixture/repo")
+    }
+
+    func testStartsUnsentLinkedThreadOnlyInMatchingProject() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let model = fixture.open()
+        defer { model.terminate() }
+        let details = try await details(in: fixture, model: model)
+        let original = try XCTUnwrap(model.draftProjectScope)
+        try await model.startPullRequestThread("Explain this line.", details: details, preferring: original.projectID,
+                                               from: original)
+        XCTAssertEqual(model.project?.id, fixture.project.id)
+        XCTAssertNotEqual(model.conversation?.id, fixture.mainDraft.id)
+        XCTAssertEqual(model.conversation?.isDraft, true)
+        XCTAssertEqual(model.conversation?.pullRequestLinks.map(\.reference), [details.reference])
+        XCTAssertEqual(model.draft, details.threadPrompt("Explain this line."))
+        XCTAssertNil(model.conversation?.composerSubmission)
+        try fixture.checkOriginalCheckouts(in: model)
+
+        _ = try fixture.git("remote", "set-url", "origin", "git@github.com:fixture/other.git")
+        let applied = try fixture.saved()
+        do {
+            try await model.startPullRequestThread("No matching checkout.", details: details)
+            XCTFail("A PR draft opened in a different repository.")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("No registered project"))
+        }
+        XCTAssertEqual(try fixture.saved(), applied)
+    }
+
+    func testCheckoutReconfirmsHeadAndKeepsFilesAndExistingDraft() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let attachment = ComposerAttachment(id: UUID(), name: "review.txt",
+                                            payload: .init(mimeType: "text/plain", data: Data("notes".utf8)))
+        do {
+            let store = try WorkspaceStore(root: fixture.workspace)
+            var state = try store.load()
+            state.projects[0].conversations[0].composerAttachments = [attachment]
+            try store.save(state)
+        }
+        let model = fixture.open()
+        defer { model.terminate() }
+        let original = try await details(in: fixture, model: model)
+        let projects = try await model.pullRequestProjects(for: original.reference)
+        let project = try XCTUnwrap(projects.first)
+        let draft = try XCTUnwrap(model.pullRequestThreadTargets(for: original.reference, in: projects).first)
+        let staleCheckout = try await model.pullRequestThreadCheckout(original, in: project, existing: draft)
+        let originalRefs = try fixture.refs()
+        let originalWorktrees = try fixture.git("worktree", "list", "--porcelain")
+        let originalWorkspace = try fixture.saved()
+        try fixture.writePR(head: fixture.newHead)
+        do {
+            try await model.checkOutPullRequestThread(staleCheckout)
+            XCTFail("The PR head changed after showing the confirmation.")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("head changed"))
+        }
+        XCTAssertEqual(try fixture.refs(), originalRefs)
+        XCTAssertEqual(try fixture.git("worktree", "list", "--porcelain"), originalWorktrees)
+        XCTAssertEqual(try fixture.saved(), originalWorkspace)
+        XCTAssertThrowsError(try fixture.git("cat-file", "-t", fixture.newHead))
+
+        let refreshed = try await details(in: fixture, model: model)
+        let reviewed = try await model.pullRequestThreadCheckout(refreshed, in: project, existing: draft)
+        model.selectConversation(fixture.mainDraft.id, in: fixture.project.id)
+        do {
+            try await model.checkOutPullRequestThread(reviewed)
+            XCTFail("A confirmation survived a change of thread selection.")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("selected thread or checkout changed"))
+        }
+        XCTAssertEqual(try fixture.refs(), originalRefs)
+
+        let checkout = try await model.pullRequestThreadCheckout(refreshed, in: project, existing: draft)
+        try fixture.installFailingPreparationHook()
+        do {
+            try await model.checkOutPullRequestThread(checkout)
+            XCTFail("The fixture hook should reject the new branch.")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("fixture rejects PR branch"))
+        }
+        try fixture.removePreparationHook()
+        let pending = try XCTUnwrap(model.project?.pendingPullRequestCheckouts?.first)
+        let pendingDirectory = URL(fileURLWithPath: pending.checkout.path)
+        let pendingEdit = pendingDirectory.appendingPathComponent("pending-edit")
+        try Data("keep this".utf8).write(to: pendingEdit)
+        do {
+            try await model.checkOutPullRequestThread(checkout)
+            XCTFail("The existing draft was rebound to a dirty prepared worktree.")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("contains changes"))
+        }
+        XCTAssertEqual(try String(contentsOf: pendingEdit, encoding: .utf8), "keep this")
+        XCTAssertEqual(model.workingDirectory, fixture.repo.path)
+        try FileManager.default.removeItem(at: pendingEdit)
+
+        try await model.checkOutPullRequestThread(checkout)
+        XCTAssertEqual(model.conversation?.id, fixture.mainDraft.id)
+        XCTAssertEqual(model.draft, fixture.mainDraft.composerText)
+        XCTAssertEqual(model.composerAttachments.map(\.id), [attachment.id])
+        XCTAssertEqual(model.conversation?.pullRequestLinks.map(\.reference), [refreshed.reference])
+        XCTAssertFalse(model.canCheckOutPullRequest(in: draft))
+        let directory = try XCTUnwrap(model.workingDirectory)
+        XCTAssertEqual(directory, pending.checkout.path)
+        XCTAssertEqual(try fixture.git(in: URL(fileURLWithPath: directory), "rev-parse", "HEAD"), fixture.newHead)
+        XCTAssertNil(model.project?.pendingPullRequestCheckouts)
+        try fixture.checkOriginalCheckouts(in: model)
+
+        let newCheckout = try await model.pullRequestThreadCheckout(refreshed, in: project, prompt: "Fix the checks.")
+        try await model.checkOutPullRequestThread(newCheckout)
+        XCTAssertNotEqual(model.conversation?.id, fixture.mainDraft.id)
+        let newDirectory = try XCTUnwrap(model.workingDirectory)
+        XCTAssertNotEqual(newDirectory, directory)
+        XCTAssertEqual(try fixture.git(in: URL(fileURLWithPath: newDirectory), "rev-parse", "HEAD"), fixture.newHead)
+        XCTAssertEqual(model.draft, refreshed.threadPrompt("Fix the checks."))
+        XCTAssertEqual(model.conversation?.isDraft, true)
+        XCTAssertNil(model.conversation?.composerSubmission)
+        try fixture.checkOriginalCheckouts(in: model)
+    }
+
+    private func details(in fixture: Fixture, model: WorkspaceModel) async throws -> GitHubPullRequestDetails {
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: fixture.prURL))
+        let scope = ThreadGitHubScope(project: fixture.project, thread: fixture.mainDraft)
+        return try await model.gitHubReader(in: scope).linkedPullRequestDetails(for: reference)
+    }
+}
+
+@MainActor
 private final class Fixture {
     let root: URL
     let repo: URL

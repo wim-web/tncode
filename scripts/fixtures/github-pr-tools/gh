@@ -1,0 +1,156 @@
+#!/bin/sh
+set -eu
+case "$*" in
+    *github.com/fixture/other*|*repos/fixture/other*) exit 98 ;;
+esac
+case "$1 $2" in
+    "pr view")
+        printf 'view\n' >> "$PR_FIXTURE_DIR/reads"
+        number="$3"
+        if [ "$number" = 44 ]; then
+            echo 'gh: Not Found (HTTP 404)' >&2
+            exit 1
+        fi
+        phase=$(cat "$PR_FIXTURE_DIR/phase")
+        state=OPEN
+        mergeable=MERGEABLE
+        status=IN_PROGRESS
+        if [ "$number" = 43 ]; then
+            state=CLOSED
+        elif [ "$phase" = changed ]; then
+            mergeable=CONFLICTING
+            status=COMPLETED
+        elif [ "$phase" = merged ]; then
+            state=MERGED
+            status=COMPLETED
+        fi
+        head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        [ "$phase" != head-changed ] || head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        branch=branch
+        [ "$phase" != tracked ] || branch=topic
+        repo=fixture/workspace
+        case "$*" in *" --repo github.com/fixture/foreign") repo=fixture/foreign ;; esac
+        printf '{"number":%s,"title":"Fixture PR","state":"%s","isDraft":false,"author":{"login":"owner"},"headRefName":"%s","headRefOid":"%s","baseRefName":"main","body":"Example","url":"https://github.com/%s/pull/%s","mergeable":"%s","statusCheckRollup":[{"name":"build","status":"%s","conclusion":"SUCCESS"}]}\n' "$number" "$state" "$branch" "$head" "$repo" "$number" "$mergeable" "$status"
+        ;;
+    "pr diff") cat "$PR_FIXTURE_DIR/diff" ;;
+    "api user") printf 'owner\n' ;;
+    "api repos/fixture/workspace/issues/42/comments")
+        if [ "$6" = POST ]; then
+            printf 'comment\n' >> "$PR_FIXTURE_DIR/writes"
+        else
+            printf '{"id":1,"login":"reviewer"}\n'
+            [ "$(cat "$PR_FIXTURE_DIR/phase")" = initial ] || printf '{"id":2,"login":"reviewer"}\n'
+        fi
+        ;;
+    "api repos/fixture/workspace/pulls/42/comments") ;;
+    "api repos/fixture/workspace/pulls/42/reviews")
+        case "$*" in
+            *" page=1 "*) printf '[{"id":1},{"id":2},{"id":3},{"id":4},{"id":5},{"id":6},{"id":7},{"id":8},{"id":9},{"id":10}]\n' ;;
+            *" page=2 "*) echo '[{"id":11}]' ;;
+        esac
+        ;;
+    "api repos/fixture/foreign/issues/42/comments")
+        case "$*" in *"--method GET"*) ;; *) exit 97 ;; esac
+        [ "$(cat "$PR_FIXTURE_DIR/phase")" = initial ] || printf '{"id":2,"login":"reviewer"}\n'
+        ;;
+    "api repos/fixture/foreign/pulls/42/comments"|"api repos/fixture/foreign/pulls/42/reviews") ;;
+    "api repos/contributor/workspace")
+        echo '{"full_name":"contributor/workspace","fork":true,"parent":{"full_name":"fixture/workspace"}}' ;;
+    "api repos/contributor/workspace/pulls")
+        test "$8" = head=contributor:topic
+        echo '[]' ;;
+    "api repos/fixture/workspace/pulls")
+        case "$*" in
+            *head=contributor:topic*)
+                echo '[{"number":42,"html_url":"https://github.com/fixture/workspace/pull/42","head":{"ref":"topic","repo":{"full_name":"contributor/workspace"}}},{"number":43,"html_url":"https://github.com/fixture/workspace/pull/43","head":{"ref":"topic","repo":{"full_name":"contributor/different-fork"}}}]' ;;
+            *head=fixture:topic*)
+                echo '[{"number":43,"html_url":"https://github.com/fixture/workspace/pull/43","head":{"ref":"topic","repo":{"full_name":"fixture/workspace"}}}]' ;;
+            *) exit 97 ;;
+        esac
+        ;;
+    "api repos/fixture/workspace/pulls/42")
+        echo '{"number":42,"html_url":"https://github.com/fixture/workspace/pull/42","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":1}' ;;
+    "api repos/fixture/workspace/pulls/42/files?"*)
+        printf '%s\n' '[{"filename":"Example.swift","status":"modified","additions":1,"deletions":1,"patch_too_large":false,"patch":"@@ -1 +1 @@\n-old\n+new"}]' ;;
+    "api graphql")
+        case "$*" in
+            *"query=query { viewer { login } }"*) echo '{"data":{"viewer":{"login":"owner"}}}' ;;
+            *"items: search("*)
+                case "$*" in
+                    *'first: 1,'*'search=repo:fixture/workspace is:pr is:open author:"owner" "Fixture" sort:updated-desc'*) ;;
+                    *) exit 99 ;;
+                esac
+                case "$*" in
+                    *'after=page-two'*) cat "$PR_FIXTURE_DIR/list-43.json" ;;
+                    *) cat "$PR_FIXTURE_DIR/list-42.json" ;;
+                esac ;;
+            *'query PullRequestLifecycle'*)
+                phase=$(cat "$PR_FIXTURE_DIR/phase")
+                queue=false
+                status=CLEAN
+                if [ "$phase" = queue ]; then
+                    queue=true
+                    status=BLOCKED
+                fi
+                printf '{"data":{"repository":{"viewerPermission":"WRITE","mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":true,"autoMergeAllowed":true,"pullRequest":{"id":"fixture-pr","url":"https://github.com/fixture/workspace/pull/42","state":"OPEN","isDraft":false,"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRefName":"branch","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"%s","isMergeQueueEnabled":%s,"isInMergeQueue":false,"viewerCanClose":true,"viewerCanReopen":false,"viewerCanUpdate":true,"viewerCanUpdateBranch":false,"viewerDidAuthor":false,"isCrossRepository":false,"maintainerCanModify":false}}}}\n' "$status" "$queue" ;;
+            *'action: mergePullRequest'*)
+                case "$*" in
+                    *'expectedHeadOid: $head'*'head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'*'method=SQUASH'*) ;;
+                    *) exit 99 ;;
+                esac
+                printf 'merge\n' >> "$PR_FIXTURE_DIR/writes"
+                printf 'merged' > "$PR_FIXTURE_DIR/phase"
+                echo '{"data":{"action":{"target":{"id":"fixture-pr","url":"https://github.com/fixture/workspace/pull/42","state":"MERGED","isDraft":false,"isInMergeQueue":false,"maintainerCanModify":false}}}}' ;;
+            *'action: enablePullRequestAutoMerge'*)
+                printf 'auto\n' >> "$PR_FIXTURE_DIR/writes"
+                echo '{"data":{"action":{"target":{"id":"fixture-pr","url":"https://github.com/fixture/workspace/pull/42","state":"OPEN","isDraft":false,"isInMergeQueue":true,"maintainerCanModify":false}}}}' ;;
+            *)
+                if [ "$#" -eq 10 ] && [ "$9" = --input ]; then
+                    input="${10}"
+                    query=$(/usr/bin/plutil -extract query raw -o - "$input")
+                    op=$(printf '%s\n' "$query" | /usr/bin/sed -n '1s/^[^ ]* PullRequestActivity\([A-Za-z]*\)(.*/\1/p')
+                    [ -n "$op" ] || exit 97
+                    case "$op" in
+                        Timeline) cursor_key=before ;;
+                        *) cursor_key=after ;;
+                    esac
+                    cursor=$(/usr/bin/plutil -extract "variables.$cursor_key" raw -o - "$input" 2>/dev/null) || cursor=''
+                    if [ -n "$cursor" ]; then op="$op-$cursor"; fi
+                    case "$query" in
+                        *'payload: addPullRequestReviewThreadReply'*)
+                            printf 'reply\n' >> "$PR_FIXTURE_DIR/writes"
+                            echo '{"data":{"payload":{"result":{"id":"reply","parent":{"id":"fixture-pr"}}}}}' ;;
+                        *'payload: resolveReviewThread'*)
+                            printf 'resolved\n' >> "$PR_FIXTURE_DIR/writes"
+                            echo '{"data":{"payload":{"result":{"id":"open-thread","parent":{"id":"fixture-pr"},"isResolved":true}}}}' ;;
+                        *) cat "$PR_FIXTURE_DIR/activity-$op.json" ;;
+                    esac
+                else
+                    exit 97
+                fi ;;
+        esac
+        ;;
+    "api --hostname")
+        case "$5 $6" in
+            "GET repos/fixture/workspace/stacks?pull_request=41"|"GET repos/fixture/workspace/stacks?pull_request=42")
+                printf 'stack\n' >> "$PR_FIXTURE_DIR/stack-reads"
+                if [ ! -f "$PR_FIXTURE_DIR/stacks.json" ]; then
+                    echo 'gh: Not Found (HTTP 404)' >&2
+                    exit 1
+                fi
+                cat "$PR_FIXTURE_DIR/stacks.json" ;;
+            "GET repos/fixture/workspace/stacks/7") cat "$PR_FIXTURE_DIR/stack.json" ;;
+            "POST graphql") cat "$PR_FIXTURE_DIR/stack-access.json" ;;
+            "PUT repos/fixture/workspace/pulls/42/merge-async")
+                case "$*" in
+                    *"merge_method=squash"*"sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"*) ;;
+                    *) exit 99 ;;
+                esac
+                printf 'merge-stack\n' >> "$PR_FIXTURE_DIR/writes"
+                printf 'merged' > "$PR_FIXTURE_DIR/phase"
+                echo '{"status":"merged","details":{}}' ;;
+            *) exit 97 ;;
+        esac
+        ;;
+    *) exit 97 ;;
+esac

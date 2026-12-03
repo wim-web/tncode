@@ -2,6 +2,7 @@ import AppKit
 import Combine
 
 enum DiffPreferences {
+    static let pullRequestLinksOpenInApp = "pullRequestLinksOpenInApp"
     static let wordWrap = "wordWrap"
     static let ignoreWhitespace = "diffIgnoreWhitespace"
     static let defaultWordWrap = true

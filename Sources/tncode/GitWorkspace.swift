@@ -846,7 +846,7 @@ struct GitWorkspace: Sendable {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["--no-pager", "--literal-pathspecs", "-C", directory] + arguments
 
-        let fetching = arguments[0] == "fetch"
+        let networkOperation = ["fetch", "push"].contains(arguments[0])
         var environment = ProcessInfo.processInfo.environment
         if arguments[0] == "init" {
             environment = environment.filter { !$0.key.hasPrefix("GIT_") }
@@ -862,7 +862,7 @@ struct GitWorkspace: Sendable {
         if cancellable {
             environment["GIT_ALLOW_PROTOCOL"] = ""
         }
-        if fetching {
+        if networkOperation {
             environment["LC_ALL"] = "C"
             environment["GIT_ASKPASS"] = ""
             environment["SSH_ASKPASS_REQUIRE"] = "never"
@@ -872,8 +872,8 @@ struct GitWorkspace: Sendable {
         process.environment = environment
 
         let result = try await WorkspaceCommand.capture(process, outputLimit: outputLimit,
-                                                        timeout: fetching ? .seconds(300) : timeout,
-                                                        cancelOnTaskCancellation: fetching || cancellable)
+                                                        timeout: networkOperation ? .seconds(300) : timeout,
+                                                        cancelOnTaskCancellation: networkOperation || cancellable)
         if !result.exitedNormally || !acceptedStatuses.contains(result.status) {
             throw WorkspaceError.commandFailed(command: arguments[0], status: result.status, message: result.errorMessage)
         }

@@ -14,6 +14,12 @@ struct GitHubRepository: Hashable, Sendable {
         slug = "\(owner)/\(name)".lowercased()
     }
 
+    init?(nameWithOwner: String) {
+        let parts = nameWithOwner.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        self.init(owner: parts[0], name: parts[1])
+    }
+
     static func webPath(in url: String) -> String? {
         guard let components = URLComponents(string: url), components.scheme?.lowercased() == "https",
               components.host?.lowercased() == "github.com", components.port == nil,
@@ -21,7 +27,7 @@ struct GitHubRepository: Hashable, Sendable {
         return components.percentEncodedPath
     }
 
-    fileprivate static func remotePath(_ remote: String, hosts: Set<String>) -> String? {
+    static func remotePath(_ remote: String, hosts: Set<String>) -> String? {
         if let ssh = remote.wholeMatch(of: #/(?i:git)@([^:\/]+):(.+)/#), hosts.contains(ssh.1.lowercased()) {
             return String(ssh.2)
         }
@@ -33,7 +39,7 @@ struct GitHubRepository: Hashable, Sendable {
         return url.path
     }
 
-    fileprivate init?(remotePath path: String) {
+    init?(remotePath path: String) {
         let parts = path.split(separator: "/")
         guard parts.count == 2 else { return nil }
         let name = parts[1].lowercased().hasSuffix(".git") ? parts[1].dropLast(4) : parts[1]
@@ -54,10 +60,24 @@ struct GitHubPullRequestReference: Codable, Hashable, Sendable {
     }
 
     init?(url: String) {
-        guard let path = GitHubRepository.webPath(in: url)?.wholeMatch(of: #/\/([^\/]+)\/([^\/]+)\/pull\/([0-9]+)(?:\/(?:files|commits|checks))?\/?/#),
+        guard let link = Self.webLink(url),
+              link.subpath.wholeMatch(of: #/(?:\/(?:files|commits|checks))?\/?/#) != nil else { return nil }
+        self = link.reference
+    }
+
+    static func webLink(_ url: String) -> (reference: Self, subpath: Substring)? {
+        guard let path = GitHubRepository.webPath(in: url)?.wholeMatch(of: #/\/([^\/]+)\/([^\/]+)\/pull\/([0-9]+)((?:\/.*)?)/#),
               let repository = GitHubRepository(owner: path.1, name: path.2),
-              let number = Int(path.3) else { return nil }
-        self.init(repository: repository, number: number)
+              let number = Int(path.3), let reference = Self(repository: repository, number: number) else { return nil }
+        return (reference, path.4)
+    }
+
+    static func normalizedAnchor(in url: URL) -> String? {
+        guard let fragment = url.fragment(percentEncoded: false)?.lowercased(), !fragment.isEmpty else { return nil }
+        if let review = fragment.wholeMatch(of: #/(?:r|discussion-diff-)([0-9]+)(?:[lr][0-9]+(?:-[lr][0-9]+)?)?/#) {
+            return "discussion_r\(review.1)"
+        }
+        return fragment
     }
 
     init(from decoder: Decoder) throws {
@@ -90,6 +110,25 @@ struct GitHubPullRequest: Decodable, Sendable {
     fileprivate static let fields = "number,title,state,isDraft,author"
 }
 
+struct GitHubPullRequestPreview: Decodable, Sendable {
+    let pullRequest: GitHubPullRequest
+    let url: String
+    let createdAt: Date
+
+    private enum CodingKeys: CodingKey { case url, createdAt }
+
+    init(from decoder: Decoder) throws {
+        pullRequest = try GitHubPullRequest(from: decoder)
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        url = try fields.decode(String.self, forKey: .url)
+        let timestamp = try fields.decode(String.self, forKey: .createdAt)
+        guard let date = ISO8601DateFormatter().date(from: timestamp) else {
+            throw DecodingError.dataCorruptedError(forKey: .createdAt, in: fields, debugDescription: "Invalid GitHub timestamp")
+        }
+        createdAt = date
+    }
+}
+
 struct GitHubPullRequestDetails: Sendable {
     let pullRequest: GitHubPullRequest
     let reference: GitHubPullRequestReference
@@ -98,23 +137,55 @@ struct GitHubPullRequestDetails: Sendable {
     let baseRef: String
     let body: String
     let checks: [GitHubCheck]
+    var mergeability: String? = nil
+    var headRepository: GitHubRepository? = nil
+    var checksAvailable = true
+    var mergedAt: Date? = nil
+    var closedAt: Date? = nil
+    var baseOID: String? = nil
+    var changedFiles: Int? = nil
+    var createdAt: Date? = nil
+    var updatedAt: Date? = nil
 
     var url: URL { reference.url }
 }
 
 struct GitHubCheck: Decodable, Sendable {
+    enum Phase: CaseIterable {
+        case failed, actionRequired, pending, completed, unknown
+
+        init(status: String) {
+            switch status {
+            case "FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "STALE": self = .failed
+            case "ACTION_REQUIRED": self = .actionRequired
+            case "PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED": self = .pending
+            case "SUCCESS", "NEUTRAL", "SKIPPED", "COMPLETED": self = .completed
+            default: self = .unknown
+            }
+        }
+    }
+
     let name: String
     let workflowName: String?
     let status: String
     let url: URL?
     let actionsJob: GitHubActionsJob?
 
+    var phase: Phase { Phase(status: status) }
+
     var hasFailureLog: Bool {
-        ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"].contains(status)
+        phase == .failed || phase == .actionRequired
+    }
+
+    func logJob(in reference: GitHubPullRequestReference) -> GitHubActionsJob? {
+        guard hasFailureLog, let actionsJob, actionsJob.repository == reference.repository else { return nil }
+        return actionsJob
     }
 
     /// Display label for the check state ("IN_PROGRESS" → "In Progress" in English).
-    var statusLabel: String {
+    var statusLabel: String { Self.statusLabel(status) }
+
+    static func statusLabel(_ status: String) -> String {
         let fallback = status.replacingOccurrences(of: "_", with: " ").capitalized
         switch status {
         case "SUCCESS": return String(localized: "check.status.success", defaultValue: "\(fallback)")
@@ -179,6 +250,8 @@ struct GitHubActionsJob: Equatable, Sendable {
     let runID: Int
     let jobID: Int
 
+    var endpoint: String { "repos/\(repository.slug)/actions/jobs/\(jobID)" }
+
     init?(url: URL) {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "https", components.host?.lowercased() == "github.com",
@@ -199,7 +272,7 @@ struct GitHubCheckLog: Sendable {
     let text: String
     let truncated: Bool
 
-    fileprivate init(output: WorkspaceCommand.Output) {
+    fileprivate init(output: WorkspaceCommand.Output, lineLimit: Int) {
         var log = String(decoding: output.bytes, as: UTF8.self)
         log = log.replacingOccurrences(
             of: #"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))|[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]"#,
@@ -209,20 +282,19 @@ struct GitHubCheckLog: Sendable {
         var lines = log.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         if lines.last?.isEmpty == true { lines.removeLast() }
         if output.truncated, lines.count > 1 { lines.removeFirst() }
-        text = lines.suffix(Self.lineLimit).joined(separator: "\n")
-        truncated = output.truncated || lines.count > Self.lineLimit
+        text = lines.suffix(lineLimit).joined(separator: "\n")
+        truncated = output.truncated || lines.count > lineLimit
     }
 }
 
 enum GitHubCheckLogError: LocalizedError {
-    case unsupported, pending, unavailable, checkoutChanged, checkChanged
+    case unsupported, pending, unavailable, checkChanged
 
     var errorDescription: String? {
         switch self {
         case .unsupported: String(localized: "There is no GitHub Actions job log for this check in the pull request’s repository.")
         case .pending: String(localized: "This Actions job is still running or waiting to start.")
         case .unavailable: String(localized: "GitHub couldn’t provide this job’s log. It may have expired, the job may never have started, or your account may lack access.")
-        case .checkoutChanged: String(localized: "The checkout changed while reading the log. Refresh the pull request and try again.")
         case .checkChanged: String(localized: "This check no longer matches the pull request’s current head. Refresh the pull request and try again.")
         }
     }
@@ -253,17 +325,25 @@ struct GitHubReader: Sendable {
         guard let reference = GitHubPullRequestReference(repository: expectedRepository, number: number) else {
             throw ReadError.invalidResponse(.pullRequests)
         }
-        let repository = try await repository(matching: expectedRepository, scope: scope)
+        _ = try await repository(matching: expectedRepository, scope: scope)
+        let details = try await linkedPullRequestDetails(for: reference)
+        _ = try await repository(matching: expectedRepository, scope: scope)
+        return details
+    }
+
+    func linkedPullRequestDetails(for reference: GitHubPullRequestReference, includeMergeability: Bool = false)
+        async throws -> GitHubPullRequestDetails {
+        let fields = GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt"
+            + ",baseRefOid,changedFiles,createdAt,updatedAt"
+            + (includeMergeability ? ",mergeable" : "")
         let response: DetailResponse = try await read(
-            ["pr", "view", String(number), "--json",
-             GitHubPullRequest.fields + ",headRefName,headRefOid,baseRefName,body,statusCheckRollup,url", "--repo", repository.cliName],
+            ["pr", "view", String(reference.number), "--json", fields, "--repo", reference.repository.cliName],
             for: .pullRequests
         )
-        guard response.pullRequest.number == number,
+        guard response.pullRequest.number == reference.number,
               GitHubPullRequestReference(url: response.url) == reference else {
             throw ReadError.invalidResponse(.pullRequests)
         }
-        _ = try await self.repository(matching: repository, scope: scope)
         return GitHubPullRequestDetails(
             pullRequest: response.pullRequest,
             reference: reference,
@@ -271,8 +351,32 @@ struct GitHubReader: Sendable {
             headOID: response.headRefOid,
             baseRef: response.baseRefName,
             body: response.body ?? "",
-            checks: response.statusCheckRollup ?? []
+            checks: response.statusCheckRollup ?? [],
+            mergeability: response.mergeable,
+            headRepository: response.headRepository?.nameWithOwner.flatMap(GitHubRepository.init(nameWithOwner:)),
+            checksAvailable: response.statusCheckRollup != nil,
+            mergedAt: response.mergedAt,
+            closedAt: response.closedAt,
+            baseOID: response.baseRefOid,
+            changedFiles: response.changedFiles,
+            createdAt: response.createdAt,
+            updatedAt: response.updatedAt
         )
+    }
+
+    func pullRequestPreview(for reference: GitHubPullRequestReference) async throws -> GitHubPullRequestPreview {
+        _ = try await repository(matching: reference.repository)
+        let response: GitHubPullRequestPreview = try await read(
+            ["pr", "view", String(reference.number), "--json", GitHubPullRequest.fields + ",url,createdAt",
+             "--repo", reference.repository.cliName],
+            for: .pullRequests
+        )
+        guard response.pullRequest.number == reference.number,
+              GitHubPullRequestReference(url: response.url) == reference else {
+            throw ReadError.invalidResponse(.pullRequests)
+        }
+        _ = try await repository(matching: reference.repository)
+        return response
     }
 
     func pullRequestFiles(
@@ -292,28 +396,36 @@ struct GitHubReader: Sendable {
         }
 
         let page = previous?.nextPage ?? 1
+        let (files, nextPage) = try await pullRequestFilePage(for: reference, revision: revision, page: page)
+        let result = GitHubPullRequestFilePage(files: files, revision: revision, checkout: checkout, nextPage: nextPage)
+        try await verifyFileSnapshot(result, for: reference)
+        return result
+    }
+
+    func pullRequestFilePage(
+        for reference: GitHubPullRequestReference, revision: GitHubPullRequestFileRevision, page: Int
+    ) async throws -> (files: [GitHubPullRequestFile], nextPage: Int?) {
+        guard (1...GitHubPullRequestFilePage.fileLimit / GitHubPullRequestFilePage.pageSize).contains(page) else {
+            throw ReadError.invalidResponse(.pullRequests)
+        }
         let firstIndex = (page - 1) * GitHubPullRequestFilePage.pageSize
         let remaining = min(revision.changedFiles, GitHubPullRequestFilePage.fileLimit) - firstIndex
+        guard remaining >= 0, revision.number == reference.number,
+              GitHubPullRequestReference(url: revision.htmlURL) == reference else {
+            throw ReadError.invalidResponse(.pullRequests)
+        }
         let files: [GitHubPullRequestFile]
         if remaining == 0 {
             files = []
         } else {
-            files = try await read(
-                ["api", "repos/\(reference.repository.slug)/pulls/\(reference.number)/files?per_page=\(GitHubPullRequestFilePage.pageSize)&page=\(page)",
-                 "--hostname", "github.com", "--method", "GET", "--jq", GitHubPullRequestFile.projection],
-                for: .pullRequests
-            )
+            files = try await pullRequestFilesPage(for: reference, page: page)
             guard files.count <= min(remaining, GitHubPullRequestFilePage.pageSize),
                   files.allSatisfy({ !$0.path.isEmpty && $0.additions >= 0 && $0.deletions >= 0 }) else {
                 throw ReadError.invalidResponse(.pullRequests)
             }
         }
-        let result = GitHubPullRequestFilePage(
-            files: files, revision: revision, checkout: checkout,
-            nextPage: files.count == GitHubPullRequestFilePage.pageSize && remaining > files.count ? page + 1 : nil
-        )
-        try await verifyFileSnapshot(result, for: reference)
-        return result
+        let nextPage = files.count == GitHubPullRequestFilePage.pageSize && remaining > files.count ? page + 1 : nil
+        return (files, nextPage)
     }
 
     func validatePullRequestFiles(
@@ -337,7 +449,19 @@ struct GitHubReader: Sendable {
         try Task.checkCancellation()
     }
 
-    private func fileRevision(for reference: GitHubPullRequestReference) async throws -> GitHubPullRequestFileRevision {
+    func pullRequestFilesPage(for reference: GitHubPullRequestReference, page: Int) async throws -> [GitHubPullRequestFile] {
+        try await read(
+            ["api", "repos/\(reference.repository.slug)/pulls/\(reference.number)/files?per_page=\(GitHubPullRequestFilePage.pageSize)&page=\(page)",
+             "--hostname", "github.com", "--method", "GET", "--jq", GitHubPullRequestFile.projection],
+            for: .pullRequests
+        )
+    }
+
+    func pullRequestRemoteCodeReader() -> GitHubReader {
+        GitHubReader(directory: "/", environment: environment, timeout: timeout)
+    }
+
+    func fileRevision(for reference: GitHubPullRequestReference) async throws -> GitHubPullRequestFileRevision {
         let revision: GitHubPullRequestFileRevision = try await read(
             ["api", "repos/\(reference.repository.slug)/pulls/\(reference.number)", "--hostname", "github.com",
              "--method", "GET", "--jq", "{number, html_url, head: {sha: .head.sha}, base: {sha: .base.sha}, changed_files}"],
@@ -357,51 +481,65 @@ struct GitHubReader: Sendable {
         return GitHubPullRequestFileCheckout(directory: directory, branch: branch, head: head)
     }
 
-    func checkLog(for check: GitHubCheck, in details: GitHubPullRequestDetails) async throws -> GitHubCheckLog {
-        guard check.hasFailureLog, let target = check.actionsJob, target.repository == details.reference.repository else {
+    func checkLog(for check: GitHubCheck, in details: GitHubPullRequestDetails,
+                  allowSuccessful: Bool = false, lineLimit: Int = GitHubCheckLog.lineLimit) async throws -> GitHubCheckLog {
+        guard (allowSuccessful || check.hasFailureLog), let target = check.actionsJob, target.repository == details.reference.repository else {
             throw GitHubCheckLogError.unsupported
         }
-        let repository = try await repository(matching: target.repository)
-        let git = GitWorkspace(path: directory)
-        let checkout = try await (git.currentBranch(), git.headObjectID())
-        let endpoint = "repos/\(repository.slug)/actions/jobs/\(target.jobID)"
-        let options = ["--hostname", "github.com", "--method", "GET"]
         let log: GitHubCheckLog
         do {
-            let job: ActionsJobResponse = try await read(["api", endpoint] + options, for: .pullRequests)
-            guard job.id == target.jobID, job.runID == target.runID, job.headSHA == details.headOID,
-                  GitHubActionsJob(url: job.url) == target else {
-                throw GitHubCheckLogError.checkChanged
-            }
-            guard job.status == "completed" else { throw GitHubCheckLogError.pending }
-
+            try await validateCompletedJob(target, headOID: details.headOID)
             // gh writes only to the capture pipe. GitHubCheckLog strips control sequences before display.
             let output = try await capture(
-                ["api", endpoint + "/logs"] + options + ["--allow-escape-sequences"],
+                ["api", target.endpoint + "/logs", "--hostname", "github.com", "--method", "GET", "--allow-escape-sequences"],
                 for: .pullRequests, tailLimit: GitHubCheckLog.byteLimit
             )
-            log = GitHubCheckLog(output: output)
+            log = GitHubCheckLog(output: output, lineLimit: lineLimit)
         } catch ReadError.notFound, ReadError.gone, ReadError.readFailed {
             throw GitHubCheckLogError.unavailable
         }
         guard !log.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw GitHubCheckLogError.unavailable
         }
+        try await validateCurrentCheck(target, in: details) { allowSuccessful || $0.hasFailureLog }
+        return log
+    }
+
+    func rerunCheck(_ check: GitHubCheck, in details: GitHubPullRequestDetails) async throws {
+        guard check.phase == .failed, let target = check.logJob(in: details.reference) else {
+            throw GitHubCheckLogError.unsupported
+        }
+        try await validateCompletedJob(target, headOID: details.headOID)
+        try await validateCurrentCheck(target, in: details) { $0.phase == .failed }
+        _ = try await capture(
+            ["api", target.endpoint + "/rerun", "--hostname", "github.com", "--method", "POST"], for: .pullRequests
+        )
+    }
+
+    private func validateCompletedJob(_ target: GitHubActionsJob, headOID: String) async throws {
+        let job: ActionsJobResponse = try await read(
+            ["api", target.endpoint, "--hostname", "github.com", "--method", "GET"], for: .pullRequests
+        )
+        guard job.id == target.jobID, job.runID == target.runID, job.headSHA == headOID,
+              GitHubActionsJob(url: job.url) == target else {
+            throw GitHubCheckLogError.checkChanged
+        }
+        guard job.status == "completed" else { throw GitHubCheckLogError.pending }
+    }
+
+    private func validateCurrentCheck(
+        _ target: GitHubActionsJob, in details: GitHubPullRequestDetails, matching predicate: (GitHubCheck) -> Bool
+    ) async throws {
         let current: CheckSnapshot = try await read(
             ["pr", "view", String(details.reference.number), "--json", "headRefOid,statusCheckRollup,url",
-             "--repo", repository.cliName], for: .pullRequests
+             "--repo", details.reference.repository.cliName], for: .pullRequests
         )
         guard GitHubPullRequestReference(url: current.url) == details.reference,
               current.headRefOid == details.headOID,
-              current.statusCheckRollup?.contains(where: { $0.hasFailureLog && $0.actionsJob == target }) == true else {
+              current.statusCheckRollup?.contains(where: { $0.actionsJob == target && predicate($0) }) == true else {
             throw GitHubCheckLogError.checkChanged
         }
-        _ = try await self.repository(matching: repository)
-        guard try await (git.currentBranch(), git.headObjectID()) == checkout else {
-            throw GitHubCheckLogError.checkoutChanged
-        }
         try Task.checkCancellation()
-        return log
     }
 
     func repository(matching expected: GitHubRepository? = nil, scope: RepositoryScope = .checkout) async throws -> GitHubRepository {
@@ -438,10 +576,21 @@ struct GitHubReader: Sendable {
         return repository
     }
 
+    func githubComToken() async throws -> String {
+        let output = try await capture(["auth", "token", "--hostname", "github.com"], for: .pullRequests, outputLimit: 4096)
+        let token = String(decoding: output.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !output.truncated, !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw ReadError.authentication
+        }
+        return token
+    }
+
     func read<Value: Decodable>(
-        _ arguments: [String], for kind: GitHubBrowseKind, outputLimit: Int = 2 * 1024 * 1024
+        _ arguments: [String], for kind: GitHubBrowseKind, outputLimit: Int = 2 * 1024 * 1024,
+        reportCommandFailure: Bool = false, partialRead: GitHubPartialRead? = nil
     ) async throws -> Value {
-        let output = try await capture(arguments, for: kind, outputLimit: outputLimit)
+        let output = try await capture(arguments, for: kind, outputLimit: outputLimit,
+                                       reportCommandFailure: reportCommandFailure, partialRead: partialRead)
         guard !output.truncated else { throw ReadError.responseTooLarge }
         do {
             return try JSONDecoder().decode(Value.self, from: output.bytes)
@@ -453,7 +602,9 @@ struct GitHubReader: Sendable {
     func capture(
         _ arguments: [String], for kind: GitHubBrowseKind, tailLimit: Int? = nil,
         outputLimit: Int = 2 * 1024 * 1024,
-        beforeIssueWrite: (@MainActor () throws -> Void)? = nil
+        reportCommandFailure: Bool = false,
+        partialRead: GitHubPartialRead? = nil,
+        beforeLaunch: (@MainActor () throws -> Void)? = nil
     ) async throws -> WorkspaceCommand.Output {
         try Task.checkCancellation()
         let cli = (environment["PATH"] ?? "").split(separator: ":")
@@ -484,7 +635,7 @@ struct GitHubReader: Sendable {
         process.arguments = arguments
         process.environment = childEnvironment
 
-        try await beforeIssueWrite?()
+        try await beforeLaunch?()
         let result: WorkspaceCommand.Capture
         do {
             result = try await WorkspaceCommand.capture(
@@ -501,6 +652,9 @@ struct GitHubReader: Sendable {
             throw result.status == SIGTERM ? ReadError.timedOut : ReadError.readFailed(kind)
         }
         guard result.status == 0 else {
+            if let partialRead, !result.output.truncated, let data = partialRead.responseData(result.output.bytes) {
+                return .init(bytes: data, truncated: false)
+            }
             let stderr = result.errorMessage.lowercased()
             if tailLimit != nil, arguments.last == "--allow-escape-sequences",
                stderr.contains("unknown flag: --allow-escape-sequences") {
@@ -518,12 +672,20 @@ struct GitHubReader: Sendable {
             if stderr.contains("http 410") {
                 throw ReadError.gone
             }
-            if beforeIssueWrite != nil, stderr.contains("http 422") || stderr.contains("http 400") {
+            if kind == .issues, beforeLaunch != nil, stderr.contains("http 422") || stderr.contains("http 400") {
                 throw ReadError.issueValidation
             }
             if ["error connecting", "dial tcp", "network is unreachable", "timeout", "no such host"]
                 .contains(where: stderr.contains) {
                 throw ReadError.network
+            }
+            if reportCommandFailure, result.errorMessage.hasPrefix("gh: ") {
+                let message = result.errorMessage.dropFirst(4).unicodeScalars.filter {
+                    !CharacterSet.controlCharacters.contains($0) || $0 == "\n"
+                }
+                if !message.isEmpty {
+                    throw ReadError.commandRejected(String(String.UnicodeScalarView(message).prefix(600)))
+                }
             }
             throw ReadError.readFailed(kind)
         }
@@ -552,6 +714,10 @@ struct GitHubReader: Sendable {
     }
 
     private struct DetailResponse: Decodable {
+        struct Repository: Decodable {
+            let nameWithOwner: String?
+        }
+
         let pullRequest: GitHubPullRequest
         let headRefName: String
         let headRefOid: String
@@ -559,9 +725,18 @@ struct GitHubReader: Sendable {
         let body: String?
         let statusCheckRollup: [GitHubCheck]?
         let url: String
+        let mergeable: String?
+        let headRepository: Repository?
+        let mergedAt: Date?
+        let closedAt: Date?
+        let baseRefOid: String?
+        let changedFiles: Int?
+        let createdAt: Date?
+        let updatedAt: Date?
 
         private enum CodingKeys: CodingKey {
-            case headRefName, headRefOid, baseRefName, body, statusCheckRollup, url
+            case headRefName, headRefOid, baseRefName, body, statusCheckRollup, url, mergeable, headRepository, mergedAt, closedAt
+            case baseRefOid, changedFiles, createdAt, updatedAt
         }
 
         init(from decoder: Decoder) throws {
@@ -573,6 +748,15 @@ struct GitHubReader: Sendable {
             body = try fields.decodeIfPresent(String.self, forKey: .body)
             statusCheckRollup = try fields.decodeIfPresent([GitHubCheck].self, forKey: .statusCheckRollup)
             url = try fields.decode(String.self, forKey: .url)
+            mergeable = try fields.decodeIfPresent(String.self, forKey: .mergeable)
+            headRepository = try fields.decodeIfPresent(Repository.self, forKey: .headRepository)
+            let timestamps = ISO8601DateFormatter()
+            baseRefOid = try fields.decodeIfPresent(String.self, forKey: .baseRefOid)
+            changedFiles = try fields.decodeIfPresent(Int.self, forKey: .changedFiles)
+            createdAt = (try fields.decodeIfPresent(String.self, forKey: .createdAt)).flatMap { timestamps.date(from: $0) }
+            updatedAt = (try fields.decodeIfPresent(String.self, forKey: .updatedAt)).flatMap { timestamps.date(from: $0) }
+            mergedAt = (try? fields.decode(String.self, forKey: .mergedAt)).flatMap { timestamps.date(from: $0) }
+            closedAt = (try? fields.decode(String.self, forKey: .closedAt)).flatMap { timestamps.date(from: $0) }
         }
     }
 
@@ -580,10 +764,11 @@ struct GitHubReader: Sendable {
         case checkoutUnavailable, noGitHubRemote, ambiguousRemote, repositoryChanged
         case cliUnavailable, launchFailed, authentication, accessDenied, network, timedOut
         case notFound(GitHubBrowseKind), readFailed(GitHubBrowseKind), invalidResponse(GitHubBrowseKind)
-        case responseTooLarge, invalidSearch, gone, issueValidation
+        case responseTooLarge, invalidSearch, gone, issueValidation, commandRejected(String)
 
         var errorDescription: String? {
             switch self {
+            case .commandRejected(let message): message
             case .checkoutUnavailable: String(localized: "Couldn’t read Git remotes from this checkout.")
             case .noGitHubRemote: String(localized: "This checkout has no github.com fetch remote.")
             case .ambiguousRemote: String(localized: "This checkout has multiple GitHub remotes and no GitHub origin.")

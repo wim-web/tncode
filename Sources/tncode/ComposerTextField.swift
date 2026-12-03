@@ -69,6 +69,9 @@ struct ComposerTextField: NSViewRepresentable {
         field.isFollowingUp = isFollowingUp
         field.submit = submit
         field.commandMenu = commandMenu
+        field.pullRequestActions = PullRequestLinkActions(environment: context.environment, pasteboard: pasteboard)
+        let palette = T3Palette(context.environment.colorScheme, context.environment.t3Themes)
+        field.pullRequestLinkColor = NSColor(palette.link)
         if commandMenu?.field !== field { commandMenu?.field = field }
         commandMenu?.context = commandMenuContext
         field.isEnabled = context.environment.isEnabled
@@ -80,7 +83,7 @@ struct ComposerTextField: NSViewRepresentable {
         }
         field.placeholderString = placeholder
         if let cell = field.cell as? Cell {
-            let color = NSColor(T3Palette(context.environment.colorScheme, context.environment.t3Themes).mutedForeground)
+            let color = NSColor(palette.mutedForeground)
             if cell.placeholderColor != color {
                 cell.placeholderColor = color
                 field.needsDisplay = true
@@ -113,6 +116,7 @@ struct ComposerTextField: NSViewRepresentable {
                 }
             }
         }
+        (editor as? Editor)?.refreshPullRequestLinks()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView field: Field, context: Context) -> CGSize? {
@@ -132,7 +136,9 @@ struct ComposerTextField: NSViewRepresentable {
 
         func controlTextDidBeginEditing(_ notification: Notification) {
             guard let field = notification.object as? Field,
-                  let editor = field.currentEditor() as? NSTextView, let manager = editor.undoManager else { return }
+                  let editor = field.currentEditor() as? Editor else { return }
+            editor.refreshPullRequestLinks()
+            guard let manager = editor.undoManager else { return }
             // AppKit restores the field editor's storage on Undo without notifying the text field delegate.
             let center = NotificationCenter.default
             undoObservation = center.publisher(for: .NSUndoManagerDidUndoChange, object: manager)
@@ -145,6 +151,7 @@ struct ComposerTextField: NSViewRepresentable {
         }
 
         func controlTextDidEndEditing(_ notification: Notification) {
+            if let field = notification.object as? Field { (field.cell as? Cell)?.editorEnded() }
             undoObservation = nil
         }
 
@@ -202,6 +209,8 @@ struct ComposerTextField: NSViewRepresentable {
         var isFollowingUp: () -> Bool = { false }
         var submit: ((Submission) -> Void)?
         var commandMenu: ComposerCommandMenu?
+        var pullRequestActions: PullRequestLinkActions?
+        var pullRequestLinkColor: NSColor = .linkColor
         /// Set while the binding's text replaces the field's, so the caret moves it causes open no menu.
         var replacingText = false
         private var pendingEnabled: Bool?
@@ -285,11 +294,91 @@ struct ComposerTextField: NSViewRepresentable {
             editor.isFieldEditor = true
             return editor
         }
+
+        func editorEnded() { editor.endPullRequestEditing() }
     }
 
-    final class Editor: NSTextView {
+    final class Editor: PullRequestLinkTextView, NSGestureRecognizerDelegate {
         weak var owner: Field?
         private var pastingAsPlainText = false
+        private var linkSource: NSString?
+        private var linkColor: NSColor?
+        private var pullRequestLinks: [PullRequestChatLink.Match] = []
+        private var linkClick: NSClickGestureRecognizer?
+        private var linkPress: (PullRequestChatLink, PullRequestChatLink.Destination)?
+
+        override var pullRequestActions: PullRequestLinkActions? {
+            guard !hasMarkedText(), owner?.currentEditor() === self else { return nil }
+            return owner?.pullRequestActions
+        }
+
+        override func didChangeText() {
+            super.didChangeText()
+            refreshPullRequestLinks()
+        }
+
+        func endPullRequestEditing() {
+            linkSource = nil
+            setPullRequestLinkTracking(false)
+        }
+
+        func refreshPullRequestLinks() {
+            guard !hasMarkedText(), let owner, owner.currentEditor() === self else { return }
+            let color = owner.pullRequestLinkColor
+            let source = string as NSString
+            guard source != linkSource || color != linkColor else { return }
+            let hadLinks = !pullRequestLinks.isEmpty
+            if source != linkSource {
+                linkSource = source
+                pullRequestLinks = PullRequestChatLink.matches(in: string)
+                setPullRequestLinkTracking(!pullRequestLinks.isEmpty)
+            }
+            linkColor = color
+            if hadLinks {
+                let full = NSRange(location: 0, length: source.length)
+                layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: full)
+                layoutManager?.removeTemporaryAttribute(.underlineStyle, forCharacterRange: full)
+            }
+            for match in pullRequestLinks {
+                layoutManager?.addTemporaryAttributes([.foregroundColor: color, .underlineStyle: NSUnderlineStyle.single.rawValue],
+                                                      forCharacterRange: match.range)
+            }
+            if linkClick == nil, !pullRequestLinks.isEmpty {
+                let click = NSClickGestureRecognizer(target: self, action: #selector(followPullRequest(_:)))
+                click.delegate = self
+                addGestureRecognizer(click)
+                linkClick = click
+            }
+        }
+
+        override func pullRequestLink(at index: Int) -> PullRequestChatLink.Match? {
+            pullRequestLinks.first { NSLocationInRange(index, $0.range) }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
+            linkPress = nil
+            guard gestureRecognizer === linkClick, event.type == .leftMouseDown, event.clickCount == 1,
+                  pullRequestActions != nil,
+                  let destination = PullRequestChatLink.destination(editing: true, modifiers: event.modifierFlags),
+                  let match = pullRequestLink(at: event) else { return false }
+            linkPress = (match.link, destination)
+            return true
+        }
+
+        @objc private func followPullRequest(_ click: NSClickGestureRecognizer) {
+            defer { linkPress = nil }
+            guard let (link, destination) = linkPress,
+                  let index = characterIndex(onGlyphAt: click.location(in: self)),
+                  link == pullRequestLink(at: index)?.link else { return }
+            dismissPullRequestPreview()
+            pullRequestActions?.open(link.url, in: destination)
+        }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let menu = super.menu(for: event)
+            guard pullRequestActions != nil, let link = pullRequestLink(at: event)?.link else { return menu }
+            return addPullRequestMenu(to: menu ?? NSMenu(), for: link)
+        }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             if event.modifierFlags.contains(.command), handleReturn(event) { return true }

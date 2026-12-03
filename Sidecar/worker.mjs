@@ -5,10 +5,12 @@ import { createInterface } from "node:readline";
 import { createAgentQuestions } from "./agent-questions.mjs";
 import { hasOtherAgentProjectSkills, withOtherAgentSkills } from "./agent-skills.mjs";
 import { commitPrompt, formatCommitMessage } from "./commit-message.mjs";
+import { reviewGuidePrompt, reviewGuideReply } from "./review-guide.mjs";
 import { createExtensionUI } from "./extension-ui.mjs";
 import { applyExtensionFlags, piLaunchOptions } from "./launch-args.mjs";
 import { connectMcpTools } from "./mcp-bridge.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
+import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
 import { createThreadReader, freshContextPrevious, freshContextType, threadContextNote } from "./thread-reader.mjs";
 import { createTncodeExtension, parseCompactCommand, sessionCommands } from "./tncode-extension.mjs";
@@ -81,8 +83,9 @@ let secrets;
 let extensionUI;
 let threadReader;
 let mcpServer;
+let pullRequests;
 let mcpTools;
-let commitRequest;
+let textRequest;
 const steeredMessages = new WeakMap();
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
 const maxAttachmentBytes = 4 * 1024 * 1024;
@@ -509,27 +512,42 @@ function configuredModel(runtime, config) {
   return model;
 }
 
-async function generateCommitMessage({ config, patch, style, instructions, relatedSubjects }) {
-  commitRequest = new AbortController();
+async function generateTextResponse(command) {
+  const { config, patch, style } = command;
+  const guide = command.type === "generateReviewGuide";
+  textRequest = new AbortController();
   const runtime = await modelRuntime(config);
   const model = configuredModel(runtime, config);
   if (!await prepareCredential()) throw new Error(savedLogin ? savedLoginError : "Save an API key for this model in Settings.");
-  if (redact(patch) !== patch) throw new Error(savedLogin
-    ? "The selected changes contain a saved Pi login token." : "The selected changes contain the configured API key.");
-  const { guidance, examples, systemPrompt, content } = commitPrompt({ patch, style, instructions, relatedSubjects });
-  if ((style === "custom" && redact(guidance) !== guidance) || redact(examples) !== examples) {
-    throw new Error(savedLogin ? "The commit writing instructions or examples contain a saved Pi login token."
-      : "The commit writing instructions or examples contain the configured API key.");
+  const prompt = guide ? reviewGuidePrompt(command) : commitPrompt(command);
+  if (guide) {
+    if (redact(command.context) !== command.context || redact(prompt.systemPrompt) !== prompt.systemPrompt) {
+      throw new Error("The review guide input contains a configured credential.");
+    }
+  } else {
+    if (redact(patch) !== patch) throw new Error(savedLogin
+      ? "The selected changes contain a saved Pi login token." : "The selected changes contain the configured API key.");
+    if ((style === "custom" && redact(prompt.guidance) !== prompt.guidance) || redact(prompt.examples) !== prompt.examples) {
+      throw new Error(savedLogin ? "The commit writing instructions or examples contain a saved Pi login token."
+        : "The commit writing instructions or examples contain the configured API key.");
+    }
   }
   const reply = await runtime.completeSimple(model, {
-    systemPrompt,
-    messages: [{ role: "user", content, timestamp: Date.now() }],
+    systemPrompt: prompt.systemPrompt,
+    messages: [{ role: "user", content: prompt.content, timestamp: Date.now() }],
   }, {
     apiKey: credential,
-    reasoning: config.thinkingLevel ?? defaultCommitThinkingLevel,
-    maxTokens: 512,
-    signal: AbortSignal.any([commitRequest.signal, AbortSignal.timeout(60_000)]),
+    reasoning: config.thinkingLevel ?? (guide ? "medium" : defaultCommitThinkingLevel),
+    maxTokens: guide ? Math.min(8_192, model.maxTokens) : 512,
+    signal: AbortSignal.any([textRequest.signal, AbortSignal.timeout(guide ? 180_000 : 60_000)]),
   });
+  if (guide) {
+    if (reply.stopReason !== "stop") {
+      throw new Error(reply.errorMessage || "Review guide generation did not finish. Try again.");
+    }
+    emit({ type: "reviewGuide", text: reviewGuideReply(messageText(reply)) });
+    return;
+  }
   if (reply.stopReason === "aborted") throw new Error("Commit message generation was interrupted or timed out.");
   if (reply.stopReason === "error") throw new Error(reply.errorMessage || "Commit message generation failed.");
   if (reply.stopReason !== "stop") throw new Error("Commit message generation did not finish. Try again or enter a message.");
@@ -647,7 +665,8 @@ async function open(command) {
     secrets = createSecretRequests({ threadID, currentTurn, emit, redact });
     // tncode's own tools live on its MCP server, which any agent can connect to; Pi reaches them through the bridge.
     try {
-      mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool] });
+      pullRequests = createPullRequestTools({ enabled: command.pullRequestTools === true, threadID, currentTurn, emit, redact });
+      mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools] });
       mcpTools = await connectMcpTools({ server: mcpServerName, config: mcpServer.config });
     } catch {
       closeMcp();
@@ -872,6 +891,7 @@ async function prompt(command) {
     active = undefined;
     questions?.cancel();
     secrets?.cancel();
+    pullRequests?.cancelAll();
     approvals?.cancel();
     extensionUI?.cancel();
     emit({ type: "finished", turnID, messages: history(), error, handled });
@@ -937,6 +957,7 @@ function cancelActive() {
   session?.clearQueue();
   questions?.cancel();
   secrets?.cancel();
+  pullRequests?.cancelAll();
   approvals?.cancel();
   extensionUI?.cancel();
 }
@@ -960,9 +981,9 @@ input.on("line", (line) => {
       if (command.error) pending.reject(new Error("Keychain is unavailable"));
       else pending.resolve(command.key ?? command.exists);
     }
-  } else if (["open", "generateCommitMessage"].includes(command.type) && !initializing) {
+  } else if (["open", "generateCommitMessage", "generateReviewGuide"].includes(command.type) && !initializing) {
     initializing = true;
-    const run = command.type === "open" ? open : generateCommitMessage;
+    const run = command.type === "open" ? open : generateTextResponse;
     void run(command).catch((error) => {
       emit({ type: "fatal", error: redact(error.message) });
       process.exitCode = 1;
@@ -976,6 +997,8 @@ input.on("line", (line) => {
     readSentAttachment(command);
   } else if (command.type === "steer" || command.type === "skipCompaction") {
     handleQueuedInput(command);
+  } else if (command.type === "pullRequestToolResult") {
+    pullRequests?.respond(command);
   } else if (command.type === "toolApprovalResult") {
     if (!extensionUI?.respondApproval(command)) approvals?.respond(command);
   } else if (command.type === "agentQuestionResult") {
@@ -992,7 +1015,7 @@ process.stdout.on("error", () => input.close());
 input.on("close", () => {
   connected = false;
   closeOutput();
-  commitRequest?.abort();
+  textRequest?.abort();
   cancelActive();
   closeMcp();
   for (const pending of pendingCredentials.values()) {

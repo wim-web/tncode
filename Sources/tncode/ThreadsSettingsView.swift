@@ -40,6 +40,7 @@ struct ThreadsSettingsView: View {
                 DefaultWorkspaceRow(model: model, project: project, settingsFocus: settingsFocus)
             }
             if project == nil {
+                ThreadPullRequestSettingsView(model: model, settingsFocus: settingsFocus)
                 SnoozeOptionsSettingsView(model: model, settingsFocus: settingsFocus)
             }
         }
@@ -51,6 +52,76 @@ struct ThreadsSettingsView: View {
             baseDirectoryError = nil
         } catch {
             baseDirectoryError = error.localizedDescription
+        }
+    }
+}
+
+private struct ThreadPullRequestSettingsView: View {
+    @ObservedObject var model: WorkspaceModel
+    let settingsFocus: FocusState<SettingsFocus?>.Binding
+    @State private var error: String?
+
+    private var preferences: ThreadPullRequestPreferences { model.workspace.threadPullRequests }
+
+    var body: some View {
+        SettingsSection("Pull requests") {
+            toggle(String(localized: "Proactive pull request panels"),
+                   description: String(localized: "Open the right panel when a thread gets a linked pull request."),
+                   key: \.proactivePanels, anchor: .proactivePullRequestPanels)
+            SettingsDivider()
+            toggle(String(localized: "Auto-settle merged threads"),
+                   description: String(localized: "Move a thread to Settled when its linked pull requests finish. Closed pull requests also qualify."),
+                   key: \.settleOnMerge, anchor: .autoSettleOnMerge)
+            SettingsDivider()
+            let title = String(localized: "Auto-settle inactive threads")
+            SettingsRow(title, description: "Move threads to Settled after a period without activity.",
+                        reset: preferences.inactivityDays == nil ? nil :
+                            SettingsResetButton("Reset to default", id: "reset-auto-settle-inactivity") {
+                                set(\.inactivityDays, nil)
+                            }) {
+                SettingsSwitch(title, isOn: Binding(
+                    get: { preferences.inactivityDays != nil },
+                    set: { set(\.inactivityDays, $0 ? ThreadPullRequestPreferences.defaultInactivityDays : nil) }
+                ))
+                .settingsTarget(.autoSettleInactivity, focus: settingsFocus)
+            }
+            if let days = preferences.inactivityDays {
+                SettingsDivider()
+                SettingsRow("Days before auto-settle") {
+                    Stepper(value: Binding(get: { days }, set: { set(\.inactivityDays, $0) }),
+                            in: ThreadPullRequestPreferences.inactivityDayRange) {
+                        Text("\(days.formatted()) days").t3Font(.callout)
+                    }
+                    .accessibilityIdentifier("auto-settle-inactivity-days")
+                }
+            }
+            SettingsDivider()
+            toggle(String(localized: "Keep threads with a linked pull request"),
+                   description: String(localized: "Exclude these threads from inactivity-based settlement. Merge and close can still settle them."),
+                   key: \.keepPullRequests, anchor: .autoSettleKeepPullRequests)
+            if let error { SettingsMessage(error).padding(.horizontal, 16) }
+        }
+    }
+
+    private func toggle(_ title: String, description: String, key: WritableKeyPath<ThreadPullRequestPreferences, Bool>,
+                        anchor: SettingsAnchor) -> some View {
+        let initial = ThreadPullRequestPreferences.defaults[keyPath: key]
+        return SettingsRow(title, description: description,
+                           reset: preferences[keyPath: key] == initial ? nil :
+                            SettingsResetButton("Reset to default", id: "reset-\(anchor.rawValue)") { set(key, initial) }) {
+            SettingsSwitch(title, isOn: Binding(get: { preferences[keyPath: key] }, set: { set(key, $0) }))
+                .settingsTarget(anchor, focus: settingsFocus)
+        }
+    }
+
+    private func set<Value>(_ key: WritableKeyPath<ThreadPullRequestPreferences, Value>, _ value: Value) {
+        var updated = preferences
+        updated[keyPath: key] = value
+        do {
+            try model.updateThreadPullRequestPreferences(updated)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

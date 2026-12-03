@@ -190,7 +190,7 @@ extension GitHubReader {
             "--header", "Content-Type: application/json", "--input", input.path
         ]
         do {
-            let output = try await capture(arguments, for: .issues, beforeIssueWrite: beforeLaunch)
+            let output = try await capture(arguments, for: .issues, beforeLaunch: beforeLaunch)
             guard !output.truncated else { throw GitHubIssueWriteError.acknowledgementLost }
             if case .comment(let text) = change {
                 guard let response = try? JSONDecoder().decode(CommentWriteResponse.self, from: output.bytes),

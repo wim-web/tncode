@@ -6,7 +6,9 @@ import { createAgentQuestions } from "./agent-questions.mjs";
 import { generateText } from "./agent-text.mjs";
 import { agentProviders, openAgentTranscript } from "./agent-transcript.mjs";
 import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit-message.mjs";
+import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
+import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
 import { createThreadReader, threadContextNote } from "./thread-reader.mjs";
 import { toolPermissions } from "./tool-approval.mjs";
@@ -68,6 +70,7 @@ let questions;
 let secrets;
 let threadReader;
 let mcpServer;
+let pullRequests;
 let commitRequest;
 
 function currentTurn() {
@@ -167,7 +170,8 @@ async function open(command) {
   secrets = createSecretRequests({ threadID, currentTurn, emit, redact });
   questions = createAgentQuestions({ threadID, currentTurn, emit, redact, stopTurn: stopActive });
   try {
-    mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool] });
+    pullRequests = createPullRequestTools({ enabled: command.pullRequestTools === true, threadID, currentTurn, emit, redact });
+    mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools] });
   } catch {
     throw new Error("tncode's tools could not start.");
   }
@@ -241,16 +245,18 @@ function chosenModelOptions(config) {
 const defaultCommitEffort = "low";
 
 /** A commit message from the agent's own CLI, without a session or tools (agent-text.mjs). */
-async function generateCommitMessage({ config, patch, style, instructions, relatedSubjects, runtime }) {
+async function generateTextResponse(command) {
+  const { config, style, runtime } = command;
+  const guide = command.type === "generateReviewGuide";
   if (!agentProviders.includes(config?.provider) || typeof config.model !== "string" || !config.model.trim()) {
     throw new Error("Choose a provider and a model in Settings.");
   }
   commitRequest = new AbortController();
-  const { systemPrompt, content } = commitPrompt({ patch, style, instructions, relatedSubjects });
+  const { systemPrompt, content } = guide ? reviewGuidePrompt(command) : commitPrompt(command);
   const text = await generateText({
     provider: config.provider,
     model: config.model.trim(),
-    effort: typeof config.thinkingLevel === "string" ? config.thinkingLevel : defaultCommitEffort,
+    effort: typeof config.thinkingLevel === "string" ? config.thinkingLevel : (guide ? "medium" : defaultCommitEffort),
     modelOptions: chosenModelOptions(config),
     runtime: {
       binaryPath: typeof runtime?.binaryPath === "string" && runtime.binaryPath.trim() ? runtime.binaryPath.trim() : undefined,
@@ -260,10 +266,12 @@ async function generateCommitMessage({ config, patch, style, instructions, relat
     cwd: process.cwd(),
     systemPrompt,
     prompt: content,
-    schema: commitMessageSchema,
+    schema: guide ? reviewGuideSchema : commitMessageSchema,
+    promptOnly: guide,
     signal: commitRequest.signal,
   });
-  emit({ type: "commitMessage", text: formatCommitMessage(text, style) });
+  emit(guide ? { type: "reviewGuide", text: reviewGuideReply(text) }
+    : { type: "commitMessage", text: formatCommitMessage(text, style) });
 }
 
 function setInputMode(mode) {
@@ -337,6 +345,7 @@ async function prompt(command) {
     active = undefined;
     questions?.cancel();
     secrets?.cancel();
+    pullRequests?.cancelAll();
     settleApproval();
     emit({ type: "finished", turnID, messages: transcript.history(), error, handled: false });
   }
@@ -363,6 +372,7 @@ function stopActive() {
   active.cancelled = true;
   questions?.cancel();
   secrets?.cancel();
+  pullRequests?.cancelAll();
   settleApproval();
   active.controller.abort();
 }
@@ -381,9 +391,10 @@ input.on("line", (line) => {
   switch (command.type) {
     case "open":
     case "generateCommitMessage":
+    case "generateReviewGuide":
       if (initializing) return;
       initializing = true;
-      void (command.type === "open" ? open : generateCommitMessage)(command).catch((error) => {
+      void (command.type === "open" ? open : generateTextResponse)(command).catch((error) => {
         emit({ type: "fatal", error: error?.message || "The agent could not start." });
         process.exitCode = 1;
         input.close();
@@ -404,6 +415,9 @@ input.on("line", (line) => {
     case "readSentImage":
     case "readSentFile":
       readSentAttachment(command);
+      return;
+    case "pullRequestToolResult":
+      pullRequests?.respond(command);
       return;
     case "toolApprovalResult":
       if (approval && command.requestID === approval.request.requestID && command.threadID === threadID &&

@@ -15,6 +15,7 @@ struct SettingsView: View {
     @AppStorage(ComposerFollowUp.key) private var followUpBehavior = ComposerFollowUp.initial
     @AppStorage(TerminalPreference.confirmClose) private var confirmTerminalClose = TerminalPreference.defaultConfirmClose
     @AppStorage(DiffPreferences.ignoreWhitespace) private var ignoreWhitespace = DiffPreferences.defaultIgnoreWhitespace
+    @AppStorage(DiffPreferences.pullRequestLinksOpenInApp) private var pullRequestLinksOpenInApp = true
     @AppStorage(DiffPreferences.wordWrap) private var wordWrap = DiffPreferences.defaultWordWrap
     @FocusState private var focus: SettingsFocus?
     @State private var search = SettingsSearch()
@@ -328,7 +329,19 @@ struct SettingsView: View {
             ProviderSettingsView(model: model, settingsFocus: $focus, initial: initialProvider)
         case .sourceControl:
             CommitWritingSettingsView(model: model, settingsFocus: $focus)
+            PullRequestGuideSettingsView(model: model, settingsFocus: $focus)
         case .diffs:
+            SettingsSection("Pull requests") {
+                SettingsRow("Open pull request links in the app",
+                            description: "Open GitHub pull requests in the thread panel. Command-click a link to open it externally.",
+                            reset: pullRequestLinksOpenInApp ? nil :
+                                SettingsResetButton("Reset pull request link handling", id: "reset-pr-links") {
+                                    pullRequestLinksOpenInApp = true
+                                }) {
+                    SettingsSwitch("Open pull request links in the app", isOn: $pullRequestLinksOpenInApp)
+                        .settingsTarget(.pullRequestLinks, focus: $focus)
+                }
+            }
             SettingsSection("Diffs") {
                 SettingsRow("Hide whitespace changes",
                             description: "Set whether the diff panel ignores whitespace-only edits by default.",
@@ -411,6 +424,8 @@ struct SettingsView: View {
     private var localDeviceSettings: [LocalDeviceSetting] {
         let defaultBrowserSearch = BrowserSearchSettings()
         return [
+            .init(name: String(localized: "Open pull request links in the app"),
+                  isChanged: !pullRequestLinksOpenInApp, reset: { pullRequestLinksOpenInApp = true }),
             .init(name: String(localized: "Word wrap"),
                   isChanged: wordWrap != DiffPreferences.defaultWordWrap,
                   reset: { wordWrap = DiffPreferences.defaultWordWrap }),

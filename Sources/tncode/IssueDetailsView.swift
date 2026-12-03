@@ -245,7 +245,7 @@ struct IssueDetailsView: View {
     var isLinked: ((GitHubIssueReference) -> Bool)? = nil
     var changeLink: ((GitHubIssueReference, Bool) -> Void)? = nil
     let read: () async throws -> GitHubIssueDetails
-    @Environment(\.openURL) private var openURL
+    @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
     @FocusState private var focus: GitHubIssueSession.Field?
     @State private var refresh = 0
     @State private var loaded: Loaded?
@@ -393,7 +393,7 @@ struct IssueDetailsView: View {
                 if text.isEmpty {
                     Text("No description").foregroundStyle(.secondary)
                 } else if let markdown = try? AttributedString(markdown: text) {
-                    WorkspaceMarkdownView(markdown: markdown, openLink: { openURL($0) },
+                    WorkspaceMarkdownView(markdown: markdown, openLink: openWorkspaceContentLink,
                                           accessibilityID: "issue-description-preview")
                         .id(text)
                         .frame(height: 104)
