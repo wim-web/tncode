@@ -229,9 +229,9 @@ struct PullRequestLifecycleView: View {
             Button("Copy checkout command") { copy(details.checkoutCommand) }
             Button("Open on GitHub") { openURL(details.url) }
         } label: {
-            LucideIcon(.ellipsis, size: 14)
-                .foregroundStyle(palette.mutedForeground)
-                .frame(width: 24, height: 24)
+            Label("Pull request actions", systemImage: "ellipsis")
+                .labelStyle(.iconOnly)
+                .t3GlyphFont(size: 14)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

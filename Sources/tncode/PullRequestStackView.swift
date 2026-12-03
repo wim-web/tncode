@@ -8,8 +8,6 @@ struct PullRequestStackView: View {
     let compact: Bool
     @Binding private var allowsSinglePullRequestMerge: Bool
     @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var themes
     @State private var load: Load = .loading
     @State private var retry = 0
     @State private var confirmation: Confirmation?
@@ -27,10 +25,10 @@ struct PullRequestStackView: View {
     }
 
     var body: some View {
-        Group {
+        HStack(spacing: 0) {
             switch load {
             case .loading, .absent:
-                EmptyView()
+                Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
             case .failed(let message):
                 Button { retry += 1 } label: { LucideIcon(.refreshCw, size: 14) }
                     .buttonStyle(T3IconButtonStyle(size: 24))
@@ -108,25 +106,19 @@ struct PullRequestStackView: View {
                 }
             }
         } label: {
-            let palette = T3Palette(colorScheme, themes)
-            HStack(spacing: 4) {
-                if running {
-                    ProgressView().controlSize(.small).accessibilityLabel("Running stack action")
-                } else {
-                    LucideIcon(access.autoMergeArmed ? .clock : .layers, size: 14)
-                }
-                if !compact {
-                    Text("Stack #\(stack.number) · \(stack.selectedIndex + 1) of \(stack.layers.count)")
-                        .t3Font(size: 12, weight: .medium)
-                }
-                LucideIcon(.chevronDown, size: 11)
+            if running {
+                ProgressView().controlSize(.small).accessibilityLabel("Running stack action")
+            } else if compact {
+                Label("Stack #\(stack.number) · \(stack.selectedIndex + 1) of \(stack.layers.count)",
+                      systemImage: access.autoMergeArmed ? "clock" : "square.stack")
+                    .labelStyle(.iconOnly)
+            } else {
+                Label("Stack #\(stack.number) · \(stack.selectedIndex + 1) of \(stack.layers.count)",
+                      systemImage: access.autoMergeArmed ? "clock" : "square.stack")
+                    .t3Font(size: 12, weight: .medium)
             }
-            .foregroundStyle(palette.mutedForeground)
-            .padding(.horizontal, 5)
-            .frame(minHeight: 24)
         }
         .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
         .fixedSize()
         .help("Stack #\(stack.number) · \(stack.selectedIndex + 1) of \(stack.layers.count)")
         .accessibilityLabel("Stack #\(stack.number) · \(stack.selectedIndex + 1) of \(stack.layers.count)")

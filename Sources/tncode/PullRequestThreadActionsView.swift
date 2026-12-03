@@ -56,16 +56,13 @@ struct PullRequestThreadActionsView: View {
                 Button("Copy checkout command") { copy(details.checkoutCommand) }
                 Button("Open on GitHub") { openURL(details.url) }
             } label: {
-                HStack(spacing: 4) {
-                    LucideIcon(.gitBranch, size: 14)
-                    if !compact { Text("Check out").t3Font(size: 12, weight: .medium) }
-                    LucideIcon(.chevronDown, size: 10)
+                if compact {
+                    Label("Check out", systemImage: "arrow.triangle.branch").labelStyle(.iconOnly)
+                } else {
+                    Label("Check out", systemImage: "arrow.triangle.branch").t3Font(size: 12, weight: .medium)
                 }
-                .padding(.horizontal, 4)
-                .frame(minHeight: 24)
             }
             .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("Pull request thread actions")
             .accessibilityLabel("Pull request thread actions")
