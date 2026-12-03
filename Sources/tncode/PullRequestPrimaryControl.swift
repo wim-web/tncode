@@ -85,7 +85,8 @@ enum PullRequestPrimaryControl: Equatable {
 struct PullRequestInlineConfirmation {
     private(set) var deadline: ContinuousClock.Instant?
 
-    mutating func activate(at now: ContinuousClock.Instant = .now) -> Bool {
+    mutating func activate(_ control: PullRequestPrimaryControl, at now: ContinuousClock.Instant = .now) -> Bool {
+        guard control.confirmationLabel != nil else { return true }
         if let deadline, now < deadline {
             cancel()
             return true
@@ -106,47 +107,23 @@ struct PullRequestPrimaryButton: View {
 
     @State private var confirmation = PullRequestInlineConfirmation()
     @FocusState private var focused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     private var enabled: Bool { writing == nil && blockedReason == nil }
     private var armed: Bool { enabled && confirmation.deadline != nil }
-    private var label: String {
-        if writing != nil, writing == control.action { return control.progressLabel }
-        if armed, let label = control.confirmationLabel { return label }
-        return control.label
-    }
 
     var body: some View {
-        Button {
-            guard enabled else { return }
-            if control.confirmationLabel == nil || confirmation.activate() { perform() }
-        } label: {
-            HStack(spacing: 4) {
-                LucideIcon(armed ? .check : control.glyph, size: 14)
-                if !compact {
-                    ZStack {
-                        Text(verbatim: control.label).hidden().accessibilityHidden(true)
-                        Text(verbatim: label)
-                    }
-                }
-            }
+        PullRequestPrimaryActionButton(control: control, compact: compact, armed: armed,
+                                       writing: writing, blockedReason: blockedReason) {
+            if enabled && confirmation.activate(control) { perform() }
         }
-        .buttonStyle(PullRequestPrimaryButtonStyle(compact: compact, conflict: control == .resolveConflicts,
-                                                  pending: writing != nil))
         .focused($focused)
-        .fixedSize()
-        .disabled(!enabled)
-        .help(blockedReason ?? label)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier("pr-primary-action")
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: label)
         .background {
             if armed {
                 PullRequestConfirmationDismiss { confirmation.cancel() }
                 WindowKeyMonitor { event, _ in
-                    guard event.keyCode == 53 else { return false }
+                    let escape = event.keyCode == 53
+                    guard escape || event.keyCode == 48 else { return false }
                     confirmation.cancel()
-                    return true
+                    return escape
                 }
             }
         }
@@ -157,6 +134,45 @@ struct PullRequestPrimaryButton: View {
             do { try await ContinuousClock().sleep(until: deadline) } catch { return }
             if confirmation.deadline == deadline { confirmation.cancel() }
         }
+    }
+}
+
+struct PullRequestPrimaryActionButton: View {
+    let control: PullRequestPrimaryControl
+    let compact: Bool
+    let armed: Bool
+    let writing: GitHubPullRequestAction?
+    let blockedReason: String?
+    let activate: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var label: String {
+        if writing != nil, writing == control.action { return control.progressLabel }
+        if armed, let label = control.confirmationLabel { return label }
+        return control.label
+    }
+
+    var body: some View {
+        Button(action: activate) {
+            HStack(spacing: 4) {
+                LucideIcon(armed ? .check : control.glyph, size: 14)
+                if !compact {
+                    ZStack {
+                        Text(verbatim: control.label).hidden().accessibilityHidden(true)
+                        Text(verbatim: label)
+                    }
+                    .offset(y: -0.5)
+                }
+            }
+        }
+        .buttonStyle(PullRequestPrimaryButtonStyle(compact: compact, conflict: control == .resolveConflicts,
+                                                  pending: writing != nil))
+        .fixedSize()
+        .disabled(writing != nil || blockedReason != nil)
+        .help(blockedReason ?? label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("pr-primary-action")
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: label)
     }
 }
 
@@ -173,8 +189,9 @@ private struct PullRequestPrimaryButtonStyle: ButtonStyle {
         let palette = T3Palette(scheme, themes)
         let shape = RoundedRectangle(cornerRadius: 8, style: .circular)
         let pressed = configuration.isPressed
-        let fill = conflict ? (hovered ? palette.destructive.opacity(0.04) : palette.outlineFill)
-                            : palette.primary.opacity(hovered ? 0.90 : 1)
+        let highlighted = hovered && enabled
+        let fill = conflict ? (highlighted ? palette.destructive.opacity(0.04) : palette.outlineFill)
+                            : palette.primary.opacity(highlighted ? 0.90 : 1)
         let edge = conflict ? palette.outlineBorder : palette.primary
         let shadow = conflict ? Color.black.opacity(0.05) : palette.primary.opacity(0.24)
         return configuration.label
@@ -184,17 +201,22 @@ private struct PullRequestPrimaryButtonStyle: ButtonStyle {
             .padding(.trailing, compact ? 6 : 8)
             .frame(height: 24)
             .background {
+                if !pending && !pressed { shape.fill(shadow).blur(radius: 1).offset(y: 1) }
                 shape.fill(fill)
                 if !pending && !conflict {
-                    shape.inset(by: 1).fill(fill.shadow(.inner(
-                        color: pressed ? .black.opacity(0.08) : .white.opacity(0.16), radius: 0, y: 1
-                    )))
+                    Canvas { context, size in
+                        let inner = shape.inset(by: 1).path(in: CGRect(origin: .zero, size: size))
+                        context.clip(to: inner)
+                        var topEdge = inner
+                        topEdge.addPath(inner, transform: .init(translationX: 0, y: 1))
+                        context.fill(topEdge, with: .color(pressed ? .black.opacity(0.08) : .white.opacity(0.16)),
+                                     style: FillStyle(eoFill: true))
+                    }
                 }
                 shape.strokeBorder(edge, lineWidth: 1)
             }
             .contentShape(shape)
             .compositingGroup()
-            .shadow(color: pressed || pending ? .clear : shadow, radius: 1, y: 1)
             .opacity(enabled ? 1 : 0.64)
             .scaleEffect(pressed ? 0.97 : 1)
             .onHover { hovered = $0 && enabled }

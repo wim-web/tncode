@@ -21,7 +21,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
     @State private var confirmation: Confirmation?
     @State private var feedback: Result<GitHubPullRequestActionResult, Error>?
     @State private var writingAction: GitHubPullRequestAction?
-    @State private var visibleReference: GitHubPullRequestReference?
+    @State private var visibleRequest: Request?
     @State private var standaloneMergeAllowed = false
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, stackMembership: PullRequestStackMembership,
@@ -107,13 +107,15 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
         .accessibilityIdentifier("pr-lifecycle")
         .task(id: request) { await load() }
         .onAppear {
-            visibleReference = details.reference
+            visibleRequest = request
             standaloneMergeAllowed = allowsSinglePullRequestMerge
         }
-        .onDisappear { visibleReference = nil }
-        .onChange(of: details.reference) {
-            visibleReference = details.reference
+        .onDisappear { visibleRequest = nil }
+        .onChange(of: request) {
+            visibleRequest = request
             confirmation = nil
+        }
+        .onChange(of: details.reference) {
             feedback = nil
             currentMethod = nil
             writingAction = nil
@@ -193,6 +195,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
 
     private var actionsMenu: some View {
         Menu {
+            if isWriting { Text("Saving pull request action…") }
             if let snapshot {
                 Text(verbatim: status(for: snapshot)).accessibilityIdentifier("pr-lifecycle-status")
                 let actions = availableActions(for: snapshot)
@@ -217,11 +220,13 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
                         )) {
                             ForEach(snapshot.repository.mergeMethods, id: \.self) { Text($0.label).tag($0) }
                         }
+                        .disabled(isWriting)
                     }
                     Picker("Repository default merge method", selection: $repositoryDefault) {
                         Text("Last selected merge method").tag("")
                         ForEach(snapshot.repository.mergeMethods, id: \.self) { Text($0.label).tag($0.rawValue) }
                     }
+                    .disabled(isWriting)
                 }
                 if case .failure(let error) = workflowRuns {
                     Text("Couldn’t check workflow approvals. \(error.localizedDescription)")
@@ -251,7 +256,6 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
         .accessibilityLabel("More pull request actions")
         .fixedSize()
         .accessibilityIdentifier("pr-lifecycle-menu")
-        .disabled(isWriting)
     }
 
     private func copy(_ value: String) {
@@ -266,6 +270,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
         Button(action.label) {
             confirmation = Confirmation(action: action, snapshot: snapshot, workflowRuns: runs)
         }
+        .disabled(isWriting)
     }
 
     private func status(for snapshot: GitHubPullRequestLifecycle) -> String {
@@ -333,7 +338,8 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
 
     @MainActor
     private func perform(_ item: Confirmation) {
-        guard !isWriting, item.snapshot.reference == details.reference else { return }
+        let target = request
+        guard !isWriting, visibleRequest == target, item.snapshot.reference == details.reference else { return }
         guard item.snapshot.matches(details) else {
             feedback = .failure(GitHubPullRequestActionError.changed)
             reloadDetails()
@@ -347,7 +353,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
                 let change = try await reader.performPullRequestAction(
                     item.action, on: item.snapshot, workflowRunIDs: item.workflowRuns.map(\.id)
                 ) {
-                    guard visibleReference == item.snapshot.reference else { throw GitHubPullRequestActionError.changed }
+                    guard visibleRequest == target else { throw GitHubPullRequestActionError.changed }
                     if item.action.requiresStandalonePullRequest, !standaloneMergeAllowed {
                         throw GitHubPullRequestActionError.unavailable
                     }
@@ -356,7 +362,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
             } catch {
                 result = .failure(error)
             }
-            guard visibleReference == item.snapshot.reference else { return }
+            guard visibleRequest?.reference == item.snapshot.reference else { return }
             writingAction = nil
             feedback = result
             reloadDetails()

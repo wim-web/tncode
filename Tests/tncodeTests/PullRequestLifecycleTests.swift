@@ -42,13 +42,30 @@ final class PullRequestLifecycleTests: XCTestCase {
     func testInlineMergeRequiresTwoActivationsWithinThreeSeconds() {
         var confirmation = PullRequestInlineConfirmation()
         let start = ContinuousClock.now
-        XCTAssertFalse(confirmation.activate(at: start))
-        XCTAssertFalse(confirmation.activate(at: start + .seconds(3)))
+        XCTAssertFalse(confirmation.activate(.action(.merge(.merge)), at: start))
+        XCTAssertFalse(confirmation.activate(.action(.merge(.merge)), at: start + .seconds(3)))
         confirmation.cancel()
-        XCTAssertFalse(confirmation.activate(at: start + .seconds(4)))
-        XCTAssertTrue(confirmation.activate(at: start + .seconds(5)))
+        XCTAssertFalse(confirmation.activate(.action(.merge(.merge)), at: start + .seconds(4)))
+        XCTAssertTrue(confirmation.activate(.action(.merge(.merge)), at: start + .seconds(5)))
         XCTAssertNil(confirmation.deadline)
-        XCTAssertFalse(confirmation.activate(at: start + .seconds(5)))
+        XCTAssertFalse(confirmation.activate(.action(.merge(.merge)), at: start + .seconds(5)))
+    }
+
+    func testFirstActivationCannotSendAMergeOrEnableAutoMerge() async throws {
+        for action in [GitHubPullRequestAction.merge(.squash), .enableAutoMerge(.rebase)] {
+            let fixture = try Fixture(self)
+            if case .enableAutoMerge = action { try fixture.pullRequest("mergeStateStatus", "BLOCKED") }
+            let snapshot = try await fixture.snapshot()
+            let operation = action == .merge(.squash) ? "mergePullRequest" : "enablePullRequestAutoMerge"
+            var confirmation = PullRequestInlineConfirmation()
+            for activation in 1...2 {
+                if confirmation.activate(.action(action)) {
+                    _ = try await fixture.reader.performPullRequestAction(action, on: snapshot)
+                }
+                XCTAssertEqual(try fixture.commands(operation).count, activation - 1)
+            }
+            XCTAssertEqual(try fixture.commands(operation).first?.fields["head"], Fixture.head)
+        }
     }
 
     func testMergeStrategiesPinTheReviewedHead() async throws {
