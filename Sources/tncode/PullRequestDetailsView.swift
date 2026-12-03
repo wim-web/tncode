@@ -1,9 +1,12 @@
 import SwiftUI
 
 struct PullRequestDetailsView: View {
+    enum Context { case page, thread }
+
     let reader: GitHubReader
     let number: Int
     private let reference: GitHubPullRequestReference?
+    private let context: Context
     private let checkout: GitHubRepository?
     private let openInBrowser: (() -> Void)?
     private let onBack: (() -> Void)?
@@ -22,6 +25,7 @@ struct PullRequestDetailsView: View {
         self.reader = reader
         self.number = number
         self.panel = panel
+        context = .thread
         reference = .init(repository: repository, number: number)
         checkout = repository
         onBack = nil
@@ -29,13 +33,15 @@ struct PullRequestDetailsView: View {
         openInBrowser = nil
     }
 
-    init(reader: GitHubReader, reference: GitHubPullRequestReference, panel: PullRequestPanelSession? = nil,
+    init(reader: GitHubReader, reference: GitHubPullRequestReference, context: Context = .thread,
+         panel: PullRequestPanelSession? = nil,
          onBack: (() -> Void)? = nil, onClose: (() -> Void)? = nil,
          openInBrowser: (() -> Void)? = nil) {
         self.reader = reader
         number = reference.number
         self.panel = panel
         self.reference = reference
+        self.context = context
         checkout = nil
         self.onBack = onBack
         self.onClose = onClose
@@ -69,7 +75,7 @@ struct PullRequestDetailsView: View {
                     }
                     .t3Font(.callout).padding(8)
                 }
-                PullRequestDetailContent(reader: reader, details: details, workspace: workspace, session: session,
+                PullRequestDetailContent(reader: reader, details: details, context: context, workspace: workspace, session: session,
                                          draft: session.draft, activity: session.activity,
                                          revision: loadedRevision, refresh: refresh, onBack: onBack, onClose: onClose)
                     .task(id: loadedRevision) {
@@ -124,6 +130,7 @@ struct PullRequestDetailsView: View {
 private struct PullRequestDetailContent: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
+    let context: PullRequestDetailsView.Context
     let workspace: WorkspaceModel?
     @ObservedObject var session: PullRequestPanelSession
     @ObservedObject var draft: PullRequestReviewDraft
@@ -296,32 +303,53 @@ private struct PullRequestDetailContent: View {
         }
     }
 
-    private func header(width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                crumbs
-                Spacer(minLength: 4)
-                PullRequestStackView(reader: reader, details: details, refresh: refresh,
-                                     membership: $stackMembership, refreshRevision: revision,
-                                     compact: width < 480)
-                PullRequestLifecycleView(reader: reader, details: details,
-                                         stackMembership: stackMembership,
-                                         refreshRevision: revision, compact: width < 480, refresh: refresh,
-                                         lifecycleChanged: { lifecycle = $0 })
-                if let workspace {
-                    PullRequestThreadActionsView(model: workspace, details: details, currentThread: workspace.draftProjectScope,
-                                                 hasConflicts: currentLifecycle?.pullRequest.hasConflicts == true, findings: activity.findings(for: details.headOID),
-                                                 projectsChanged: { canStartThread = !$0.isEmpty }, compact: width < 560)
-                }
-                if let onClose {
-                    Button(action: onClose) { LucideIcon(.panelRight, size: 14) }
-                        .buttonStyle(T3IconButtonStyle(size: 24))
-                        .help("Collapse pull request panel")
-                        .accessibilityLabel("Collapse pull request panel")
+    @ViewBuilder
+    private func headerControls(width: CGFloat) -> some View {
+        if let workspace {
+            PullRequestThreadActionsView(actions: .init(
+                model: workspace, details: details, currentThread: workspace.draftProjectScope,
+                hasConflicts: currentLifecycle?.pullRequest.hasConflicts == true, findings: activity.findings(for: details.headOID),
+                projectsChanged: { canStartThread = !$0.isEmpty }
+            )) { actions in
+                headerRow(width: width) {
+                    if context == .page { actions.checkoutMenu(compact: width < 560) }
+                } overflowItems: {
+                    actions.overflowItems(includesCheckout: context == .thread)
                 }
             }
-            .frame(minHeight: 28)
-            .padding(.horizontal, 16)
+        } else {
+            headerRow(width: width) { EmptyView() } overflowItems: { EmptyView() }
+        }
+    }
+
+    private func headerRow<CheckoutControl: View, OverflowItems: View>(
+        width: CGFloat, @ViewBuilder checkoutControl: () -> CheckoutControl, @ViewBuilder overflowItems: () -> OverflowItems
+    ) -> some View {
+        HStack(spacing: 4) {
+            crumbs
+            Spacer(minLength: 4)
+            PullRequestStackView(reader: reader, details: details, refresh: refresh,
+                                 membership: $stackMembership, refreshRevision: revision,
+                                 compact: width < 480)
+            PullRequestLifecycleView(reader: reader, details: details,
+                                     stackMembership: stackMembership,
+                                     refreshRevision: revision, compact: width < 480, refresh: refresh,
+                                     lifecycleChanged: { lifecycle = $0 },
+                                     checkoutControl: checkoutControl, overflowItems: overflowItems)
+            if let onClose {
+                Button(action: onClose) { LucideIcon(.panelRight, size: 14) }
+                    .buttonStyle(T3IconButtonStyle(size: 24))
+                    .help("Collapse pull request panel")
+                    .accessibilityLabel("Collapse pull request panel")
+            }
+        }
+        .frame(minHeight: 28)
+    }
+
+    private func header(width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            headerControls(width: width)
+                .padding(.horizontal, 16)
 
             if condensed {
                 HStack(spacing: 8) {

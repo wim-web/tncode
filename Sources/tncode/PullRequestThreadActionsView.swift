@@ -1,15 +1,23 @@
 import SwiftUI
 
-struct PullRequestThreadActionsView: View {
+struct PullRequestThreadActionsView<Content: View>: View {
+    var actions: PullRequestThreadActions
+    @ViewBuilder let content: (PullRequestThreadActions) -> Content
+
+    var body: some View { actions.present(in: content(actions)) }
+}
+
+@MainActor
+struct PullRequestThreadActions: DynamicProperty {
     @ObservedObject var model: WorkspaceModel
     let details: GitHubPullRequestDetails
     var currentThread: DraftProjectScope?
     var hasConflicts = false
     var findings: [String] = []
     var projectsChanged: ([PromptLinkProject]) -> Void = { _ in }
-    var compact = false
 
-    @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var themes
     @State private var matches: (GitHubPullRequestReference, [PromptLinkProject])?
     @State private var checkout: PullRequestThreadCheckout?
     @State private var action: Task<Void, Never>?
@@ -38,35 +46,43 @@ struct PullRequestThreadActionsView: View {
 
     private var busy: Bool { action != nil }
 
+    private var canStart: Bool { details.hasPinnedThreadHead && !projects.isEmpty }
+
     private var targets: [PullRequestThreadTarget] {
         model.pullRequestThreadTargets(for: details.reference, in: projects)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Menu {
-                threadActions
-                    .disabled(busy || model.blocksLeavingThread)
-                Divider()
-                Button("Copy link") { copy(details.url.absoluteString) }
-                Button("Copy PR number") { copy("#\(details.reference.number)") }
-                if !details.headRef.isEmpty {
-                    Button("Copy branch name") { copy(details.headRef) }
-                }
-                Button("Copy checkout command") { copy(details.checkoutCommand) }
-                Button("Open on GitHub") { openURL(details.url) }
-            } label: {
-                if compact {
-                    Label("Check out", systemImage: "arrow.triangle.branch").labelStyle(.iconOnly)
-                } else {
-                    Label("Check out", systemImage: "arrow.triangle.branch").t3Font(size: 12, weight: .medium)
-                }
+    func checkoutMenu(compact: Bool) -> some View {
+        Menu {
+            DeferredMenuContent { checkoutItems(in: targets) }
+        } label: {
+            HStack(spacing: 4) {
+                LucideIcon(.gitBranch, size: 14)
+                if !compact { Text("Check out") }
+                LucideIcon(.chevronDown, size: 14)
+                    .foregroundStyle(T3Palette(colorScheme, themes).mutedForeground)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Pull request thread actions")
-            .accessibilityLabel("Pull request thread actions")
-            .accessibilityIdentifier("pr-thread-actions")
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(T3SmallButtonStyle(kind: .outline, height: 24))
+        .fixedSize()
+        .disabled(!canStart || busy || model.blocksLeavingThread)
+        .help("Check out")
+        .accessibilityLabel("Check out")
+        .accessibilityIdentifier("pr-thread-actions")
+    }
+
+    func overflowItems(includesCheckout: Bool) -> some View {
+        DeferredMenuContent {
+            threadActions(includesCheckout: includesCheckout)
+                .disabled(busy || model.blocksLeavingThread)
+        }
+    }
+
+    fileprivate func present<Content: View>(in content: Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            content
             if let error, checkout == nil {
                 Text(error)
                     .t3Font(.caption)
@@ -95,15 +111,12 @@ struct PullRequestThreadActionsView: View {
     }
 
     @ViewBuilder
-    private var threadActions: some View {
+    private func threadActions(includesCheckout: Bool) -> some View {
         let current = model.currentPullRequestThread(currentThread, for: details.reference)
         let canAttach = model.canAddPullRequestContext(to: currentThread)
+        let targets = self.targets
         let linked = targets.filter(\.isLinked)
         let available = targets.filter { !$0.isLinked && $0.id != current?.id }
-        let eligibleDrafts = targets.filter { target in
-            projects.contains { $0.id == target.scope.projectID } && model.canCheckOutPullRequest(in: target)
-        }
-        let canStart = details.hasPinnedThreadHead && !projects.isEmpty
 
         if details.hasPinnedThreadHead, canAttach, let currentThread {
             Button("Add pull request to chat") {
@@ -118,20 +131,7 @@ struct PullRequestThreadActionsView: View {
                     }
                 }
             }
-            Menu("Check out in new thread") {
-                ForEach(projects) { project in
-                    Button(project.title) { prepare(in: project) }
-                }
-            }
-            if !eligibleDrafts.isEmpty {
-                Menu("Check out in existing draft") {
-                    ForEach(eligibleDrafts) { target in
-                        if let project = projects.first(where: { $0.id == target.scope.projectID }) {
-                            Button(threadLabel(target)) { prepare(in: project, existing: target) }
-                        }
-                    }
-                }
-            }
+            if includesCheckout { checkoutItems(in: targets) }
         }
         if let current {
             Button(current.isLinked ? "Unlink from this thread" : "Link to this thread") {
@@ -177,6 +177,27 @@ struct PullRequestThreadActionsView: View {
             }
             if hasConflicts, details.pullRequest.state == "OPEN" {
                 handoff("Resolve conflicts", prompt: PullRequestThreadHandoff.conflicts)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func checkoutItems(in targets: [PullRequestThreadTarget]) -> some View {
+        let eligibleDrafts = targets.filter { target in
+            projects.contains { $0.id == target.scope.projectID } && model.canCheckOutPullRequest(in: target)
+        }
+        Menu("Check out in new thread") {
+            ForEach(projects) { project in
+                Button(project.title) { prepare(in: project) }
+            }
+        }
+        if !eligibleDrafts.isEmpty {
+            Menu("Check out in existing draft") {
+                ForEach(eligibleDrafts) { target in
+                    if let project = projects.first(where: { $0.id == target.scope.projectID }) {
+                        Button(threadLabel(target)) { prepare(in: project, existing: target) }
+                    }
+                }
             }
         }
     }
@@ -257,15 +278,6 @@ struct PullRequestThreadActionsView: View {
         .padding(20)
         .frame(width: 520)
         .interactiveDismissDisabled(busy)
-    }
-
-    private func copy(_ text: String) {
-        perform {
-            NSPasteboard.general.clearContents()
-            guard NSPasteboard.general.setString(text, forType: .string) else {
-                throw WorkspaceError("Couldn’t copy to the clipboard.")
-            }
-        }
     }
 
     private func perform(_ operation: () throws -> Void) {

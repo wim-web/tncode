@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct PullRequestLifecycleView: View {
+struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
     let stackMembership: PullRequestStackMembership
@@ -8,6 +8,8 @@ struct PullRequestLifecycleView: View {
     let compact: Bool
     let refresh: () -> Void
     let lifecycleChanged: (GitHubPullRequestLifecycle?) -> Void
+    private let checkoutControl: CheckoutControl
+    private let overflowItems: OverflowItems
 
     @Environment(\.openURL) private var openURL
     @Environment(\.pullRequestPanelActions) private var panelActions
@@ -24,7 +26,8 @@ struct PullRequestLifecycleView: View {
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, stackMembership: PullRequestStackMembership,
          refreshRevision: Int = 0, compact: Bool = false, refresh: @escaping () -> Void,
-         lifecycleChanged: @escaping (GitHubPullRequestLifecycle?) -> Void = { _ in }) {
+         lifecycleChanged: @escaping (GitHubPullRequestLifecycle?) -> Void = { _ in },
+         @ViewBuilder checkoutControl: () -> CheckoutControl, @ViewBuilder overflowItems: () -> OverflowItems) {
         self.reader = reader
         self.details = details
         self.stackMembership = stackMembership
@@ -32,6 +35,8 @@ struct PullRequestLifecycleView: View {
         self.compact = compact
         self.refresh = refresh
         self.lifecycleChanged = lifecycleChanged
+        self.checkoutControl = checkoutControl()
+        self.overflowItems = overflowItems()
         _repositoryDefault = AppStorage(wrappedValue: "", "github.pullRequest.mergeMethod.default.\(details.reference.repository.slug)")
     }
 
@@ -96,6 +101,7 @@ struct PullRequestLifecycleView: View {
             } else if let finalState = PullRequestPrimaryControl.finished(details.pullRequest.state) {
                 PullRequestPrimaryBadge(control: finalState, compact: compact)
             }
+            checkoutControl
             actionsMenu
         }
         .accessibilityIdentifier("pr-lifecycle")
@@ -227,19 +233,22 @@ struct PullRequestLifecycleView: View {
             if let feedback { actionFeedback(feedback) }
             Button("Refresh pull request", action: reloadDetails)
                 .accessibilityIdentifier("pr-detail-refresh")
+            Section { overflowItems }
             Button("Copy PR number") { copy("#\(details.reference.number)") }
             Button("Copy link") { copy(details.url.absoluteString) }
+            if !details.headRef.isEmpty {
+                Button("Copy branch name") { copy(details.headRef) }
+            }
             Button("Copy checkout command") { copy(details.checkoutCommand) }
             Button("Open on GitHub") { openURL(details.url) }
         } label: {
-            Label("Pull request actions", systemImage: "ellipsis")
-                .labelStyle(.iconOnly)
-                .t3GlyphFont(size: 14)
+            LucideIcon(.ellipsis, size: 16)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
         .menuIndicator(.hidden)
-        .help("Pull request actions")
-        .accessibilityLabel("Pull request actions")
+        .buttonStyle(T3IconButtonStyle(size: 24))
+        .help("More pull request actions")
+        .accessibilityLabel("More pull request actions")
         .fixedSize()
         .accessibilityIdentifier("pr-lifecycle-menu")
         .disabled(isWriting)

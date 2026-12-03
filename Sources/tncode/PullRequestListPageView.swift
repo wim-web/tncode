@@ -269,7 +269,7 @@ struct PullRequestListPageView: View {
     }
 
     private func detail(_ tab: PullRequestListModel.Tab) -> some View {
-        PullRequestDetailsView(reader: model.reader(for: tab.source), reference: tab.reference,
+        PullRequestDetailsView(reader: model.reader(for: tab.source), reference: tab.reference, context: .page,
                                panel: workspace.pullRequestPanels.session(for: tab.reference, project: tab.source.project.projectID,
                                                                          thread: nil),
                                onBack: model.hideDetails, onClose: { model.close(tab) })
