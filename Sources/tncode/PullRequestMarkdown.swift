@@ -8,10 +8,12 @@ struct PullRequestMarkdown: View {
     var onTaskChange: ((PullRequestMarkdownTask, Bool) -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var themes
+    @Environment(\.t3Typography) private var typography
+    @State private var document = PullRequestMarkdownDocument()
     @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
 
     var body: some View {
-        let blocks = PullRequestMarkdownBlock.parse(text, baseURL: baseURL, revision: revision, dark: colorScheme == .dark)
+        let blocks = document.blocks(for: .init(text: text, baseURL: baseURL, revision: revision, dark: colorScheme == .dark))
         let openLink = openWorkspaceContentLink
         rows(blocks)
             .textSelection(.enabled)
@@ -25,10 +27,13 @@ struct PullRequestMarkdown: View {
         GitHubPullRequestReference(url: baseURL.absoluteString)?.repository
     }
 
+    private var palette: T3Palette { T3Palette(colorScheme, themes) }
+
     private func rows(_ blocks: [PullRequestMarkdownBlock]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(blocks.indices, id: \.self) { index in
+                let block = blocks[index]
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
                     if let task = block.task {
                         Toggle(isOn: Binding(get: { task.isChecked }, set: { onTaskChange?(task, $0) })) {
                             block.taskLabel
@@ -36,52 +41,74 @@ struct PullRequestMarkdown: View {
                         .toggleStyle(.checkbox)
                         .labelsHidden()
                         .disabled(onTaskChange == nil)
+                        .frame(minWidth: 20 * typography.scale, alignment: .leading)
                     } else if let marker = block.marker {
-                        Text(verbatim: marker).t3Font(.callout).foregroundStyle(.secondary)
+                        let bullet = marker == "•"
+                        Text(verbatim: bullet ? Self.bullet(at: block.listDepth) : marker)
+                            .t3Font(size: T3Type.body)
+                            .monospacedDigit()
+                            .fixedSize()
+                            .padding(.trailing, bullet ? 0 : 5 * typography.scale)
+                            .frame(minWidth: 20 * typography.scale, alignment: bullet ? .leading : .trailing)
+                    } else if block.listID != nil {
+                        Color.clear.frame(width: 20 * typography.scale, height: 0)
                     }
                     content(block.kind)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.leading, CGFloat(block.listDepth) * 16)
-                .padding(.leading, CGFloat(block.quoteDepth) * 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, CGFloat(block.quoteDepth) * 13 * typography.scale)
+                .padding(.top, spacing(before: index, in: blocks) * typography.scale)
                 .overlay(alignment: .leading) {
                     if block.quoteDepth > 0 {
-                        Rectangle().fill((block.alert?.color ?? .secondary).opacity(0.45)).frame(width: 2)
-                            .padding(.leading, CGFloat(block.listDepth) * 16)
+                        Rectangle().fill((block.alert?.color ?? palette.mutedForeground).opacity(0.45)).frame(width: 2)
                     }
                 }
+                .padding(.leading, CGFloat(block.listDepth) * 20 * typography.scale)
             }
         }
+        .foregroundStyle(palette.foreground)
+    }
+
+    private static func bullet(at depth: Int) -> String {
+        switch depth {
+        case 0: "•"
+        case 1: "◦"
+        default: "▪"
+        }
+    }
+
+    private func spacing(before index: Int, in blocks: [PullRequestMarkdownBlock]) -> CGFloat {
+        guard index > 0 else { return 0 }
+        let block = blocks[index]
+        let previous = blocks[index - 1]
+        if let list = block.listID, previous.listID == list { return 4 }
+        if case .heading = block.kind { return 19 }
+        if case .alert = previous.kind { return 4 }
+        return 10
     }
 
     @ViewBuilder
     private func content(_ kind: PullRequestMarkdownBlock.Kind) -> some View {
         switch kind {
         case .paragraph(let text):
-            PullRequestMarkdownInline(value: text, expandsImages: true, repository: repository, reader: reader).t3BodyText()
+            PullRequestMarkdownInline(value: text, expandsImages: true, repository: repository, reader: reader)
+                .t3BodyText()
+                .fixedSize(horizontal: false, vertical: true)
         case .heading(let level, let text):
+            let size: CGFloat = level == 1 ? 20 : level == 2 ? 18 : level == 3 ? 16 : 14
             PullRequestMarkdownInline(value: text, repository: repository, reader: reader)
-                .t3Font(size: level == 1 ? 20 : level == 2 ? 17 : 14, weight: .semibold)
+                .t3Font(size: size, weight: .semibold)
+                .foregroundStyle(level == 6 ? palette.mutedForeground : palette.foreground)
+                .lineSpacing(size * 0.1 * typography.scale)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
         case .code(let language, let code):
-            let palette = T3Palette(colorScheme, themes)
-            VStack(alignment: .leading, spacing: 4) {
-                if let language {
-                    Text(verbatim: language).t3Font(.caption).foregroundStyle(.secondary)
-                }
-                ScrollView(.horizontal) {
-                    Text(verbatim: code).t3CodeFont().fixedSize(horizontal: true, vertical: true)
-                }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.codeBackground, in: RoundedRectangle(cornerRadius: 6))
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.codeBorder) }
+            PullRequestMarkdownCode(language: language, code: code, palette: palette)
         case .rule:
-            Divider()
+            Rectangle().fill(palette.border).frame(height: 1)
         case .alert(let alert):
             Label(alert.title, systemImage: alert.icon)
-                .t3Font(.callout, weight: .semibold)
+                .t3Font(size: T3Type.body, weight: .semibold)
                 .foregroundStyle(alert.color)
                 .accessibilityAddTraits(.isHeader)
         case .disclosure(let detail, let summary, let blocks):
@@ -96,33 +123,28 @@ struct PullRequestMarkdown: View {
             }
             .id(detail.opening.lowerBound)
         case .table(let columns, let rows):
-            ScrollView(.horizontal) {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                        if index > 0 { Divider().gridCellUnsizedAxes(.horizontal) }
-                        GridRow {
-                            ForEach(columns.indices, id: \.self) { column in
-                                PullRequestMarkdownInline(value: row.cells[column] ?? AttributedString(), repository: repository, reader: reader)
-                                    .t3Font(.callout, weight: row.isHeader ? .semibold : .regular)
-                                    .frame(maxWidth: 320, alignment: Alignment(horizontal: alignment(columns[column]), vertical: .center))
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .gridColumnAlignment(alignment(columns[column]))
-                            }
-                        }
-                    }
-                }
-                .padding(.vertical, 3)
-            }
+            PullRequestMarkdownTable(columns: columns, rows: rows, palette: palette, repository: repository, reader: reader)
         }
     }
+}
 
-    private func alignment(_ column: PresentationIntent.TableColumn.Alignment) -> HorizontalAlignment {
-        switch column {
-        case .left: .leading
-        case .center: .center
-        case .right: .trailing
-        @unknown default: .leading
+private final class PullRequestMarkdownDocument {
+    struct Input: Equatable {
+        let text: String
+        let baseURL: URL
+        let revision: PullRequestMarkdownRevision?
+        let dark: Bool
+    }
+
+    private var input: Input?
+    private var blocks: [PullRequestMarkdownBlock] = []
+
+    func blocks(for input: Input) -> [PullRequestMarkdownBlock] {
+        if self.input != input {
+            self.input = input
+            blocks = PullRequestMarkdownBlock.parse(input.text, baseURL: input.baseURL, revision: input.revision, dark: input.dark)
         }
+        return blocks
     }
 }
 
@@ -198,6 +220,7 @@ struct PullRequestMarkdownBlock {
     let listDepth: Int
     let quoteDepth: Int
 
+    var listID: Int? = nil
     var task: PullRequestMarkdownTask? = nil
     var alert: PullRequestMarkdownAlert? = nil
 
@@ -210,7 +233,14 @@ struct PullRequestMarkdownBlock {
         let path: [PresentationIntent.IntentType]
         let offset: Int?
         let startsWithPlainText: Bool
-        var text: AttributedString
+        let text: AttributedString
+    }
+
+    // Join neighboring slices in balanced groups so a long run of links or emphasis does not recopy its prefix.
+    static func joined(_ pieces: ArraySlice<AttributedString>) -> AttributedString {
+        guard pieces.count > 1 else { return pieces.first ?? AttributedString() }
+        let middle = pieces.startIndex + pieces.count / 2
+        return joined(pieces[..<middle]) + joined(pieces[middle...])
     }
 
     static func parse(
@@ -222,6 +252,16 @@ struct PullRequestMarkdownBlock {
         let parsed = document.markdown
         let bytes = Array(source.utf8)
         var parts: [Part] = []
+        var currentPath: [PresentationIntent.IntentType] = []
+        var currentOffset: Int?
+        var startsWithPlainText = false
+        var fragments: [AttributedString] = []
+        func finishPart() {
+            guard !fragments.isEmpty else { return }
+            parts.append(Part(path: currentPath, offset: currentOffset, startsWithPlainText: startsWithPlainText,
+                              text: joined(fragments[...])))
+            fragments.removeAll(keepingCapacity: true)
+        }
         let runs = Array(parsed.runs)
         var runIndex = 0
         while runIndex < runs.count {
@@ -256,14 +296,18 @@ struct PullRequestMarkdownBlock {
                 value = inlineRun(raw, intent: intent, link: run.link, image: image, baseURL: baseURL,
                                   revision: revision, original: original)
             }
-            if let last = parts.indices.last, parts[last].path == path, !path.isEmpty {
-                parts[last].text += value
-            } else {
-                let startsWithPlainText = intent.isEmpty && run.link == nil && run.imageURL == nil
-                parts.append(Part(path: path, offset: offset, startsWithPlainText: startsWithPlainText, text: value))
+            if currentPath != path || path.isEmpty {
+                finishPart()
             }
+            if fragments.isEmpty {
+                currentPath = path
+                currentOffset = offset
+                startsWithPlainText = intent.isEmpty && run.link == nil && run.imageURL == nil
+            }
+            fragments.append(value)
             runIndex += 1
         }
+        finishPart()
 
         var blocks: [Self] = []
         var disclosures: [(detail: PullRequestMarkdownDisclosures.Detail, parent: [Self])] = []
@@ -298,6 +342,7 @@ struct PullRequestMarkdownBlock {
                 }
             }
             let quotes = path.filter { $0.kind == .blockQuote }
+            let listID = lists.last?.identity
             let listDepth = max(0, lists.count - 1)
             let quoteDepth = quotes.count
             var marker: String?
@@ -308,7 +353,7 @@ struct PullRequestMarkdownBlock {
                let offset = part.offset, let (alert, length) = alertMarker(in: content, source: bytes, offset: offset) {
                 alerts[quote.identity] = alert
                 blocks.append(Self(kind: .alert(alert), marker: nil,
-                                   listDepth: listDepth, quoteDepth: quoteDepth, alert: alert))
+                                   listDepth: listDepth, quoteDepth: quoteDepth, listID: listID, alert: alert))
                 content.removeSubrange(..<content.characters.index(content.startIndex, offsetBy: length))
             }
             let alert = quotes.compactMap { alerts[$0.identity] }.first
@@ -351,7 +396,7 @@ struct PullRequestMarkdownBlock {
                     index += 1
                 }
                 blocks.append(Self(kind: .table(columns.map(\.alignment), rows), marker: marker,
-                                   listDepth: listDepth, quoteDepth: quoteDepth, alert: alert))
+                                   listDepth: listDepth, quoteDepth: quoteDepth, listID: listID, alert: alert))
                 continue
             default:
                 guard !content.characters.isEmpty || marker != nil else {
@@ -360,14 +405,14 @@ struct PullRequestMarkdownBlock {
                 }
                 for (pieceIndex, piece) in paragraphPieces(content).enumerated() {
                     blocks.append(Self(kind: .paragraph(piece), marker: pieceIndex == 0 ? marker : nil,
-                                       listDepth: listDepth, quoteDepth: quoteDepth,
+                                       listDepth: listDepth, quoteDepth: quoteDepth, listID: listID,
                                        task: pieceIndex == 0 ? task : nil, alert: alert))
                 }
                 index += 1
                 continue
             }
             blocks.append(Self(kind: kind, marker: marker, listDepth: listDepth,
-                               quoteDepth: quoteDepth, task: task, alert: alert))
+                               quoteDepth: quoteDepth, listID: listID, task: task, alert: alert))
             index += 1
         }
         return blocks
@@ -379,7 +424,7 @@ struct PullRequestMarkdownBlock {
                 || $0.link.map(PullRequestMarkdownMedia.isImageLink) == true
         }) else { return [content] }
         var pieces: [AttributedString] = []
-        var prose = AttributedString()
+        var prose: [AttributedString] = []
         for line in content.characters.split(separator: "\n", omittingEmptySubsequences: false) {
             var value = AttributedString(content[line.startIndex..<line.endIndex])
             let visible = value.runs.filter { !value[$0.range].characters.allSatisfy(\.isWhitespace) }
@@ -403,17 +448,17 @@ struct PullRequestMarkdownBlock {
             }
             if value.runs.count == 1, let run = value.runs.first,
                run.imageURL != nil || run[PullRequestMarkdownVideoAttribute.self] != nil {
-                if !prose.characters.isEmpty {
-                    pieces.append(prose)
-                    prose = AttributedString()
+                if !prose.isEmpty {
+                    pieces.append(joined(prose[...]))
+                    prose.removeAll(keepingCapacity: true)
                 }
                 pieces.append(value)
-            } else if !value.characters.isEmpty || !prose.characters.isEmpty {
-                if !prose.characters.isEmpty { prose += AttributedString("\n") }
-                prose += value
+            } else if !value.characters.isEmpty || !prose.isEmpty {
+                if !prose.isEmpty { prose.append(AttributedString("\n")) }
+                prose.append(value)
             }
         }
-        if !prose.characters.isEmpty { pieces.append(prose) }
+        if !prose.isEmpty { pieces.append(joined(prose[...])) }
         return pieces.isEmpty ? [content] : pieces
     }
 
@@ -447,18 +492,18 @@ struct PullRequestMarkdownBlock {
         _ raw: Substring, baseURL: URL, revision: PullRequestMarkdownRevision?, dark: Bool, hasMedia: Bool = false
     ) -> AttributedString {
         var html = raw.drop(while: \.isWhitespace)
-        var result = AttributedString()
+        var result: [AttributedString] = []
         while let media = PullRequestMarkdownHTML.element(in: &html, dark: dark) {
-            if hasMedia || !result.characters.isEmpty { result += AttributedString("\n") }
-            result += htmlMedia(media, link: nil, baseURL: baseURL, revision: revision)
+            if hasMedia || !result.isEmpty { result.append(AttributedString("\n")) }
+            result.append(htmlMedia(media, link: nil, baseURL: baseURL, revision: revision))
             html = html.drop(while: \.isWhitespace)
         }
-        if (hasMedia || !result.characters.isEmpty), !html.isEmpty, !html.contains("<") {
-            result += AttributedString("\n")
-            result += inlineRun(String(html).trimmingCharacters(in: .whitespacesAndNewlines),
-                                intent: [], link: nil, image: nil, baseURL: baseURL, revision: revision)
+        if (hasMedia || !result.isEmpty), !html.isEmpty, !html.contains("<") {
+            result.append(AttributedString("\n"))
+            result.append(inlineRun(String(html).trimmingCharacters(in: .whitespacesAndNewlines),
+                                    intent: [], link: nil, image: nil, baseURL: baseURL, revision: revision))
         }
-        return result
+        return joined(result[...])
     }
 
     private static func htmlMedia(
@@ -494,10 +539,11 @@ struct PullRequestMarkdownBlock {
     private static func summary(_ source: String, baseURL: URL) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         guard let parsed = try? AttributedString(markdown: source, options: options) else { return AttributedString(source) }
-        return parsed.runs.reduce(into: AttributedString()) { value, run in
-            value += inlineRun(String(parsed[run.range].characters), intent: run.inlinePresentationIntent ?? [],
-                               link: nil, image: nil, baseURL: baseURL, revision: nil)
+        let pieces = parsed.runs.map { run in
+            inlineRun(String(parsed[run.range].characters), intent: run.inlinePresentationIntent ?? [],
+                      link: nil, image: nil, baseURL: baseURL, revision: nil)
         }
+        return joined(pieces[...])
     }
 
     private static func alertMarker(
@@ -603,13 +649,17 @@ struct PullRequestMarkdownBlock {
             return GitHubRepository(nameWithOwner: String(qualifier))
         }
 
-        var result = AttributedString()
+        var pieces: [AttributedString] = []
         var start = text.startIndex
+        var escapes = escaped[...]
         for match in text.matches(of: pattern) {
             let candidate = match.candidate
-            let from = text.utf8.distance(from: text.utf8.startIndex, to: candidate.startIndex)
-            let to = text.utf8.distance(from: text.utf8.startIndex, to: candidate.endIndex)
-            guard !escaped.contains(where: { (from..<to).contains($0) }) else { continue }
+            if !escapes.isEmpty {
+                let from = text.utf8.distance(from: text.utf8.startIndex, to: candidate.startIndex)
+                let to = text.utf8.distance(from: text.utf8.startIndex, to: candidate.endIndex)
+                while let next = escapes.first, next < from { escapes.removeFirst() }
+                if let next = escapes.first, next < to { continue }
+            }
             let path: String
             let label: String
             if let number = match.number, let repo = repository(match.issueRepo) {
@@ -626,14 +676,14 @@ struct PullRequestMarkdownBlock {
             } else {
                 continue
             }
-            result += AttributedString(PullRequestGitHubEmoji.expand(String(text[start..<candidate.startIndex])))
+            pieces.append(AttributedString(PullRequestGitHubEmoji.expand(String(text[start..<candidate.startIndex]))))
             var link = AttributedString(label)
             link.link = URL(string: "https://github.com" + path)
-            result += link
+            pieces.append(link)
             start = candidate.endIndex
         }
-        result += AttributedString(PullRequestGitHubEmoji.expand(String(text[start...])))
-        result.inlinePresentationIntent = intent
-        value = result
+        pieces.append(AttributedString(PullRequestGitHubEmoji.expand(String(text[start...]))))
+        value = joined(pieces[...])
+        value.inlinePresentationIntent = intent
     }
 }

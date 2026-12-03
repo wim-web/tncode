@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import tncode
 
@@ -66,6 +67,26 @@ final class PullRequestMarkdownTests: XCTestCase {
         XCTAssertEqual(language, "swift")
         XCTAssertEqual(source, #"let text = "<script>#13</script>""#)
         XCTAssertTrue(blocks.contains { if case .rule = $0.kind { true } else { false } })
+    }
+
+    func testFenceHighlightPreservesTextAndFallsBackForUnknownOrLargeFences() {
+        let source = ##"let retryLimit = 5 // café"##
+        for palette in [T3Palette(.light), T3Palette(.dark)] {
+            let colors = PullRequestMarkdownSyntax.Colors(palette)
+            let styled = PullRequestMarkdownSyntax.highlight(source, language: "Swift", colors: colors)
+            XCTAssertEqual(String(styled.characters), source)
+            XCTAssertEqual(styled.runs.filter { $0.foregroundColor == colors.keyword }.map {
+                String(styled[$0.range].characters)
+            }, ["let"])
+            XCTAssertEqual(styled.runs.filter { $0.foregroundColor == colors.comment }.map {
+                String(styled[$0.range].characters)
+            }, ["// café"])
+            XCTAssertEqual(PullRequestMarkdownSyntax.highlight(source, language: "text", colors: colors),
+                           AttributedString(source))
+        }
+        let generated = String(repeating: "let retryLimit = 5\n", count: 2_000)
+        XCTAssertEqual(PullRequestMarkdownSyntax.highlight(generated, language: "swift", colors: .init(T3Palette(.light))),
+                       AttributedString(generated))
     }
 
     func testLinksAndImagesContainOnlySafeDestinations() throws {

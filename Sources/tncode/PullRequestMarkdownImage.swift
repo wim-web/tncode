@@ -1,7 +1,7 @@
 import ImageIO
 import SwiftUI
 
-struct PullRequestMarkdownRevision: Sendable {
+struct PullRequestMarkdownRevision: Equatable, Sendable {
     let repository: GitHubRepository
     let commit: String
 
@@ -67,6 +67,8 @@ struct PullRequestMarkdownInline: View {
     var repository: GitHubRepository? = nil
     var reader: GitHubReader? = nil
     @Environment(\.t3Typography) private var typography
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var themes
     @State private var loaded: [URL: CGImage] = [:]
     @State private var unavailable: Set<URL> = []
 
@@ -103,26 +105,41 @@ struct PullRequestMarkdownInline: View {
     }
 
     private var inlineText: Text {
-        value.runs.reduce(Text("")) { result, run in
-            var part = AttributedString(value[run.range])
+        let palette = T3Palette(colorScheme, themes)
+        let runs = value.runs
+        if loaded.isEmpty {
+            let fragments = runs.map { formatted($0, palette: palette) }
+            return Text(PullRequestMarkdownBlock.joined(fragments[...]))
+        }
+        return runs.reduce(Text("")) { result, run in
             if let url = run.imageURL, let image = loaded[url] {
-                let alt = String(part.characters)
+                let alt = String(value[run.range].characters)
                 let scale = max(1, CGFloat(image.height) / (14 * typography.scale), CGFloat(image.width) / 160)
                 let size = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
                 let icon = NSImage(cgImage: image, size: size)
                 icon.accessibilityDescription = alt
                 return result + Text(Image(nsImage: icon))
             }
-            part.imageURL = nil
-            part[PullRequestMarkdownVideoAttribute.self] = nil
-            if run.inlinePresentationIntent?.contains(.code) == true {
-                part.font = typography.codeFont()
-            }
-            if run.inlinePresentationIntent?.contains(.strikethrough) == true {
-                part.strikethroughStyle = .single
-            }
-            return result + Text(part)
+            return result + Text(formatted(run, palette: palette))
         }
+    }
+
+    private func formatted(_ run: AttributedString.Runs.Run, palette: T3Palette) -> AttributedString {
+        var part = AttributedString(value[run.range])
+        part.imageURL = nil
+        part[PullRequestMarkdownVideoAttribute.self] = nil
+        if run.inlinePresentationIntent?.contains(.code) == true {
+            part.font = typography.codeFont()
+            part.backgroundColor = palette.inlineCodeBackground
+        }
+        if run.inlinePresentationIntent?.contains(.strikethrough) == true {
+            part.strikethroughStyle = .single
+        }
+        if run.link != nil {
+            part.foregroundColor = palette.link
+            part.underlineStyle = .single
+        }
+        return part
     }
 
     @MainActor
