@@ -465,8 +465,8 @@ JSON
     "issue view 73 --json number,title,state,author,labels,body,url --repo $expected_repo")
         printf '{"number":73,"title":"Retry slow worker","state":"OPEN","author":null,"labels":[{"name":"bug"},{"name":"needs triage"}],"body":"","url":"https://%s/issues/73"}\n' "$expected_repo"
         ;;
-    "pr view 42 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt --repo $expected_repo"|\
-    "pr view 42 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt,mergeable --repo $expected_repo")
+    "pr view 42 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt,baseRefOid,changedFiles,createdAt,updatedAt --repo $expected_repo"|\
+    "pr view 42 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt,baseRefOid,changedFiles,createdAt,updatedAt,mergeable --repo $expected_repo")
         if [ "$mode" = missing ]; then
             printf '%s\n' "GraphQL: Could not resolve to a PullRequest with the number of 42." >&2
             exit 1
@@ -519,8 +519,8 @@ JSON
 JSON
         fi
         ;;
-    "pr view 43 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt --repo $expected_repo"|\
-    "pr view 43 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt,mergeable --repo $expected_repo")
+    "pr view 43 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt,baseRefOid,changedFiles,createdAt,updatedAt --repo $expected_repo"|\
+    "pr view 43 --json $fields,headRefName,headRefOid,baseRefName,body,statusCheckRollup,url,headRepository,mergedAt,closedAt,baseRefOid,changedFiles,createdAt,updatedAt,mergeable --repo $expected_repo")
         printf '{"number":43,"title":"No checks yet","state":"OPEN","isDraft":false,"author":null,"headRefName":"new-branch","headRefOid":"%s","headRepository":{"nameWithOwner":"contributor/feature-fork"},"baseRefName":"main","body":"","statusCheckRollup":null,"url":"https://%s/pull/43"}\n' "$head" "$expected_repo"
         ;;
     *) printf '%s\n' "Unexpected mock gh arguments: $*" >&2; exit 64 ;;
