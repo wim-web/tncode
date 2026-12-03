@@ -29,6 +29,7 @@ function graphql(data) {
 }
 
 function ghError(message) {
+  if (root.tabReadDelayMs) fs.appendFileSync(fixture + ".errors", message + "\n");
   console.error("gh: " + message);
   process.exit(1);
 }
@@ -45,6 +46,17 @@ function holdWrite() {
 }
 
 function readDetailsPanel() {
+  if (root.tabReadDelayMs) {
+    let operation = args[0] === "pr" ? "detail" : args.find(arg => arg.startsWith("repos/"));
+    if (!operation) {
+      const document = args.includes("--input")
+        ? JSON.parse(fs.readFileSync(args[args.indexOf("--input") + 1], "utf8")).query
+        : query;
+      operation = /query\s+(\w+)/.exec(document)?.[1] ?? /entries: (\w+)/.exec(document)?.[1] ?? "graphql";
+    }
+    fs.appendFileSync(fixture + ".reads", operation + "\n");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, root.tabReadDelayMs);
+  }
   const page = (nodes = []) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } });
   const record = { ...state, number: 42, locked: false, ...root.detailsPanel };
   const repository = { ...root.repository, isArchived: false, isPrivate: false };

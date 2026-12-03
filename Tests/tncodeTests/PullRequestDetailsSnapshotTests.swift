@@ -76,7 +76,7 @@ final class PullRequestDetailsSnapshotTests: XCTestCase {
         }
     }
 
-    private func makeHost(
+    func makeHost(
         _ fixture: PullRequestLifecycleTests.Fixture, panel: PullRequestPanelSession, width: Int
     ) throws -> NSView {
         let size = NSSize(width: width, height: 720)

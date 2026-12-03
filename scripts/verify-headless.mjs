@@ -88,6 +88,7 @@ async function verify() {
     "DesignSnapshotTests/testRenderDesignSnapshots", // TNCODE_DESIGN_SNAPSHOTS
     "T3PopupSnapshotTests/testRenderPopups", // TNCODE_DESIGN_SNAPSHOTS
     "PullRequestDetailsSnapshotTests/testRenderPullRequestDetails", // TNCODE_DESIGN_SNAPSHOTS
+    "PullRequestDetailsSnapshotTests/testMeasureTabContent", // TNCODE_DESIGN_SNAPSHOTS
     "ComposerViewUpdateTests/testWhatTheViewShowsFromTheDraftFollowsTyping", // TNCODE_DESIGN_SNAPSHOTS
     "WorkspacePerformanceTests/testMeasureWorkspaceUpdates", // scripts/measure-workspace-performance.mjs
     "EnvironmentIdentificationTests/testRenderStageArtworkSnapshots", // TNCODE_STAGE_SNAPSHOTS
