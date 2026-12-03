@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // tncode's own history for a thread that runs on an agent's program (Codex, Claude, GitHub Copilot), as T3 Code keeps
@@ -68,11 +68,15 @@ export function agentHistory(records) {
 }
 
 /**
- * Opens the thread folder's history for `agent`, creating it for a new thread. Throws when the folder belongs to
- * Pi or to another agent.
+ * Opens the thread folder's history for `agent`. Throws when the folder holds Pi's history or another agent's.
+ *
+ * The thread belongs to its agent from its first message, as the app locks the model picker then: an unsent draft
+ * may move to another agent or to Pi, so the folder names its agent only once it has a message.
  */
 export function openAgentTranscript(sessionDir, { agent }) {
-  const saved = readAgentThread(sessionDir);
+  // The app's model picker locks on the same file (WorkspaceStore.hasSavedHistory).
+  let claimed = existsSync(join(sessionDir, agentMessagesFile));
+  const saved = claimed ? readAgentThread(sessionDir) : undefined;
   if (saved && saved.agent !== agent) throw new Error("This conversation was made with another agent.");
   if (readdirSync(sessionDir).some((name) => name.endsWith(".jsonl"))) {
     throw new Error("This conversation was made with Pi.");
@@ -80,7 +84,9 @@ export function openAgentTranscript(sessionDir, { agent }) {
   let session = saved?.session;
   const writeThread = () => writeFileSync(join(sessionDir, agentThreadFile),
     JSON.stringify({ version: 1, agent, session: session ?? null }) + "\n", { mode: 0o600, flush: true });
-  if (!saved) writeThread();
+  // Earlier versions named the agent when the draft opened; with no message yet, the draft is still unclaimed.
+  if (!claimed) rmSync(join(sessionDir, agentThreadFile), { force: true });
+  else if (!saved) writeThread();
   let records = readAgentMessages(sessionDir);
 
   return {
@@ -88,14 +94,16 @@ export function openAgentTranscript(sessionDir, { agent }) {
     saveSession(id) {
       if (typeof id !== "string" || !id || id === session) return;
       session = id;
-      writeThread();
+      if (claimed) writeThread();
     },
     records: () => records,
     history: () => agentHistory(records),
     /** Saves a record and returns it. */
     append(record) {
       const saved = { id: randomUUID(), at: Date.now(), ...record };
+      if (!claimed) writeThread();
       appendFileSync(join(sessionDir, agentMessagesFile), JSON.stringify(saved) + "\n", { mode: 0o600, flush: true });
+      claimed = true;
       records = [...records, saved];
       return saved;
     },

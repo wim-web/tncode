@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -291,6 +291,39 @@ test("a folder with Pi's history does not open on an agent", async (t) => {
   const worker = startWorker(t, home);
   worker.send(command);
   assert.equal((await worker.next((event) => event.type === "fatal")).error, "This conversation was made with Pi.");
+});
+
+test("an unsent draft moves to another agent, and its first message claims it", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID().toUpperCase();
+  const codex = openCommand(home, threadID);
+  const claude = openCommand(home, threadID, { config: { provider: "claude", model: "claude-test" } });
+  const threadFile = join(codex.sessionDir, agentThreadFile);
+
+  const draft = startWorker(t, home);
+  draft.send(codex);
+  await draft.next((event) => event.type === "ready");
+  draft.close();
+  await draft.exited;
+  assert.equal(existsSync(threadFile), false);
+
+  // Earlier versions named the agent as soon as the draft opened.
+  writeFileSync(threadFile, JSON.stringify({ version: 1, agent: "codex", session: "codex-draft" }) + "\n");
+  const switched = startWorker(t, home);
+  switched.send(claude);
+  await switched.next((event) => event.type === "ready");
+  assert.equal(existsSync(threadFile), false);
+  switched.send({ type: "prompt", turnID: randomUUID(), text: "hello" });
+  const { messages } = await switched.next((event) => event.type === "finished");
+  assert.equal(messages.at(-1).text, "claude-test | auto | default | new | images=0 | tncode | loopback | hello");
+  switched.close();
+  await switched.exited;
+  assert.deepEqual(JSON.parse(readFileSync(threadFile, "utf8")), { version: 1, agent: "claude", session: "fake-session-1" });
+
+  const back = startWorker(t, home);
+  back.send(codex);
+  assert.equal((await back.next((event) => event.type === "fatal")).error, "This conversation was made with another agent.");
 });
 
 test("agent-status reports each agent's program and leaves out what the app does not read", async (t) => {
