@@ -10,6 +10,7 @@ struct TncodeApp: App {
     @Environment(\.openWindow) private var openWindow
     @StateObject private var model: WorkspaceModel
     @StateObject private var appearance: AppearanceSettings
+    @State private var environmentReady = false
     @State private var launched = false
     @State private var openingURL: UUID?
     @State private var showWelcomeAfterSettings = false
@@ -70,6 +71,7 @@ struct TncodeApp: App {
                 exit(1)
             }
         }
+        LoginShellEnvironment.preload()
         let model = WorkspaceModel(root: root, keychainService: keychainService)
         _model = StateObject(wrappedValue: model)
         let appearanceDefaults = override == nil ? .standard : UserDefaults(suiteName: "dev.tncode.appearance.\(scope)")
@@ -80,7 +82,14 @@ struct TncodeApp: App {
     var body: some Scene {
         Window("tncode", id: "workspace") {
             Group {
-                if let failure = model.startupFailure {
+                if !environmentReady {
+                    ProgressView().task {
+                        await LoginShellEnvironment.load()
+                        guard !Task.isCancelled else { return }
+                        model.checkAgents()
+                        environmentReady = true
+                    }
+                } else if let failure = model.startupFailure {
                     WorkspaceStartupRecoveryView(model: model, failure: failure, pasteboard: workspacePasteboard)
                 } else {
                     WorkspaceView(model: model, chatWidthMode: appearance.chatWidth, browserDefaults: browserDefaults, workspacePasteboard: workspacePasteboard)
@@ -94,13 +103,16 @@ struct TncodeApp: App {
                 .toolbarBackground(.hidden, for: .windowToolbar)
                 .handlesExternalEvents(preferring: [ThreadLink.scheme], allowing: [])
                 .onOpenURL { url in
-                    if model.openSettingsLink(url) || model.openPromptLink(url) {
-                        launchWorkspace()
-                        return
-                    }
                     let request = UUID()
                     openingURL = request
                     Task {
+                        await LoginShellEnvironment.load()
+                        guard request == openingURL else { return }
+                        if model.openSettingsLink(url) || model.openPromptLink(url) {
+                            openingURL = nil
+                            launchWorkspace()
+                            return
+                        }
                         let opened = await model.openThreadLink(url.absoluteString)
                         guard request == openingURL else { return }
                         openingURL = nil
@@ -152,33 +164,10 @@ struct TncodeApp: App {
         .handlesExternalEvents(matching: [ThreadLink.scheme])
         .defaultSize(width: 1080, height: 720)
         .commands {
-            WorkspaceSidebarCommands(model: model, workspacePasteboard: workspacePasteboard)
+            if environmentReady { workspaceCommands }
             CommandGroup(replacing: .appInfo) {
                 Button("About \(AboutInfo().name)") { openWindow(id: AboutView.windowID) }
                     .accessibilityIdentifier("about-menu")
-            }
-            CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { model.openSettings() }
-                    .keyboardShortcut(",")
-                    .accessibilityIdentifier("settings-menu")
-                    .disabled(model.showingSettings || model.showingCommandPalette)
-                Button("Provider Settings…") { model.openSettings(.model) }
-                    .accessibilityIdentifier("model-settings-menu")
-                    .disabled(!model.canOpenModelSettings || model.showingSettings || model.showingCommandPalette)
-                Button("Appearance Settings…") { model.openSettings(.appearance) }
-                    .accessibilityIdentifier("appearance-settings-menu")
-                    .disabled(model.showingSettings || model.showingCommandPalette)
-                Button("Usage…") { model.openSettings(.usage) }
-                    .accessibilityIdentifier("usage-menu")
-                    .disabled(model.startupFailure != nil || model.showingSettings || model.showingCommandPalette)
-                Button("Browser Settings…") { model.openSettings(.browser) }
-                    .accessibilityIdentifier("browser-settings-menu")
-                    .disabled(model.showingSettings || model.showingCommandPalette)
-            }
-            CommandGroup(after: .help) {
-                Button("Show Welcome", action: model.openWelcome)
-                    .accessibilityIdentifier("show-welcome-menu")
-                    .disabled(!model.canOpenWelcome || model.showingSettings || model.showingWelcome)
             }
         }
 
@@ -190,6 +179,33 @@ struct TncodeApp: App {
         .defaultSize(width: 760, height: 520)
         .windowResizability(.contentMinSize)
         .commandsRemoved()
+    }
+
+    @CommandsBuilder private var workspaceCommands: some Commands {
+        WorkspaceSidebarCommands(model: model, workspacePasteboard: workspacePasteboard)
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { model.openSettings() }
+                .keyboardShortcut(",")
+                .accessibilityIdentifier("settings-menu")
+                .disabled(model.showingSettings || model.showingCommandPalette)
+            Button("Provider Settings…") { model.openSettings(.model) }
+                .accessibilityIdentifier("model-settings-menu")
+                .disabled(!model.canOpenModelSettings || model.showingSettings || model.showingCommandPalette)
+            Button("Appearance Settings…") { model.openSettings(.appearance) }
+                .accessibilityIdentifier("appearance-settings-menu")
+                .disabled(model.showingSettings || model.showingCommandPalette)
+            Button("Usage…") { model.openSettings(.usage) }
+                .accessibilityIdentifier("usage-menu")
+                .disabled(model.startupFailure != nil || model.showingSettings || model.showingCommandPalette)
+            Button("Browser Settings…") { model.openSettings(.browser) }
+                .accessibilityIdentifier("browser-settings-menu")
+                .disabled(model.showingSettings || model.showingCommandPalette)
+        }
+        CommandGroup(after: .help) {
+            Button("Show Welcome", action: model.openWelcome)
+                .accessibilityIdentifier("show-welcome-menu")
+                .disabled(!model.canOpenWelcome || model.showingSettings || model.showingWelcome)
+        }
     }
 
     private func launchWorkspace() {

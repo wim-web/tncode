@@ -187,7 +187,7 @@ From either Issue detail view, edit the title or description and select **Save**
 
 For a failed GitHub Actions check, choose **View log** to read up to the last 200 lines and 96 KiB of the selected job. **Retry** fetches it again after access is restored.
 
-Pull Requests uses the GitHub CLI (`gh`) on the app's PATH or in a standard Homebrew or MacPorts location. Sign in to GitHub CLI from Terminal before opening the list. The app uses the checkout's GitHub.com `origin` fetch remote or its sole GitHub.com fetch repository.
+Pull Requests uses the GitHub CLI (`gh`) on your login shell's `PATH` or in a standard Homebrew or MacPorts location. tncode reads the shell's `PATH` once at startup, including when you open the app from the Dock. Restart tncode after changing your shell's `PATH`. Sign in to GitHub CLI from Terminal before opening the list. The app uses the checkout's GitHub.com `origin` fetch remote or its sole GitHub.com fetch repository.
 
 To open a specific folder when launching a new instance, run:
 
@@ -284,7 +284,8 @@ From the repository root, run the Swift verifier with the mock GitHub CLI. It cr
 ```sh
 mkdir -p .build
 swiftc -module-cache-path .build/pr-test-cache \
-    Sources/tncode/GitWorkspace.swift Sources/tncode/GitHubPullRequests.swift \
+    Sources/tncode/GitWorkspace.swift Sources/tncode/LoginShellEnvironment.swift \
+    Sources/tncode/GitHubPullRequests.swift Sources/tncode/GitHubPartialRead.swift \
     Sources/tncode/GitHubPullRequestFiles.swift \
     Sources/tncode/GitHubBrowse.swift \
     scripts/verify-github-pull-requests.swift -o .build/verify-github-pull-requests

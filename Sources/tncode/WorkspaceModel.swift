@@ -802,13 +802,6 @@ final class WorkspaceModel: ObservableObject {
         self.makeGhq = makeGhq
         keybindings = KeybindingStore(root: root)
         openWorkspace()
-        // The app checks the agents' programs once it has the login shell's PATH; tests start their own helpers.
-        if makeProcess == nil && makeAgentProcess == nil {
-            Task { [weak self] in
-                await LoginShellEnvironment.load()
-                self?.checkAgents()
-            }
-        }
         // Shortcut hints across the window follow changed keybindings.
         keybindingChanges = keybindings.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }

@@ -110,7 +110,8 @@ async function verify() {
     const selectedCommit = join(root, "verify-selected-commit");
     await run("Build the selected commit verifier", "/usr/bin/swiftc",
       ["-module-cache-path", join(root, "module-cache"),
-        "Sources/tncode/GitWorkspace.swift", "scripts/verify-selected-commit.swift", "-o", selectedCommit]);
+        "Sources/tncode/GitWorkspace.swift", "Sources/tncode/LoginShellEnvironment.swift",
+        "scripts/verify-selected-commit.swift", "-o", selectedCommit]);
     await run("Selected commits in disposable checkouts", selectedCommit, []);
     await run("Typecheck the macOS AX driver", "/usr/bin/swiftc",
       ["-module-cache-path", join(root, "module-cache"), "-typecheck", "scripts/ax.swift"]);

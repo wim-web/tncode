@@ -1,65 +1,6 @@
 import Darwin
 import Foundation
 
-/// The environment of the user's login shell, read once per launch. An app opened from Finder gets launchd's short
-/// PATH, without what the shell profile adds (Homebrew, aqua, mise and their settings), so ghq runs with this one.
-enum LoginShellEnvironment {
-    private static let marker = "__TNCODE_ENV__"
-    private static let loaded = Task.detached(priority: .userInitiated) { await read() }
-
-    static func current() async -> [String: String] { await loaded.value }
-
-    /// The environment once it has been read, for helpers that start synchronously (agents' programs); until then
-    /// the app's own with the usual install folders on PATH. The app reads it at launch with `load()`.
-    @MainActor private(set) static var available: [String: String] = fallback
-    @MainActor static func load() async {
-        available = await current()
-    }
-
-    private static var fallback: [String: String] {
-        var fallback = ProcessInfo.processInfo.environment
-        let standardPaths = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        fallback["PATH"] = [fallback["PATH"], standardPaths].compactMap { $0 }.joined(separator: ":")
-        return fallback
-    }
-
-    private static func read() async -> [String: String] {
-        let fallback = fallback
-        let configured = ProcessInfo.processInfo.environment["SHELL"]
-            ?? getpwuid(getuid()).flatMap { String(validatingCString: $0.pointee.pw_shell) }
-        guard let shell = configured, shell.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: shell) else {
-            return fallback
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: shell)
-        // Interactive too: profiles often set PATH only for interactive shells. The markers skip anything they print.
-        process.arguments = ["-l", "-i", "-c", "printf '%s' \(marker); /usr/bin/env -0; printf '%s' \(marker)"]
-        process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        guard let result = try? await WorkspaceCommand.capture(process, outputLimit: 1024 * 1024, timeout: .seconds(10),
-                                                               cancelOnTaskCancellation: true),
-              var environment = parse(result.output.bytes), environment["PATH"]?.isEmpty == false else {
-            return fallback
-        }
-        for key in ["PWD", "OLDPWD", "SHLVL", "_"] { environment.removeValue(forKey: key) }
-        return environment
-    }
-
-    /// The `KEY=value` entries `env -0` printed between the two markers.
-    static func parse(_ output: Data) -> [String: String]? {
-        let marker = Data(marker.utf8)
-        guard let start = output.range(of: marker),
-              let end = output.range(of: marker, options: .backwards, in: start.upperBound..<output.endIndex)
-        else { return nil }
-        var environment: [String: String] = [:]
-        for entry in output[start.upperBound..<end.lowerBound].split(separator: 0) {
-            let line = String(decoding: entry, as: UTF8.self)
-            guard let equals = line.firstIndex(of: "="), equals != line.startIndex else { continue }
-            environment[String(line[..<equals])] = String(line[line.index(after: equals)...])
-        }
-        return environment
-    }
-}
-
 /// A repository address that `ghq get` clones: an https, http, ssh or git URL, or an scp-style `user@host:path`.
 struct GhqRemote: Hashable, Sendable {
     /// What is handed to `ghq get`.

@@ -346,14 +346,14 @@ final class PiJSONProcess<Event: Decodable> {
         } else if let config {
             try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-            child.environment = [
-                "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+            child.environment = LoginShellEnvironment.applyingToolSettings(from: LoginShellEnvironment.available, to: [
+                "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
                 "PI_CODING_AGENT_DIR": config.path,
                 // The user's own Pi folder: Pi reads its extensions, skills, prompt templates and folder trust there.
                 "TNCODE_PI_HOME": PiHistoryDiscovery.localAgentDirectory.path,
                 "PI_OFFLINE": "1",
                 "PI_TELEMETRY": "0"
-            ]
+            ])
             if let loginDirectory {
                 child.environment?["TNCODE_LOGIN_DIR"] = loginDirectory.path
             }

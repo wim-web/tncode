@@ -304,20 +304,13 @@ struct GitHubReader: Sendable {
     enum RepositoryScope { case checkout, promptLink }
 
     let directory: String
-    private let environment: [String: String]
+    private let environment: [String: String]?
     private let timeout: DispatchTimeInterval
 
     init(directory: String, environment: [String: String]? = nil, timeout: DispatchTimeInterval = .seconds(20)) {
         self.directory = directory
         self.timeout = timeout
-        if let environment {
-            self.environment = environment
-        } else {
-            var inherited = ProcessInfo.processInfo.environment
-            let standardPaths = "/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/usr/bin:/bin"
-            inherited["PATH"] = [inherited["PATH"], standardPaths].compactMap { $0 }.joined(separator: ":")
-            self.environment = inherited
-        }
+        self.environment = environment
     }
 
     func pullRequestDetails(for number: Int, in expectedRepository: GitHubRepository,
@@ -606,8 +599,11 @@ struct GitHubReader: Sendable {
         partialRead: GitHubPartialRead? = nil,
         beforeLaunch: (@MainActor () throws -> Void)? = nil
     ) async throws -> WorkspaceCommand.Output {
+        var childEnvironment: [String: String]
+        if let environment { childEnvironment = environment }
+        else { childEnvironment = await LoginShellEnvironment.commandEnvironment() }
         try Task.checkCancellation()
-        let cli = (environment["PATH"] ?? "").split(separator: ":")
+        let cli = (childEnvironment["PATH"] ?? "").split(separator: ":")
             .lazy.filter { $0.hasPrefix("/") }
             .map { URL(fileURLWithPath: String($0), isDirectory: true).appendingPathComponent("gh") }
             .first {
@@ -618,7 +614,6 @@ struct GitHubReader: Sendable {
             }
         guard let cli else { throw ReadError.cliUnavailable }
 
-        var childEnvironment = environment
         for key in ["GH_DEBUG", "GH_FORCE_TTY", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_PREFIX"] {
             childEnvironment.removeValue(forKey: key)
         }
@@ -773,7 +768,7 @@ struct GitHubReader: Sendable {
             case .noGitHubRemote: String(localized: "This checkout has no github.com fetch remote.")
             case .ambiguousRemote: String(localized: "This checkout has multiple GitHub remotes and no GitHub origin.")
             case .repositoryChanged: String(localized: "The checkout’s GitHub repository changed. Refresh the list.")
-            case .cliUnavailable: String(localized: "GitHub CLI (gh) is unavailable. Install it and make it available on the app’s PATH.")
+            case .cliUnavailable: String(localized: "GitHub CLI (gh) is unavailable. Check that gh --version works in Terminal, then restart tncode.")
             case .launchFailed: String(localized: "Couldn’t start GitHub CLI (gh) in this checkout.")
             case .authentication: String(localized: "Sign in with `gh auth login` in Terminal, then refresh.")
             case .accessDenied: String(localized: "GitHub denied access. Check your GitHub CLI account’s repository permissions.")
