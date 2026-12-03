@@ -262,9 +262,11 @@ extension GitHubReader {
         return .init(viewerID: response.data.viewer.id, viewerPermission: response.data.repository?.viewerPermission, activity: activity)
     }
 
+    enum IssueWriteResult { case confirmed, needsReconciliation }
+
     func writeIssue(
         _ change: GitHubIssueChange, to reference: GitHubIssueReference, issueID: String, beforeLaunch: @escaping @MainActor () throws -> Void
-    ) async throws {
+    ) async throws -> IssueWriteResult {
         let graphql = change.graphQL(issueID: issueID)
         let endpoint = graphql == nil
             ? "repos/\(reference.repository.slug)/issues/\(reference.number)" + (change.isComment ? "/comments" : "")
@@ -274,8 +276,7 @@ extension GitHubReader {
             let output = try await issueWrite(endpoint, method: method, payload: graphql ?? change.payload, beforeLaunch: beforeLaunch)
             guard !output.truncated else { throw GitHubIssueWriteError.acknowledgementLost }
             if graphql != nil {
-                // Read the resulting state or membership to confirm the mutation was applied.
-                throw GitHubIssueWriteError.acknowledgementLost
+                return .needsReconciliation
             } else if case .comment(let text) = change {
                 guard let response = try? JSONDecoder().decode(CommentWriteResponse.self, from: output.bytes),
                       response.id > 0, GitHubIssueReference(url: response.url) == reference,
@@ -290,6 +291,7 @@ extension GitHubReader {
                     throw GitHubIssueWriteError.acknowledgementLost
                 }
             }
+            return .confirmed
         } catch is CancellationError {
             throw GitHubIssueWriteError.acknowledgementLost
         } catch let error as ReadError {

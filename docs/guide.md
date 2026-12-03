@@ -129,6 +129,14 @@ If the app cannot read its workspace index, the startup screen shows the affecte
 
 **Settings → General → Restore device defaults** lists the local preferences it will change. Review the list, then choose **Confirm** to restore them.
 
+## Schedule work and delegate to agents
+
+Open **Settings → Scheduled tasks → New task**, choose a project, and enter the prompt. Use **Fixed time** for a daily or weekday run, **Once** for a specific date, or **Interval** for a repeating timer. Each run starts a thread in the selected project without changing the conversation on screen. The Mac must be awake and tncode running to execute work.
+
+Choose **New GitHub issue** or **New GitHub pull request** to start a thread when a matching item is opened in the project repository. Optionally filter on a label such as `bug`. Enter the investigation instructions in **Prompt** and the proposed next step in **Fix prompt after approval**. When the investigation finishes, review it in the thread and approve or decline the follow-up. An agent can also propose a scheduled task in chat. Review the prompt and timing in its approval card.
+
+Ask a thread to delegate to a configured agent, for example “Have Claude implement this change in a separate worktree and Codex review the resulting commit.” Expand the subagent card to see which model is working, open the child thread, or stop it. Children can share a checkout or start from the parent checkout’s committed revision in their own worktree. A finished child returns its result to the parent thread. For execution on another machine, see [Delegate to a linked T3 environment](linked-delegation.md).
+
 ## Work in a Git checkout
 
 1. In a draft, click **Current checkout** below the composer or press ⌘⇧X to open the **Workspace** menu. Choose **New worktree** to prepare a separate checkout. If another thread in this project used a worktree, choose **Previous worktree** to reuse it. To name the new branch or select another existing worktree, right-click the workspace control and choose **Thread workspace**.

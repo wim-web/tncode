@@ -588,6 +588,29 @@ final class AgentPullRequestTests: XCTestCase {
         XCTAssertEqual((removed["issues"] as? [[String: Any]])?.count, 0)
     }
 
+    func testDelegatedIssueWriterRespectsItsOwnPermissionInAFullAccessProject() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        fixture.usesIssueCLI = true
+        do {
+            let store = try WorkspaceStore(root: fixture.root)
+            var initial = try store.load()
+            initial.projects[0].conversations[0].delegatedPermission = .supervised
+            try store.save(initial)
+        }
+
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let id = try worker.invokeGitHub(IssueTool.create.rawValue, arguments: ["title": "Needs approval"],
+                                          thread: fixture.owner, prompt: turn)
+        try await until { model.pendingToolApproval?.requestID == id.uuidString }
+        model.respond(to: id.uuidString, with: .decline)
+        try await until { worker.result(id) != nil }
+        XCTAssertNotNil(worker.result(id)?.error)
+        XCTAssertEqual(try fixture.issueActions("create"), 0)
+    }
+
     func testIdenticalIssueCreationWithNoAcknowledgementDoesNotPostAgainAfterRestart() async throws {
         let fixture = try PullRequestAgentFixture(permission: .fullAccess)
         defer { fixture.close() }

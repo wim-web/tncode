@@ -20,12 +20,12 @@ final class LinkedDelegationClient: RemoteDelegationClient {
         try LinkedEnvironmentConfiguration.load(from: root)
     }
 
-    func capabilities(environmentId: String) async throws -> DelegationCapabilities {
+    func capabilities(environmentId: String, search: String? = nil) async throws -> DelegationCapabilities {
         let (environment, credential) = try target(environmentId)
         let connection = try await http.connect(environment: environment, credential: credential,
                                                 mode: environment.maximumRuntimeMode, interaction: .default)
         defer { Task { await http.close(connection) } }
-        let capabilities: PeerCapabilities = try await http.call("orchestrator_capabilities", EmptyQuery(), on: connection)
+        let capabilities: PeerCapabilities = try await http.call("orchestrator_capabilities", CapabilityQuery(search: search), on: connection)
         let runtimeModes: [DelegationRuntimeMode] = [.approvalRequired, .autoAcceptEdits, .auto, .fullAccess]
         let providers = capabilities.providers.filter(\.canRunChildTask).map { provider in
             DelegationCapabilities.ProviderInstance(providerInstanceId: provider.providerInstanceId,
@@ -36,12 +36,17 @@ final class LinkedDelegationClient: RemoteDelegationClient {
                 runtimeModes: (provider.runtimeModes ?? runtimeModes).filter {
                     $0.linkRank <= min(environment.maximumRuntimeMode.linkRank, capabilities.runtimeMode.linkRank)
                 },
-                interactionModes: capabilities.interactionMode == .plan ? [.plan] : [.default, .plan])
+                interactionModes: capabilities.interactionMode == .plan ? [.plan] : [.default, .plan],
+                omittedModels: provider.omittedModels)
         }
         var isolationModes: [DelegationIsolation] = []
         if environment.projects.contains(where: \.allowSharedCheckout) { isolationModes.append(.shared) }
         if environment.projects.contains(where: { $0.worktree != nil }) { isolationModes.append(.worktree) }
         return DelegationCapabilities(providers: providers, isolationModes: isolationModes)
+    }
+
+    func environments() throws -> [DelegationEnvironment] {
+        try configuredEnvironments().map { .init(environmentId: $0.environmentId, label: $0.label) }
     }
 
     func start(_ request: RemoteDelegationStart) async throws -> RemoteDelegationSnapshot {
@@ -68,10 +73,12 @@ final class LinkedDelegationClient: RemoteDelegationClient {
         // T3's launchCommandId hashes [MCP request namespace, clientRequestId].
         // Predicting this ID permits a read after a lost launch reply without sending the prompt again.
         let commandHash = linkedDelegationDigest(try encoder.encode(["client:\(credential.sessionId)", key]))
+        let ceiling = request.runtimeMode.linkRank <= environment.maximumRuntimeMode.linkRank
+            ? request.runtimeMode : environment.maximumRuntimeMode
         let proposed = Receipt(address: address, origin: environment.originURL, grant: credential.sessionId,
                                project: project, requestDigest: digest, threadId: "mcp:launch:\(commandHash)",
                                selection: Selection(request),
-                               mode: request.runtimeMode, interaction: request.interactionMode)
+                               mode: ceiling, interaction: request.interactionMode)
         let receipt = try receipts.update(address) { existing in
             guard let existing else { return proposed }
             try existing.checkBinding(environment, credential)
@@ -106,7 +113,7 @@ final class LinkedDelegationClient: RemoteDelegationClient {
 
         let launch: LaunchReply = try await http.call("t3_thread_launch",
             Launch(projectId: project.projectId, title: request.title, modelSelection: receipt.selection,
-                   runtimeMode: receipt.mode, interactionMode: receipt.interaction,
+                   runtimeMode: request.inheritsRuntimeMode == true ? nil : receipt.mode, interactionMode: receipt.interaction,
                    workspaceStrategy: WorkspaceStrategy(isolation: request.isolation, worktree: project.worktree),
                    message: prompt(for: request), clientRequestId: key), on: connection)
         guard launch.threadId == receipt.threadId, launch.projectId == project.projectId,
@@ -123,7 +130,11 @@ final class LinkedDelegationClient: RemoteDelegationClient {
 
     func cancel(_ address: RemoteDelegationAddress, reason: String?) async throws -> RemoteDelegationSnapshot {
         let boundedReason = reason.map { String(decoding: $0.utf16.prefix(2_000), as: UTF16.self) }
-        return try await follow(address, cancellation: Cancellation(reason: boundedReason))
+        do {
+            return try await follow(address, cancellation: Cancellation(reason: boundedReason))
+        } catch LinkedDelegationError.missingLaunchReceipt {
+            return RemoteDelegationSnapshot(taskId: address.taskId, status: .cancelled, summary: boundedReason)
+        }
     }
 
     private func follow(_ address: RemoteDelegationAddress,
@@ -149,7 +160,7 @@ final class LinkedDelegationClient: RemoteDelegationClient {
         do {
             initial = try await read(receipt, query: ReadQuery(threadId: receipt.threadId), on: connection)
         } catch LinkedDelegationError.threadNotFound where receipt.runId == nil {
-            // The launch may still be committing. A cancel never resends the prompt.
+            // The launch may still be committing.
             return snapshotBeforeLaunch(receipt)
         }
         guard let launchRunId = receipt.runId ?? initial.recentRuns.first(where: { $0.ordinal == 1 })?.runId else {
@@ -160,10 +171,10 @@ final class LinkedDelegationClient: RemoteDelegationClient {
         var run = try await followedRun(current, launchRunId: launchRunId, recent: initial.recentRuns, on: connection)
         if let cancellation = current.cancellation, !run.status.taskStatus.isTerminal {
             let interrupted: InterruptReply = try await http.call("t3_thread_interrupt",
-                Interrupt(threadId: current.threadId, runId: run.runId, reason: cancellation.reason,
-                          clientRequestId: "tncode:cancel:\(linkedDelegationDigest(Data(run.runId.utf8)))"),
+                Interrupt(threadId: current.threadId, reason: cancellation.reason,
+                          clientRequestId: "tncode:cancel:\(current.address.taskId.uuidString.lowercased())"),
                 on: connection)
-            guard interrupted.threadId == current.threadId, interrupted.runId == run.runId else {
+            guard interrupted.threadId == current.threadId else {
                 throw LinkedDelegationError.unexpectedResponse
             }
             let refreshed = try await read(current, query: ReadQuery(threadId: current.threadId), on: connection)
@@ -196,11 +207,13 @@ final class LinkedDelegationClient: RemoteDelegationClient {
         // The server may have resumed the original run after its own restart.
         let waited: WaitReply = try await http.call("t3_thread_wait",
             WaitQuery(threadId: receipt.threadId, runId: launchRunId), on: connection)
-        guard waited.threadId == receipt.threadId, let runId = waited.runId else {
+        guard waited.threadId == receipt.threadId, let waitedID = waited.runId else {
             throw LinkedDelegationError.unexpectedResponse
         }
+        let result = waited.timedOut ? nil : waited.resultRun
+        let runId = result?.runId ?? waitedID
         let observed = recent.first { $0.runId == runId }
-        let status = waited.timedOut && waited.status.taskStatus.isTerminal ? .waiting : waited.status
+        let status = waited.timedOut && waited.status.taskStatus.isTerminal ? .waiting : (result?.status ?? waited.status)
         return Run(runId: runId, ordinal: observed?.ordinal ?? 1, status: status,
                    providerInstanceId: observed?.providerInstanceId ?? receipt.selection.instanceId,
                    model: observed?.model ?? receipt.selection.model, executedModel: observed?.executedModel)
@@ -274,7 +287,7 @@ final class LinkedDelegationClient: RemoteDelegationClient {
     }
 
     private func require(_ receipt: Receipt?) throws -> Receipt {
-        guard let receipt else { throw LinkedDelegationError.unknownTask }
+        guard let receipt else { throw LinkedDelegationError.missingLaunchReceipt }
         return receipt
     }
 
@@ -362,7 +375,7 @@ final class LinkedDelegationClient: RemoteDelegationClient {
         let projectId: String
         let title: String
         let modelSelection: Selection
-        let runtimeMode: DelegationRuntimeMode
+        let runtimeMode: DelegationRuntimeMode?
         let interactionMode: DelegationInteractionMode
         let workspaceStrategy: WorkspaceStrategy
         let message: String
@@ -462,7 +475,7 @@ final class LinkedDelegationClient: RemoteDelegationClient {
 
     private struct Interrupt: Encodable {
         let threadId: String
-        let runId: String
+        let stop = true
         let reason: String?
         let clientRequestId: String
     }
@@ -476,16 +489,22 @@ final class LinkedDelegationClient: RemoteDelegationClient {
         let threadId: String
         let runId: String
         let timeoutMs = 1
+        let untilDelegatedWorkSettled = true
     }
 
     private struct WaitReply: Decodable {
+        struct ResultRun: Decodable {
+            let runId: String
+            let status: Run.Status
+        }
+        let resultRun: ResultRun?
         let threadId: String
         let runId: String?
         let status: Run.Status
         let timedOut: Bool
     }
 
-    private struct EmptyQuery: Encodable {}
+    private struct CapabilityQuery: Encodable { let search: String? }
 
     private struct PeerCapabilities: Decodable {
         struct Provider: Decodable {
@@ -512,6 +531,7 @@ final class LinkedDelegationClient: RemoteDelegationClient {
             let driverKind: String
             let displayName: String?
             let models: [Model]
+            let omittedModels: Int?
             let runtimeModes: [DelegationRuntimeMode]?
             let canRunChildTask: Bool
         }

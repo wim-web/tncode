@@ -83,6 +83,9 @@ final class AppEditionTests: XCTestCase {
         let wake = PullRequestWatchWake(reference: reference, changes: ["Approval required"])
         var conversation = Conversation(id: UUID(), title: "Review")
         conversation.pullRequestWakes = [wake]
+        let schedule = AutomationTask(projectID: workspace.projects[0].id, prompt: "Check CI", trigger: .interval(seconds: 600))
+        conversation.automationRun = AutomationRun(id: conversation.id, task: schedule)
+        workspace.automationTasks = [schedule]
         workspace.projects[0].conversations = [conversation]
         let files = [WorkspaceStore.indexName, WorkspaceStore.previousIndexName]
         for name in files {
@@ -95,8 +98,12 @@ final class AppEditionTests: XCTestCase {
             let copy = try decoder.decode(Workspace.self, from: Data(contentsOf: dev.appendingPathComponent(name)))
             XCTAssertEqual(copy.projects[0].conversations.first?.id, conversation.id)
             XCTAssertNil(copy.projects[0].conversations.first?.pullRequestWakes)
+            XCTAssertNil(copy.automationTasks)
+            XCTAssertEqual(copy.projects[0].conversations.first?.automationRun?.stage, .failed)
             let original = try decoder.decode(Workspace.self, from: Data(contentsOf: release.appendingPathComponent(name)))
             XCTAssertEqual(original.projects[0].conversations.first?.pullRequestWakes, [wake])
+            XCTAssertEqual(original.automationTasks?.first?.id, schedule.id)
+            XCTAssertEqual(original.projects[0].conversations.first?.automationRun?.stage, .queued)
         }
     }
 

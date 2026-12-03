@@ -74,6 +74,7 @@ struct TncodeApp: App {
             }
         }
         let model = WorkspaceModel(root: root, keychainService: keychainService)
+        model.remoteDelegationClient = LinkedDelegationClient(root: root)
         _model = StateObject(wrappedValue: model)
         let appearanceDefaults = override == nil ? .standard : UserDefaults(suiteName: "dev.tncode.appearance.\(scope)")
         _appearance = StateObject(wrappedValue: AppearanceSettings(defaults: appearanceDefaults))

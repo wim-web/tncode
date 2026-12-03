@@ -119,7 +119,8 @@ struct AutomationTask: Codable, Equatable, Identifiable {
 
 struct AutomationRun: Codable {
     enum Stage: Codable, Equatable {
-        case queued, investigating(UUID), waitingForApproval, fixQueued, fixing(UUID), finished, declined, failed
+        case queued, investigating(UUID), waitingForInvestigationChildren, waitingForApproval
+        case fixQueued, fixing(UUID), waitingForFixChildren, finished, declined, failed
 
         var isQueued: Bool { self == .queued || self == .fixQueued }
         var turnID: UUID? {
@@ -159,10 +160,14 @@ struct AutomationRun: Codable {
         }
     }
 
-    mutating func conclude(turnID: UUID, failure: String?) {
+    mutating func conclude(turnID: UUID, failure: String?, waitingForChildren: Bool = false) {
         guard stage.turnID == turnID else { return }
         self.failure = failure
         if failure != nil { stage = .failed }
+        else if waitingForChildren {
+            if case .investigating = stage { stage = .waitingForInvestigationChildren }
+            else { stage = .waitingForFixChildren }
+        }
         else if case .investigating = stage, fixPrompt != nil { stage = .waitingForApproval }
         else { stage = .finished }
     }
@@ -197,6 +202,7 @@ extension AutomationRun {
         switch stage {
         case .queued, .fixQueued: String(localized: "Queued")
         case .investigating, .fixing: String(localized: "Running")
+        case .waitingForInvestigationChildren, .waitingForFixChildren: String(localized: "Waiting for subagents")
         case .waitingForApproval: String(localized: "Waiting for approval…")
         case .finished: String(localized: "Finished")
         case .declined: String(localized: "Fix declined")

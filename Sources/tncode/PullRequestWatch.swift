@@ -72,7 +72,6 @@ struct PullRequestWatchCursor: Codable, Equatable {
             let awaiting = Set(checks.filter { $0.phase == .actionRequired }.map(Check.init))
                 .union((snapshot.workflowApprovals ?? []).map { .run($0.id) })
             let pending = checks.filter { $0.phase == .pending }
-            // GitHub can collapse jobs from separate runs into the same check context.
             let actionsPending = pending.contains { check in
                 if case .run = Check(check) { return true }
                 return check.url == nil

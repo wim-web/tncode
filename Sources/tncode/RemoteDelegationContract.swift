@@ -44,6 +44,7 @@ struct RemoteDelegationStart: Codable, Equatable {
     let isolation: DelegationIsolation
     let runtimeMode: DelegationRuntimeMode
     let interactionMode: DelegationInteractionMode
+    var inheritsRuntimeMode: Bool? = nil
 }
 
 struct RemoteDelegationChild: Codable, Equatable, Sendable {
@@ -86,6 +87,7 @@ struct DelegationCapabilities: Codable {
         let models: [Model]
         let runtimeModes: [DelegationRuntimeMode]
         let interactionModes: [DelegationInteractionMode]
+        var omittedModels: Int? = nil
     }
 
     let providers: [ProviderInstance]
@@ -98,17 +100,25 @@ struct RemoteDelegationRejected: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct DelegationEnvironment: Encodable {
+    let environmentId: String
+    let label: String
+}
+
 @MainActor
 protocol RemoteDelegationClient {
+    func environments() throws -> [DelegationEnvironment]
     /// Repeating the same start request for an address returns its existing task.
     func start(_ request: RemoteDelegationStart) async throws -> RemoteDelegationSnapshot
     func status(_ address: RemoteDelegationAddress) async throws -> RemoteDelegationSnapshot
     func cancel(_ address: RemoteDelegationAddress, reason: String?) async throws -> RemoteDelegationSnapshot
-    func capabilities(environmentId: String) async throws -> DelegationCapabilities
+    func capabilities(environmentId: String, search: String?) async throws -> DelegationCapabilities
 }
 
 extension RemoteDelegationClient {
-    func capabilities(environmentId: String) async throws -> DelegationCapabilities {
+    func environments() throws -> [DelegationEnvironment] { [] }
+
+    func capabilities(environmentId: String, search: String?) async throws -> DelegationCapabilities {
         throw RemoteDelegationRejected(message: "The linked environment does not publish delegation capabilities.")
     }
 }

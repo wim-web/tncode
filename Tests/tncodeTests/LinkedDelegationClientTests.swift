@@ -83,6 +83,23 @@ final class LinkedDelegationClientTests: XCTestCase {
     }
 
     @MainActor
+    func testWaitsForNestedWorkAndReturnsItsResultRun() async throws {
+        let fixture = try Fixture()
+        let request = fixture.request()
+        _ = try await fixture.client().start(request)
+        fixture.peer.runStatus = "completed"
+        fixture.peer.continuationStatus = "running"
+        let waiting = try await fixture.client().status(request.address)
+        XCTAssertEqual(waiting.status, .waiting)
+        XCTAssertNil(waiting.summary)
+
+        fixture.peer.continuationStatus = "completed"
+        let finished = try await fixture.client().status(request.address)
+        XCTAssertEqual(finished.runId, "continuation")
+        XCTAssertEqual(finished.summary, "The original run's complete reply.")
+    }
+
+    @MainActor
     func testCancellationFindsTheOriginalRunWithoutResendingThePrompt() async throws {
         let fixture = try Fixture()
         let request = fixture.request(projectId: "repo-box")
@@ -109,7 +126,7 @@ final class LinkedDelegationClientTests: XCTestCase {
         let observed = try await fixture.client().status(request.address)
         XCTAssertEqual(observed, cancelled)
         XCTAssertEqual(fixture.peer.numberOfLaunchRequests, 1)
-        XCTAssertEqual(fixture.peer.lastInterrupt?["runId"] as? String, "run-1")
+        XCTAssertEqual(fixture.peer.lastInterrupt?["stop"] as? Bool, true)
         XCTAssertEqual(fixture.peer.lastInterrupt?["reason"] as? String, "Stop this task")
         XCTAssertEqual(fixture.peer.numberOfCancelRequests, 1)
         let workspace = fixture.peer.lastLaunch?["workspaceStrategy"] as? [String: Any]
@@ -163,6 +180,45 @@ final class LinkedDelegationClientTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalAgentDelegatesItsRepositoryAndReceivesTheLinkedAgentsReply() async throws {
+        let host = try Fixture()
+        let app = try DelegatedTaskTests.Fixture(permission: .fullAccess)
+        defer { app.close() }
+        try app.git(["remote", "add", "origin", "https://github.com/wim/app.git"])
+        let (model, worker, prompt) = try app.start()
+        model.remoteDelegationClient = host.client()
+        host.peer.runStatus = "completed"
+        let args: [String: Any] = ["task": "Review the checkout", "isolation": "worktree",
+            "target": ["environmentId": "build-box", "providerInstanceId": "codex-box", "model": "model-box"]]
+        let call = try worker.invoke(.delegate, args, turn: prompt)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.delegatedTasks(for: app.parentID).first?.status != .completed && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(worker.result(call)?.error)
+        let task = try XCTUnwrap(model.delegatedTasks(for: app.parentID).first)
+        XCTAssertEqual(task.status, .completed, task.summary ?? "")
+        XCTAssertEqual(task.remoteRequest?.repository, "wim/app")
+        XCTAssertEqual(host.peer.lastLaunch?["projectId"] as? String, "repo-box")
+        XCTAssertEqual(host.peer.numberOfChildren, 1)
+        worker.finish(prompt)
+        let delivery = try XCTUnwrap(worker.prompts.last)
+        XCTAssertEqual(delivery.queuedID, task.id)
+        XCTAssertTrue(delivery.text.contains("The original run's complete reply."))
+    }
+
+    @MainActor
+    func testInheritedAccessIsCappedByTheConfiguredLink() async throws {
+        let fixture = try Fixture()
+        var request = fixture.request(mode: .fullAccess)
+        request.inheritsRuntimeMode = true
+        let started = try await fixture.client().start(request)
+        XCTAssertEqual(started.status, .running)
+        XCTAssertNil(fixture.peer.lastLaunch?["runtimeMode"])
+        XCTAssertEqual(fixture.peer.numberOfChildren, 1)
+    }
+
+    @MainActor
     func testPeerPairingAndCapabilitiesUseTheGrantedMode() async throws {
         let fixture = try Fixture()
         let environment = try XCTUnwrap(LinkedEnvironmentConfiguration.load(from: fixture.root).first)
@@ -170,7 +226,7 @@ final class LinkedDelegationClientTests: XCTestCase {
         XCTAssertEqual(credential.sessionId, "test-grant")
         XCTAssertTrue(fixture.peer.completedPairing)
 
-        let capabilities = try await fixture.client(token: credential.token).capabilities(environmentId: environment.environmentId)
+        let capabilities = try await fixture.client(token: credential.token).capabilities(environmentId: environment.environmentId, search: "model-box")
         XCTAssertEqual(capabilities.isolationModes, [.shared, .worktree])
         let provider = try XCTUnwrap(capabilities.providers.first)
         XCTAssertEqual(provider.providerInstanceId, "codex-box")
@@ -349,6 +405,7 @@ private final class FakePeer {
         let args = try XCTUnwrap(params["arguments"] as? [String: Any])
         switch params["name"] as? String {
         case "orchestrator_capabilities":
+            XCTAssertEqual(args["search"] as? String, "model-box")
             return try tool([
                 "runtimeMode": "approval-required", "interactionMode": "default",
                 "providers": [[
@@ -381,13 +438,20 @@ private final class FakePeer {
             return try threadRead(threadId: threadId, args: args)
         case "t3_thread_wait":
             XCTAssertEqual(args["runId"] as? String, "run-1")
+            XCTAssertEqual(args["untilDelegatedWorkSettled"] as? Bool, true)
+            if let continuationStatus, runStatus == "completed" {
+                return try tool(["threadId": try XCTUnwrap(args["threadId"] as? String), "runId": "run-1",
+                                 "status": runStatus, "timedOut": continuationStatus != "completed",
+                                 "resultRun": ["runId": "continuation", "status": continuationStatus]])
+            }
             return try tool(["threadId": try XCTUnwrap(args["threadId"] as? String),
                              "runId": continuationStatus == nil ? "run-1" : "continuation",
                              "status": continuationStatus ?? runStatus, "timedOut": continuationStatus == "running"])
         case "t3_thread_interrupt":
             numberOfCancelRequests += 1
             lastInterrupt = args
-            XCTAssertEqual(args["runId"] as? String, "run-1")
+            XCTAssertNil(args["runId"])
+            XCTAssertEqual(args["stop"] as? Bool, true)
             runStatus = "cancelled"
             if loseNextCancelReply {
                 loseNextCancelReply = false

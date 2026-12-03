@@ -2905,7 +2905,6 @@
 "%lld comments" = "コメント %lld 件";
 "%lld authors" = "投稿者 %lld 人";
 
-/* GitHub issue lifecycle */
 "Pass a GitHub issue URL or a positive issue key such as #42." = "GitHub の Issue URL または #42 のような正の Issue 番号を指定してください。";
 "Invalid issue list filters or cursor." = "Issue 一覧の絞り込み条件またはカーソルが無効です。";
 "Invalid issue labels or assignees." = "Issue のラベルまたは担当者が無効です。";
@@ -2988,3 +2987,11 @@
 "The scheduled task change was not approved." = "スケジュールタスクの変更は承認されませんでした。";
 "Choose a model with tool support for GitHub tasks." = "GitHub タスクにはツール対応のモデルを選んでください。";
 "The task list is too large. Request a specific scheduled task." = "タスク一覧が大きすぎます。スケジュールタスクを指定してください。";
+
+"Create task" = "タスクを作成";
+
+"Save task" = "タスクを保存";
+
+"Waiting for subagents" = "サブエージェントの完了待ち";
+
+"This run belongs to the original workspace." = "この実行はコピー元のワークスペースで管理されています。";

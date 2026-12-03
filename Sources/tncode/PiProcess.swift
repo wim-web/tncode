@@ -224,10 +224,10 @@ struct OpenConversation: Encodable, Equatable {
     /// The threads read_thread (tncode's MCP server) may open when a message mentions them.
     var readableThreads: [PiThreadContext]?
     var pullRequestTools: Bool? = nil
-    var delegationTools: Bool? = nil
-    var interactionMode: DelegationInteractionMode? = nil
     var automationTools: Bool? = nil
     var automationContext: AutomationGitHubContext? = nil
+    var delegationTools: Bool? = nil
+    var interactionMode: DelegationInteractionMode? = nil
     /// The model's instance's Launch arguments, checked by `PiLaunchArguments`.
     var launchArgs: [String]?
     /// How Codex, Claude or GitHub Copilot starts; nil for Pi.

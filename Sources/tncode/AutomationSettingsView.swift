@@ -49,24 +49,22 @@ struct AutomationSettingsView: View {
                     updated.enabled = enabled
                     perform { try model.saveAutomation(updated) }
                 }))
-                Menu {
-                    Button("Edit task") { editor = task }
+                T3MenuButton(placement: T3PopupPlacement(align: .end), items: {
+                    var items: [T3MenuItem] = [.item("Edit task") { editor = task }]
                     if !task.trigger.isGitHub {
-                        Button("Run now") { perform { try model.runAutomationNow(task.id) } }
+                        items.append(.item("Run now") { perform { try model.runAutomationNow(task.id) } })
                     }
                     if let id = task.lastThreadID, project?.conversations.contains(where: { $0.id == id && !$0.archived }) == true {
-                        Button("Open latest run") {
+                        items.append(.item("Open latest run") {
                             model.selectConversation(id, in: task.projectID)
                             if model.conversation?.id == id { closeSettings() }
-                        }
+                        })
                     }
-                    Divider()
-                    Button("Delete", role: .destructive) { deleteTarget = task }
-                } label: {
+                    return items + [.separator, .item("Delete", destructive: true) { deleteTarget = task }]
+                }) { _ in
                     Image(systemName: "ellipsis")
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .buttonStyle(T3IconButtonStyle(size: 24))
                 .accessibilityLabel("Scheduled task actions")
             }
         } detail: {
@@ -175,28 +173,26 @@ private struct AutomationEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     TextField("Task name", text: $task.title)
-                    Picker("Project", selection: $task.projectID) {
-                        if !model.projects.contains(where: { $0.id == task.projectID }) {
-                            Text("Project unavailable").tag(task.projectID)
-                        }
-                        ForEach(model.projects) { project in
-                            Text(verbatim: project.displayTitle).tag(project.id)
-                        }
+                        .textFieldStyle(T3TextFieldStyle())
+                    LabeledContent("Project") {
+                        T3Select("Project", selection: $task.projectID, options: projectOptions, verbatim: true)
                     }
-                    Picker("Trigger", selection: $kind) {
-                        ForEach(Kind.allCases) { value in Text(verbatim: value.title).tag(value) }
+                    LabeledContent("Trigger") {
+                        T3Select("Trigger", selection: $kind, options: Kind.allCases.map { ($0, $0.title) }, verbatim: true)
                     }
                     triggerFields
                     promptEditor("Prompt", text: $task.prompt)
                     promptEditor("Fix prompt after approval (optional)", text: $fixPrompt)
-                    Toggle("Enable scheduled task", isOn: $task.enabled)
+                    LabeledContent("Enable scheduled task") {
+                        SettingsSwitch("Enable scheduled task", isOn: $task.enabled)
+                    }
                 }
             }
             if let error { SettingsMessage(error) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save() }
+                Button(isNew ? "Create task" : "Save task") { save() }
                     .buttonStyle(.borderedProminent)
                     .disabled(task.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -204,6 +200,14 @@ private struct AutomationEditor: View {
         .t3Font(.callout)
         .padding(20)
         .frame(width: 540, height: 600)
+    }
+
+    private var projectOptions: [(UUID, String)] {
+        var options = model.projects.map { ($0.id, $0.displayTitle) }
+        if !options.contains(where: { $0.0 == task.projectID }) {
+            options.append((task.projectID, String(localized: "Project unavailable")))
+        }
+        return options
     }
 
     @ViewBuilder

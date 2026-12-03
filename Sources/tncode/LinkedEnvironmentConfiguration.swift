@@ -67,7 +67,7 @@ struct LinkedEnvironmentConfiguration: Decodable, Equatable {
         case .worktree:
             guard project.worktree != nil else { throw LinkedDelegationError.checkoutNotGranted }
         }
-        guard request.runtimeMode.linkRank <= maximumRuntimeMode.linkRank else {
+        guard request.inheritsRuntimeMode == true || request.runtimeMode.linkRank <= maximumRuntimeMode.linkRank else {
             throw LinkedDelegationError.modeNotGranted
         }
         return project
@@ -133,7 +133,7 @@ enum LinkedDelegationError: LocalizedError, Equatable {
     case projectNotGranted
     case checkoutNotGranted
     case modeNotGranted
-    case unknownTask
+    case missingLaunchReceipt
     case changedTask
     case changedGrant
     case invalidTask
@@ -141,7 +141,7 @@ enum LinkedDelegationError: LocalizedError, Equatable {
     case unexpectedResponse
     case http(Int)
     case refused(String)
-    case threadNotFound
+    case threadNotFound, runNotFound
 
     var isLaunchRejection: Bool {
         switch self {
@@ -165,7 +165,7 @@ enum LinkedDelegationError: LocalizedError, Equatable {
         case .projectNotGranted: "Choose one project granted in linked-environments.json."
         case .checkoutNotGranted: "This checkout is outside the grant for the linked project."
         case .modeNotGranted: "The requested runtime mode exceeds the linked environment grant."
-        case .unknownTask: "This remote task has no local launch record."
+        case .missingLaunchReceipt: "This remote task has no local launch record."
         case .changedTask: "This remote task ID already belongs to a different launch request."
         case .changedGrant: "The original environment or pairing grant for this remote task has changed."
         case .invalidTask: "Provide a nonempty task, title, provider instance, and model."
@@ -174,6 +174,7 @@ enum LinkedDelegationError: LocalizedError, Equatable {
         case .http(let status): "The linked environment returned HTTP \(status)."
         case .refused(let code): "The linked environment refused the request (\(code))."
         case .threadNotFound: "The linked environment could not find the task thread."
+        case .runNotFound: "The linked environment could not find the task run."
         }
     }
 }

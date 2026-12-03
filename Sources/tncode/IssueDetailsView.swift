@@ -149,7 +149,7 @@ final class GitHubIssueSession: ObservableObject {
             let receipt = try GitHubIssueReceipt(change: change, before: before)
             var recorded: PendingIssueComment?
             do {
-                try await reader.writeIssue(change, to: reference, issueID: expectedID) { [self] in
+                let result = try await reader.writeIssue(change, to: reference, issueID: expectedID) { [self] in
                     guard isCurrent() else { throw GitHubIssueWriteError.selectionChanged }
                     if case .comment(let pending) = receipt {
                         do {
@@ -160,7 +160,12 @@ final class GitHubIssueSession: ObservableObject {
                         recorded = pending
                     }
                 }
-                if let recorded { clear(recorded) } else { finish(change) }
+                switch result {
+                case .confirmed:
+                    if let recorded { clear(recorded) } else { finish(change) }
+                case .needsReconciliation:
+                    await reconcile(receipt, via: reader, isCurrent: isCurrent)
+                }
             } catch GitHubIssueWriteError.acknowledgementLost {
                 if change.isComment && recorded == nil { throw GitHubIssueWriteError.acknowledgementLost }
                 await reconcile(receipt, via: reader, isCurrent: isCurrent)

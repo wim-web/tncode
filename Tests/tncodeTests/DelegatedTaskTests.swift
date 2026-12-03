@@ -55,6 +55,38 @@ final class DelegatedTaskTests: XCTestCase {
         XCTAssertEqual(fixture.workers.count, 4)
     }
 
+    func testScheduledInvestigationWaitsForChildResultBeforeOfferingFix() async throws {
+        let fixture = try Fixture(permission: .fullAccess)
+        defer { fixture.close() }
+        let model = fixture.open()
+        let task = AutomationTask(projectID: fixture.projectID, prompt: "Investigate",
+                                  fixPrompt: "Apply the approved fix", trigger: .interval(seconds: 600))
+        try model.saveAutomation(task)
+        try model.runAutomationNow(task.id)
+        let investigator = try XCTUnwrap(fixture.workers.last)
+        let threadID = try XCTUnwrap(model.automationTasks.first?.lastThreadID)
+        func stage() -> AutomationRun.Stage? {
+            model.projects.first?.conversations.first(where: { $0.id == threadID })?.automationRun?.stage
+        }
+        investigator.emit(.ready([]))
+        let initial = try XCTUnwrap(investigator.prompts.first)
+        let callID = try investigator.invoke(.delegate, ["task": "Review the source"], turn: initial)
+        try await until { investigator.result(callID) != nil && fixture.workers.count == 2 }
+        investigator.finish(initial)
+        XCTAssertEqual(stage(), .waitingForInvestigationChildren)
+        let child = fixture.workers[1]
+        child.emit(.ready([]))
+        child.finish(try XCTUnwrap(child.prompts.first), reply: "Review complete")
+        try await until { fixture.workers.count == 3 }
+        let continuation = fixture.workers[2]
+        continuation.emit(.ready(investigator.history))
+        let result = try XCTUnwrap(continuation.prompts.first)
+        XCTAssertEqual(stage(), .investigating(result.turnID))
+        XCTAssertTrue(result.text.contains("Review complete"))
+        continuation.finish(result, reply: "Ready for approval")
+        XCTAssertEqual(stage(), .waitingForApproval)
+    }
+
     func testScopedToolsRejectPermissionEscalationAndCancelChild() async throws {
         let fixture = try Fixture(permission: .supervised)
         defer { fixture.close() }
@@ -209,7 +241,7 @@ final class DelegatedTaskTests: XCTestCase {
         }
     }
 
-    @MainActor private final class Fixture {
+    @MainActor final class Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("delegation-\(UUID())")
         let parentID = UUID()
         let otherID = UUID()
@@ -264,7 +296,7 @@ final class DelegatedTaskTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
 
-        private func git(_ arguments: [String]) throws {
+        func git(_ arguments: [String]) throws {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
             process.currentDirectoryURL = checkout
@@ -277,7 +309,7 @@ final class DelegatedTaskTests: XCTestCase {
 }
 
 @MainActor
-private final class DelegationWorker: PiConnection {
+final class DelegationWorker: PiConnection {
     var onEvent: ((PiEvent) -> Void)?
     var onClose: (() -> Void)?
     var history: [ChatMessage] = []

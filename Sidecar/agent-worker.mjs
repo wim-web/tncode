@@ -431,7 +431,7 @@ input.on("line", (line) => {
       return;
     case "delegationToolResult":
       delegation?.respond(command);
-      break;
+      return;
     case "automationToolResult":
       automations?.respond(command);
       return;

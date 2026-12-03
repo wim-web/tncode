@@ -18,7 +18,7 @@ const target = object({
 });
 
 const tools = [
-  ["orchestrator_capabilities", "List providers, models, model options and supported task modes. Give environmentId for a linked environment.",
+  ["orchestrator_capabilities", "List providers, models, task modes and configured machines. Use a linkedEnvironments entry’s environmentId to read that machine’s capabilities.",
     object({ environmentId: string, search: { ...string, maxLength: 200 } }), true],
   ["delegate_task", "Start a child agent with only task. Use shared for this checkout or worktree for a separate checkout from the parent commit. Discover providers and options with orchestrator_capabilities. Completion wakes this thread. Use wait only when this turn needs the result.",
     object({

@@ -2,7 +2,6 @@ import CryptoKit
 import Foundation
 import Security
 
-/// T3's peer link OAuth flow and Streamable HTTP MCP transport.
 final class LinkedEnvironmentHTTP {
     private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -161,6 +160,7 @@ final class LinkedEnvironmentHTTP {
         guard result.id == 1, let reply = result.result else { throw LinkedDelegationError.unexpectedResponse }
         if reply.isError == true {
             switch reply.failure?.code {
+            case "run_not_found": throw LinkedDelegationError.runNotFound
             case "thread_not_found": throw LinkedDelegationError.threadNotFound
             case "capability_denied": throw LinkedDelegationError.refused("capability_denied")
             case "runtime_mode_escalation_denied": throw LinkedDelegationError.modeNotGranted

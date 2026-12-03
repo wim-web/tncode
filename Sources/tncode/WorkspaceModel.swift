@@ -4988,7 +4988,7 @@ final class WorkspaceModel: ObservableObject {
                                     pullRequestTools: !imported && !thread.archived && !thread.workingLocation.needsWorktree
                                         && thread.automationRun?.context == nil && config?.supportsTools == true,
                                     automationTools: !imported && !thread.archived && !project.isScratch &&
-                                        thread.automationRun == nil && config?.supportsTools == true,
+                                        thread.automationRun == nil && thread.delegatedPermission == nil && config?.supportsTools == true,
                                     automationContext: automationContext,
                                     delegationTools: !imported && !thread.archived && !thread.workingLocation.needsWorktree
                                         && thread.automationRun?.context == nil && config?.supportsTools == true,
@@ -6461,6 +6461,10 @@ extension WorkspaceModel {
             throw WorkspaceError(String(localized: "Writing is available for issues in the selected checkout’s GitHub repository."))
         }
 
+        let ownerPermission = owner.thread.toolPermission(in: owner.project)
+        let targetPermission = target.thread.toolPermission(in: target.project)
+        let connectionPermission = process === worker ? connectedPermission : parkedTurns[key.threadID]?.permission
+        let permission = ownerPermission.limited(by: connectionPermission ?? .supervised)
         let validate: @MainActor () throws -> Void = {
             try Task.checkCancellation()
             guard self.appToolTurnIsRunning(key, turnID: request.turnID, worker: worker),
@@ -6468,8 +6472,8 @@ extension WorkspaceModel {
                   let liveProject = self.workspace.projects.first(where: { $0.id == projectID }),
                   liveOwner.thread.workingLocation.directory(in: liveOwner.project) == ownerDirectory,
                   liveTarget.thread.workingLocation.directory(in: liveTarget.project) == targetDirectory,
-                  liveOwner.project.toolPermission == owner.project.toolPermission,
-                  liveTarget.project.toolPermission == target.project.toolPermission,
+                  liveOwner.thread.toolPermission(in: liveOwner.project) == ownerPermission,
+                  liveTarget.thread.toolPermission(in: liveTarget.project) == targetPermission,
                   liveProject.toolPermission == project.toolPermission, liveProject.path == project.path else {
                 throw GitHubIssueWriteError.selectionChanged
             }
@@ -6481,8 +6485,10 @@ extension WorkspaceModel {
         }
         if tool.needsApproval {
             try validate()
-            if owner.project.toolPermission != .fullAccess || project.toolPermission != .fullAccess
-                || target.project.toolPermission != .fullAccess {
+            guard owner.thread.delegatedInteractionMode != .plan else {
+                throw WorkspaceError("This tool requires Default interaction mode.")
+            }
+            if permission != .fullAccess || project.toolPermission != .fullAccess || targetPermission != .fullAccess {
                 var approvalTarget = reference?.url.absoluteString ?? repository?.cliName ?? directory
                 if tool == .link || tool == .unlink {
                     approvalTarget += "\n" + target.thread.title + " (\(target.thread.id.uuidString))"
@@ -7255,15 +7261,20 @@ extension WorkspaceModel {
             let capabilities: DelegationCapabilities
             if let environment = args.environmentId {
                 guard let remoteDelegationClient else { throw WorkspaceError("Linked environments are unavailable.") }
-                capabilities = try await remoteDelegationClient.capabilities(environmentId: environment)
+                capabilities = try await remoteDelegationClient.capabilities(environmentId: environment, search: args.search)
             } else {
                 capabilities = delegationCapabilities(inheriting: parentModel)
             }
             let connectionPermission = process === worker ? connectedPermission : parkedTurns[key.threadID]?.permission
             let permission = state.thread.toolPermission(in: state.project).limited(by: connectionPermission ?? .supervised)
                 .compatible(with: parentModel.provider)
-            return (try delegationCapabilitiesResult(capabilities, search: args.search, parent: key, model: parentModel,
-                permission: permission, interaction: state.thread.delegatedInteractionMode ?? .default), nil)
+            var result = try delegationCapabilitiesResult(capabilities, search: args.search, parent: key, model: parentModel,
+                permission: permission, interaction: state.thread.delegatedInteractionMode ?? .default)
+            if args.environmentId == nil, let client = remoteDelegationClient {
+                do { result["linkedEnvironments"] = try client.environments().map { try delegationJSON($0) } }
+                catch { result["linkedEnvironmentError"] = error.localizedDescription }
+            }
+            return (result, nil)
         case .status, .cancel:
             let args = try request.arguments(DelegationLookup.self)
             guard let task = delegationTask(args.taskId), task.parentThreadID == key.threadID, task.projectID == key.projectID else {
@@ -7368,7 +7379,7 @@ extension WorkspaceModel {
                 return result
             }
             return ["providerInstanceId": provider.providerInstanceId, "driverKind": provider.driverKind,
-                    "displayName": provider.label, "models": models, "omittedModels": max(0, matches.count - limit),
+                    "displayName": provider.label, "models": models, "omittedModels": (provider.omittedModels ?? 0) + max(0, matches.count - limit),
                     "runtimeModes": provider.runtimeModes.map(\.rawValue),
                     "interactionModes": provider.interactionModes.map(\.rawValue),
                     "canRunChildTask": true, "canRunCrossProviderChildTask": true, "constraints": [String]()]
@@ -7481,7 +7492,7 @@ extension WorkspaceModel {
             try validateDelegationPrompt(args.task, settings: parentModel)
             let repository: String?
             if args.target?.projectId == nil {
-                repository = try await makeGitHubReader(directory).repository().cliName
+                repository = try await makeGitHubReader(directory).repository().slug
             } else { repository = nil }
             try Task.checkCancellation()
             guard appToolTurnIsRunning(parent, turnID: turnID, worker: worker),
@@ -7493,12 +7504,18 @@ extension WorkspaceModel {
             if let clientRequestID, let existing = delegatedTasks(for: parent.threadID).first(where: {
                 $0.clientRequestID == clientRequestID
             }) { return existing }
+            let instance = providerID ?? parentModel.provider.rawValue
+            let inheritsProvider = instance == parentModel.provider.rawValue
+            guard let model = args.target?.model ?? (inheritsProvider ? parentModel.model : nil) else {
+                throw WorkspaceError("Choose a model from the linked environment’s orchestrator_capabilities.")
+            }
             let request = RemoteDelegationStart(address: .init(environmentId: environment, taskId: id),
                 projectId: args.target?.projectId, repository: repository,
-                providerInstanceId: providerID ?? parentModel.provider.rawValue, model: args.target?.model ?? providerID.flatMap(Provider.init(rawValue:))?.defaultModel ?? parentModel.model,
-                options: args.target?.options ?? (providerID == nil ? delegationOptions(parentModel) : nil),
+                providerInstanceId: instance, model: model,
+                options: args.target?.options ?? (inheritsProvider && model == parentModel.model ? delegationOptions(parentModel) : nil),
                 task: args.task, title: title, role: args.role?.rawValue, isolation: isolation,
-                runtimeMode: requestedPermission.delegationMode, interactionMode: interactionMode)
+                runtimeMode: requestedPermission.delegationMode, interactionMode: interactionMode,
+                inheritsRuntimeMode: args.runtimeMode == nil || args.runtimeMode == "inherit")
             var task = DelegatedTask(id: id, projectID: parent.projectID, parentThreadID: parent.threadID,
                 parentTurnID: turnID, childThreadID: nil, clientRequestID: clientRequestID, title: title,
                 role: args.role?.rawValue, model: parentModel, permission: requestedPermission, isolation: isolation,
@@ -7666,7 +7683,7 @@ extension WorkspaceModel {
                 try openDelegationWorker(key)
             }
         } catch is CancellationError {
-            // A pinned checkout and pending launch can be recovered after restart.
+            return
         } catch {
             completeDelegation(id, as: .failed, summary: error.localizedDescription)
         }
@@ -7743,6 +7760,7 @@ extension WorkspaceModel {
                 if let waiting = localDelegation(for: turn.thread), waiting.waitingForChildResults == true {
                     try recordDelegationRun(waiting.id, runID: turn.turnID)
                 }
+                try resumeAutomationAfterChildren(turn.thread, turnID: turn.turnID)
                 prompt = task.completionPrompt(link: delegationLink(task))
             }
             try turn.worker.send(SendPrompt(turnID: turn.turnID, text: prompt, queuedID: task.id))
@@ -7824,6 +7842,7 @@ extension WorkspaceModel {
                 if let waiting = localDelegation(for: key), waiting.waitingForChildResults == true {
                     try recordDelegationRun(waiting.id, runID: runID)
                 }
+                try resumeAutomationAfterChildren(key, turnID: runID)
                 try beginTurn(task.completionPrompt(link: delegationLink(task)), using: process, queuedID: task.id,
                               watchWake: true, turnID: runID)
             } else if connectedThread != key {
@@ -7957,10 +7976,10 @@ extension WorkspaceModel {
               let request = task.remoteRequest, let remoteDelegationClient else { return false }
         do {
             let snapshot: RemoteDelegationSnapshot
-            if task.remoteSnapshot == nil {
-                snapshot = try await remoteDelegationClient.start(request)
-            } else if task.cancelRequestedAt != nil {
+            if task.cancelRequestedAt != nil {
                 snapshot = try await remoteDelegationClient.cancel(request.address, reason: task.cancelReason)
+            } else if task.remoteSnapshot == nil {
+                snapshot = try await remoteDelegationClient.start(request)
             } else {
                 snapshot = try await remoteDelegationClient.status(request.address)
             }
@@ -7983,6 +8002,10 @@ extension WorkspaceModel {
             return true
         } catch is CancellationError {
             return false
+        } catch let error as LinkedDelegationError where error.isLaunchRejection ||
+            [.pairingRequired, .threadNotFound, .runNotFound, .http(401), .http(403)].contains(error) {
+            completeDelegation(id, as: .failed, summary: error.localizedDescription)
+            return delegationTask(id)?.status.isTerminal == false
         } catch let error as RemoteDelegationRejected {
             completeDelegation(id, as: .failed, summary: error.localizedDescription)
             return delegationTask(id)?.status.isTerminal == false
@@ -7991,7 +8014,7 @@ extension WorkspaceModel {
         }
     }
 
-    /// The transport authenticates and authorizes sourceEnvironmentID before dispatching any of these methods.
+    /// Only an authenticated peer may supply the source environment ID.
     func startLinkedDelegation(_ request: RemoteDelegationStart, sourceEnvironmentID: String) async throws
         -> RemoteDelegationSnapshot {
         recoverDelegation()
@@ -8007,7 +8030,7 @@ extension WorkspaceModel {
         } else if request.projectId == nil, let repository = request.repository {
             var matches: [UUID] = []
             for project in workspace.projects where project.detached != true && !project.isScratch && project.folderIsAvailable {
-                if (try? await makeGitHubReader(project.path).repository().cliName) == repository { matches.append(project.id) }
+                if (try? await makeGitHubReader(project.path).repository().slug) == repository { matches.append(project.id) }
             }
             guard matches.count == 1, let match = matches.first else {
                 throw RemoteDelegationRejected(message: "Choose a project in the linked environment.")
@@ -8260,7 +8283,6 @@ extension WorkspaceModel {
     private func claimAutomation(_ key: ThreadKey, turnID: UUID, model: ModelSettings?) throws -> String? {
         guard let state = automationState(key), var run = state.thread.automationRun,
               let prompt = run.claim(turnID: turnID) else { return nil }
-        // Saving the claim before transmission gives each stage at-most-once delivery across restarts.
         try storeAutomationRun(run, in: key, model: model)
         return prompt
     }
@@ -8295,10 +8317,21 @@ extension WorkspaceModel {
         return true
     }
 
+    private func resumeAutomationAfterChildren(_ key: ThreadKey, turnID: UUID) throws {
+        guard var run = automationState(key)?.thread.automationRun else { return }
+        switch run.stage {
+        case .waitingForInvestigationChildren: run.stage = .investigating(turnID)
+        case .waitingForFixChildren: run.stage = .fixing(turnID)
+        default: return
+        }
+        try storeAutomationRun(run, in: key)
+    }
+
     private func finishAutomationTurn(_ key: ThreadKey, turnID: UUID, failure: String?, completed: Bool) {
         guard var run = automationState(key)?.thread.automationRun, run.stage.turnID == turnID else { return }
         let failure = failure ?? (completed ? nil : String(localized: "The scheduled turn stopped before it finished."))
-        run.conclude(turnID: turnID, failure: failure)
+        let waiting = delegatedTasks(for: key.threadID).contains { !$0.status.isTerminal || $0.needsDelivery }
+        run.conclude(turnID: turnID, failure: failure, waitingForChildren: waiting)
         do { try storeAutomationRun(run, in: key) }
         catch { self.error = error.localizedDescription }
         if run.stage == .waitingForApproval { wakeThread(key) }
@@ -8379,7 +8412,7 @@ extension WorkspaceModel {
         async throws -> [String: Any] {
         guard let source = projects.first(where: { $0.id == key.projectID }),
               let thread = source.conversations.first(where: { $0.id == key.threadID && !$0.archived }),
-              thread.automationRun == nil else { throw WorkspaceError("Scheduled task tools are unavailable in this thread.") }
+              thread.automationRun == nil, thread.delegatedPermission == nil else { throw WorkspaceError("Scheduled task tools are unavailable in this thread.") }
         let input = try request.arguments()
         guard let target = projects.first(where: { $0.id == (input.projectId ?? source.id) }) else {
             throw WorkspaceError("Choose a registered project.")
@@ -8407,7 +8440,6 @@ extension WorkspaceModel {
                                         details: "\(target.displayTitle)\n\n" + String(decoding: preview, as: UTF8.self),
                                         title: String(localized: "Save this scheduled task?"))
             try await requireAutomationToolApproval(approval, for: existing, key: key, worker: worker)
-            // A once schedule can become due while the user reviews its configuration.
             return automationToolFields(try saveApprovedAutomation(validated, previous: existing))
         case .delete:
             guard let existing else { throw WorkspaceError("Choose an existing scheduled task.") }
