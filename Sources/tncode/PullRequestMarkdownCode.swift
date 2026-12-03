@@ -7,12 +7,9 @@ struct PullRequestMarkdownCode: View {
 
     @Environment(\.t3Typography) private var typography
     @State private var wraps = true
-    @State private var highlight = HighlightCache()
 
     var body: some View {
-        let codeText = Text(highlight.value(for: code, language: language, palette: palette))
-            .t3CodeFont()
-            .foregroundStyle(palette.foreground)
+        let codeText = PullRequestSyntaxText(code: code, language: language, palette: palette)
             .lineSpacing(CGFloat(typography.codeSize) * 0.18)
             .padding(.horizontal, 15)
             .padding(.top, 5)
@@ -56,6 +53,20 @@ struct PullRequestMarkdownCode: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.codeBackground, in: RoundedRectangle(cornerRadius: 8))
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.codeBorder) }
+    }
+
+}
+
+struct PullRequestSyntaxText: View {
+    let code: String
+    let language: String?
+    let palette: T3Palette
+    @State private var highlight = HighlightCache()
+
+    var body: some View {
+        Text(highlight.value(for: code, language: language, palette: palette))
+            .t3CodeFont()
+            .foregroundStyle(palette.foreground)
     }
 
     private final class HighlightCache {
@@ -102,7 +113,7 @@ enum PullRequestMarkdownSyntax {
 
     private static let slashComments = #"\/\/[^\r\n]*|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|\z)"#
     private static let hashComment = #"#[^\r\n]*"#
-    private static let tokens = #"(?<string>"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|`[^`\r\n]*`)|\b(?<number>(?:0[xX][\da-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?))\b|(?<operator>[=+\-!<>%*&|^~]+)|(?<word>\b[A-Za-z_][A-Za-z_0-9]*\b)"#
+    private static let tokens = #"(?<string>"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|`[^`\r\n]*`)|\b(?<number>(?:0[xX][\da-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?))\b|(?<operator>[=+\-!<>%*&|^~]+)|(?<assignment>\b[A-Za-z_][A-Za-z_0-9]*\b(?=[ \t]*=(?![=>])))|(?<word>\b[A-Za-z_][A-Za-z_0-9]*\b)"#
     private static let slashLanguages: Set<String> = [
         "swift", "c", "cpp", "c++", "h", "objc", "cs", "csharp", "go", "java", "js", "javascript",
         "jsx", "json", "jsonc", "kotlin", "kt", "php", "rust", "rs", "ts", "typescript", "tsx",
@@ -142,6 +153,9 @@ enum PullRequestMarkdownSyntax {
             let color: Color
             if match.range(withName: "comment").location != NSNotFound {
                 color = colors.comment
+            } else if match.range(withName: "assignment").location != NSNotFound {
+                color = colors.declaration
+                followsDeclaration = false
             } else if match.range(withName: "word").location != NSNotFound {
                 let word = String(code[range])
                 if keywords.contains(word) {

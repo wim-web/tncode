@@ -64,6 +64,9 @@ struct PullRequestFileDiffView: View {
 
     @Environment(\.pullRequestPanelActions) private var actions
     @Environment(\.t3Typography) private var typography
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var themes
+    private var palette: T3Palette { T3Palette(colorScheme, themes) }
     @State private var first: Address?
     @State private var selection: PullRequestDiff.Selection?
     @State private var editor: NoteEditor?
@@ -379,8 +382,8 @@ struct PullRequestFileDiffView: View {
     }
 
     private func lineText(_ line: PullRequestDiff.Line) -> some View {
-        Text(verbatim: line.text.isEmpty ? " " : line.text.replacingOccurrences(of: "\t", with: "    "))
-            .t3CodeFont()
+        PullRequestSyntaxText(code: line.text.isEmpty ? " " : line.text.replacingOccurrences(of: "\t", with: "    "),
+                              language: (file.path as NSString).pathExtension, palette: palette)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -431,16 +434,16 @@ struct PullRequestFileDiffView: View {
     private func changeColor(_ line: PullRequestDiff.Line) -> Color {
         switch line.kind {
         case .context: .clear
-        case .addition: .green
-        case .removal: .red
+        case .addition: palette.success
+        case .removal: palette.destructiveForeground
         }
     }
 
     private func lineColor(_ line: PullRequestDiff.Line) -> Color {
         switch line.kind {
         case .context: .clear
-        case .addition: .green.opacity(0.09)
-        case .removal: .red.opacity(0.08)
+        case .addition: palette.isDefaultTheme ? Color(hex: palette.isDark ? 0x02110B : 0xECF9F4) : palette.success.opacity(0.1)
+        case .removal: palette.isDefaultTheme ? Color(hex: palette.isDark ? 0x170705 : 0xFEF0F0) : palette.destructiveForeground.opacity(0.1)
         }
     }
 
