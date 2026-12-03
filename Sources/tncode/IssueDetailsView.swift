@@ -4,6 +4,11 @@ import SwiftUI
 final class GitHubIssueSessions: ObservableObject {
     private var sessions: [GitHubIssueReference: GitHubIssueSession] = [:]
     @Published private(set) var editedTitles: [GitHubIssueReference: String] = [:]
+    @Published private(set) var listChange: (repository: GitHubRepository, id: UUID)?
+
+    func issueListChanged(in repository: GitHubRepository) {
+        listChange = (repository, UUID())
+    }
 
     private let store: () throws -> WorkspaceStore
 
@@ -11,8 +16,12 @@ final class GitHubIssueSessions: ObservableObject {
 
     func session(for reference: GitHubIssueReference) -> GitHubIssueSession {
         if let session = sessions[reference] { return session }
-        let session = GitHubIssueSession(reference: reference, store: store) { [weak self] title in
-            self?.editedTitles[reference] = title
+        let session = GitHubIssueSession(reference: reference, store: store) { [weak self] change in
+            switch change {
+            case .title(let title): self?.editedTitles[reference] = title
+            case .state, .membership(.labels, _, _): self?.issueListChanged(in: reference.repository)
+            default: break
+            }
         }
         sessions[reference] = session
         return session
@@ -45,15 +54,16 @@ final class GitHubIssueSession: ObservableObject {
     @Published private var operation = Operation.idle
     @Published var edit: Edit?
     @Published var comment = ""
-    private let didEditTitle: (String) -> Void
+    private let didWrite: (GitHubIssueChange) -> Void
 
     private let reference: GitHubIssueReference
     private let store: () throws -> WorkspaceStore
 
-    init(reference: GitHubIssueReference, store: @escaping () throws -> WorkspaceStore, didEditTitle: @escaping (String) -> Void) {
+    init(reference: GitHubIssueReference, store: @escaping () throws -> WorkspaceStore,
+         didWrite: @escaping (GitHubIssueChange) -> Void) {
         self.reference = reference
         self.store = store
-        self.didEditTitle = didEditTitle
+        self.didWrite = didWrite
         restorePendingComment()
     }
 
@@ -103,52 +113,80 @@ final class GitHubIssueSession: ObservableObject {
 
     func submit(_ change: GitHubIssueChange, expectedID: String,
                 via reader: GitHubReader, isCurrent: @escaping @MainActor () -> Bool) {
-        guard !locked, isCurrent() else { return }
-        do {
-            try change.validate()
-        } catch {
-            operationError = error.localizedDescription
-            return
-        }
-        operation = .sending
-        operationError = nil
         Task {
             do {
-                _ = try await reader.repository(matching: reference.repository)
-                let before = try await reader.issueSnapshot(for: reference)
-                guard before.activity.id == expectedID else { throw GitHubIssueWriteError.selectionChanged }
-                guard change.isComment || before.activity.viewerCanUpdate else { throw GitHubIssueWriteError.editDenied }
-                _ = try await reader.repository(matching: reference.repository)
-                guard isCurrent() else { throw GitHubIssueWriteError.selectionChanged }
-                if change.matches(title: before.activity.title, body: before.activity.body) {
-                    finish(change)
-                    return
-                }
-                let receipt = try GitHubIssueReceipt(change: change, before: before)
-                var recorded: PendingIssueComment?
-                do {
-                    try await reader.writeIssue(change, to: reference) { [self] in
-                        guard isCurrent() else { throw GitHubIssueWriteError.selectionChanged }
-                        if case .comment(let pending) = receipt {
-                            do {
-                                try store().setPendingIssueComment(pending, for: reference)
-                            } catch {
-                                throw WorkspaceError(String(localized: "Couldn’t save the comment receipt before posting. \(error.localizedDescription)"))
-                            }
-                            recorded = pending
-                        }
-                    }
-                    if let recorded { clear(recorded) } else { finish(change) }
-                } catch GitHubIssueWriteError.acknowledgementLost {
-                    if change.isComment && recorded == nil { throw GitHubIssueWriteError.acknowledgementLost }
-                    await reconcile(receipt, via: reader, isCurrent: isCurrent)
-                } catch {
-                    if let recorded { clear(recorded, rejection: error.localizedDescription) } else { throw error }
-                }
+                try await perform(change, expectedID: expectedID, via: reader, isCurrent: isCurrent)
             } catch {
-                fail(error)
+                if !locked && isCurrent() { operationError = error.localizedDescription }
             }
         }
+    }
+
+    func perform(_ change: GitHubIssueChange, expectedID: String, via reader: GitHubReader,
+                 isCurrent: @escaping @MainActor () -> Bool) async throws {
+        guard isCurrent() else { throw GitHubIssueWriteError.selectionChanged }
+        try change.validate()
+        if case .unconfirmed(let receipt) = operation, receipt.matches(change, issueID: expectedID) {
+            await reconcile(receipt, via: reader, isCurrent: isCurrent)
+            try requireConfirmed()
+            return
+        }
+        guard !locked else { throw GitHubIssueWriteError.writeInProgress }
+        operation = .sending
+        operationError = nil
+        do {
+            _ = try await reader.repository(matching: reference.repository)
+            let before = try await reader.issueSnapshot(for: reference)
+            guard before.activity.id == expectedID else { throw GitHubIssueWriteError.selectionChanged }
+            let statuses = try await statuses(for: change, snapshot: before, via: reader)
+            try change.checkPermission(before, statuses: statuses)
+            _ = try await reader.repository(matching: reference.repository)
+            guard isCurrent() else { throw GitHubIssueWriteError.selectionChanged }
+            if change.matches(before.activity, statuses: statuses) {
+                finish(change)
+                return
+            }
+            let receipt = try GitHubIssueReceipt(change: change, before: before)
+            var recorded: PendingIssueComment?
+            do {
+                let result = try await reader.writeIssue(change, to: reference, issueID: expectedID) { [self] in
+                    guard isCurrent() else { throw GitHubIssueWriteError.selectionChanged }
+                    if case .comment(let pending) = receipt {
+                        do {
+                            try store().setPendingIssueComment(pending, for: reference)
+                        } catch {
+                            throw WorkspaceError(String(localized: "Couldn’t save the comment receipt before posting. \(error.localizedDescription)"))
+                        }
+                        recorded = pending
+                    }
+                }
+                switch result {
+                case .confirmed:
+                    if let recorded { clear(recorded) } else { finish(change) }
+                case .needsReconciliation:
+                    await reconcile(receipt, via: reader, isCurrent: isCurrent)
+                }
+            } catch GitHubIssueWriteError.acknowledgementLost {
+                if change.isComment && recorded == nil { throw GitHubIssueWriteError.acknowledgementLost }
+                await reconcile(receipt, via: reader, isCurrent: isCurrent)
+            } catch {
+                if let recorded { clear(recorded, rejection: error.localizedDescription) } else { throw error }
+            }
+        } catch {
+            fail(error)
+            throw error
+        }
+        try requireConfirmed()
+    }
+
+    private func requireConfirmed() throws {
+        if let operationError { throw WorkspaceError(operationError) }
+    }
+
+    private func statuses(for change: GitHubIssueChange, snapshot: GitHubIssueSnapshot,
+                          via reader: GitHubReader) async throws -> GitHubIssueStatuses {
+        guard change.needsStatuses else { return .unavailable }
+        return try await reader.issueStatuses(for: reference, issueID: snapshot.activity.id)
     }
 
     func check(via reader: GitHubReader, isCurrent: @escaping @MainActor () -> Bool) {
@@ -180,7 +218,8 @@ final class GitHubIssueSession: ObservableObject {
                 clear(pending)
             case .edit(let change, let issueID):
                 guard current.activity.id == issueID else { throw GitHubIssueWriteError.selectionChanged }
-                if change.matches(title: current.activity.title, body: current.activity.body) {
+                let statuses = try await statuses(for: change, snapshot: current, via: reader)
+                if change.matches(current.activity, statuses: statuses) {
                     finish(change)
                 } else {
                     fail(GitHubIssueWriteError.editUnconfirmed)
@@ -209,15 +248,18 @@ final class GitHubIssueSession: ObservableObject {
     }
 
     private func finish(_ change: GitHubIssueChange) {
-        if change.isComment {
-            comment = ""
-        } else {
+        switch change {
+        case .comment(let body):
+            if comment.utf8.elementsEqual(body.utf8) { comment = "" }
+        case .title, .description:
             edit = nil
-            if case .title(let title) = change { didEditTitle(title) }
+        case .state, .membership:
+            break
         }
         operation = .idle
         operationError = nil
         revision += 1
+        didWrite(change)
     }
 
     private func fail(_ error: Error) {
@@ -231,6 +273,7 @@ struct IssueDetailsView: View {
         let issue: GitHubIssueDetails
         let snapshot: GitHubIssueSnapshot?
         let writeBlocked: String?
+        let statuses: GitHubIssueStatuses?
     }
 
     private struct Reload: Hashable {
@@ -253,6 +296,7 @@ struct IssueDetailsView: View {
     @State private var readError: String?
     @State private var presentation = UUID()
     @State private var previewDescription = false
+    @State private var memberPicker: GitHubIssueCollection?
 
     var body: some View {
         Group {
@@ -302,8 +346,12 @@ struct IssueDetailsView: View {
                 }
             }
             HStack {
-                Text(GitHubItemState.label(issue.state, isDraft: false))
-                    .accessibilityIdentifier("issue-detail-state")
+                if let activity {
+                    stateControl(activity, loaded: loaded)
+                } else {
+                    Text(GitHubItemState.label(issue.state, isDraft: false))
+                        .accessibilityIdentifier("issue-detail-state")
+                }
                 if let login = issue.author?.login, !login.isEmpty {
                     Text(verbatim: "· @\(login)")
                         .accessibilityIdentifier("issue-detail-author")
@@ -311,13 +359,16 @@ struct IssueDetailsView: View {
             }
             .t3Font(.callout)
             .foregroundStyle(.secondary)
-            if !issue.labels.isEmpty {
+            if let activity {
+                membership(.labels, activity: activity, loaded: loaded)
+                membership(.assignees, activity: activity, loaded: loaded)
+            } else if !issue.labels.isEmpty {
                 Text(verbatim: issue.labels.map(\.name).joined(separator: ", "))
                     .t3Font(.callout)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("issue-detail-labels")
             }
-            issueActions(issue)
+            issueActions(loaded)
             if let readError { errorAndRetry(readError) }
             if let error = session.operationError {
                 Text(error)
@@ -425,8 +476,89 @@ struct IssueDetailsView: View {
         }
     }
 
-    private func issueActions(_ issue: GitHubIssueDetails) -> some View {
-        HStack {
+    @ViewBuilder
+    private func stateControl(_ issue: GitHubIssueActivity, loaded: Loaded) -> some View {
+        let current = loaded.statuses?.current ?? issue.standardState
+        let options = loaded.statuses?.states.filter { option in
+            option != current && loaded.statuses?.allows(option, for: issue) == true
+        } ?? []
+        if loaded.writeBlocked == nil, !options.isEmpty {
+            T3MenuButton(placement: T3PopupPlacement(align: .start), items: {
+                options.map { state in
+                    T3MenuItem(title: state.label, isVerbatim: true, action: { submit(.state(state), loaded: loaded) })
+                }
+            }) { _ in
+                Label(current.label, systemImage: issue.isClosed ? "checkmark.circle" : "circle.dotted")
+            }
+            .buttonStyle(T3SmallButtonStyle())
+            .help("Change issue state")
+            .disabled(session.locked || loading)
+            .accessibilityIdentifier("issue-detail-state")
+        } else {
+            Text(current.label)
+                .accessibilityIdentifier("issue-detail-state")
+        }
+    }
+
+    private func membership(_ collection: GitHubIssueCollection, activity: GitHubIssueActivity, loaded: Loaded) -> some View {
+        let members = collection.members(of: activity)
+        let isLabels = collection == .labels
+        let canTriage = loaded.writeBlocked == nil && loaded.snapshot?.canTriage == true
+        let label = isLabels ? String(localized: "Change labels") : String(localized: "Change assignees")
+        let pickerShown = Binding(get: { memberPicker == collection }, set: { memberPicker = $0 ? collection : nil })
+        return HStack(spacing: 8) {
+            Label(isLabels ? String(localized: "Labels") : String(localized: "Assignees"),
+                  systemImage: isLabels ? "tag" : "person.2")
+                .frame(minWidth: 96, alignment: .leading)
+                .foregroundStyle(.secondary)
+            if members.nodes.isEmpty {
+                Text("None").foregroundStyle(.secondary)
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 5) {
+                        ForEach(members.nodes) { member in
+                            if isLabels {
+                                GitHubLabelBadge(label: .init(name: member.name, color: member.color))
+                            } else {
+                                PullRequestAvatar(login: member.name)
+                                Text(verbatim: member.name).lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .accessibilityIdentifier("issue-detail-\(collection.rawValue)")
+            }
+            if canTriage {
+                Button { memberPicker = collection } label: { LucideIcon(.plus, size: 12) }
+                    .buttonStyle(T3IconButtonStyle(size: 20))
+                    .help(label)
+                    .accessibilityLabel(label)
+                    .accessibilityIdentifier("issue-change-\(collection.rawValue)")
+                    .disabled(session.locked || loading)
+                    .popover(isPresented: pickerShown) {
+                        GitHubIssueMemberPicker(collection: collection, current: members, reader: reader,
+                                                repository: loaded.issue.reference.repository) { member, present in
+                            memberPicker = nil
+                            submit(.membership(collection, id: member.id, present: present), loaded: loaded)
+                        }
+                    }
+            }
+        }
+        .t3Font(size: 12)
+        .frame(minHeight: 24)
+    }
+
+    private func issueActions(_ loaded: Loaded) -> some View {
+        let issue = loaded.issue
+        return HStack {
+            if let activity = loaded.snapshot?.activity, loaded.writeBlocked == nil,
+               activity.isClosed ? activity.viewerCanReopen : activity.viewerCanClose {
+                let state: GitHubIssueState = activity.isClosed ? .open : .closed
+                Button(activity.isClosed ? "Reopen issue" : "Close issue") { submit(.state(state), loaded: loaded) }
+                    .accessibilityIdentifier(activity.isClosed ? "issue-reopen" : "issue-close")
+                    .disabled(session.locked || loading)
+            }
             if let isLinked, let changeLink {
                 let linked = isLinked(issue.reference)
                 Button(linked ? "Unlink from thread" : "Link to thread") { changeLink(issue.reference, linked) }
@@ -526,7 +658,7 @@ struct IssueDetailsView: View {
                 snapshot = try await reader.issueSnapshot(for: issue.reference)
             } catch {
                 guard !Task.isCancelled else { return }
-                loaded = Loaded(issue: issue, snapshot: nil, writeBlocked: error.localizedDescription)
+                loaded = Loaded(issue: issue, snapshot: nil, writeBlocked: error.localizedDescription, statuses: nil)
                 readError = nil
                 return
             }
@@ -534,8 +666,16 @@ struct IssueDetailsView: View {
             guard !Task.isCancelled else { return }
             let blocked = repository == issue.reference.repository
                 ? nil : String(localized: "Writing is available for issues in the selected checkout’s GitHub repository.")
-            loaded = Loaded(issue: issue, snapshot: snapshot, writeBlocked: blocked)
-            readError = nil
+            do {
+                let statuses = try await reader.issueStatuses(for: issue.reference, issueID: snapshot.activity.id)
+                guard !Task.isCancelled else { return }
+                loaded = Loaded(issue: issue, snapshot: snapshot, writeBlocked: blocked, statuses: statuses)
+                readError = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                loaded = Loaded(issue: issue, snapshot: snapshot, writeBlocked: blocked, statuses: nil)
+                readError = error.localizedDescription
+            }
         } catch {
             guard !Task.isCancelled else { return }
             readError = error.localizedDescription

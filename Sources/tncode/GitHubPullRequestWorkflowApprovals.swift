@@ -31,6 +31,26 @@ extension GitHubReader {
     func pullRequestWorkflowRunsAwaitingApproval(
         on lifecycle: GitHubPullRequestLifecycle
     ) async throws -> [GitHubWorkflowApprovalRun] {
+        let pr = lifecycle.pullRequest
+        guard lifecycle.shouldCheckWorkflowRuns,
+              let source = pr.headRepository.flatMap({ GitHubRepository(nameWithOwner: $0.nameWithOwner) }) else { return [] }
+        return try await workflowRunsAwaitingApproval(
+            for: lifecycle.reference, headSHA: pr.headRefOid, headBranch: pr.headRefName, source: source
+        )
+    }
+
+    func pullRequestWorkflowRunsAwaitingApproval(
+        on details: GitHubPullRequestDetails
+    ) async throws -> [GitHubWorkflowApprovalRun] {
+        guard let source = details.headRepository else { return [] }
+        return try await workflowRunsAwaitingApproval(
+            for: details.reference, headSHA: details.headOID, headBranch: details.headRef, source: source
+        )
+    }
+
+    private func workflowRunsAwaitingApproval(
+        for reference: GitHubPullRequestReference, headSHA: String, headBranch: String, source: GitHubRepository
+    ) async throws -> [GitHubWorkflowApprovalRun] {
         struct Runs: Decodable {
             let totalCount: Int
             let workflowRuns: [GitHubWorkflowApprovalRun]
@@ -40,29 +60,31 @@ extension GitHubReader {
                 case workflowRuns = "workflow_runs"
             }
         }
-        let pr = lifecycle.pullRequest
-        guard lifecycle.shouldCheckWorkflowRuns, let source = pr.headRepository?.nameWithOwner,
-              !source.isEmpty, !pr.headRefName.isEmpty else { return [] }
+        guard !headSHA.isEmpty, !headBranch.isEmpty else { return [] }
 
-        let reference = lifecycle.reference
         let response: Runs = try await read(
             ["api", "repos/\(reference.repository.slug)/actions/runs", "--hostname", "github.com", "--method", "GET",
-             "-f", "event=pull_request", "-f", "status=action_required", "-f", "head_sha=\(pr.headRefOid)",
-             "-f", "branch=\(pr.headRefName)", "-f", "per_page=100"],
+             "-f", "event=pull_request", "-f", "status=action_required", "-f", "head_sha=\(headSHA)",
+             "-f", "branch=\(headBranch)", "-f", "per_page=100"],
             for: .pullRequests, reportCommandFailure: true
         )
         guard response.totalCount == response.workflowRuns.count else {
             throw GitHubPullRequestActionError.unsafeWorkflowMatch
         }
-        let runs = response.workflowRuns.filter { run in
+        let matchingHead = response.workflowRuns.filter { run in
             run.id > 0 && (run.status == "action_required" || run.conclusion == "action_required")
-                && run.headSHA == pr.headRefOid && run.headBranch == pr.headRefName
-                && run.headRepository?.fullName.lowercased() == source.lowercased()
-                && (run.pullRequests ?? []).allSatisfy { $0.number == reference.number }
+                && run.headSHA == headSHA && run.headBranch == headBranch
+                && run.headRepository?.fullName.lowercased() == source.slug
+        }
+        if source == reference.repository, matchingHead.contains(where: { ($0.pullRequests ?? []).isEmpty }) {
+            throw GitHubPullRequestActionError.unsafeWorkflowMatch
+        }
+        let runs = matchingHead.filter { run in
+            (run.pullRequests ?? []).allSatisfy { $0.number == reference.number }
         }
         guard !runs.isEmpty else { return [] }
         guard Set(runs.map(\.id)).count == runs.count,
-              try await hasUniqueWorkflowHead(lifecycle, source: source) else {
+              try await hasUniqueWorkflowHead(for: reference, headSHA: headSHA, headBranch: headBranch, source: source) else {
             throw GitHubPullRequestActionError.unsafeWorkflowMatch
         }
         return runs
@@ -100,7 +122,7 @@ extension GitHubReader {
     }
 
     private func hasUniqueWorkflowHead(
-        _ lifecycle: GitHubPullRequestLifecycle, source: String
+        for reference: GitHubPullRequestReference, headSHA: String, headBranch: String, source: GitHubRepository
     ) async throws -> Bool {
         struct Response: Decodable {
             struct Repository: Decodable {
@@ -119,8 +141,6 @@ extension GitHubReader {
             }
             let repository: Repository?
         }
-        let pr = lifecycle.pullRequest
-        let reference = lifecycle.reference
         let response: Response = try await pullRequestGraphQL(
             """
             query PullRequestWorkflowHeads($owner: String!, $name: String!, $branch: String!) {
@@ -132,11 +152,11 @@ extension GitHubReader {
               }
             }
             """,
-            arguments: Array(reference.graphQLArguments.dropLast(2)) + ["-f", "branch=\(pr.headRefName)"]
+            arguments: Array(reference.graphQLArguments.dropLast(2)) + ["-f", "branch=\(headBranch)"]
         )
         guard let matches = response.repository?.pullRequests, !matches.pageInfo.hasNextPage else { return false }
         return matches.nodes.filter {
-            $0.headRefOid == pr.headRefOid && $0.headRepository?.nameWithOwner.lowercased() == source.lowercased()
+            $0.headRefOid == headSHA && $0.headRepository?.nameWithOwner.lowercased() == source.slug
         }.map(\.number) == [reference.number]
     }
 }

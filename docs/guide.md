@@ -129,6 +129,14 @@ If the app cannot read its workspace index, the startup screen shows the affecte
 
 **Settings → General → Restore device defaults** lists the local preferences it will change. Review the list, then choose **Confirm** to restore them.
 
+## Schedule work and delegate to agents
+
+Open **Settings → Scheduled tasks → New task**, choose a project, and enter the prompt. Use **Fixed time** for a daily or weekday run, **Once** for a specific date, or **Interval** for a repeating timer. Each run starts a thread in the selected project without changing the conversation on screen. The Mac must be awake and tncode running to execute work.
+
+Choose **New GitHub issue** or **New GitHub pull request** to start a thread when a matching item is opened in the project repository. Optionally filter on a label such as `bug`. Enter the investigation instructions in **Prompt** and the proposed next step in **Fix prompt after approval**. When the investigation finishes, review it in the thread and approve or decline the follow-up. An agent can also propose a scheduled task in chat. Review the prompt and timing in its approval card.
+
+Ask a thread to delegate to a configured agent, for example “Have Claude implement this change in a separate worktree and Codex review the resulting commit.” Expand the subagent card to see which model is working, open the child thread, or stop it. Children can share a checkout or start from the parent checkout’s committed revision in their own worktree. A finished child returns its result to the parent thread. For execution on another machine, see [Delegate to a linked T3 environment](linked-delegation.md).
+
 ## Work in a Git checkout
 
 1. In a draft, click **Current checkout** below the composer or press ⌘⇧X to open the **Workspace** menu. Choose **New worktree** to prepare a separate checkout. If another thread in this project used a worktree, choose **Previous worktree** to reuse it. To name the new branch or select another existing worktree, right-click the workspace control and choose **Thread workspace**.
@@ -184,6 +192,10 @@ Enable **Review guides** in **Settings → Source control & issues** to add the 
 Open **Linked items** from the right panel's + menu (L). **Link pull request** accepts a GitHub.com PR URL or a PR number from the thread's checkout. **Link issue** accepts an issue in that checkout. **Link to thread** in Issue details fills in the issue URL. The links stay with the selected thread across relaunch.
 
 From either Issue detail view, edit the title or description and select **Save**, or enter a comment and select **Comment**. If GitHub’s acknowledgement is lost, **Check result** reads the issue for the submitted text. The app keeps the pending comment through relaunch and enables submission again when it can confirm the new comment.
+
+Use the controls beside **Labels** and **Assignees** to add or remove a label or person. Open the issue's state menu to choose one of the repository's available statuses. **Close issue** and **Reopen issue** follow your GitHub account's permissions. You can also ask the agent to file an issue, link it to the thread, comment on it, or change its state. For example, “File an issue for the failing import and link it here.”
+
+Ask an agent to watch a PR to resume the thread when GitHub reports changes. A workflow awaiting maintainer approval wakes the thread once for that commit. If an unmerged PR leaves the merge queue, the thread receives GitHub's reason when one is available. Watches run while tncode is open and resume after relaunch.
 
 For a failed GitHub Actions check, choose **View log** to read up to the last 200 lines and 96 KiB of the selected job. **Retry** fetches it again after access is restored.
 

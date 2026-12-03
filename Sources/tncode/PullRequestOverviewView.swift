@@ -191,13 +191,7 @@ struct PullRequestOverviewView: View {
                     ScrollView(.horizontal) {
                         HStack(spacing: 4) {
                             ForEach(metadata.labels, id: \.name) { label in
-                                let color = label.displayColor ?? palette.mutedForeground
-                                Text(verbatim: label.name)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                                    .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(color.opacity(0.3)) }
-                                    .help(label.name)
+                                GitHubLabelBadge(label: label)
                             }
                         }
                     }
@@ -592,6 +586,22 @@ private struct PullRequestOverviewPicker: View {
             guard !Task.isCancelled else { return }
             loaded = (request, .failure(error))
         }
+    }
+}
+
+struct GitHubLabelBadge: View {
+    let label: GitHubPullRequestMetadata.Label
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var themes
+
+    var body: some View {
+        let color = label.displayColor ?? T3Palette(colorScheme, themes).mutedForeground
+        Text(verbatim: label.name)
+            .lineLimit(1)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(color.opacity(0.3)) }
+            .help(label.name)
     }
 }
 

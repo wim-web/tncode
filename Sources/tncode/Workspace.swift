@@ -366,6 +366,7 @@ struct Conversation: Codable, Identifiable {
     var pullRequestWatches: [ThreadPullRequestWatch]?
     var pullRequestWakes: [PullRequestWatchWake]?
     var linkedIssues: [ThreadIssueLink]?
+    var automationRun: AutomationRun?
     var snoozedUntil: Date?
     var modelSelection: ModelSettings?
     var historyModel: ModelSettings?
@@ -378,6 +379,8 @@ struct Conversation: Codable, Identifiable {
     /// A turn that ended while the user wasn't viewing the thread. Saved, as T3 Code keeps a thread's last visit, so
     /// Done and Failed outlast a restart.
     var unseenTurnEnd: UnseenTurnEnd?
+    var delegatedPermission: ToolPermission?
+    var delegatedInteractionMode: DelegationInteractionMode?
 
     var workingLocation: ThreadLocation { location ?? .project }
     /// Untitled drafts store the English placeholder title; show it in the interface language.
@@ -594,6 +597,7 @@ struct Project: Codable, Identifiable {
 }
 
 struct Workspace: Codable {
+    var automationTasks: [AutomationTask]?
     var activeProject: Project? {
         projects.first { $0.id == selectedProject && $0.detached != true }
     }
@@ -643,6 +647,7 @@ struct Workspace: Codable {
     var projectGroups: [ProjectGroup]?
     /// Whether the grouped sidebar's last heading, the projects in no group, is closed.
     var ungroupedProjectsCollapsed: Bool?
+    var delegatedTasks: [DelegatedTask]?
 
     var startNewWorktreesFromRemote: Bool { newWorktreesStartFromRemote ?? true }
     /// Where new threads in `project` start: its own Workspace setting, else the one for All projects.
@@ -920,6 +925,30 @@ final class WorkspaceStore {
         var pending = try pendingIssueComments()
         pending[reference.url.absoluteString] = comment
         try write(JSONEncoder().encode(pending), to: pendingIssueCommentsFile)
+    }
+
+    private var pendingIssueCreationsFile: URL { root.appendingPathComponent("pending-issue-creations.json") }
+
+    private func pendingIssueCreations() throws -> [String: PendingIssueCreation] {
+        guard let data = try read(pendingIssueCreationsFile) else { return [:] }
+        return try JSONDecoder().decode([String: PendingIssueCreation].self, from: data)
+    }
+
+    private func issueCreationKey(_ input: GitHubIssueCreation, in repository: GitHubRepository) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let digest = SHA256.hash(data: try encoder.encode(input)).map { String(format: "%02x", $0) }.joined()
+        return repository.slug + "/" + digest
+    }
+
+    func pendingIssueCreation(_ input: GitHubIssueCreation, in repository: GitHubRepository) throws -> PendingIssueCreation? {
+        try pendingIssueCreations()[issueCreationKey(input, in: repository)]
+    }
+
+    func setPendingIssueCreation(_ creation: PendingIssueCreation?, input: GitHubIssueCreation, in repository: GitHubRepository) throws {
+        var pending = try pendingIssueCreations()
+        pending[try issueCreationKey(input, in: repository)] = creation
+        try write(JSONEncoder().encode(pending), to: pendingIssueCreationsFile)
     }
 
     private func ensureCorruptIndexArchived(_ data: Data) throws {

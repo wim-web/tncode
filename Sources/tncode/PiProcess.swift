@@ -87,8 +87,12 @@ enum PiEvent: Decodable {
     case sentAttachment(requestID: UUID, ComposerAttachment.Payload?)
     case partial(String)
     case activity(String)
+    case automationTool(AutomationToolRequest)
+    case automationToolCancelled(AutomationToolCancellation)
     case pullRequestTool(PullRequestToolRequest)
     case pullRequestToolCancelled(PullRequestToolCancellation)
+    case delegationTool(DelegationToolRequest)
+    case delegationToolCancelled(PullRequestToolCancellation)
     case toolApproval(ToolApproval)
     case toolApprovalEnded(requestID: String)
     case notice(PiNotice)
@@ -119,6 +123,8 @@ enum PiEvent: Decodable {
         case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage, reviewGuide
         case inputMode, queueRejected, compactionSkipped, forked
         case toolApprovalEnded, notice, extensionStatus, pullRequestTool, pullRequestToolCancelled
+        case delegationTool, delegationToolCancelled
+        case automationTool, automationToolCancelled
         case agentStatus, done
     }
     private enum Operation: String, Decodable { case exists, read }
@@ -156,8 +162,12 @@ enum PiEvent: Decodable {
                                    try? fields.decode(ComposerAttachment.Payload.self, forKey: kind == .sentImage ? .image : .file))
         case .partial: self = .partial(try fields.decode(String.self, forKey: .text))
         case .activity: self = .activity(try fields.decode(String.self, forKey: .text))
+        case .automationTool: self = .automationTool(try AutomationToolRequest(from: decoder))
+        case .automationToolCancelled: self = .automationToolCancelled(try AutomationToolCancellation(from: decoder))
         case .pullRequestTool: self = .pullRequestTool(try PullRequestToolRequest(from: decoder))
         case .pullRequestToolCancelled: self = .pullRequestToolCancelled(try PullRequestToolCancellation(from: decoder))
+        case .delegationTool: self = .delegationTool(try DelegationToolRequest(from: decoder))
+        case .delegationToolCancelled: self = .delegationToolCancelled(try PullRequestToolCancellation(from: decoder))
         case .toolApproval: self = .toolApproval(try ToolApproval(from: decoder))
         case .toolApprovalEnded: self = .toolApprovalEnded(requestID: try fields.decode(String.self, forKey: .requestID))
         case .notice: self = .notice(try PiNotice(from: decoder))
@@ -214,6 +224,10 @@ struct OpenConversation: Encodable, Equatable {
     /// The threads read_thread (tncode's MCP server) may open when a message mentions them.
     var readableThreads: [PiThreadContext]?
     var pullRequestTools: Bool? = nil
+    var automationTools: Bool? = nil
+    var automationContext: AutomationGitHubContext? = nil
+    var delegationTools: Bool? = nil
+    var interactionMode: DelegationInteractionMode? = nil
     /// The model's instance's Launch arguments, checked by `PiLaunchArguments`.
     var launchArgs: [String]?
     /// How Codex, Claude or GitHub Copilot starts; nil for Pi.

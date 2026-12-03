@@ -406,6 +406,48 @@ final class AgentPullRequestTests: XCTestCase {
         XCTAssertNil(fixture.writes)
     }
 
+    func testWatchReadsPendingActionsAndMergeQueueRemovalWithoutChangingGreenChecks() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        try fixture.phase("watch-signals")
+        try fixture.watchSignalResponses(approvalPending: false, queueRemoved: false)
+        let wake: PullRequestWatchWake
+        do {
+            let model = fixture.open()
+            let worker = try XCTUnwrap(fixture.workers.last)
+            _ = try worker.start(in: model)
+            let scope = try XCTUnwrap(model.gitHubScope)
+            let reference = try XCTUnwrap(GitHubPullRequestReference(url: fixture.url))
+            try await model.linkPullRequest(fixture.url, in: scope, repository: nil)
+            try await model.setPullRequestWatching(true, reference: reference, in: scope)
+            XCTAssertNil(model.conversation?.pullRequestWakes)
+
+            try fixture.watchSignalResponses(approvalPending: true, queueRemoved: true)
+            await model.pollPullRequestWatches()
+            let link = try XCTUnwrap(model.conversation?.pullRequestLinks.first)
+            XCTAssertEqual(model.pullRequestStatus(for: link).snapshot?.checks, .passed)
+            wake = try XCTUnwrap(model.conversation?.pullRequestWakes?.first)
+            XCTAssertEqual(wake.changes, [
+                "Checks are waiting for approval or action from a maintainer.",
+                "The pull request was removed from the merge queue without merging: Queue checks failed.",
+            ])
+
+            try fixture.watchSignalResponses(approvalPending: nil, queueRemoved: nil)
+            await model.pollPullRequestWatches()
+            try fixture.watchSignalResponses(approvalPending: false, queueRemoved: false)
+            await model.pollPullRequestWatches()
+            try fixture.watchSignalResponses(approvalPending: true, queueRemoved: true)
+            XCTAssertEqual(model.conversation?.pullRequestWakes, [wake])
+            XCTAssertEqual(worker.prompts.count, 1)
+            XCTAssertTrue(model.terminate())
+        }
+
+        let reopened = fixture.open(connect: false)
+        await reopened.pollPullRequestWatches()
+        XCTAssertEqual(fixture.savedOwner(reopened)?.pullRequestWakes, [wake])
+        XCTAssertNil(fixture.writes)
+    }
+
     func testDiscoversOnlyTheTrackedForkBranchAndMemoizesUntilCheckoutChanges() async throws {
         let fixture = try PullRequestAgentFixture()
         defer { fixture.close() }
@@ -472,6 +514,121 @@ final class AgentPullRequestTests: XCTestCase {
         XCTAssertEqual(reopened.selectedPullRequestLinks(in: scope).compactMap(\.stackPosition?.layer), [2, 1])
     }
 
+    func testAgentIssuesCreateListReadLinkCommentCloseAndReopen() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        fixture.usesIssueCLI = true
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+
+        @discardableResult
+        func call(_ tool: IssueTool, _ arguments: [String: Any] = [:], approve: Bool = true) async throws -> [String: Any] {
+            let id = try worker.invokeGitHub(tool.rawValue, arguments: arguments, thread: fixture.owner, prompt: turn)
+            if tool.needsApproval {
+                try await until { model.pendingToolApproval?.requestID == id.uuidString }
+                model.respond(to: id.uuidString, with: approve ? .approve : .decline)
+            }
+            try await until { worker.result(id) != nil }
+            if !approve {
+                XCTAssertTrue(try XCTUnwrap(worker.result(id)?.error).contains("declined"))
+                return [:]
+            }
+            if let error = worker.result(id)?.error {
+                throw WorkspaceError("\(tool.rawValue): \(error)")
+            }
+            return try worker.value(id)
+        }
+
+        let firstPage = try await call(.list, ["limit": 1])
+        XCTAssertEqual((firstPage["issues"] as? [[String: Any]])?.first?["key"] as? String, "71")
+        let secondPage = try await call(.list, ["limit": 1, "cursors": try XCTUnwrap(firstPage["nextCursors"])])
+        XCTAssertEqual((secondPage["issues"] as? [[String: Any]])?.first?["key"] as? String, "72")
+
+        let input: [String: Any] = ["title": "Fix issue lifecycle", "body": "Steps and result", "labels": ["bug"], "assignees": ["developer"]]
+        try await call(.create, input, approve: false)
+        XCTAssertEqual(try fixture.issueActions("create"), 0)
+        try fixture.phase("create-lost")
+        let created = try await call(.create, input)
+        let url = try XCTUnwrap(created["url"] as? String)
+        XCTAssertEqual(url, "https://github.com/fixture/workspace/issues/80")
+        XCTAssertEqual(try fixture.issueActions("create"), 1)
+
+        let target: [String: Any] = ["url": url]
+        let details = try await call(.read, target)
+        XCTAssertEqual(details["body"] as? String, "Steps and result")
+        XCTAssertEqual(details["assignees"] as? [String], ["developer"])
+        XCTAssertEqual((details["states"] as? [[String: Any]])?.compactMap { $0["name"] as? String },
+                       ["Open", "Completed", "Not planned", "Duplicate"])
+        let targetThread = target.merging(["threadId": fixture.other.uuidString]) { original, _ in original }
+        let linked = try await call(.link, targetThread)
+        XCTAssertEqual(linked["alreadyLinked"] as? Bool, false)
+        let repeated = try await call(.link, targetThread)
+        XCTAssertEqual(repeated["alreadyLinked"] as? Bool, true)
+        let threadIssues = try await call(.listLinks, ["threadId": fixture.other.uuidString])
+        let links = try XCTUnwrap(threadIssues["issues"] as? [[String: Any]])
+        XCTAssertEqual(links.first?["source"] as? String, "agent")
+        XCTAssertEqual(links.first?["url"] as? String, url)
+        XCTAssertTrue(model.conversation?.issueLinks.isEmpty == true)
+
+        try fixture.phase("commit-unreadable")
+        try await call(.comment, ["key": "#80", "body": "Verified in the fixture"])
+        let commented = try await call(.read, target)
+        XCTAssertEqual((commented["comments"] as? [[String: Any]])?.last?["body"] as? String, "Verified in the fixture")
+        try fixture.phase("triage")
+        try await call(.state, ["url": url, "state": "Not planned"])
+        let closed = try await call(.read, target)
+        XCTAssertEqual((closed["state"] as? [String: Any])?["closeReason"] as? String, "not-planned")
+        try await call(.state, ["url": url, "state": "Open"])
+        let reopened = try await call(.read, target)
+        XCTAssertEqual((reopened["state"] as? [String: Any])?["category"] as? String, "open")
+        let unlinked = try await call(.unlink, targetThread)
+        XCTAssertEqual(unlinked["wasLinked"] as? Bool, true)
+        let removed = try await call(.listLinks, ["threadId": fixture.other.uuidString])
+        XCTAssertEqual((removed["issues"] as? [[String: Any]])?.count, 0)
+    }
+
+    func testDelegatedIssueWriterRespectsItsOwnPermissionInAFullAccessProject() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        fixture.usesIssueCLI = true
+        do {
+            let store = try WorkspaceStore(root: fixture.root)
+            var initial = try store.load()
+            initial.projects[0].conversations[0].delegatedPermission = .supervised
+            try store.save(initial)
+        }
+
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let id = try worker.invokeGitHub(IssueTool.create.rawValue, arguments: ["title": "Needs approval"],
+                                          thread: fixture.owner, prompt: turn)
+        try await until { model.pendingToolApproval?.requestID == id.uuidString }
+        model.respond(to: id.uuidString, with: .decline)
+        try await until { worker.result(id) != nil }
+        XCTAssertNotNil(worker.result(id)?.error)
+        XCTAssertEqual(try fixture.issueActions("create"), 0)
+    }
+
+    func testIdenticalIssueCreationWithNoAcknowledgementDoesNotPostAgainAfterRestart() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        fixture.usesIssueCLI = true
+        try fixture.phase("create-unconfirmed")
+        for _ in 0..<2 {
+            let model = fixture.open()
+            let worker = try XCTUnwrap(fixture.workers.last)
+            let turn = try worker.start(in: model)
+            let id = try worker.invokeGitHub(IssueTool.create.rawValue, arguments: ["title": "Unconfirmed"],
+                                            thread: fixture.owner, prompt: turn)
+            try await until { worker.result(id) != nil }
+            XCTAssertTrue(try XCTUnwrap(worker.result(id)?.error).contains("has not confirmed issue creation"))
+            XCTAssertTrue(model.terminate())
+        }
+        XCTAssertEqual(try fixture.issueActions("create"), 1)
+    }
+
     private func until(_ condition: () -> Bool) async throws {
         for _ in 0..<300 {
             if condition() { return }
@@ -489,6 +646,7 @@ private final class PullRequestAgentFixture {
     private let project = UUID()
     private let key = UUID().uuidString
     var workers: [PullRequestAgentWorker] = []
+    var usesIssueCLI = false
     private weak var model: WorkspaceModel?
     private var checkout: URL { root.appendingPathComponent("checkout", isDirectory: true) }
 
@@ -618,9 +776,36 @@ private final class PullRequestAgentFixture {
         try value.write(to: root.appendingPathComponent("phase"), atomically: true, encoding: .utf8)
     }
 
+    func watchSignalResponses(approvalPending: Bool?, queueRemoved: Bool?) throws {
+        if let approvalPending {
+            let run: [String: Any] = [
+                "id": 123, "name": "CI", "status": "completed", "conclusion": "action_required", "head_sha": head,
+                "head_branch": "branch", "head_repository": ["full_name": "contributor/workspace"], "pull_requests": []
+            ]
+            let runs = approvalPending ? [run] : []
+            try json(["total_count": runs.count, "workflow_runs": runs], to: "watch-runs.json")
+        } else {
+            try FileManager.default.removeItem(at: root.appendingPathComponent("watch-runs.json"))
+        }
+        if let queueRemoved {
+            let event = ["id": "removed", "createdAt": "2026-01-01T00:00:00Z", "reason": "  Queue checks failed  "]
+            let timeline = ["nodes": queueRemoved ? [event] : []]
+            try json(["data": ["repository": ["pullRequest": ["state": "OPEN", "timelineItems": timeline]]]], to: "watch-queue.json")
+        } else {
+            try FileManager.default.removeItem(at: root.appendingPathComponent("watch-queue.json"))
+        }
+    }
+
+    func issueActions(_ kind: String) throws -> Int {
+        let log = root.appendingPathComponent("issue-requests.jsonl")
+        guard FileManager.default.fileExists(atPath: log.path) else { return 0 }
+        return try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+            .filter { $0.contains("\"kind\": \"\(kind)\"") }.count
+    }
+
     func open(connect: Bool = true) -> WorkspaceModel {
         let base = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let mock = base.appendingPathComponent("scripts/fixtures/github-pr-tools", isDirectory: true)
+        let mock = base.appendingPathComponent("scripts/fixtures/\(usesIssueCLI ? "github-issue" : "github-pr-tools")", isDirectory: true)
         let root = self.root
         let model = WorkspaceModel(root: root, keychainService: "dev.tncode.pr.fixture",
                                    credentialExists: { _ in true }, readCredential: { _ in self.key },
@@ -630,7 +815,8 @@ private final class PullRequestAgentFixture {
             return worker
         }, makeGitHubReader: {
             GitHubReader(directory: $0, environment: ["PATH": mock.path + ":/usr/bin:/bin", "HOME": root.path,
-                                                     "PR_FIXTURE_DIR": root.path])
+                                                     "PR_FIXTURE_DIR": root.path, "PI_GH_ISSUE_DIR": root.path,
+                                                     "PI_GH_FIXTURE_STATE": root.appendingPathComponent("phase").path])
         })
         self.model = model
         if connect {
@@ -676,9 +862,13 @@ private final class PullRequestAgentWorker: PiConnection {
     }
 
     func invoke(_ tool: PullRequestTool, arguments: [String: Any], thread: UUID, prompt: SendPrompt) throws -> UUID {
+        try invokeGitHub(tool.rawValue, arguments: arguments, thread: thread, prompt: prompt)
+    }
+
+    func invokeGitHub(_ name: String, arguments: [String: Any], thread: UUID, prompt: SendPrompt) throws -> UUID {
         let id = UUID()
         let data = try JSONSerialization.data(withJSONObject: arguments)
-        try emitJSON(["type": "pullRequestTool", "name": tool.rawValue, "requestID": id.uuidString,
+        try emitJSON(["type": "pullRequestTool", "name": name, "requestID": id.uuidString,
                       "threadID": thread.uuidString, "turnID": prompt.turnID.uuidString,
                       "argumentsJSON": String(decoding: data, as: UTF8.self)])
         return id

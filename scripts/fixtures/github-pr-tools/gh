@@ -28,9 +28,14 @@ case "$1 $2" in
         [ "$phase" != head-changed ] || head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
         branch=branch
         [ "$phase" != tracked ] || branch=topic
+        source=
+        if [ "$phase" = watch-signals ]; then
+            status=COMPLETED
+            source=',"headRepository":{"nameWithOwner":"contributor/workspace"}'
+        fi
         repo=fixture/workspace
         case "$*" in *" --repo github.com/fixture/foreign") repo=fixture/foreign ;; esac
-        printf '{"number":%s,"title":"Fixture PR","state":"%s","isDraft":false,"author":{"login":"owner"},"headRefName":"%s","headRefOid":"%s","baseRefName":"main","body":"Example","url":"https://github.com/%s/pull/%s","mergeable":"%s","statusCheckRollup":[{"name":"build","status":"%s","conclusion":"SUCCESS"}]}\n' "$number" "$state" "$branch" "$head" "$repo" "$number" "$mergeable" "$status"
+        printf '{"number":%s,"title":"Fixture PR","state":"%s","isDraft":false,"author":{"login":"owner"},"headRefName":"%s","headRefOid":"%s","baseRefName":"main","body":"Example","url":"https://github.com/%s/pull/%s","mergeable":"%s","statusCheckRollup":[{"name":"build","status":"%s","conclusion":"SUCCESS"}]%s}\n' "$number" "$state" "$branch" "$head" "$repo" "$number" "$mergeable" "$status" "$source"
         ;;
     "pr diff") cat "$PR_FIXTURE_DIR/diff" ;;
     "api user") printf 'owner\n' ;;
@@ -72,6 +77,12 @@ case "$1 $2" in
         echo '{"number":42,"html_url":"https://github.com/fixture/workspace/pull/42","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"changed_files":1}' ;;
     "api repos/fixture/workspace/pulls/42/files?"*)
         printf '%s\n' '[{"filename":"Example.swift","status":"modified","additions":1,"deletions":1,"patch_too_large":false,"patch":"@@ -1 +1 @@\n-old\n+new"}]' ;;
+    "api repos/fixture/workspace/actions/runs")
+        case "$*" in
+            *'--method GET'*'event=pull_request'*'status=action_required'*'head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'*'branch=branch'*)
+                cat "$PR_FIXTURE_DIR/watch-runs.json" ;;
+            *) exit 99 ;;
+        esac ;;
     "api graphql")
         case "$*" in
             *"query=query { viewer { login } }"*) echo '{"data":{"viewer":{"login":"owner"}}}' ;;
@@ -101,6 +112,14 @@ case "$1 $2" in
                 printf 'merge\n' >> "$PR_FIXTURE_DIR/writes"
                 printf 'merged' > "$PR_FIXTURE_DIR/phase"
                 echo '{"data":{"action":{"target":{"id":"fixture-pr","url":"https://github.com/fixture/workspace/pull/42","state":"MERGED","isDraft":false,"isInMergeQueue":false,"maintainerCanModify":false}}}}' ;;
+            *'query PullRequestWorkflowHeads'*)
+                echo '{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{"number":42,"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRepository":{"nameWithOwner":"contributor/workspace"}}]}}}}' ;;
+            *'query PullRequestWatchMergeQueue'*)
+                case "$*" in
+                    *'timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT])'*'owner=fixture'*'name=workspace'*'number=42'*)
+                        cat "$PR_FIXTURE_DIR/watch-queue.json" ;;
+                    *) exit 99 ;;
+                esac ;;
             *'action: enablePullRequestAutoMerge'*)
                 printf 'auto\n' >> "$PR_FIXTURE_DIR/writes"
                 echo '{"data":{"action":{"target":{"id":"fixture-pr","url":"https://github.com/fixture/workspace/pull/42","state":"OPEN","isDraft":false,"isInMergeQueue":true,"maintainerCanModify":false}}}}' ;;

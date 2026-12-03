@@ -266,6 +266,10 @@ private struct GitHubListView: View {
             }
         }
         .task(id: request) { await model.load(request) }
+        .onChange(of: issueSessions.listChange?.id) { _, _ in
+            guard model.kind == .issues, model.repository == issueSessions.listChange?.repository else { return }
+            model.refresh(preservingSelection: true)
+        }
     }
 
     private var controls: some View {

@@ -72,6 +72,41 @@ final class AppEditionTests: XCTestCase {
         XCTAssertEqual(refreshed.projects.count, 2)
     }
 
+    func testCopiedConversationsLeaveWatchDeliveriesWithTheirOwner() throws {
+        let fixture = try Fixture()
+        let release = fixture.home.appendingPathComponent(".tncode")
+        let dev = fixture.home.appendingPathComponent(".tncode-dev")
+        let input = index(scratch: release, scratchID: UUID(), projectID: UUID())
+        var workspace = try JSONDecoder().decode(Workspace.self, from: Data(input.utf8))
+        workspace.projects.removeLast()
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/example/repo/pull/42"))
+        let wake = PullRequestWatchWake(reference: reference, changes: ["Approval required"])
+        var conversation = Conversation(id: UUID(), title: "Review")
+        conversation.pullRequestWakes = [wake]
+        let schedule = AutomationTask(projectID: workspace.projects[0].id, prompt: "Check CI", trigger: .interval(seconds: 600))
+        conversation.automationRun = AutomationRun(id: conversation.id, task: schedule)
+        workspace.automationTasks = [schedule]
+        workspace.projects[0].conversations = [conversation]
+        let files = [WorkspaceStore.indexName, WorkspaceStore.previousIndexName]
+        for name in files {
+            try fixture.write(String(decoding: JSONEncoder().encode(workspace), as: UTF8.self), to: release, name)
+        }
+
+        XCTAssertTrue(try fixture.refresh(dev, from: release, build: "build-1"))
+        for name in files {
+            let decoder = JSONDecoder()
+            let copy = try decoder.decode(Workspace.self, from: Data(contentsOf: dev.appendingPathComponent(name)))
+            XCTAssertEqual(copy.projects[0].conversations.first?.id, conversation.id)
+            XCTAssertNil(copy.projects[0].conversations.first?.pullRequestWakes)
+            XCTAssertNil(copy.automationTasks)
+            XCTAssertEqual(copy.projects[0].conversations.first?.automationRun?.stage, .failed)
+            let original = try decoder.decode(Workspace.self, from: Data(contentsOf: release.appendingPathComponent(name)))
+            XCTAssertEqual(original.projects[0].conversations.first?.pullRequestWakes, [wake])
+            XCTAssertEqual(original.automationTasks?.first?.id, schedule.id)
+            XCTAssertEqual(original.projects[0].conversations.first?.automationRun?.stage, .queued)
+        }
+    }
+
     func testARunningDevAppKeepsItsData() throws {
         let fixture = try Fixture()
         let release = fixture.home.appendingPathComponent(".tncode", isDirectory: true)

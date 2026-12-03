@@ -8,7 +8,9 @@ import { agentProviders, openAgentTranscript } from "./agent-transcript.mjs";
 import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
+import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
+import { createDelegationTools } from "./delegation-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
 import { createThreadReader, threadContextNote } from "./thread-reader.mjs";
 import { toolPermissions } from "./tool-approval.mjs";
@@ -71,6 +73,8 @@ let secrets;
 let threadReader;
 let mcpServer;
 let pullRequests;
+let delegation;
+let automations;
 let commitRequest;
 
 function currentTurn() {
@@ -171,7 +175,10 @@ async function open(command) {
   questions = createAgentQuestions({ threadID, currentTurn, emit, redact, stopTurn: stopActive });
   try {
     pullRequests = createPullRequestTools({ enabled: command.pullRequestTools === true, threadID, currentTurn, emit, redact });
-    mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools] });
+    delegation = createDelegationTools({ enabled: command.delegationTools === true, threadID, currentTurn, emit, redact });
+    automations = createAutomationTools({ enabled: command.automationTools === true, context: command.automationContext,
+      threadID, currentTurn, emit, redact });
+    mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools, ...delegation.tools, ...automations.tools] });
   } catch {
     throw new Error("tncode's tools could not start.");
   }
@@ -183,6 +190,7 @@ async function open(command) {
     model: config.model.trim(),
     effort: typeof config.thinkingLevel === "string" ? config.thinkingLevel : undefined,
     modelOptions: chosenModelOptions(config),
+    interactionMode: command.interactionMode,
     permission: toolPermission,
     session: transcript.session,
     mcp: { name: mcpServerName, ...mcpServer.config },
@@ -258,6 +266,7 @@ async function generateTextResponse(command) {
     model: config.model.trim(),
     effort: typeof config.thinkingLevel === "string" ? config.thinkingLevel : (guide ? "medium" : defaultCommitEffort),
     modelOptions: chosenModelOptions(config),
+    interactionMode: command.interactionMode,
     runtime: {
       binaryPath: typeof runtime?.binaryPath === "string" && runtime.binaryPath.trim() ? runtime.binaryPath.trim() : undefined,
       home: typeof runtime?.home === "string" && runtime.home.trim() ? runtime.home.trim() : undefined,
@@ -346,6 +355,8 @@ async function prompt(command) {
     questions?.cancel();
     secrets?.cancel();
     pullRequests?.cancelAll();
+    delegation?.cancelAll();
+    automations?.cancelAll();
     settleApproval();
     emit({ type: "finished", turnID, messages: transcript.history(), error, handled: false });
   }
@@ -373,6 +384,8 @@ function stopActive() {
   questions?.cancel();
   secrets?.cancel();
   pullRequests?.cancelAll();
+  delegation?.cancelAll();
+  automations?.cancelAll();
   settleApproval();
   active.controller.abort();
 }
@@ -415,6 +428,12 @@ input.on("line", (line) => {
     case "readSentImage":
     case "readSentFile":
       readSentAttachment(command);
+      return;
+    case "delegationToolResult":
+      delegation?.respond(command);
+      return;
+    case "automationToolResult":
+      automations?.respond(command);
       return;
     case "pullRequestToolResult":
       pullRequests?.respond(command);
