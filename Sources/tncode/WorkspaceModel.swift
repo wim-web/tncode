@@ -6015,6 +6015,7 @@ extension WorkspaceModel {
             if startingPullRequestWatches[target] == registration { startingPullRequestWatches[target] = nil }
         }
         let service = GitHubAgentPullRequests(reader: reader, repository: reference.repository)
+        let startedAt = now()
         let snapshot = try await service.watchSnapshot(reference, requireFeedback: true)
         try validate()
         guard startingPullRequestWatches[target] == registration,
@@ -6026,7 +6027,7 @@ extension WorkspaceModel {
         }
         guard snapshot.details.pullRequest.state.uppercased() == "OPEN" else { return (nil, snapshot.details) }
         let watch = ThreadPullRequestWatch(id: registration, reference: reference, until: until ?? .checks,
-                                          cursor: .init(snapshot, now: now()))
+                                          cursor: .init(snapshot, now: startedAt))
         try savePullRequestThread(key) {
             $0.setPullRequestLink(snapshot.details, source: source, at: now())
             $0.pullRequestWatches = ($0.pullRequestWatches ?? []) + [watch]
