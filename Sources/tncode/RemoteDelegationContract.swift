@@ -1,0 +1,114 @@
+import Foundation
+
+enum DelegationIsolation: String, Codable, Sendable {
+    case shared, worktree
+}
+
+enum DelegationRuntimeMode: String, Codable, Sendable {
+    case approvalRequired = "approval-required"
+    case autoAcceptEdits = "auto-accept-edits"
+    case auto
+    case fullAccess = "full-access"
+}
+
+enum DelegationInteractionMode: String, Codable, Sendable {
+    case `default`, plan
+}
+
+enum DelegatedTaskStatus: String, Codable, Sendable {
+    case queued, starting, running, waiting, completed, failed, cancelled, interrupted
+
+    var isTerminal: Bool {
+        switch self {
+        case .completed, .failed, .cancelled, .interrupted: true
+        case .queued, .starting, .running, .waiting: false
+        }
+    }
+}
+
+struct RemoteDelegationAddress: Codable, Equatable, Sendable {
+    let environmentId: String
+    let taskId: UUID
+}
+
+struct RemoteDelegationStart: Codable, Equatable {
+    let address: RemoteDelegationAddress
+    let projectId: String?
+    let repository: String?
+    let providerInstanceId: String
+    let model: String
+    let options: [String: ModelOptionValue]?
+    let task: String
+    let title: String
+    let role: String?
+    let isolation: DelegationIsolation
+    let runtimeMode: DelegationRuntimeMode
+    let interactionMode: DelegationInteractionMode
+}
+
+struct RemoteDelegationChild: Codable, Equatable, Sendable {
+    let environmentId: String
+    let threadId: String
+    let label: String
+    let link: String?
+}
+
+struct RemoteDelegationSnapshot: Codable, Equatable, Sendable {
+    let taskId: UUID
+    let status: DelegatedTaskStatus
+    var child: RemoteDelegationChild?
+    var runId: String?
+    var providerInstanceId: String?
+    var model: String?
+    var executedModel: String?
+    var summary: String?
+    var hasPendingQuestion = false
+    var pendingApproval: DelegationPendingApproval?
+}
+
+struct DelegationPendingApproval: Codable, Equatable, Sendable {
+    let requestId: String
+    let kind: String
+    let runId: String
+}
+
+struct DelegationCapabilities: Codable {
+    struct Model: Codable {
+        let id: String
+        let label: String
+        let options: [ModelOptionDescriptor]
+    }
+
+    struct ProviderInstance: Codable {
+        let providerInstanceId: String
+        let driverKind: String
+        let label: String
+        let models: [Model]
+        let runtimeModes: [DelegationRuntimeMode]
+        let interactionModes: [DelegationInteractionMode]
+    }
+
+    let providers: [ProviderInstance]
+    let isolationModes: [DelegationIsolation]
+}
+
+/// The peer definitively rejected the request. Connection failures use their own errors and can be retried.
+struct RemoteDelegationRejected: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+@MainActor
+protocol RemoteDelegationClient {
+    /// Repeating the same start request for an address returns its existing task.
+    func start(_ request: RemoteDelegationStart) async throws -> RemoteDelegationSnapshot
+    func status(_ address: RemoteDelegationAddress) async throws -> RemoteDelegationSnapshot
+    func cancel(_ address: RemoteDelegationAddress, reason: String?) async throws -> RemoteDelegationSnapshot
+    func capabilities(environmentId: String) async throws -> DelegationCapabilities
+}
+
+extension RemoteDelegationClient {
+    func capabilities(environmentId: String) async throws -> DelegationCapabilities {
+        throw RemoteDelegationRejected(message: "The linked environment does not publish delegation capabilities.")
+    }
+}

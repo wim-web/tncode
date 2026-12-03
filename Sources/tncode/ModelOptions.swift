@@ -25,9 +25,9 @@ enum ModelOptionValue: Codable, Hashable {
 
 /// An option an agent offers for a model besides its effort, as its status check lists it: T3 Code's
 /// ProviderOptionDescriptor, such as Codex's speed, Claude's Fast Mode or context window, or Copilot's mode.
-struct ModelOptionDescriptor: Decodable, Equatable {
-    enum Kind: String, Decodable { case select, boolean }
-    struct Choice: Decodable, Equatable {
+struct ModelOptionDescriptor: Codable, Equatable {
+    enum Kind: String, Codable { case select, boolean }
+    struct Choice: Codable, Equatable {
         let id: String
         let label: String
         var description: String? = nil

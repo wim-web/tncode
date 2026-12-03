@@ -113,6 +113,7 @@ final class WorkspaceModel: ObservableObject {
         let thread: ThreadKey
         let worker: any PiConnection
         let model: ModelSettings?
+        let permission: ToolPermission
         let turnID: UUID
         var phase: Phase
         var messages: [ChatMessage]
@@ -124,12 +125,13 @@ final class WorkspaceModel: ObservableObject {
         var supportsImages: Bool
         var error: String?
 
-        init(thread: ThreadKey, worker: any PiConnection, model: ModelSettings?, turnID: UUID, phase: Phase,
+        init(thread: ThreadKey, worker: any PiConnection, model: ModelSettings?, permission: ToolPermission, turnID: UUID, phase: Phase,
              messages: [ChatMessage], partial: String, activity: String, approval: ToolApproval?,
              question: PendingAgentQuestion?, queueDelivery: QueueDelivery, supportsImages: Bool) {
             self.thread = thread
             self.worker = worker
             self.model = model
+            self.permission = permission
             self.turnID = turnID
             self.phase = phase
             self.messages = messages
@@ -732,12 +734,21 @@ final class WorkspaceModel: ObservableObject {
     private let makeGhq: () async -> GhqClient?
     private var process: (any PiConnection)?
     private var connectedModel: ModelSettings?
+    private var connectedPermission: ToolPermission?
     /// The thread `process` was opened for.
     private var connectedThread: ThreadKey?
     /// Turns that keep running in Pi after their thread was left, by thread.
     private var parkedTurns: [UUID: ParkedTurn] = [:]
     private var activeIssueCreations: Set<GitHubRepository> = []
     private var pullRequestCalls: [UUID: (PullRequestToolRequest, Task<Void, Never>)] = [:]
+    private var delegationCalls: [UUID: (DelegationToolRequest, Task<Void, Never>)] = [:]
+    private var delegationJobs: [UUID: Task<Void, Never>] = [:]
+    private var delegationBackgroundStarts: Set<UUID> = []
+    private var delegationStopTimers: [UUID: Task<Void, Never>] = [:]
+    private var recoveredDelegation = false
+    var remoteDelegationClient: (any RemoteDelegationClient)? {
+        didSet { if recoveredDelegation { resumeRemoteDelegations() } }
+    }
     private var pullRequestApprovals: [String: CheckedContinuation<Bool, Never>] = [:]
     private var pullRequestWatchLoop: Task<Void, Never>?
     private var pollingPullRequests = false
@@ -815,6 +826,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     deinit {
+        for job in delegationJobs.values { job.cancel() }
+        for timer in delegationStopTimers.values { timer.cancel() }
         pullRequestWatchLoop?.cancel()
         snoozeTimer?.invalidate()
         secretSweepTimer?.invalidate()
@@ -1057,6 +1070,8 @@ final class WorkspaceModel: ObservableObject {
 
     func start() {
         startPullRequestWatchLoop()
+        recoverDelegation()
+        defer { drainPendingDelegationDeliveries() }
         guard !showingWelcome, process == nil, failedStartupDraftProject == nil else { return }
         if let conversation, project?.isScratch == true || conversation.importedPiSessionID != nil ||
             conversation.forkOrigin != nil || conversation.hasDraftContent ||
@@ -1231,12 +1246,14 @@ final class WorkspaceModel: ObservableObject {
 
     func shutdown(keepingQueue: Bool = false) {
         cancelPullRequestCalls(for: connectedThread?.threadID)
+        cancelDelegationCalls(for: connectedThread?.threadID)
         stopTimeout?.cancel()
         stopTimeout = nil
         rejectPendingThreadLink()
         process?.close()
         process = nil
         connectedModel = nil
+        connectedPermission = nil
         connectedThread = nil
         let requests = sentAttachmentRequests
         sentAttachmentRequests.removeAll()
@@ -1262,6 +1279,9 @@ final class WorkspaceModel: ObservableObject {
     @discardableResult
     func terminate() -> Bool {
         guard savePendingEditsForQuit() else { return false }
+        for job in delegationJobs.values { job.cancel() }
+        for timer in delegationStopTimers.values { timer.cancel() }
+        for (_, call) in delegationCalls { call.1.cancel() }
         worktreeTask?.cancel()
         worktreeTask = nil
         preparingWorktree = false
@@ -2678,7 +2698,7 @@ final class WorkspaceModel: ObservableObject {
                 pendingThreadLink = nil
                 resetConnection()
                 error = nil
-                attach(worker, config: command.config)
+                attach(worker, command: command)
                 receive(event, from: worker, account: command.config?.account)
                 finishOpeningThreadLink()
                 pending.result.resume(returning: true)
@@ -2958,7 +2978,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func canChangeArchive(for id: UUID) -> Bool {
-        parkedTurns[id] == nil && (conversation?.id != id || (!operationsInProgress && queueEdit == nil))
+        parkedTurns[id] == nil && !isPendingDelegationThread(id) && (conversation?.id != id || (!operationsInProgress && queueEdit == nil))
     }
 
     func archiveConversation(_ id: UUID, in projectID: UUID, archived: Bool) throws {
@@ -3235,7 +3255,26 @@ final class WorkspaceModel: ObservableObject {
         try? saveThread(thread.id) { $0.snoozedUntil = current }
     }
 
+    var currentThreadPermission: ToolPermission {
+        guard let project else { return .supervised }
+        return conversation?.toolPermission(in: project) ?? project.toolPermission
+    }
+
+    func offeredThreadPermissions(by provider: Provider) -> [ToolPermission] {
+        let ceiling = conversation?.delegatedPermission ?? .fullAccess
+        return ToolPermission.offered(by: provider).filter { $0.limited(by: ceiling) == $0 }
+    }
+
     func setToolPermission(_ permission: ToolPermission) {
+        if let conversation, let ceiling = conversation.delegatedPermission {
+            guard !operationsInProgress, permission.limited(by: ceiling) == permission,
+                  permission != ceiling else { return }
+            do {
+                try saveThread(conversation.id) { $0.delegatedPermission = permission }
+                connect(keepingThread: true, reopeningForSettings: true)
+            } catch { self.error = error.localizedDescription }
+            return
+        }
         guard !operationsInProgress, let p = selectedProjectIndex,
               workspace.projects[p].toolPermission != permission else { return }
         guard save({ $0.projects[p].toolPermission = permission }) else { return }
@@ -4703,8 +4742,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func beginTurn(_ text: String, using process: any PiConnection, queuedID: UUID? = nil,
                            skippingCompaction: Bool = false, submissionID: UUID? = nil,
-                           attachments: [ComposerAttachment]? = nil, watchWake: Bool = false) throws {
-        let turnID = UUID()
+                           attachments: [ComposerAttachment]? = nil, watchWake: Bool = false, turnID: UUID = UUID()) throws {
         let thread = connectedThread?.threadID ?? conversation?.id
         // Read once: a /clear armed while this message is on its way belongs to the next one.
         let fresh = !watchWake && (thread.map { freshSessionThreads.contains($0) } ?? false)
@@ -4746,6 +4784,9 @@ final class WorkspaceModel: ObservableObject {
             awaitStopAcknowledgement(turnID: activeTurnID, from: process)
         } catch {
             self.error = String(localized: "Pi disconnected while stopping the request.")
+            if let thread = connectedThread {
+                finishLocalDelegation(thread: thread, runID: activeTurnID, error: self.error, history: nil, cancelled: true)
+            }
             shutdown()
         }
     }
@@ -4872,6 +4913,8 @@ final class WorkspaceModel: ObservableObject {
                 return
             }
         }
+        if conversation.workingLocation.needsWorktree,
+           workspace.delegatedTasks?.contains(where: { $0.childThreadID == conversation.id }) == true { return }
         if conversation.worktreeLaunch?.interruption != nil {
             finishWorktreeInterruption()
             return
@@ -4889,7 +4932,7 @@ final class WorkspaceModel: ObservableObject {
                 try WorkspaceHistory.checkThread(in: root, projectID: project.id, threadID: conversation.id)
             }
             let worker = try conversationWorker(store, command: command)
-            attach(worker, config: command.config)
+            attach(worker, command: command)
             if !keepingThread, let snapshot = TranscriptSnapshot.load(
                 threadID: conversation.id, from: store.history(project: project.id, conversation: conversation.id)
             ) {
@@ -4917,11 +4960,15 @@ final class WorkspaceModel: ObservableObject {
                                     sessionDir: history.path,
                                     threadID: thread.id.uuidString,
                                     config: config,
-                                    toolPermission: project.toolPermission, forkMessageID: thread.forkOrigin?.messageID,
+                                    toolPermission: thread.toolPermission(in: project), forkMessageID: thread.forkOrigin?.messageID,
                                     requireHistory: imported,
-                                    readableThreads: imported ? nil : readableThreads(excluding: thread.id),
+                                    readableThreads: imported ? nil : thread.delegatedPermission == nil
+                                        ? readableThreads(excluding: thread.id) : [],
                                     pullRequestTools: !imported && !thread.archived && !thread.workingLocation.needsWorktree
                                         && config?.supportsTools == true,
+                                    delegationTools: !imported && !thread.archived && !thread.workingLocation.needsWorktree
+                                        && config?.supportsTools == true,
+                                    interactionMode: thread.delegatedInteractionMode,
                                     launchArgs: config?.provider.isAgent == true ? nil : try launchArguments(for: config),
                                     runtime: config.flatMap {
                                         $0.provider.isAgent ? workspace.preferences(for: $0.provider).agentRuntime : nil
@@ -4943,14 +4990,15 @@ final class WorkspaceModel: ObservableObject {
         return try makeProcess(store.config, command.config == nil ? store.root.path : command.cwd)
     }
 
-    private func attach(_ worker: any PiConnection, config: ModelSettings?) {
+    private func attach(_ worker: any PiConnection, command: OpenConversation) {
         phase = .connecting
-        bind(worker, config: config)
+        bind(worker, config: command.config, permission: command.toolPermission)
     }
 
-    private func bind(_ worker: any PiConnection, config: ModelSettings?) {
+    private func bind(_ worker: any PiConnection, config: ModelSettings?, permission: ToolPermission) {
         process = worker
         connectedModel = config
+        connectedPermission = permission
         connectedThread = openThreadKey
         worker.onEvent = { [weak self, weak worker] event in
             guard let self, let worker, self.process === worker else { return }
@@ -4976,9 +5024,11 @@ final class WorkspaceModel: ObservableObject {
 
     /// Leaving a thread mid-turn hands the turn to the background instead of stopping it.
     private func parkRunningTurn() {
-        guard phase.isRunning, let worker = process, let turnID = activeTurnID, let thread = connectedThread,
-              thread != openThreadKey else { return }
-        let turn = ParkedTurn(thread: thread, worker: worker, model: connectedModel, turnID: turnID, phase: phase,
+        guard let worker = process, let thread = connectedThread, thread != openThreadKey,
+              phase.isRunning || (phase == .connecting && delegationBackgroundStarts.contains(thread.threadID))
+                else { return }
+        let turnID = activeTurnID ?? UUID()
+        let turn = ParkedTurn(thread: thread, worker: worker, model: connectedModel, permission: connectedPermission ?? .supervised, turnID: turnID, phase: phase,
                               messages: messages, partial: partial, activity: activity, approval: pendingToolApproval,
                               question: pendingAgentQuestion, queueDelivery: queueDelivery,
                               supportsImages: supportsImageInput)
@@ -5011,7 +5061,7 @@ final class WorkspaceModel: ObservableObject {
     /// Opening a thread whose turn is still running in the background picks that turn up.
     private func resume(_ turn: ParkedTurn) {
         backgroundTurns[turn.thread.threadID] = nil
-        bind(turn.worker, config: turn.model)
+        bind(turn.worker, config: turn.model, permission: turn.permission)
         messages = turn.messages
         setPartial(turn.partial)
         stream.setActivity(turn.activity)
@@ -5043,12 +5093,21 @@ final class WorkspaceModel: ObservableObject {
         case let .modelCatalog(catalog, levels):
             applyPiCatalog(catalog, levels)
         case let .ready(history, supportsImages, _):
-            deliverParkedPullRequestWake(turn, history: history, supportsImages: supportsImages)
+            if delegationBackgroundStarts.remove(id) != nil {
+                deliverParkedDelegation(turn, history: history, supportsImages: supportsImages)
+            } else {
+                deliverParkedPullRequestWake(turn, history: history, supportsImages: supportsImages)
+            }
+        case let .delegationTool(request):
+            receiveDelegationTool(request, for: turn.thread, from: turn.worker)
+        case let .delegationToolCancelled(cancellation):
+            cancelDelegationCall(cancellation, threadID: id)
         case let .pullRequestTool(request):
             receivePullRequestTool(request, for: turn.thread, from: turn.worker)
         case let .pullRequestToolCancelled(cancellation):
             cancelPullRequestTool(cancellation, threadID: id)
         case let .history(history):
+            reconcileDelegationDelivery(history, thread: turn.thread)
             reconcilePullRequestWakes(history, thread: turn.thread)
             turn.messages = history
             turn.partial = ""
@@ -5102,9 +5161,10 @@ final class WorkspaceModel: ObservableObject {
             turn.queueDelivery.paused = true
         case let .finished(turnID, history, error, _):
             guard turnID == turn.turnID else { return }
+            reconcileDelegationDelivery(history, thread: turn.thread)
             reconcilePullRequestWakes(history, thread: turn.thread)
             saveTranscriptSnapshot(history, of: turn.thread)
-            endParkedTurn(id, error: error)
+            endParkedTurn(id, error: error, finalHistory: history)
         case let .fatal(error):
             endParkedTurn(id, error: error)
         case .sentAttachment, .compactionSkipped, .forked, .commitMessage, .reviewGuide, .extensionStatus,
@@ -5114,9 +5174,11 @@ final class WorkspaceModel: ObservableObject {
     }
 
     /// Pi has recorded the turn; opening the thread reopens its history and reconciles it.
-    private func endParkedTurn(_ threadID: UUID, error: String?) {
+    private func endParkedTurn(_ threadID: UUID, error: String?, finalHistory: [ChatMessage]? = nil) {
         cancelPullRequestCalls(for: threadID)
+        cancelDelegationCalls(for: threadID)
         guard let turn = parkedTurns.removeValue(forKey: threadID) else { return }
+        delegationBackgroundStarts.remove(threadID)
         turn.worker.close()
         backgroundTurns[threadID] = nil
         turnStartTimes[threadID] = nil
@@ -5126,6 +5188,9 @@ final class WorkspaceModel: ObservableObject {
             wakeThread(turn.thread)
         }
         repositoryRevision += 1
+        finishLocalDelegation(thread: turn.thread, runID: turn.turnID, error: error, history: finalHistory,
+                              cancelled: turn.phase == .stopping || turn.phase == .stopTimedOut)
+        if finalHistory != nil { drainDelegationDelivery(turn.thread) }
     }
 
     /// How the thread's last turn ended, while the user hasn't viewed it since: the sidebar's Done or Failed.
@@ -5178,6 +5243,11 @@ final class WorkspaceModel: ObservableObject {
     private func connectionFailed(_ message: String) {
         if let pending = pendingThreadLink, pending.worker === process { rejectPendingThreadLink(message) }
         let interruptedTurn = phase.isRunning ? connectedThread : nil
+        if let thread = connectedThread {
+            delegationBackgroundStarts.remove(thread.threadID)
+            finishLocalDelegation(thread: thread, runID: activeTurnID, error: message, history: nil,
+                                  cancelled: phase == .stopping || phase == .stopTimedOut)
+        }
         shutdown()
         if let interruptedTurn, !workspaceViewed { recordUnseenTurnEnd(interruptedTurn, failed: true) }
         // A snapshot stands in only while the worker opens the thread; a thread that did not open shows none.
@@ -5295,6 +5365,10 @@ final class WorkspaceModel: ObservableObject {
 
     private func receive(_ event: PiEvent, from worker: any PiConnection, account: String?) {
         switch event {
+        case let .delegationTool(request):
+            if let thread = connectedThread { receiveDelegationTool(request, for: thread, from: worker) }
+        case let .delegationToolCancelled(cancellation):
+            if let thread = connectedThread { cancelDelegationCall(cancellation, threadID: thread.threadID) }
         case let .pullRequestTool(request):
             if let thread = connectedThread { receivePullRequestTool(request, for: thread, from: worker) }
         case let .pullRequestToolCancelled(cancellation):
@@ -5315,6 +5389,8 @@ final class WorkspaceModel: ObservableObject {
             applyPiCatalog(catalog, levels)
         case let .ready(history, supportsImages, commands):
             guard phase == .connecting else { return }
+            if let thread = connectedThread { delegationBackgroundStarts.remove(thread.threadID) }
+            reconcileDelegationDelivery(history, thread: connectedThread)
             if let directory = workingDirectory { piCommandsByDirectory[directory] = commands }
             extensionStatuses = []
             let sendsAfter = sendsAfterReopening
@@ -5344,10 +5420,13 @@ final class WorkspaceModel: ObservableObject {
             if !confirmWorktreePrompt(in: history), preparingWorktree {
                 submitWorktreePrompt(using: worker)
             }
+            if let thread = connectedThread, submitSelectedDelegation(thread, using: worker) { return }
             drainQueue()
             if sendsAfter { send() }
+            drainDelegationDelivery(connectedThread)
             drainPullRequestWakes(connectedThread)
         case let .history(history):
+            reconcileDelegationDelivery(history, thread: connectedThread)
             messages = history
             setPartial("")
             reconcilePullRequestWakes(history, thread: connectedThread)
@@ -5424,6 +5503,9 @@ final class WorkspaceModel: ObservableObject {
             finishFork(threadID, failure: error)
         case let .finished(turnID, history, error, handled):
             guard activeTurnID == turnID else { return }
+            let wasStopping = phase == .stopping || phase == .stopTimedOut
+            reconcileDelegationDelivery(history, thread: connectedThread)
+            cancelDelegationCalls(for: connectedThread?.threadID)
             cancelPullRequestCalls(for: connectedThread?.threadID)
             stopTimeout?.cancel()
             stopTimeout = nil
@@ -5447,6 +5529,10 @@ final class WorkspaceModel: ObservableObject {
             stream.setActivity("")
             repositoryRevision += 1
             phase = .ready
+            if let thread = connectedThread {
+                finishLocalDelegation(thread: thread, runID: turnID, error: error, history: history,
+                                      cancelled: wasStopping)
+            }
             if !workspaceViewed, let thread = connectedThread { recordUnseenTurnEnd(thread, failed: error != nil) }
             if error != nil { wakeForRuntimeRequest() }
             reconcileComposerSubmission(in: history, ended: true, handled: handled && error == nil)
@@ -5462,6 +5548,7 @@ final class WorkspaceModel: ObservableObject {
                 connect(keepingThread: true, reopeningForSettings: true)
             } else {
                 drainQueue()
+                drainDelegationDelivery(connectedThread)
                 if error == nil { drainPullRequestWakes(connectedThread) }
             }
         case let .fatal(error):
@@ -5594,7 +5681,7 @@ extension WorkspaceModel {
                 self.sideChatFailed(session, String(localized: "The Pi helper exited. Reconnect to this side chat."))
             }
             try worker.send(OpenConversation(cwd: cwd, sessionDir: directory.path, threadID: child.id.uuidString,
-                                             config: config, toolPermission: project.toolPermission,
+                                             config: config, toolPermission: parent.toolPermission(in: project),
                                              requireHistory: child.hasStarted, sideChatSource: source,
                                              readableThreads: readableThreads(excluding: child.id),
                                              launchArgs: config.provider.isAgent ? nil : try launchArguments(for: config),
@@ -6184,16 +6271,21 @@ extension WorkspaceModel {
             stack = nil
         }
 
-        let permission = state.project.toolPermission
+        let connectionPermission = process === worker ? connectedPermission : parkedTurns[key.threadID]?.permission
+        let currentPermission = state.thread.toolPermission(in: state.project)
+        let permission = currentPermission.limited(by: connectionPermission ?? .supervised)
         let validateTurn: GitHubAgentPullRequests.BeforeWrite = {
             try Task.checkCancellation()
             guard self.pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker),
-                  let current = self.pullRequestThread(key), current.project.toolPermission == permission,
+                  let current = self.pullRequestThread(key), current.thread.toolPermission(in: current.project) == currentPermission,
                   current.thread.workingLocation.directory(in: current.project) == directory else {
                 throw WorkspaceError("The owning thread's checkout or access changed. Retry the tool.")
             }
         }
         if tool.needsApproval {
+            guard state.thread.delegatedInteractionMode != .plan else {
+                throw WorkspaceError("This tool requires Default interaction mode.")
+            }
             try validateTurn()
             if permission != .fullAccess {
                 let target = stack.map { stack in
@@ -6896,6 +6988,7 @@ extension WorkspaceModel {
               thread.composerText?.isEmpty != false, (thread.composerAttachments ?? []).isEmpty,
               (thread.queuedMessages ?? []).isEmpty, (thread.pullRequestWatches ?? []).isEmpty,
               (thread.pullRequestWakes ?? []).isEmpty, parkedTurns[thread.id] == nil,
+              !delegatedTasks(for: thread.id).contains(where: { !$0.status.isTerminal || $0.needsDelivery }),
               !TerminalSessionView.hasRunningJobs(in: thread.id),
               pendingAttachmentImports[attachmentTarget(for: thread.id)] == nil, fileSaves.pendingFiles(for: thread.id).isEmpty,
               !(thread.sideChats ?? []).contains(where: { !$0.draft.isEmpty || !($0.attachments ?? []).isEmpty || $0.submissionID != nil }),
@@ -6965,7 +7058,7 @@ extension WorkspaceModel {
             let command = try openCommand(project: state.project, thread: state.thread, store: store)
             guard command.pullRequestTools == true else { return }
             let worker = try conversationWorker(store, command: command)
-            let turn = ParkedTurn(thread: key, worker: worker, model: command.config, turnID: UUID(),
+            let turn = ParkedTurn(thread: key, worker: worker, model: command.config, permission: command.toolPermission, turnID: UUID(),
                                   phase: .connecting, messages: [], partial: "", activity: "", approval: nil,
                                   question: nil, queueDelivery: .init(), supportsImages: false)
             installParkedTurn(turn)
@@ -6999,5 +7092,919 @@ extension WorkspaceModel {
         } catch {
             endParkedTurn(turn.thread.threadID, error: error.localizedDescription)
         }
+    }
+}
+
+extension WorkspaceModel {
+    private func isPendingDelegationThread(_ threadID: UUID) -> Bool {
+        workspace.delegatedTasks?.contains { $0.childThreadID == threadID && !$0.status.isTerminal } == true
+    }
+
+    func delegatedTasks(for threadID: UUID) -> [DelegatedTask] {
+        (workspace.delegatedTasks ?? []).filter { $0.parentThreadID == threadID }
+    }
+
+    func delegationParent(of threadID: UUID) -> (threadID: UUID, projectID: UUID)? {
+        guard let task = workspace.delegatedTasks?.first(where: { $0.childThreadID == threadID }),
+              let parent = task.parentThreadID else { return nil }
+        return (parent, task.projectID)
+    }
+
+    func delegationStatus(_ task: DelegatedTask) -> DelegatedTaskStatus {
+        if !task.status.isTerminal, let child = task.childThreadID,
+           (connectedThread?.threadID == child && (pendingToolApproval != nil || pendingAgentQuestion != nil)) ||
+            (parkedTurns[child].map { $0.approval != nil || $0.question != nil } ?? false) {
+            return .waiting
+        }
+        return task.status
+    }
+
+    private func delegationTask(_ id: UUID) -> DelegatedTask? {
+        workspace.delegatedTasks?.first { $0.id == id }
+    }
+
+    private func localDelegation(for thread: ThreadKey) -> DelegatedTask? {
+        workspace.delegatedTasks?.first {
+            $0.childThreadID == thread.threadID && $0.projectID == thread.projectID && !$0.status.isTerminal
+        }
+    }
+
+    @discardableResult
+    private func updateDelegation(_ id: UUID, _ edit: (inout DelegatedTask) -> Void) throws -> DelegatedTask {
+        guard let index = workspace.delegatedTasks?.firstIndex(where: { $0.id == id }),
+              var task = workspace.delegatedTasks?[index] else { throw WorkspaceError("This delegated task is unavailable.") }
+        edit(&task)
+        var updated = workspace
+        updated.delegatedTasks?[index] = task
+        try persist(updated, navigation: .replace)
+        return task
+    }
+
+    private func cancelDelegationCalls(for threadID: UUID?) {
+        guard let threadID else { return }
+        for (request, task) in delegationCalls.values where request.threadID == threadID { task.cancel() }
+    }
+
+    private func cancelDelegationCall(_ cancellation: PullRequestToolCancellation, threadID: UUID) {
+        guard let (request, task) = delegationCalls[cancellation.requestID], request.threadID == threadID,
+              cancellation.threadID == threadID, cancellation.turnID == request.turnID else { return }
+        task.cancel()
+    }
+
+    private func receiveDelegationTool(_ request: DelegationToolRequest, for key: ThreadKey, from worker: any PiConnection) {
+        guard request.threadID == key.threadID, delegationCalls[request.requestID] == nil,
+              pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker) else { return }
+        let call = Task { [weak self, weak worker] in
+            guard let self, let worker else { return }
+            defer { self.delegationCalls[request.requestID] = nil }
+            var result = DelegationToolResult(requestID: request.requestID, threadID: key.threadID, turnID: request.turnID)
+            var readResultID: UUID?
+            do {
+                let (value, readID) = try await self.runDelegationTool(request, key: key, worker: worker)
+                result.resultJSON = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+                readResultID = readID
+            } catch {
+                result.error = error.localizedDescription
+            }
+            guard !Task.isCancelled, self.pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker) else { return }
+            do {
+                try worker.send(result)
+                if let id = readResultID, self.delegationTask(id)?.needsDelivery == true {
+                    try self.updateDelegation(id) { $0.deliveredAt = self.now() }
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+        delegationCalls[request.requestID] = (request, call)
+    }
+
+    private struct DelegationLookup: Decodable {
+        let taskId: UUID
+        var reason: String?
+    }
+
+    private struct DelegationCapabilitiesInput: Decodable {
+        let environmentId: String?
+        let search: String?
+    }
+
+    private func runDelegationTool(_ request: DelegationToolRequest, key: ThreadKey, worker: any PiConnection)
+        async throws -> ([String: Any], UUID?) {
+        try Task.checkCancellation()
+        guard let state = pullRequestThread(key),
+              let parentModel = process === worker ? connectedModel : parkedTurns[key.threadID]?.model else {
+            throw WorkspaceError("This thread's checkout is unavailable.")
+        }
+        switch request.name {
+        case .capabilities:
+            let args = try request.arguments(DelegationCapabilitiesInput.self)
+            let capabilities: DelegationCapabilities
+            if let environment = args.environmentId {
+                guard let remoteDelegationClient else { throw WorkspaceError("Linked environments are unavailable.") }
+                capabilities = try await remoteDelegationClient.capabilities(environmentId: environment)
+            } else {
+                capabilities = delegationCapabilities(inheriting: parentModel)
+            }
+            let connectionPermission = process === worker ? connectedPermission : parkedTurns[key.threadID]?.permission
+            let permission = state.thread.toolPermission(in: state.project).limited(by: connectionPermission ?? .supervised)
+                .compatible(with: parentModel.provider)
+            return (try delegationCapabilitiesResult(capabilities, search: args.search, parent: key, model: parentModel,
+                permission: permission, interaction: state.thread.delegatedInteractionMode ?? .default), nil)
+        case .status, .cancel:
+            let args = try request.arguments(DelegationLookup.self)
+            guard let task = delegationTask(args.taskId), task.parentThreadID == key.threadID, task.projectID == key.projectID else {
+                throw WorkspaceError("No delegated task with that ID belongs to this thread.")
+            }
+            if request.name == .cancel {
+                try requestDelegationCancellation(task.id, reason: args.reason)
+                let current = delegationTask(task.id) ?? task
+                return (["taskId": task.id.uuidString, "status": current.status.isTerminal
+                    ? current.status.rawValue : "cancel_requested"], nil)
+            }
+            return (try delegationResult(task), task.status.isTerminal ? task.id : nil)
+        case .delegate:
+            let args = try request.arguments(DelegationArguments.self)
+            let task: DelegatedTask
+            if let clientID = args.clientRequestId, !clientID.isEmpty, clientID.count <= 200,
+               let existing = workspace.delegatedTasks?.first(where: {
+                   $0.parentThreadID == key.threadID && $0.projectID == key.projectID && $0.clientRequestID == clientID
+               }) {
+                task = existing
+            } else {
+                task = try await createDelegation(args, parent: key, turnID: request.turnID, parentModel: parentModel, worker: worker)
+            }
+
+            var timedOut = false
+            if args.mode == .wait {
+                let duration = min(45_000, max(0, args.timeoutMs ?? 45_000))
+                let deadline = ContinuousClock.now + .milliseconds(Int64(duration))
+                while let current = delegationTask(task.id), !current.status.isTerminal,
+                      delegationStatus(current) != .waiting || current.waitingForChildResults == true {
+                    guard ContinuousClock.now < deadline else { timedOut = true; break }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            let current = delegationTask(task.id) ?? task
+            return (try delegationResult(current, timedOut: timedOut), current.status.isTerminal ? current.id : nil)
+        }
+    }
+
+    private func delegationJSON<T: Encodable>(_ value: T) throws -> [String: Any] {
+        let data = try JSONEncoder().encode(value)
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw WorkspaceError("The delegation response was unreadable.")
+        }
+        return json
+    }
+
+    func delegationCapabilities(inheriting inherited: ModelSettings? = nil) -> DelegationCapabilities {
+        let providers = Provider.allCases.compactMap { provider -> DelegationCapabilities.ProviderInstance? in
+            guard !provider.isRetired, workspace.preferences(for: provider).isEnabled,
+                  let settings = instanceModel(provider, id: provider.defaultModel),
+                  hasCredential(for: settings) else { return nil }
+            let reported = agentStatuses[provider]?.models ?? []
+            let preferences = workspace.preferences(for: provider)
+            let currentModel = inherited.flatMap { $0.provider == provider ? $0.model : nil }
+            let known = Set(reported.map(\.id)).union(modelCatalog[provider]?.keys.map { $0 } ?? [])
+                .union(preferences.customModels ?? []).union([provider.defaultModel])
+                .subtracting(preferences.hidden).union(currentModel.map { [$0] } ?? [])
+            let models = known.sorted { left, right in
+                let preferred = currentModel ?? reported.first(where: { $0.isDefault == true })?.id ?? provider.defaultModel
+                if left == preferred { return right != preferred }
+                if right == preferred { return false }
+                return left < right
+            }.map { id in
+                let native = reported.first { $0.id == id }
+                let efforts = native?.efforts ?? modelThinkingLevels[provider]?[id]?.map(\.rawValue) ?? []
+                var options = native?.options ?? []
+                if !efforts.isEmpty {
+                    options.append(.init(id: "reasoningEffort", label: "Reasoning effort", type: .select,
+                                         options: efforts.map { .init(id: $0, label: $0) }))
+                }
+                return DelegationCapabilities.Model(id: id, label: native?.name ?? modelCatalog[provider]?[id] ?? id,
+                                                   options: options)
+            }
+            return .init(providerInstanceId: provider.rawValue, driverKind: provider.isAgent ? provider.rawValue : "pi",
+                         label: provider.instanceTitle(displayName: preferences.displayName), models: models,
+                         runtimeModes: ToolPermission.offered(by: provider).map(\.delegationMode),
+                         interactionModes: provider == .codex ? [.default, .plan] : [.default])
+        }
+        return .init(providers: providers, isolationModes: [.shared, .worktree])
+    }
+
+    private func delegationCapabilitiesResult(_ capabilities: DelegationCapabilities, search: String?,
+                                              parent: ThreadKey, model: ModelSettings, permission: ToolPermission,
+                                              interaction: DelegationInteractionMode) throws -> [String: Any] {
+        let query = search?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let limit = query.isEmpty ? 12 : 40
+        let providers: [[String: Any]] = try capabilities.providers.map { provider in
+            let matches = query.isEmpty ? provider.models : provider.models.filter {
+                $0.id.localizedCaseInsensitiveContains(query) || $0.label.localizedCaseInsensitiveContains(query)
+            }
+            let models: [[String: Any]] = try matches.prefix(limit).map { candidate in
+                let options = candidate.options.map { option in
+                    let values: [ModelOptionValue] = switch option.type {
+                    case .boolean: [.flag(false), .flag(true)]
+                    case .select: (option.options ?? []).map { .choice($0.id) }
+                    }
+                    return DelegationCapabilityOption(id: option.id, values: values, defaultValue: option.currentValue)
+                }
+                var result: [String: Any] = ["id": candidate.id, "label": candidate.label]
+                if !options.isEmpty { result["options"] = try options.map { try delegationJSON($0) } }
+                return result
+            }
+            return ["providerInstanceId": provider.providerInstanceId, "driverKind": provider.driverKind,
+                    "displayName": provider.label, "models": models, "omittedModels": max(0, matches.count - limit),
+                    "runtimeModes": provider.runtimeModes.map(\.rawValue),
+                    "interactionModes": provider.interactionModes.map(\.rawValue),
+                    "canRunChildTask": true, "canRunCrossProviderChildTask": true, "constraints": [String]()]
+        }
+        var result: [String: Any] = [
+            "parentThreadId": parent.threadID.uuidString, "inheritedProviderInstanceId": model.provider.rawValue,
+            "inheritedModel": model.model, "runtimeMode": permission.delegationMode.rawValue,
+            "interactionMode": interaction.rawValue, "providers": providers,
+            "isolationModes": capabilities.isolationModes.map(\.rawValue),
+            "features": ["appOwnedSubagents": true, "asyncPolling": true, "cancellation": true,
+                "batchThreadCreation": false, "threadManagement": false, "incrementalThreadRead": false,
+                "scheduledTasks": false, "maxBatchThreads": 0] as [String: Any],
+        ]
+        if let options = delegationOptions(model) {
+            result["inheritedOptions"] = try delegationSelections(options)
+        }
+        return result
+    }
+
+    private func delegationSelections(_ options: [String: ModelOptionValue]) throws -> [[String: Any]] {
+        try options.sorted { $0.key < $1.key }.map {
+            try delegationJSON(DelegationOptionSelection(id: $0.key, value: $0.value))
+        }
+    }
+
+    private func delegationLink(_ task: DelegatedTask) -> String? {
+        if let remote = task.remoteSnapshot?.child { return remote.link }
+        guard let child = task.childThreadID, let workspaceID = workspace.threadLinkID else { return nil }
+        let link = ThreadLink(workspaceID: workspaceID, root: root, projectID: task.projectID, threadID: child)
+        return "[\(task.title.replacingOccurrences(of: "]", with: "\\]"))](\(link.text))"
+    }
+
+    private func delegationResult(_ task: DelegatedTask, timedOut: Bool = false) throws -> [String: Any] {
+        let snapshot = delegationSnapshot(task)
+        let terminal = task.status.isTerminal
+        var result: [String: Any] = [
+            "taskId": task.id.uuidString,
+            "childNodeId": task.id.uuidString,
+            "childThreadId": task.childThreadID?.uuidString as Any? ?? NSNull(),
+            "childRunId": snapshot.runId as Any? ?? NSNull(),
+            "status": snapshot.status.rawValue,
+            "workState": terminal ? "result_available" : task.waitingForChildResults == true ? "waiting_for_children" : "working",
+            "hasPendingChildRuns": task.childThreadID.map { child in
+                delegatedTasks(for: child).contains { !$0.status.isTerminal }
+            } == true,
+            "latestTerminalRunId": terminal ? snapshot.runId as Any? ?? NSNull() : NSNull(),
+            "latestTerminalStatus": terminal ? task.status.rawValue as Any : NSNull(),
+            "latestTerminalSummary": terminal ? task.summary as Any? ?? NSNull() : NSNull(),
+            "latestTerminalResultContextTransferId": terminal ? task.id.uuidString as Any : NSNull(),
+            "providerInstanceId": snapshot.providerInstanceId ?? task.model.provider.rawValue,
+            "model": snapshot.model ?? task.model.model,
+            "executedModel": snapshot.executedModel as Any? ?? NSNull(),
+            "summary": task.summary as Any? ?? NSNull(),
+            "resultContextTransferId": terminal ? task.id.uuidString as Any : NSNull(),
+            "hasPendingQuestion": snapshot.hasPendingQuestion,
+            "pendingApproval": try snapshot.pendingApproval.map { try delegationJSON($0) as Any } ?? NSNull(),
+            "waitTimedOut": timedOut,
+        ]
+        if let options = task.remoteRequest?.options ?? delegationOptions(task.model) {
+            result["options"] = try delegationSelections(options)
+        }
+        if let child = snapshot.child, task.remoteRequest != nil { result["remoteChild"] = try delegationJSON(child) }
+        if let link = delegationLink(task) { result["link"] = link }
+        if !terminal, snapshot.status != .waiting || task.waitingForChildResults == true { result["next"] = DelegatedTask.next }
+        return result
+    }
+
+    private func createDelegation(_ args: DelegationArguments, parent: ThreadKey, turnID: UUID,
+                                  parentModel: ModelSettings, worker: any PiConnection) async throws -> DelegatedTask {
+        guard let state = pullRequestThread(parent) else { throw WorkspaceError("This thread's checkout is unavailable.") }
+        let connectionPermission = process === worker ? connectedPermission : parkedTurns[parent.threadID]?.permission
+        let projectPermission = state.thread.toolPermission(in: state.project)
+        let parentPermission = projectPermission.limited(by: connectionPermission ?? .supervised)
+            .compatible(with: parentModel.provider)
+        let requestedPermission: ToolPermission
+        if let requested = args.runtimeMode, requested != "inherit" {
+            guard let mode = DelegationRuntimeMode(rawValue: requested) else { throw WorkspaceError("Unknown runtime mode.") }
+            requestedPermission = ToolPermission(mode)
+            guard requestedPermission.limited(by: parentPermission) == requestedPermission else {
+                throw WorkspaceError("The child cannot run with broader permissions than its parent.")
+            }
+        } else { requestedPermission = parentPermission }
+        let isolation = args.isolation ?? .shared
+        let title = String((args.title.flatMap { $0.isEmpty ? nil : $0 } ??
+            String(args.task.split(whereSeparator: \.isNewline).first ?? Substring(args.task))).prefix(120))
+        let driver = args.target?.driverKind
+        if args.target?.providerInstanceId == nil, driver == "pi", parentModel.provider.isAgent {
+            throw WorkspaceError("Choose a Pi provider instance from orchestrator_capabilities.")
+        }
+        let providerID = args.target?.providerInstanceId ?? (driver == "pi" ? parentModel.provider.rawValue : driver)
+        let environment = args.target?.environmentId
+        let id = UUID()
+        let directory = state.thread.workingLocation.directory(in: state.project)
+        let interactionMode: DelegationInteractionMode
+        let parentInteractionMode = state.thread.delegatedInteractionMode ?? .default
+        if let requested = args.interactionMode, requested != "inherit" {
+            guard let mode = DelegationInteractionMode(rawValue: requested) else { throw WorkspaceError("Unknown interaction mode.") }
+            guard parentInteractionMode == .default || mode == .plan else {
+                throw WorkspaceError("A child of a Plan mode thread must use Plan mode.")
+            }
+            interactionMode = mode
+        } else { interactionMode = parentInteractionMode }
+        if let clientID = args.clientRequestId, clientID.isEmpty || clientID.count > 200 {
+            throw WorkspaceError("Use a request ID of 1 to 200 characters.")
+        }
+        let clientRequestID = args.clientRequestId
+
+        if let environment {
+            guard remoteDelegationClient != nil else { throw WorkspaceError("Linked environments are unavailable.") }
+            try validateDelegationPrompt(args.task, settings: parentModel)
+            let repository: String?
+            if args.target?.projectId == nil {
+                repository = try await makeGitHubReader(directory).repository().cliName
+            } else { repository = nil }
+            try Task.checkCancellation()
+            guard pullRequestTurnIsRunning(parent, turnID: turnID, worker: worker),
+                  let current = pullRequestThread(parent),
+                  current.thread.workingLocation.directory(in: current.project) == directory,
+                  current.thread.toolPermission(in: current.project) == projectPermission else {
+                throw WorkspaceError("The parent thread's checkout or access changed. Retry delegation.")
+            }
+            if let clientRequestID, let existing = delegatedTasks(for: parent.threadID).first(where: {
+                $0.clientRequestID == clientRequestID
+            }) { return existing }
+            let request = RemoteDelegationStart(address: .init(environmentId: environment, taskId: id),
+                projectId: args.target?.projectId, repository: repository,
+                providerInstanceId: providerID ?? parentModel.provider.rawValue, model: args.target?.model ?? providerID.flatMap(Provider.init(rawValue:))?.defaultModel ?? parentModel.model,
+                options: args.target?.options ?? (providerID == nil ? delegationOptions(parentModel) : nil),
+                task: args.task, title: title, role: args.role?.rawValue, isolation: isolation,
+                runtimeMode: requestedPermission.delegationMode, interactionMode: interactionMode)
+            var task = DelegatedTask(id: id, projectID: parent.projectID, parentThreadID: parent.threadID,
+                parentTurnID: turnID, childThreadID: nil, clientRequestID: clientRequestID, title: title,
+                role: args.role?.rawValue, model: parentModel, permission: requestedPermission, isolation: isolation,
+                createdAt: now(), sourceDirectory: nil)
+            task.parentMessageID = (process === worker ? messages : parkedTurns[parent.threadID]?.messages)?
+                .last { $0.role == .user }?.id
+            task.remoteRequest = request
+            try registerDelegation(task)
+            launchRemoteDelegation(id)
+            return task
+        }
+
+        guard args.target?.projectId == nil else { throw WorkspaceError("A project target requires a linked environment.") }
+        let settings = try delegationModel(providerID: providerID, model: args.target?.model, options: args.target?.options,
+                                           inherited: parentModel)
+        guard interactionMode == .default || settings.provider == .codex else {
+            throw WorkspaceError("The requested provider does not support Plan mode for delegated tasks.")
+        }
+        let supportedPermissions = ToolPermission.offered(by: settings.provider)
+        if let explicit = args.runtimeMode, explicit != "inherit", !supportedPermissions.contains(requestedPermission) {
+            throw WorkspaceError("The requested provider does not offer that runtime mode.")
+        }
+        let permission = supportedPermissions.last { $0.limited(by: requestedPermission) == $0 } ?? .supervised
+        guard isolation != .worktree || !state.project.isScratch else {
+            throw WorkspaceError("A separate worktree requires a Git project.")
+        }
+        try validateDelegationPrompt(args.task, settings: parentModel)
+        var task = DelegatedTask(id: id, projectID: parent.projectID, parentThreadID: parent.threadID,
+            parentTurnID: turnID, childThreadID: UUID(), clientRequestID: clientRequestID, title: title,
+            role: args.role?.rawValue, model: settings, permission: permission, isolation: isolation,
+            createdAt: now(), sourceDirectory: directory)
+        task.parentMessageID = (process === worker ? messages : parkedTurns[parent.threadID]?.messages)?
+            .last { $0.role == .user }?.id
+        task.interactionMode = interactionMode
+        task.initialPrompt = delegationPrompt(args.task, role: args.role?.rawValue)
+        try registerDelegation(task, location: state.thread.workingLocation)
+        launchLocalDelegation(task.id)
+        return task
+    }
+
+    private func delegationOptions(_ model: ModelSettings) -> [String: ModelOptionValue]? {
+        guard let thinking = model.thinkingLevel else { return model.options }
+        var options = model.options ?? [:]
+        options["reasoningEffort"] = .choice(thinking.rawValue)
+        return options
+    }
+
+    private func delegationModel(providerID: String?, model: String?, options: [String: ModelOptionValue]?,
+                                 inherited: ModelSettings?) throws -> ModelSettings {
+        let provider: Provider
+        if let providerID {
+            guard let found = Provider(rawValue: providerID), !found.isRetired,
+                  workspace.preferences(for: found).isEnabled else { throw WorkspaceError("The requested provider is unavailable.") }
+            provider = found
+        } else if let inherited { provider = inherited.provider }
+        else { throw WorkspaceError("Choose a provider for this task.") }
+        let native = agentStatuses[provider]?.models ?? []
+        let modelID = model ?? (inherited?.provider == provider ? inherited?.model : nil) ??
+            native.first(where: { $0.isDefault == true })?.id ?? native.first?.id ?? provider.defaultModel
+        guard workspace.preferences(for: provider).isEnabled,
+              var settings = inherited?.provider == provider ? inherited : instanceModel(provider, id: modelID) else {
+            throw WorkspaceError("The requested provider is unavailable.")
+        }
+        if settings.model != modelID {
+            settings.thinkingLevel = nil
+            settings.options = nil
+        }
+        settings.model = modelID
+        if var options {
+            if let effort = options.removeValue(forKey: "reasoningEffort") {
+                guard case let .choice(id) = effort, let level = ModelSettings.ThinkingLevel(rawValue: id) else {
+                    throw WorkspaceError("Unknown reasoning effort.")
+                }
+                let levels = agentStatuses[provider]?.levels(for: modelID) ?? modelThinkingLevels[provider]?[modelID]
+                guard levels?.contains(level) != false else { throw WorkspaceError("The model does not offer that reasoning effort.") }
+                settings.thinkingLevel = level
+            } else if options.isEmpty {
+                settings.thinkingLevel = nil
+            }
+            if !options.isEmpty {
+                let descriptors = native.first { $0.id == modelID }?.options ?? []
+                for (key, value) in options {
+                    guard let descriptor = descriptors.first(where: { $0.id == key }) else {
+                        throw WorkspaceError("The model does not offer option \(key).")
+                    }
+                    switch value {
+                    case .flag where descriptor.type == .boolean: break
+                    case let .choice(id) where descriptor.options?.contains(where: { $0.id == id }) == true: break
+                    default: throw WorkspaceError("Invalid value for model option \(key).")
+                    }
+                }
+            }
+            settings.options = options.isEmpty ? nil : (settings.options ?? [:]).merging(options) { _, new in new }
+        }
+        settings = try settings.validated()
+        guard hasCredential(for: settings) else { throw WorkspaceError(provider.missingCredentialMessage) }
+        return settings
+    }
+
+    private func delegationPrompt(_ task: String, role: String?) -> String {
+        guard let role, role != "general" else { return task }
+        return "Act as the \(role) sub-agent for this task.\n\n\(task)"
+    }
+
+    private func validateDelegationPrompt(_ text: String, settings: ModelSettings) throws {
+        if let key = try readCredential(settings.account), !key.isEmpty, text.contains(key) {
+            throw WorkspaceError("Remove the API key from the delegated task.")
+        }
+    }
+
+    private func registerDelegation(_ task: DelegatedTask, location: ThreadLocation = .project) throws {
+        var updated = workspace
+        if let child = task.childThreadID {
+            guard let project = updated.projects.firstIndex(where: { $0.id == task.projectID && $0.detached != true }) else {
+                throw WorkspaceError("The delegated task's project is unavailable.")
+            }
+            updated.projects[project].conversations.append(Conversation(id: child, title: task.title, lastActiveAt: now(),
+                location: task.isolation == .worktree ? .newWorktree(branch: delegationBranch(task.id), base: "HEAD") : location,
+                isDraft: false, modelSelection: task.model, historyModel: task.model,
+                delegatedPermission: task.permission, delegatedInteractionMode: task.interactionMode))
+            if updated.threadLinkID == nil { updated.threadLinkID = UUID() }
+        }
+        updated.delegatedTasks = (updated.delegatedTasks ?? []) + [task]
+        try persist(updated, navigation: .replace)
+    }
+
+    private func delegationBranch(_ id: UUID) -> String { "tncode/delegate-\(id.uuidString.lowercased())" }
+
+    private func launchLocalDelegation(_ id: UUID) {
+        guard delegationJobs[id] == nil else { return }
+        delegationJobs[id] = Task { [weak self] in await self?.prepareLocalDelegation(id) }
+    }
+
+    private func prepareLocalDelegation(_ id: UUID) async {
+        defer { delegationJobs[id] = nil }
+        guard let task = delegationTask(id), task.status == .queued,
+              let threadID = task.childThreadID, let directory = task.sourceDirectory, let store else { return }
+        let key = ThreadKey(projectID: task.projectID, threadID: threadID)
+        do {
+            if task.isolation == .worktree {
+                let git = GitWorkspace(path: directory)
+                let checkout: GitWorkspace.PendingCheckout
+                if let pinned = task.pinnedCheckout { checkout = pinned }
+                else {
+                    guard let head = try await git.headObjectID() else { throw WorkspaceError("The parent checkout has no commit.") }
+                    try Task.checkCancellation()
+                    guard delegationTask(id)?.status == .queued else { return }
+                    let path = try store.worktree(project: task.projectID, conversation: threadID, directory: workspace.worktreesDirectory)
+                    checkout = try await git.pinWorktree(at: path.path, branch: delegationBranch(id),
+                                                         base: head, owner: id)
+                    try Task.checkCancellation()
+                    guard delegationTask(id)?.status == .queued else { return }
+                    try updateDelegation(id) { $0.pinnedCheckout = checkout }
+                }
+                let path = try await git.createWorktree(checkout)
+                try Task.checkCancellation()
+                try savePullRequestThread(key) { $0.location = .worktree(path: path, base: checkout.head) }
+            }
+            guard delegationTask(id)?.status == .queued else { return }
+            try updateDelegation(id) { $0.status = .starting }
+            if openThreadKey == key {
+                if phase == .ready, let process, connectedThread == key { _ = submitSelectedDelegation(key, using: process) }
+                else if phase == .closed { connect() }
+            } else {
+                try openDelegationWorker(key)
+            }
+        } catch is CancellationError {
+            // A pinned checkout and pending launch can be recovered after restart.
+        } catch {
+            completeDelegation(id, as: .failed, summary: error.localizedDescription)
+        }
+    }
+
+    private func openDelegationWorker(_ key: ThreadKey) throws {
+        guard parkedTurns[key.threadID] == nil, connectedThread != key, let store,
+              let state = pullRequestThread(key) else { throw WorkspaceError("The task's thread is unavailable.") }
+        let command = try openCommand(project: state.project, thread: state.thread, store: store)
+        guard command.config != nil else { throw WorkspaceError("The task's provider is unavailable.") }
+        let worker = try conversationWorker(store, command: command)
+        let turn = ParkedTurn(thread: key, worker: worker, model: command.config, permission: command.toolPermission, turnID: UUID(), phase: .connecting,
+                              messages: [], partial: "", activity: "", approval: nil, question: nil,
+                              queueDelivery: .init(), supportsImages: false)
+        delegationBackgroundStarts.insert(key.threadID)
+        installParkedTurn(turn)
+        do { try worker.send(command) }
+        catch { endParkedTurn(key.threadID, error: error.localizedDescription); throw error }
+    }
+
+    private func pendingDelegationDelivery(_ key: ThreadKey) -> DelegatedTask? {
+        if workspace.delegatedTasks?.contains(where: {
+            $0.childThreadID == key.threadID && ($0.cancelRequestedAt != nil || $0.status == .cancelled)
+        }) == true { return nil }
+        return workspace.delegatedTasks?.first {
+            $0.parentThreadID == key.threadID && $0.projectID == key.projectID && $0.needsDelivery
+        }
+    }
+
+    private func submitSelectedDelegation(_ key: ThreadKey, using worker: any PiConnection) -> Bool {
+        guard let task = localDelegation(for: key), task.status == .starting, let prompt = task.initialPrompt else { return false }
+        let id = UUID()
+        do {
+            guard connectedModel == task.model else { throw WorkspaceError("The selected provider changed before the task started.") }
+            if let model = connectedModel { try validateDelegationPrompt(prompt, settings: model) }
+            try recordDelegationRun(task.id, runID: id)
+            try beginTurn(prompt, using: worker, queuedID: task.id, watchWake: true, turnID: id)
+        } catch {
+            completeDelegation(task.id, as: .failed, summary: error.localizedDescription)
+            self.error = error.localizedDescription
+        }
+        return true
+    }
+
+    private func recordDelegationRun(_ taskID: UUID, runID: UUID) throws {
+        try updateDelegation(taskID) {
+            $0.runID = runID
+            $0.status = .running
+            $0.startedAt = $0.startedAt ?? now()
+            $0.waitingForChildResults = nil
+        }
+    }
+
+    private func deliverParkedDelegation(_ turn: ParkedTurn, history: [ChatMessage], supportsImages: Bool) {
+        guard turn.phase == .connecting else { return }
+        reconcileDelegationDelivery(history, thread: turn.thread)
+        let child = localDelegation(for: turn.thread).flatMap { $0.status == .starting ? $0 : nil }
+        let delivery = pendingDelegationDelivery(turn.thread)
+        guard let task = child ?? delivery else {
+            endParkedTurn(turn.thread.threadID, error: nil)
+            return
+        }
+        do {
+            let prompt: String
+            if child != nil {
+                guard let initialPrompt = task.initialPrompt, let model = turn.model, model == task.model else {
+                    throw WorkspaceError("The selected provider changed before the task started.")
+                }
+                try validateDelegationPrompt(initialPrompt, settings: model)
+                try recordDelegationRun(task.id, runID: turn.turnID)
+                prompt = initialPrompt
+            } else {
+                if let model = turn.model { try savePullRequestThread(turn.thread) { $0.historyModel = model } }
+                if let waiting = localDelegation(for: turn.thread), waiting.waitingForChildResults == true {
+                    try recordDelegationRun(waiting.id, runID: turn.turnID)
+                }
+                prompt = task.completionPrompt(link: delegationLink(task))
+            }
+            try turn.worker.send(SendPrompt(turnID: turn.turnID, text: prompt, queuedID: task.id))
+            turn.phase = .running
+            turn.messages = history
+            turn.supportsImages = supportsImages
+            turnStartTimes[turn.thread.threadID] = now()
+        } catch {
+            endParkedTurn(turn.thread.threadID, error: error.localizedDescription)
+        }
+    }
+
+    private func finishLocalDelegation(thread: ThreadKey, runID: UUID?, error: String?, history: [ChatMessage]?,
+                                       cancelled: Bool) {
+        guard let task = localDelegation(for: thread), task.runID == nil || task.runID == runID,
+              task.status != .queued else { return }
+        if task.cancelRequestedAt != nil || cancelled {
+            completeDelegation(task.id, as: .cancelled, summary: task.cancelReason)
+        } else if let error {
+            completeDelegation(task.id, as: .failed, summary: error)
+        } else if let history {
+            let start = history.lastIndex { $0.role == .user }.map { $0 + 1 } ?? history.startIndex
+            let summary = history[start...].last { $0.role == .assistant && $0.isProgress != true }?.text
+            if delegatedTasks(for: thread.threadID).contains(where: { !$0.status.isTerminal || $0.needsDelivery }) {
+                do {
+                    try updateDelegation(task.id) {
+                        $0.status = .waiting
+                        $0.waitingForChildResults = true
+                        $0.summary = summary.map { String($0.prefix(100_000)) }
+                    }
+                } catch { self.error = error.localizedDescription }
+            } else {
+                completeDelegation(task.id, as: .completed, summary: summary)
+            }
+        }
+    }
+
+    private func completeDelegation(_ id: UUID, as status: DelegatedTaskStatus, summary: String?,
+                                    remoteSnapshot: RemoteDelegationSnapshot? = nil) {
+        guard let existing = delegationTask(id), !existing.status.isTerminal else { return }
+        do {
+            let task = try updateDelegation(id) {
+                $0.status = status
+                $0.summary = summary.map { String($0.prefix(100_000)) }
+                $0.completedAt = now()
+                $0.initialPrompt = nil
+                $0.remoteSnapshot = remoteSnapshot ?? $0.remoteSnapshot
+            }
+            delegationStopTimers.removeValue(forKey: id)?.cancel()
+            if let parent = task.parentThreadID {
+                let key = ThreadKey(projectID: task.projectID, threadID: parent)
+                wakeThread(key)
+                drainDelegationDelivery(key)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func reconcileDelegationDelivery(_ history: [ChatMessage], thread key: ThreadKey?) {
+        guard let key else { return }
+        let recorded = Set(history.compactMap(\.queuedID))
+        for task in delegatedTasks(for: key.threadID) where task.needsDelivery && recorded.contains(task.id) {
+            _ = try? updateDelegation(task.id) { $0.deliveredAt = now() }
+        }
+    }
+
+    private func drainDelegationDelivery(_ key: ThreadKey?) {
+        guard let key, let task = pendingDelegationDelivery(key), let state = pullRequestThread(key),
+              parkedTurns[key.threadID] == nil, (state.thread.queuedMessages ?? []).isEmpty else { return }
+        do {
+            if openThreadKey == key {
+                guard !operationsInProgress, queueEdit == nil else { return }
+                if phase == .closed { connect(); return }
+                guard phase == .ready, let process, connectedThread == key,
+                      !messages.contains(where: { $0.queuedID == task.id }) else { return }
+                try preparePrompt(in: state.thread)
+                let runID = UUID()
+                if let waiting = localDelegation(for: key), waiting.waitingForChildResults == true {
+                    try recordDelegationRun(waiting.id, runID: runID)
+                }
+                try beginTurn(task.completionPrompt(link: delegationLink(task)), using: process, queuedID: task.id,
+                              watchWake: true, turnID: runID)
+            } else if connectedThread != key {
+                try openDelegationWorker(key)
+            }
+        } catch {
+            if openThreadKey == key { self.error = error.localizedDescription }
+            else { parkedErrors[key.threadID] = error.localizedDescription }
+        }
+    }
+
+    func cancelDelegation(_ id: UUID) {
+        do { try requestDelegationCancellation(id, reason: nil) }
+        catch { self.error = error.localizedDescription }
+    }
+
+    private func requestDelegationCancellation(_ id: UUID, reason: String?) throws {
+        guard let task = delegationTask(id), !task.status.isTerminal, task.cancelRequestedAt == nil else { return }
+        let current = try updateDelegation(id) {
+            $0.cancelRequestedAt = now()
+            $0.cancelReason = reason.map { String($0.prefix(2_000)) }
+        }
+        if let child = current.childThreadID {
+            for descendant in delegatedTasks(for: child) where !descendant.status.isTerminal {
+                try requestDelegationCancellation(descendant.id, reason: reason)
+            }
+        }
+        if current.remoteRequest != nil {
+            launchRemoteDelegation(id)
+        } else {
+            stopLocalDelegation(current)
+        }
+    }
+
+    private func stopLocalDelegation(_ task: DelegatedTask) {
+        guard let child = task.childThreadID else { return }
+        if connectedThread?.threadID == child, phase.canStop, activeTurnID == task.runID {
+            cancel()
+        } else if let turn = parkedTurns[child], turn.phase == .running {
+            cancelDelegationCalls(for: child)
+            cancelPullRequestCalls(for: child)
+            turn.phase = .stopping
+            turn.approval = nil
+            turn.question = nil
+            backgroundTurns[child] = turn.status
+            do { try turn.worker.send(CancelPrompt(turnID: turn.turnID)) }
+            catch { endParkedTurn(child, error: nil); return }
+        } else {
+            if parkedTurns[child] != nil { endParkedTurn(child, error: nil) }
+            completeDelegation(task.id, as: .cancelled, summary: task.cancelReason)
+            return
+        }
+        delegationStopTimers[task.id] = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard let self, self.delegationTask(task.id)?.status.isTerminal == false else { return }
+            if self.parkedTurns[child] != nil {
+                self.endParkedTurn(child, error: nil)
+            } else if self.connectedThread?.threadID == child, self.activeTurnID == task.runID {
+                self.shutdown()
+            }
+            self.completeDelegation(task.id, as: .cancelled, summary: task.cancelReason)
+        }
+    }
+
+    private func recoverDelegation() {
+        guard !recoveredDelegation else { return }
+        recoveredDelegation = true
+        for task in workspace.delegatedTasks ?? [] where !task.status.isTerminal && task.remoteRequest == nil {
+            if task.cancelRequestedAt != nil {
+                completeDelegation(task.id, as: .cancelled, summary: task.cancelReason)
+            } else if task.waitingForChildResults == true {
+                continue
+            } else if task.status == .queued {
+                launchLocalDelegation(task.id)
+            } else if task.status == .starting {
+                if (try? updateDelegation(task.id, { $0.status = .queued })) != nil { launchLocalDelegation(task.id) }
+            } else {
+                completeDelegation(task.id, as: .interrupted, summary: "The app closed while the delegated task was running.")
+            }
+        }
+        resumeRemoteDelegations()
+        drainPendingDelegationDeliveries()
+    }
+
+    private func drainPendingDelegationDeliveries() {
+        for task in workspace.delegatedTasks ?? [] where task.needsDelivery {
+            if let parent = task.parentThreadID { drainDelegationDelivery(.init(projectID: task.projectID, threadID: parent)) }
+        }
+    }
+}
+
+extension WorkspaceModel {
+    private func delegationSnapshot(_ task: DelegatedTask) -> RemoteDelegationSnapshot {
+        if task.remoteRequest != nil {
+            if !task.status.isTerminal, let remote = task.remoteSnapshot { return remote }
+            return RemoteDelegationSnapshot(taskId: task.id, status: task.status, child: task.remoteSnapshot?.child,
+                runId: task.remoteSnapshot?.runId, providerInstanceId: task.remoteSnapshot?.providerInstanceId
+                    ?? task.remoteRequest?.providerInstanceId, model: task.remoteSnapshot?.model ?? task.remoteRequest?.model,
+                executedModel: task.remoteSnapshot?.executedModel, summary: task.summary)
+        }
+        let childID = task.childThreadID
+        let active = childID != nil && connectedThread?.threadID == childID
+        let parked = childID.flatMap { parkedTurns[$0] }
+        let approval = task.status.isTerminal ? nil : active ? pendingToolApproval : parked?.approval
+        let question = task.status.isTerminal ? nil : active ? pendingAgentQuestion : parked?.question
+        return RemoteDelegationSnapshot(taskId: task.id, status: delegationStatus(task),
+            runId: task.runID?.uuidString, providerInstanceId: task.model.provider.rawValue, model: task.model.model,
+            summary: task.summary, hasPendingQuestion: question != nil,
+            pendingApproval: approval.map { .init(requestId: $0.requestID, kind: "permission", runId: $0.turnID.uuidString) })
+    }
+
+    private func resumeRemoteDelegations() {
+        for task in workspace.delegatedTasks ?? [] where task.remoteRequest != nil && !task.status.isTerminal {
+            launchRemoteDelegation(task.id)
+        }
+    }
+
+    private func launchRemoteDelegation(_ id: UUID) {
+        guard delegationJobs[id] == nil, remoteDelegationClient != nil else { return }
+        delegationJobs[id] = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, await self.followRemoteDelegation(id) else { break }
+                do { try await Task.sleep(for: .seconds(2)) } catch { break }
+            }
+            self?.delegationJobs[id] = nil
+        }
+    }
+
+    private func followRemoteDelegation(_ id: UUID) async -> Bool {
+        guard let task = delegationTask(id), !task.status.isTerminal,
+              let request = task.remoteRequest, let remoteDelegationClient else { return false }
+        do {
+            let snapshot: RemoteDelegationSnapshot
+            if task.remoteSnapshot == nil {
+                snapshot = try await remoteDelegationClient.start(request)
+            } else if task.cancelRequestedAt != nil {
+                snapshot = try await remoteDelegationClient.cancel(request.address, reason: task.cancelReason)
+            } else {
+                snapshot = try await remoteDelegationClient.status(request.address)
+            }
+            try Task.checkCancellation()
+            guard snapshot.taskId == id,
+                  snapshot.child.map({ $0.environmentId == request.address.environmentId }) != false else {
+                throw RemoteDelegationRejected(message: "The linked environment returned a different delegated task.")
+            }
+            if snapshot.status.isTerminal {
+                completeDelegation(id, as: snapshot.status, summary: snapshot.summary, remoteSnapshot: snapshot)
+                return delegationTask(id)?.status.isTerminal == false
+            }
+            if task.remoteSnapshot != snapshot {
+                try updateDelegation(id) {
+                    $0.remoteSnapshot = snapshot
+                    $0.status = snapshot.status
+                    if $0.startedAt == nil, snapshot.status == .running || snapshot.status == .waiting { $0.startedAt = now() }
+                }
+            }
+            return true
+        } catch is CancellationError {
+            return false
+        } catch let error as RemoteDelegationRejected {
+            completeDelegation(id, as: .failed, summary: error.localizedDescription)
+            return delegationTask(id)?.status.isTerminal == false
+        } catch {
+            return true
+        }
+    }
+
+    /// The transport authenticates and authorizes sourceEnvironmentID before dispatching any of these methods.
+    func startLinkedDelegation(_ request: RemoteDelegationStart, sourceEnvironmentID: String) async throws
+        -> RemoteDelegationSnapshot {
+        recoverDelegation()
+        let id = request.address.taskId
+        if delegationTask(id) != nil { return try linkedDelegationStatus(request.address, sourceEnvironmentID: sourceEnvironmentID) }
+        guard !request.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              request.task.utf8.count <= 100_000, !request.task.utf8.contains(0) else {
+            throw RemoteDelegationRejected(message: "The requested task or interaction mode is unavailable.")
+        }
+        let projectID: UUID
+        if let requested = request.projectId, let id = UUID(uuidString: requested) {
+            projectID = id
+        } else if request.projectId == nil, let repository = request.repository {
+            var matches: [UUID] = []
+            for project in workspace.projects where project.detached != true && !project.isScratch && project.folderIsAvailable {
+                if (try? await makeGitHubReader(project.path).repository().cliName) == repository { matches.append(project.id) }
+            }
+            guard matches.count == 1, let match = matches.first else {
+                throw RemoteDelegationRejected(message: "Choose a project in the linked environment.")
+            }
+            projectID = match
+        } else {
+            throw RemoteDelegationRejected(message: "Choose a project in the linked environment.")
+        }
+        try Task.checkCancellation()
+        if delegationTask(id) != nil { return try linkedDelegationStatus(request.address, sourceEnvironmentID: sourceEnvironmentID) }
+        guard let project = workspace.projects.first(where: { $0.id == projectID && $0.detached != true }),
+              project.folderIsAvailable, !project.isScratch else {
+            throw RemoteDelegationRejected(message: "The requested project is unavailable.")
+        }
+        do {
+            let model = try delegationModel(providerID: request.providerInstanceId, model: request.model,
+                                            options: request.options, inherited: nil)
+            guard request.interactionMode == .default || model.provider == .codex else {
+                throw WorkspaceError("The requested provider does not support Plan mode for delegated tasks.")
+            }
+            try validateDelegationPrompt(request.task, settings: model)
+            let permission = ToolPermission(request.runtimeMode).limited(by: project.toolPermission).compatible(with: model.provider)
+            var task = DelegatedTask(id: id, projectID: projectID, parentThreadID: nil, parentTurnID: nil,
+                childThreadID: UUID(), clientRequestID: nil, title: String(request.title.prefix(120)), role: request.role,
+                model: model, permission: permission, isolation: request.isolation, createdAt: now(), sourceDirectory: project.path)
+            task.interactionMode = request.interactionMode
+            task.initialPrompt = delegationPrompt(request.task, role: request.role)
+            task.remoteSource = sourceEnvironmentID
+            try registerDelegation(task)
+            launchLocalDelegation(task.id)
+            return try linkedDelegationStatus(request.address, sourceEnvironmentID: sourceEnvironmentID)
+        } catch {
+            throw RemoteDelegationRejected(message: error.localizedDescription)
+        }
+    }
+
+    func linkedDelegationStatus(_ address: RemoteDelegationAddress, sourceEnvironmentID: String) throws
+        -> RemoteDelegationSnapshot {
+        guard let task = delegationTask(address.taskId), task.remoteSource == sourceEnvironmentID,
+              let child = task.childThreadID else { throw RemoteDelegationRejected(message: "The delegated task is unavailable.") }
+        var result = delegationSnapshot(task)
+        result.child = .init(environmentId: address.environmentId, threadId: child.uuidString,
+                             label: task.title, link: delegationLink(task))
+        return result
+    }
+
+    func cancelLinkedDelegation(_ address: RemoteDelegationAddress, sourceEnvironmentID: String, reason: String?) throws
+        -> RemoteDelegationSnapshot {
+        _ = try linkedDelegationStatus(address, sourceEnvironmentID: sourceEnvironmentID)
+        try requestDelegationCancellation(address.taskId, reason: reason)
+        return try linkedDelegationStatus(address, sourceEnvironmentID: sourceEnvironmentID)
     }
 }

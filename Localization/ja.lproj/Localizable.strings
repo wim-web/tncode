@@ -2930,3 +2930,12 @@
 "Use the selected checkout’s GitHub repository as the issue scope." = "Issue の対象には、選択したチェックアウトの GitHub リポジトリを指定してください。";
 "The issue change was declined." = "Issue の変更は承認されませんでした。";
 "Choose an issue state returned by read_issue." = "read_issue が返した Issue の状態から選んでください。";
+
+"1 subagent" = "サブエージェント 1 件";
+"%lld subagents" = "サブエージェント %lld 件";
+"Open subagent thread" = "サブエージェントのスレッドを開く";
+"Stop subagent" = "サブエージェントを停止";
+"Needs input" = "入力待ち";
+"Starting" = "起動中";
+"Cancelled" = "キャンセル済み";
+"Interrupted" = "中断";

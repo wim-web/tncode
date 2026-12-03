@@ -557,7 +557,7 @@ function mcpEntry(mcp) {
 
 /** Opens a tncode thread on Codex. A saved thread resumes now; a new one starts with its first turn. */
 export async function open(options) {
-  const { cwd, model, effort, modelOptions, permission, mcp, runtime, host } = options;
+  const { cwd, model, effort, modelOptions, permission, interactionMode, mcp, runtime, host } = options;
   const policy = turnPermissions(permission);
   const codexEffort = effort === undefined ? undefined : toCodexEffort[effort];
   // The chosen speed and cyber access program, sent with every turn once the catalog shows the model offers them.
@@ -854,6 +854,12 @@ export async function open(options) {
           model,
           ...(codexEffort && { effort: codexEffort }),
           ...chosenOptions,
+          ...(interactionMode === "plan" && {
+            collaborationMode: {
+              mode: "plan",
+              settings: { model, ...(codexEffort && { reasoning_effort: codexEffort }) },
+            },
+          }),
           summary,
           ...policy,
         }, { timeoutMs: requestTimeout });
