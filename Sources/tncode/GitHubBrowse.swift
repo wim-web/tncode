@@ -64,12 +64,14 @@ struct GitHubListQuery: Hashable, Sendable {
     let filter: GitHubStateFilter
     let text: String
     let pullRequestFilters: GitHubPullRequestFilters?
+    let agentIssueLimit: Int?
 
     init(_ kind: GitHubBrowseKind, _ filter: GitHubStateFilter = .open, text: String = "",
-         pullRequestFilters: GitHubPullRequestFilters? = nil) {
+         pullRequestFilters: GitHubPullRequestFilters? = nil, agentIssueLimit: Int? = nil) {
         self.kind = kind
         self.filter = filter
         self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.agentIssueLimit = agentIssueLimit
         self.pullRequestFilters = kind == .pullRequests && pullRequestFilters?.isEmpty == false ? pullRequestFilters : nil
     }
 
@@ -84,7 +86,7 @@ struct GitHubListQuery: Hashable, Sendable {
         default: "is:\(filter.rawValue)"
         }
         let qualifiers = pullRequestFilters?.qualifiers ?? []
-        return (["repo:\(repository.slug)", type, state, "sort:created-desc"] + terms + qualifiers)
+        return (["repo:\(repository.slug)", type, state, agentIssueLimit == nil ? "sort:created-desc" : "sort:updated-desc"] + terms + qualifiers)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
     }
@@ -127,6 +129,12 @@ struct GitHubListItem: Decodable, Identifiable, Sendable {
     let state: String
     let isDraft: Bool?
     let author: GitHubAuthor?
+    struct Assignees: Decodable, Sendable { let nodes: [GitHubAuthor] }
+    struct Comments: Decodable, Sendable { let totalCount: Int }
+    let assignees: Assignees?
+    let comments: Comments?
+    let updatedAt: String?
+    let stateReason: String?
     fileprivate let repository: Repository
     fileprivate let labels: Labels?
 
@@ -139,7 +147,7 @@ struct GitHubListPage: Sendable {
     struct Next: Hashable, Sendable {
         fileprivate let repository: GitHubRepository
         fileprivate let query: GitHubListQuery
-        fileprivate let cursor: String
+        let cursor: String
     }
 
     let repository: GitHubRepository
@@ -208,18 +216,28 @@ struct GitHubPullRequestFilterOptions: Sendable {
 }
 
 extension GitHubReader {
-    func list(_ query: GitHubListQuery, after next: GitHubListPage.Next? = nil) async throws -> GitHubListPage {
+    func agentIssuePage(_ query: GitHubListQuery, in repository: GitHubRepository, cursor: String?) async throws -> GitHubListPage {
+        try await list(query, after: cursor.map { .init(repository: repository, query: query, cursor: $0) },
+                       expectedRepository: repository)
+    }
+
+    func list(_ query: GitHubListQuery, after next: GitHubListPage.Next? = nil,
+              expectedRepository: GitHubRepository? = nil) async throws -> GitHubListPage {
         let kind = query.kind
         guard kind.filters.contains(query.filter), next == nil || next?.query == query else {
             throw ReadError.invalidResponse(kind)
         }
-        let repository = try await repository(matching: next?.repository ?? query.pullRequestFilters?.repository)
+        let repository = try await repository(matching: next?.repository ?? query.pullRequestFilters?.repository ?? expectedRepository)
         let node = kind == .pullRequests ? "PullRequest" : "Issue"
+        let author = kind == .pullRequests || query.agentIssueLimit != nil ? "author { login }" : ""
+        let metadata = query.agentIssueLimit == nil ? "" : "stateReason updatedAt comments { totalCount } assignees(first:20) { nodes { login } }"
+        let limit = query.agentIssueLimit ?? 50
+        let order = query.agentIssueLimit == nil ? "CREATED_AT" : "UPDATED_AT"
         let fields = """
             pageInfo { hasNextPage endCursor }
             nodes {
                 ... on \(node) {
-                    number title state \(kind == .pullRequests ? "isDraft author { login }" : "")
+                    number title state \(kind == .pullRequests ? "isDraft" : "") \(author) \(metadata)
                     repository { nameWithOwner }
                     labels(first: 10) { nodes { name } }
                 }
@@ -233,7 +251,7 @@ extension GitHubReader {
             document = """
                 query($owner: String!, $name: String!, $after: String) {
                     repository(owner: $owner, name: $name) {
-                        items: \(kind.rawValue)(first: 50, after: $after, \(states)orderBy: {field: CREATED_AT, direction: DESC}) {
+                        items: \(kind.rawValue)(first: \(limit), after: $after, \(states)orderBy: {field: \(order), direction: DESC}) {
                             \(fields)
                         }
                     }
@@ -243,7 +261,7 @@ extension GitHubReader {
         } else {
             document = """
                 query($search: String!, $after: String) {
-                    items: search(query: $search, type: ISSUE, first: 50, after: $after) {
+                    items: search(query: $search, type: ISSUE, first: \(limit), after: $after) {
                         \(fields)
                     }
                 }
@@ -416,6 +434,7 @@ final class GitHubBrowserModel: ObservableObject {
         let id = UUID()
         let query: GitHubListQuery
         let next: GitHubListPage.Next?
+        var preservingSelection = false
     }
 
     let kind: GitHubBrowseKind
@@ -478,9 +497,9 @@ final class GitHubBrowserModel: ObservableObject {
         refresh()
     }
 
-    func refresh() {
-        listing = .loading
-        request = Request(query: query, next: nil)
+    func refresh(preservingSelection: Bool = false) {
+        if !preservingSelection { listing = .loading }
+        request = Request(query: query, next: nil, preservingSelection: preservingSelection)
     }
 
     func select(_ item: GitHubListItem, in repository: GitHubRepository) {
@@ -515,7 +534,7 @@ final class GitHubBrowserModel: ObservableObject {
                 let items = current.items + page.items.filter { !existing.contains($0.number) }
                 listing = .loaded(.init(repository: page.repository, items: items, next: page.next), .idle)
             } else {
-                if let selection {
+                if let selection, !work.preservingSelection || selection.repository != page.repository {
                     self.selection = selection.repository == page.repository
                         && page.items.contains(where: { $0.number == selection.number })
                         ? Selection(repository: page.repository, number: selection.number)

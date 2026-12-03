@@ -736,6 +736,7 @@ final class WorkspaceModel: ObservableObject {
     private var connectedThread: ThreadKey?
     /// Turns that keep running in Pi after their thread was left, by thread.
     private var parkedTurns: [UUID: ParkedTurn] = [:]
+    private var activeIssueCreations: Set<GitHubRepository> = []
     private var pullRequestCalls: [UUID: (PullRequestToolRequest, Task<Void, Never>)] = [:]
     private var pullRequestApprovals: [String: CheckedContinuation<Bool, Never>] = [:]
     private var pullRequestWatchLoop: Task<Void, Never>?
@@ -6130,7 +6131,7 @@ extension WorkspaceModel {
                                         target: String) async -> Bool {
         let id = request.requestID.uuidString
         let approval = ToolApproval(requestID: id, threadID: key.threadID, turnID: request.turnID,
-                                    tool: request.name.rawValue, details: "\(target)\n\n\(request.argumentsJSON)")
+                                    tool: request.name, details: "\(target)\n\n\(request.argumentsJSON)")
         return await withCheckedContinuation { continuation in
             guard !Task.isCancelled, pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker) else {
                 continuation.resume(returning: false)
@@ -6154,8 +6155,11 @@ extension WorkspaceModel {
     private func runPullRequestTool(_ request: PullRequestToolRequest, key: ThreadKey, worker: any PiConnection)
         async throws -> [String: Any] {
         guard let state = pullRequestThread(key) else { throw WorkspaceError("This thread's checkout is unavailable.") }
-        let tool = request.name
-        let args = try request.arguments()
+        if let issueTool = IssueTool(rawValue: request.name) {
+            return try await runIssueTool(issueTool, request: request, key: key, worker: worker, owner: state)
+        }
+        guard let tool = PullRequestTool(rawValue: request.name) else { throw WorkspaceError("Unknown pull request action.") }
+        let args: PullRequestToolArguments = try request.arguments()
         if tool == .listLinks { return try listAgentPullRequestLinks(state.thread, args: args) }
         let directory = state.thread.workingLocation.directory(in: state.project)
         let reader = makeGitHubReader(directory)
@@ -6262,6 +6266,171 @@ extension WorkspaceModel {
         default:
             throw WorkspaceError("Unknown pull request action.")
         }
+    }
+
+    private func runIssueTool(_ tool: IssueTool, request: PullRequestToolRequest, key: ThreadKey,
+                              worker: any PiConnection, owner: (project: Project, thread: Conversation)) async throws -> [String: Any] {
+        let args: IssueToolArguments = try request.arguments()
+        let targetKey: ThreadKey
+        if let threadID = args.threadId, threadID != key.threadID {
+            guard [.link, .unlink, .listLinks].contains(tool),
+                  let project = workspace.projects.first(where: { $0.conversations.contains { $0.id == threadID } }) else {
+                throw WorkspaceError(String(localized: "The target issue thread is unavailable."))
+            }
+            targetKey = .init(projectID: project.id, threadID: threadID)
+        } else {
+            targetKey = key
+        }
+        guard let target = pullRequestThread(targetKey) else {
+            throw WorkspaceError(String(localized: "The target issue thread is unavailable."))
+        }
+        let projectID = args.projectId ?? target.project.id
+        guard let project = workspace.projects.first(where: { $0.id == projectID }) else {
+            throw WorkspaceError(String(localized: "The issue project is unavailable."))
+        }
+        let ownerDirectory = owner.thread.workingLocation.directory(in: owner.project)
+        let targetDirectory = target.thread.workingLocation.directory(in: target.project)
+        let directory = projectID == target.project.id ? targetDirectory : project.path
+        let reader = makeGitHubReader(directory)
+        let service = GitHubAgentIssues(reader: reader, projectID: projectID)
+        if tool == .listLinks {
+            return ["issues": target.thread.issueLinks.map { link in
+                service.identity(link.reference).merging(["source": link.source?.rawValue ?? "manual", "title": link.title]) { _, new in new }
+            }]
+        }
+        let repository: GitHubRepository?
+        if tool == .read || tool == .link || tool == .unlink, args.url != nil {
+            repository = tool == .read ? try? await reader.repository() : nil
+        } else {
+            repository = try await reader.repository()
+        }
+        if tool == .list, let repository { return try await service.list(args, in: repository) }
+        let reference = tool == .create ? nil : try args.reference(in: repository)
+        if tool == .read, let reference { return try await service.read(reference, writable: reference.repository == repository) }
+        if tool == .comment || tool == .state, reference?.repository != repository {
+            throw WorkspaceError(String(localized: "Writing is available for issues in the selected checkout’s GitHub repository."))
+        }
+
+        let validate: @MainActor () throws -> Void = {
+            try Task.checkCancellation()
+            guard self.pullRequestTurnIsRunning(key, turnID: request.turnID, worker: worker),
+                  let liveOwner = self.pullRequestThread(key), let liveTarget = self.pullRequestThread(targetKey),
+                  let liveProject = self.workspace.projects.first(where: { $0.id == projectID }),
+                  liveOwner.thread.workingLocation.directory(in: liveOwner.project) == ownerDirectory,
+                  liveTarget.thread.workingLocation.directory(in: liveTarget.project) == targetDirectory,
+                  liveOwner.project.toolPermission == owner.project.toolPermission,
+                  liveTarget.project.toolPermission == target.project.toolPermission,
+                  liveProject.toolPermission == project.toolPermission, liveProject.path == project.path else {
+                throw GitHubIssueWriteError.selectionChanged
+            }
+        }
+        let creation = tool == .create ? try GitHubIssueCreation(args) : nil
+        if let scope = args.scope, tool == .create,
+           GitHubRepository(nameWithOwner: scope.trimmingCharacters(in: .whitespacesAndNewlines)) != repository {
+            throw WorkspaceError(String(localized: "Use the selected checkout’s GitHub repository as the issue scope."))
+        }
+        if tool.needsApproval {
+            try validate()
+            if owner.project.toolPermission != .fullAccess || project.toolPermission != .fullAccess
+                || target.project.toolPermission != .fullAccess {
+                var approvalTarget = reference?.url.absoluteString ?? repository?.cliName ?? directory
+                if tool == .link || tool == .unlink {
+                    approvalTarget += "\n" + target.thread.title + " (\(target.thread.id.uuidString))"
+                }
+                guard await approvePullRequestTool(request, key: key, worker: worker, target: approvalTarget) else {
+                    throw WorkspaceError(String(localized: "The issue change was declined."))
+                }
+            }
+            try validate()
+            if let repository { _ = try await reader.repository(matching: repository) }
+        }
+        if let creation, let repository {
+            let created = try await createAgentIssue(creation, in: repository, via: reader, validate: validate)
+            gitHubIssueSessions.issueListChanged(in: repository)
+            return service.identity(created)
+        }
+        guard let reference else { throw GitHubReader.ReadError.invalidResponse(.issues) }
+        var result = service.identity(reference)
+        switch tool {
+        case .link:
+            let details = try await reader.linkedIssueDetails(for: reference)
+            if let repository { _ = try await reader.repository(matching: repository) }
+            try validate()
+            let alreadyLinked = self.pullRequestThread(targetKey)?.thread.issueLinks.contains { $0.reference == reference } == true
+            if !alreadyLinked {
+                try savePullRequestThread(targetKey) { thread in
+                    thread.linkedIssues = thread.issueLinks + [.init(reference: reference, title: details.title, source: .agent)]
+                }
+            }
+            result["alreadyLinked"] = alreadyLinked
+        case .unlink:
+            try validate()
+            let wasLinked = self.pullRequestThread(targetKey)?.thread.issueLinks.contains { $0.reference == reference } == true
+            if wasLinked {
+                try savePullRequestThread(targetKey) { thread in
+                    let remaining = thread.issueLinks.filter { $0.reference != reference }
+                    thread.linkedIssues = remaining.isEmpty ? nil : remaining
+                }
+            }
+            result["wasLinked"] = wasLinked
+        case .comment, .state:
+            let before = try await reader.issueSnapshot(for: reference)
+            let change: GitHubIssueChange
+            if tool == .comment {
+                change = .comment(args.body ?? "")
+            } else {
+                let states = try await reader.issueStatuses(for: reference, issueID: before.activity.id)
+                let wanted = args.state?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let state = states.states.first(where: { $0.name == wanted }) else {
+                    throw WorkspaceError(String(localized: "Choose an issue state returned by read_issue."))
+                }
+                change = .state(state)
+            }
+            try validate()
+            try await gitHubIssueSessions.session(for: reference).perform(change, expectedID: before.activity.id, via: reader) {
+                (try? validate()) != nil
+            }
+        default:
+            throw GitHubReader.ReadError.invalidResponse(.issues)
+        }
+        return result
+    }
+
+    private func createAgentIssue(_ input: GitHubIssueCreation, in repository: GitHubRepository, via reader: GitHubReader,
+                                  validate: @escaping @MainActor () throws -> Void) async throws -> GitHubIssueReference {
+        guard let store else { throw WorkspaceError("Could not open the workspace.") }
+        guard activeIssueCreations.insert(repository).inserted else { throw GitHubIssueWriteError.writeInProgress }
+        defer { activeIssueCreations.remove(repository) }
+        if let pending = try store.pendingIssueCreation(input, in: repository) {
+            let confirmed = try await reader.reconcileIssueCreation(pending, in: repository)
+            _ = try await reader.repository(matching: repository)
+            try validate()
+            try store.setPendingIssueCreation(nil, input: input, in: repository)
+            return confirmed
+        }
+        let baseline = try await reader.issueCreationBaseline(in: repository)
+        let pending = PendingIssueCreation(input: input, viewerID: baseline.viewerID, previousNumber: baseline.number)
+        _ = try await reader.repository(matching: repository)
+        var recorded = false
+        let created: GitHubIssueReference
+        do {
+            created = try await reader.createIssue(input, in: repository) {
+                try validate()
+                try store.setPendingIssueCreation(pending, input: input, in: repository)
+                recorded = true
+            }
+        } catch GitHubIssueWriteError.acknowledgementLost where recorded {
+            do {
+                created = try await reader.reconcileIssueCreation(pending, in: repository)
+            } catch {
+                throw GitHubIssueWriteError.creationUnconfirmed
+            }
+        } catch {
+            if recorded { try store.setPendingIssueCreation(nil, input: input, in: repository) }
+            throw error
+        }
+        try store.setPendingIssueCreation(nil, input: input, in: repository)
+        return created
     }
 
     private struct AgentPullRequestLinkCursor: Codable {

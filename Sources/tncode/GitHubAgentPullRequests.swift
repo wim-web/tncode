@@ -33,14 +33,14 @@ struct PullRequestToolRequest: Decodable {
     let requestID: UUID
     let threadID: UUID
     let turnID: UUID
-    let name: PullRequestTool
+    let name: String
     let argumentsJSON: String
 
-    func arguments() throws -> PullRequestToolArguments {
+    func arguments<T: Decodable>() throws -> T {
         guard argumentsJSON.utf8.count <= 1024 * 1024, !argumentsJSON.contains("\\u0000") else {
-            throw WorkspaceError("Invalid pull request arguments.")
+            throw WorkspaceError(String(localized: "Invalid GitHub tool arguments."))
         }
-        return try JSONDecoder().decode(PullRequestToolArguments.self, from: Data(argumentsJSON.utf8))
+        return try JSONDecoder().decode(T.self, from: Data(argumentsJSON.utf8))
     }
 }
 

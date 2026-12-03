@@ -922,6 +922,30 @@ final class WorkspaceStore {
         try write(JSONEncoder().encode(pending), to: pendingIssueCommentsFile)
     }
 
+    private var pendingIssueCreationsFile: URL { root.appendingPathComponent("pending-issue-creations.json") }
+
+    private func pendingIssueCreations() throws -> [String: PendingIssueCreation] {
+        guard let data = try read(pendingIssueCreationsFile) else { return [:] }
+        return try JSONDecoder().decode([String: PendingIssueCreation].self, from: data)
+    }
+
+    private func issueCreationKey(_ input: GitHubIssueCreation, in repository: GitHubRepository) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let digest = SHA256.hash(data: try encoder.encode(input)).map { String(format: "%02x", $0) }.joined()
+        return repository.slug + "/" + digest
+    }
+
+    func pendingIssueCreation(_ input: GitHubIssueCreation, in repository: GitHubRepository) throws -> PendingIssueCreation? {
+        try pendingIssueCreations()[issueCreationKey(input, in: repository)]
+    }
+
+    func setPendingIssueCreation(_ creation: PendingIssueCreation?, input: GitHubIssueCreation, in repository: GitHubRepository) throws {
+        var pending = try pendingIssueCreations()
+        pending[try issueCreationKey(input, in: repository)] = creation
+        try write(JSONEncoder().encode(pending), to: pendingIssueCreationsFile)
+    }
+
     private func ensureCorruptIndexArchived(_ data: Data) throws {
         // Reuse the archive if a prior recovery stopped before replacing the index.
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()

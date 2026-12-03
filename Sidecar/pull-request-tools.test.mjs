@@ -65,7 +65,7 @@ test("GitHub tools advertise batch caps and route expanded arguments through MCP
   t.after(() => server.close());
   const connection = await connectMcpTools({ server: mcpServerName, config: server.config });
   t.after(() => connection.close());
-  assert.equal(connection.tools.length, 18);
+  assert.equal(connection.tools.length, 26);
   const get = (name) => connection.tools.find((tool) => tool.name === "mcp__tncode__" + name);
   const execute = (name, args) => get(name).execute("call", args, new AbortController().signal);
   const url = "https://github.com/fixture/workspace/pull/42";
@@ -73,12 +73,16 @@ test("GitHub tools advertise batch caps and route expanded arguments through MCP
     ["link_pull_requests", { urls: Array(101).fill(url) }],
     ["unlink_pull_requests", { states: [] }],
     ["write_pull_request_guides", { pullRequests: Array(21).fill({ url }) }],
+    ["create_issue", { title: "x".repeat(1025) }],
+    ["comment_on_issue", { key: "42", body: "" }],
   ]) {
     const reply = await execute(name, args);
     assert.equal(reply.isError, true);
   }
   assert.equal(requests.length, 0);
   for (const [name, args] of [
+    ["list_issues", { cursors: { "fixture/workspace": "page-two" } }],
+    ["set_issue_state", { key: "#42", state: "Completed" }],
     ["link_pull_requests", { urls: [url] }],
     ["unlink_pull_requests", { states: ["merged"] }],
     ["write_pull_request_guides", { pullRequests: [{ url }, { repository: "fixture/workspace", number: 43 }] }],
@@ -90,5 +94,36 @@ test("GitHub tools advertise batch caps and route expanded arguments through MCP
     assert.deepEqual(JSON.parse(reply.content[0].text), {});
     assert.equal(requests.at(-1).name, name);
     assert.deepEqual(JSON.parse(requests.at(-1).argumentsJSON), args);
+  }
+});
+
+test("Issue tools publish the eight names and route arguments and results for the active turn", async () => {
+  const threadID = randomUUID();
+  const turnID = randomUUID();
+  const events = [];
+  const bridge = createPullRequestTools({
+    enabled: true, threadID, currentTurn: () => turnID, redact: String,
+    emit(event) {
+      events.push(event);
+      bridge.respond({ ...event, resultJSON: '{"key":"42"}' });
+    },
+  });
+  const cases = [
+    ["list_issues", { cursors: { "fixture/workspace": "next" } }, true],
+    ["read_issue", { key: "#42" }, true],
+    ["create_issue", { title: "Title", labels: ["bug"], assignees: ["octocat"] }, false],
+    ["comment_on_issue", { key: "42", body: "Comment" }, false],
+    ["set_issue_state", { key: "42", state: "Completed" }, false],
+    ["link_issue", { key: "42", threadId: threadID }, false],
+    ["unlink_issue", { key: "42" }, false],
+    ["list_thread_issues", {}, true],
+  ];
+  for (const [name, args, readOnly] of cases) {
+    const tool = bridge.tools.find((candidate) => candidate.name === name);
+    assert.equal(tool.annotations.readOnlyHint, readOnly);
+    const result = await tool.call(args, { signal: new AbortController().signal });
+    assert.deepEqual(JSON.parse(result.content[0].text), { key: "42" });
+    assert.equal(events.at(-1).name, name);
+    assert.deepEqual(JSON.parse(events.at(-1).argumentsJSON), args);
   }
 });

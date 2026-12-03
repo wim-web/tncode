@@ -17,6 +17,31 @@ const comment = {
   additionalProperties: false,
 };
 
+const issueTarget = { url: string, key: { ...string, maxLength: 16 }, projectId: { ...string, maxLength: 36 } };
+const issueThread = { threadId: { ...string, maxLength: 36 } };
+const issueBody = { ...body, maxLength: 65_536 };
+const issueDefinitions = [
+  ["list_issues", "List GitHub issues in a project's repository, newest updated first. Pass nextCursors as cursors to continue.",
+    true, { projectId: issueTarget.projectId, state: choice("open", "closed", "all"),
+      query: { ...string, maxLength: 200 }, limit: { ...positive, maximum: 100 },
+      cursors: { type: "object", additionalProperties: { ...string, maxLength: 4096 } } }],
+  ["read_issue", "Read an issue's body, state, labels, assignees, comments, and linked pull requests. Pass its GitHub URL or its key within the project.",
+    true, issueTarget],
+  ["create_issue", "File an issue in a project's GitHub repository. Use link_issue to attach the resulting issue to a thread.",
+    false, { projectId: issueTarget.projectId, scope: string, title: { ...string, maxLength: 1024 }, body: issueBody,
+      labels: { ...names, minItems: 0, maxItems: 50 }, assignees: { ...names, minItems: 0 } }, ["title"]],
+  ["comment_on_issue", "Post a comment on an issue in the project's GitHub repository.",
+    false, { ...issueTarget, body: { ...issueBody, minLength: 1 } }, ["body"]],
+  ["set_issue_state", "Move an issue to one of the states named in read_issue's states.",
+    false, { ...issueTarget, state: { ...string, maxLength: 256 } }, ["state"]],
+  ["link_issue", "Link a GitHub issue to this thread or the specified thread.",
+    false, { ...issueTarget, ...issueThread }],
+  ["unlink_issue", "Remove an issue link from this thread or the specified thread.",
+    false, { ...issueTarget, ...issueThread }],
+  ["list_thread_issues", "List the issues linked to this thread or the specified thread.",
+    true, issueThread],
+];
+
 const definitions = [
   ["pull_request_list", "List pull requests in this checkout's GitHub repository. Pass nextCursor as cursor to continue.",
     true, { state: choice("open", "closed", "merged", "all"), involvement: choice("all", "authored", "reviewing"),
@@ -62,23 +87,25 @@ export function createPullRequestTools({ enabled, threadID, currentTurn, emit, r
     const request = pending.get(requestID);
     if (!request) return;
     emit({ type: "pullRequestToolCancelled", requestID, threadID, turnID: request.turnID });
-    request.finish(toolError("The pull request tool call was cancelled."));
+    request.finish(toolError("The GitHub tool call was cancelled."));
   }
 
   return {
-    tools: enabled ? definitions.map(([name, description, readOnly, properties, required = []]) => ({
+    tools: enabled ? [...definitions, ...issueDefinitions].map(([name, description, readOnly, properties, required = []]) => ({
       name,
       description,
       inputSchema: { type: "object", properties, required, additionalProperties: false },
       annotations: {
         readOnlyHint: readOnly,
-        destructiveHint: ["pull_request_merge", "unlink_pull_request", "unlink_pull_requests"].includes(name),
+        idempotentHint: readOnly || ["set_issue_state", "link_issue", "unlink_issue"].includes(name),
+        destructiveHint: ["pull_request_merge", "unlink_pull_request", "unlink_pull_requests", "unlink_issue"].includes(name),
         openWorldHint: !["link_pull_request", "link_pull_requests", "unlink_pull_request", "unlink_pull_requests",
-          "list_thread_pull_requests", "watch_pull_request", "unwatch_pull_request"].includes(name),
+          "list_thread_pull_requests", "watch_pull_request", "unwatch_pull_request",
+          "link_issue", "unlink_issue", "list_thread_issues"].includes(name),
       },
       call(args, { signal }) {
         const turnID = currentTurn();
-        if (!turnID || signal.aborted) return toolError("The pull request tool requires an active turn.");
+        if (!turnID || signal.aborted) return toolError("The GitHub tool requires an active turn.");
         const requestID = randomUUID();
         return new Promise((resolve) => {
           const abort = () => cancel(requestID);
@@ -101,7 +128,7 @@ export function createPullRequestTools({ enabled, threadID, currentTurn, emit, r
       try {
         request.finish(toolJSON(JSON.parse(resultJSON, (_key, value) => typeof value === "string" ? redact(value) : value)));
       } catch {
-        request.finish(toolError("The app returned an unreadable pull request result."));
+        request.finish(toolError("The app returned an unreadable GitHub tool result."));
       }
     },
     cancelAll() {
