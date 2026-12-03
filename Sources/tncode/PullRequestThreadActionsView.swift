@@ -176,10 +176,7 @@ struct PullRequestThreadActionsView: View {
                 handoff("Fix findings", prompt: Self.findingsPrompt(findings))
             }
             if hasConflicts, details.pullRequest.state == "OPEN" {
-                handoff("Resolve conflicts", prompt: """
-                Resolve the pull request’s merge conflicts against its base branch using the repository’s conventions.
-                Verify the result locally and report the changes before publishing.
-                """)
+                handoff("Resolve conflicts", prompt: PullRequestThreadHandoff.conflicts)
             }
         }
     }

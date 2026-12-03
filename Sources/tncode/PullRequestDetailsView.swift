@@ -151,7 +151,7 @@ private struct PullRequestDetailContent: View {
     @State private var hoveredTab: PullRequestDetailTab?
     @FocusState private var focusedTab: PullRequestDetailTab?
 
-    @State private var allowsStandaloneMerge = false
+    @State private var stackMembership = PullRequestStackMembership.checking
     @State private var lifecycle: GitHubPullRequestLifecycle?
     @State private var canStartThread = false
     @State private var actionError: String?
@@ -302,10 +302,10 @@ private struct PullRequestDetailContent: View {
                 crumbs
                 Spacer(minLength: 4)
                 PullRequestStackView(reader: reader, details: details, refresh: refresh,
-                                     allowsSinglePullRequestMerge: $allowsStandaloneMerge, refreshRevision: revision,
+                                     membership: $stackMembership, refreshRevision: revision,
                                      compact: width < 480)
                 PullRequestLifecycleView(reader: reader, details: details,
-                                         allowsSinglePullRequestMerge: allowsStandaloneMerge,
+                                         stackMembership: stackMembership,
                                          refreshRevision: revision, compact: width < 480, refresh: refresh,
                                          lifecycleChanged: { lifecycle = $0 })
                 if let workspace {

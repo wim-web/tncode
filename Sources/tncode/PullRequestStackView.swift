@@ -1,12 +1,16 @@
 import SwiftUI
 
+enum PullRequestStackMembership {
+    case checking, standalone, stack, failed
+}
+
 struct PullRequestStackView: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
     let refresh: () -> Void
     let refreshRevision: Int
     let compact: Bool
-    @Binding private var allowsSinglePullRequestMerge: Bool
+    @Binding private var membership: PullRequestStackMembership
     @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
     @State private var load: Load = .loading
     @State private var retry = 0
@@ -15,13 +19,13 @@ struct PullRequestStackView: View {
     @State private var feedback: Feedback?
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, refresh: @escaping () -> Void,
-         allowsSinglePullRequestMerge: Binding<Bool> = .constant(false), refreshRevision: Int = 0, compact: Bool = false) {
+         membership: Binding<PullRequestStackMembership>, refreshRevision: Int = 0, compact: Bool = false) {
         self.reader = reader
         self.details = details
         self.refresh = refresh
         self.refreshRevision = refreshRevision
         self.compact = compact
-        _allowsSinglePullRequestMerge = allowsSinglePullRequestMerge
+        _membership = membership
     }
 
     var body: some View {
@@ -168,22 +172,23 @@ struct PullRequestStackView: View {
                 feedback = Feedback(message: error.localizedDescription, failed: true)
             }
             running = false
-            allowsSinglePullRequestMerge = false
+            membership = .checking
             refresh()
         }
     }
 
     private func discover() async {
-        allowsSinglePullRequestMerge = false
+        membership = .checking
         load = .loading
         do {
             guard let stack = try await reader.pullRequestStack(for: details.reference) else {
                 guard !Task.isCancelled else { return }
                 load = .absent
-                allowsSinglePullRequestMerge = true
+                membership = .standalone
                 return
             }
             guard !Task.isCancelled else { return }
+            membership = .stack
             load = .found(stack, .loading)
             let access = try await reader.pullRequestStackAccess(for: stack, shownHead: details.headOID)
             guard !Task.isCancelled else { return }
@@ -193,6 +198,7 @@ struct PullRequestStackView: View {
             if case .found(let stack, _) = load {
                 load = .found(stack, .unavailable(error.localizedDescription))
             } else {
+                membership = .failed
                 load = .failed(error.localizedDescription)
             }
         }

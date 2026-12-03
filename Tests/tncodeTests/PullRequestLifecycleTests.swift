@@ -3,6 +3,54 @@ import XCTest
 @testable import tncode
 
 final class PullRequestLifecycleTests: XCTestCase {
+    func testPrimaryControlFollowsRepositoryMethodAndPullRequestState() async throws {
+        let fixture = try Fixture(self)
+        typealias Control = PullRequestPrimaryControl
+        let writable = try await fixture.snapshot()
+        XCTAssertEqual(Control.resolve(writable, method: .squash, stack: .standalone, checksPendingOrFailing: false),
+                       .action(.merge(.squash)))
+        XCTAssertEqual(Control.action(.merge(.squash)).label, GitHubPullRequestAction.merge(.squash).label)
+        XCTAssertNil(Control.resolve(writable, method: .merge, stack: .stack, checksPendingOrFailing: false))
+        try fixture.pullRequest("mergeStateStatus", "BLOCKED")
+        let blocked = try await fixture.snapshot()
+        XCTAssertEqual(Control.resolve(blocked, method: .rebase, stack: .standalone, checksPendingOrFailing: true),
+                       .action(.enableAutoMerge(.rebase)))
+        XCTAssertFalse(blocked.actions.contains(.merge(.rebase)))
+        XCTAssertEqual(Control.resolve(blocked, method: .rebase, stack: .checking, checksPendingOrFailing: false),
+                       .action(.merge(.rebase)))
+        try fixture.pullRequest("autoMergeRequest", ["mergeMethod": "REBASE"])
+        let armed = try await fixture.snapshot()
+        XCTAssertEqual(Control.resolve(armed, method: .merge, stack: .standalone, checksPendingOrFailing: false),
+                       .autoMergeEnabled(.rebase))
+        try fixture.pullRequest("autoMergeRequest", NSNull())
+        try fixture.repository("viewerPermission", "READ")
+        let readOnly = try await fixture.snapshot()
+        XCTAssertNil(Control.resolve(readOnly, method: .merge, stack: .standalone, checksPendingOrFailing: true))
+        try fixture.pullRequest("isDraft", true)
+        let draft = try await fixture.snapshot()
+        XCTAssertEqual(Control.resolve(draft, method: nil, stack: .standalone, checksPendingOrFailing: false), .action(.ready))
+        try fixture.pullRequest("mergeable", "CONFLICTING")
+        let conflict = try await fixture.snapshot()
+        XCTAssertEqual(Control.resolve(conflict, method: nil, stack: .standalone, checksPendingOrFailing: false), .resolveConflicts)
+        for (state, expected) in [("CLOSED", Control.closed), ("MERGED", .merged)] {
+            try fixture.pullRequest("state", state)
+            let finished = try await fixture.snapshot()
+            XCTAssertEqual(Control.resolve(finished, method: nil, stack: .checking, checksPendingOrFailing: false), expected)
+        }
+    }
+
+    func testInlineMergeRequiresTwoActivationsWithinThreeSeconds() {
+        var confirmation = PullRequestInlineConfirmation()
+        let start = ContinuousClock.now
+        XCTAssertFalse(confirmation.activate(at: start))
+        XCTAssertFalse(confirmation.activate(at: start + .seconds(3)))
+        confirmation.cancel()
+        XCTAssertFalse(confirmation.activate(at: start + .seconds(4)))
+        XCTAssertTrue(confirmation.activate(at: start + .seconds(5)))
+        XCTAssertNil(confirmation.deadline)
+        XCTAssertFalse(confirmation.activate(at: start + .seconds(5)))
+    }
+
     func testMergeStrategiesPinTheReviewedHead() async throws {
         for method in GitHubPullRequestMergeMethod.allCases {
             let fixture = try Fixture(self)

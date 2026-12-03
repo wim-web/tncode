@@ -2878,6 +2878,16 @@
 "All checks passed" = "すべてのチェックに合格";
 "Checks unavailable" = "チェックを取得できません";
 "Merge" = "マージ";
+"Auto-merge (merge)" = "自動マージ（マージ）";
+"Auto-merge (squash and merge)" = "自動マージ（スカッシュしてマージ）";
+"Auto-merge (rebase and merge)" = "自動マージ（リベースしてマージ）";
+"Confirm merge?" = "マージしますか？";
+"Confirm auto-merge?" = "自動マージを有効にしますか？";
+"Confirm queue entry?" = "マージキューに追加しますか？";
+"Merging..." = "マージ中…";
+"Enabling..." = "有効化中…";
+"Queuing..." = "キューに追加中…";
+"Couldn’t check stack membership" = "スタックへの所属を確認できませんでした";
 "Ready for review" = "レビュー準備完了";
 "1 file" = "1 ファイル";
 "updated %@" = "更新 %@";

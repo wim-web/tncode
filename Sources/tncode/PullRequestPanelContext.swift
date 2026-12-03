@@ -1,5 +1,12 @@
 import SwiftUI
 
+enum PullRequestThreadHandoff {
+    static let conflicts = """
+    Resolve the pull request’s merge conflicts against its base branch using the repository’s conventions.
+    Verify the result locally and report the changes before publishing.
+    """
+}
+
 struct PullRequestPanelActions {
     var addToChat: ((String) -> Void)?
     var startThread: ((String) -> Void)?
