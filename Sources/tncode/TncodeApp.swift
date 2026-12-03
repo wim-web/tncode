@@ -28,6 +28,9 @@ struct TncodeApp: App {
         let edition = AppEdition.current
         let root = override.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
             ?? home.appendingPathComponent(edition.dataFolder, isDirectory: true)
+        if let index = args.firstIndex(of: "--pair-environment-from-stdin") {
+            LinkedEnvironmentPairing.run(root: root, environmentId: args.dropFirst(index + 1).first)
+        }
         if override == nil, let seed = edition.seed {
             do {
                 try AppEditionSeed.refresh(root: root, from: home.appendingPathComponent(seed.dataFolder, isDirectory: true),
