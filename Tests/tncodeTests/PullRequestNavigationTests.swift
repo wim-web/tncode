@@ -70,6 +70,31 @@ final class PullRequestNavigationTests: XCTestCase {
         }
     }
 
+    func testRowIntentAndPanelJoinOneDetailReadAndExplicitRefreshReplacesIt() async throws {
+        let fixture = try PullRequestLifecycleTests.Fixture(self)
+        try fixture.configure("detailsPanel", ["title": "Before refresh", "body": "Original"])
+        try fixture.configure("tabReadDelayMs", 40)
+        let panel = PullRequestPanelSession(draft: .init())
+        async let hovered = panel.read(fixture.reference, in: fixture.reader)
+        async let opened = panel.read(fixture.reference, in: fixture.reader)
+        let (first, second) = try await (hovered, opened)
+        XCTAssertEqual(first.body, "Original")
+        XCTAssertEqual(second.body, first.body)
+        XCTAssertEqual(first.changedFiles, 1)
+        XCTAssertNotNil(first.baseOID)
+        XCTAssertNotNil(first.createdAt)
+        XCTAssertNotNil(first.updatedAt)
+
+        try fixture.configure("detailsPanel", ["title": "After refresh", "body": "Updated"])
+        let revisited = try await panel.read(fixture.reference, in: fixture.reader)
+        XCTAssertEqual(revisited.body, first.body)
+        XCTAssertNil(panel.cachedDetails(fixture.reference, in: GitHubReader(directory: "/")))
+        let refreshed = try await panel.read(fixture.reference, in: fixture.reader, refresh: true)
+        XCTAssertEqual(refreshed.body, "Updated")
+        let requests = try String(contentsOf: fixture.file.appendingPathExtension("reads"), encoding: .utf8)
+        XCTAssertEqual(requests.split(separator: "\n"), ["detail", "detail"])
+    }
+
     func testReviewDraftSurvivesReopeningAndIsIsolatedByPullRequest() throws {
         let fixture = try ThreadGitHubFixture()
         let workspace = fixture.open()

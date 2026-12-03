@@ -2886,6 +2886,11 @@
 "Receives changes from" = "変更元のブランチ";
 
 "Pull request opened" = "プルリクエストを作成";
+"Comment or review" = "コメントまたはレビュー";
+"Leave a comment" = "コメントを入力";
+"Summarize your review or add line comments" = "レビューのまとめ、または行コメントを入力";
+"Comments" = "コメント";
+"Commits" = "コミット";
 "1 comment" = "コメント 1 件";
 "1 author" = "投稿者 1 人";
 "%lld comments" = "コメント %lld 件";

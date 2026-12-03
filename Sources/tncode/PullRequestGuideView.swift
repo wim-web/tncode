@@ -62,6 +62,7 @@ struct PullRequestGuideView: View {
             .frame(maxWidth: 360)
             .frame(maxWidth: .infinity)
             .padding(24)
+            .reportPullRequestScrollOffset()
         }
         .defaultScrollAnchor(.center)
     }
@@ -118,6 +119,7 @@ struct PullRequestGuideView: View {
             }
             .id(guide.generatedAt)
             .id(guide.position)
+            .reportPullRequestScrollOffset()
         }
     }
 

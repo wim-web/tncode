@@ -58,9 +58,10 @@ function readDetailsPanel() {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, root.tabReadDelayMs);
   }
   const page = (nodes = []) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } });
-  const record = { ...state, number: 42, locked: false, ...root.detailsPanel };
-  const repository = { ...root.repository, isArchived: false, isPrivate: false };
   const base = "a".repeat(40);
+  const record = { ...state, number: 42, locked: false, baseRefOid: base, changedFiles: 1,
+    createdAt: "2026-11-01T12:00:00Z", updatedAt: "2026-11-02T12:00:00Z", ...root.detailsPanel };
+  const repository = { ...root.repository, isArchived: false, isPrivate: false };
   const endpoint = "repos/fixture/work/pulls/42";
   const file = {
     filename: "Sources/Checkout.swift", status: "modified", additions: 1, deletions: 1,
@@ -81,12 +82,27 @@ function readDetailsPanel() {
     switch (/^query (\w+)\(/.exec(request.query)?.[1]) {
     case "PullRequestActivityTarget": break;
     case "PullRequestActivityTimeline":
+      if (root.holdOlderTimeline && request.variables.before === "older") {
+        fs.writeFileSync(fixture + ".older-started", "");
+        const delay = new Int32Array(new SharedArrayBuffer(4));
+        for (let attempt = 0; attempt < 1500 && !fs.existsSync(fixture + ".older-release"); attempt++) {
+          Atomics.wait(delay, 0, 0, 10);
+        }
+        if (!fs.existsSync(fixture + ".older-release")) ghError("The fixture did not release the older page.");
+        record.timelineItems = page();
+        break;
+      }
       record.timelineItems = page([{
+        __typename: "PullRequestCommit", id: "PR_commit",
+        commit: { oid: state.headRefOid, messageHeadline: record.title, committedDate: "2026-11-01T11:58:00Z",
+          additions: 1, deletions: 1, author: { name: "fixture-author", user: { login: "fixture-author", __typename: "User" } } },
+      }, {
         __typename: "IssueComment", id: "IC_checkout", url: record.url + "#issuecomment-42",
         body: "## Reviewer notes\n\nThe **retry budget** looks right.\n\n- Check timeout logs",
         author: { login: "fixture-reviewer", __typename: "User" }, createdAt: "2026-11-02T12:00:00Z",
         isMinimized: false, viewerCanUpdate: false, viewerCanReact: true,
       }]);
+      if (root.holdOlderTimeline) record.timelineItems.pageInfo = { hasNextPage: true, endCursor: "older" };
       break;
     case "PullRequestActivityThreads":
       record.reviewThreads = page();

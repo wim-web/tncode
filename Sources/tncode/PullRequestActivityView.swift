@@ -23,6 +23,7 @@ struct PullRequestActivityView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var themes
     @State private var expandedComments = Set<String>()
+    @State private var foldedReveal: RevealPosition?
     private var palette: T3Palette { T3Palette(colorScheme, themes) }
     private var activity: GitHubPullRequestActivity? { session.activity(for: details) }
 
@@ -118,18 +119,20 @@ struct PullRequestActivityView: View {
 
     private struct RevealPosition: Equatable {
         let row: String
-        let index: Int
+        let group: String?
         let entry: String
         let url: URL?
         let request: UUID?
     }
 
     private var timeline: some View {
-        let rows = PullRequestTimelineRow.ordered(activity?.entries ?? [], openedAt: createdAt, newestFirst: newestFirst)
+        let rows = session.timeline(for: details, openedAt: createdAt, newestFirst: newestFirst)
         let revealed = revealedEntry
         let position = revealed.flatMap { entry in
-            rows.firstIndex { $0.contains(entry.id) }.map { index in
-                RevealPosition(row: rows[index].id, index: index, entry: entry.id, url: revealURL, request: revealID)
+            rows.first(where: { $0.contains(entry.id) }).map { row in
+                let group: String?
+                if case .group(let first, _) = row { group = first.id } else { group = nil }
+                return RevealPosition(row: row.id, group: group, entry: entry.id, url: revealURL, request: revealID)
             }
         }
         return GeometryReader { geometry in
@@ -137,7 +140,7 @@ struct PullRequestActivityView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(rows) { row in
-                            timelineRow(row)
+                            timelineRow(row, reveal: position?.row == row.id ? position : nil)
                                 .padding(.bottom, 18)
                                 .id(row.id)
                         }
@@ -149,12 +152,15 @@ struct PullRequestActivityView: View {
                             .padding(.leading, 15).padding(.vertical, 8)
                     }
                     .frame(maxWidth: 768)
-                    .padding(.horizontal, 20).padding(.vertical, 20)
+                    .padding(.horizontal, 22).padding(.vertical, 20)
                     .frame(maxWidth: .infinity)
+                    .reportPullRequestScrollOffset()
                 }
                 .task(id: position) {
                     guard let position, let revealed else { return }
-                    if case .group(let first, _) = rows[position.index] { expandedComments.insert(first.id) }
+                    if let group = position.group, foldedReveal != position {
+                        expandedComments.insert(group)
+                    }
                     proxy.scrollTo(position.row, anchor: .center)
                     await Task.yield()
                     guard !Task.isCancelled else { return }
@@ -171,7 +177,7 @@ struct PullRequestActivityView: View {
         .accessibilityIdentifier("pr-timeline")
     }
 
-    @ViewBuilder private func timelineRow(_ row: PullRequestTimelineRow) -> some View {
+    @ViewBuilder private func timelineRow(_ row: PullRequestTimelineRow, reveal: RevealPosition?) -> some View {
         HStack(alignment: .top, spacing: 16) {
             marker(row)
                 .padding(.top, 4)
@@ -190,9 +196,14 @@ struct PullRequestActivityView: View {
                     if let activity { event(entry, target: activity.target) }
                 case .group(let first, let remaining):
                     let comments = [first] + remaining
-                    let open = expandedComments.contains(first.id)
+                    let open = expandedComments.contains(first.id) || (reveal != nil && reveal != foldedReveal)
                     Button {
-                        if open { expandedComments.remove(first.id) } else { expandedComments.insert(first.id) }
+                        if open {
+                            expandedComments.remove(first.id)
+                            foldedReveal = reveal
+                        } else {
+                            expandedComments.insert(first.id)
+                        }
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
@@ -538,25 +549,28 @@ struct PullRequestCommentComposer: View {
     let lifecycle: GitHubPullRequestLifecycle?
     let target: GitHubPullRequestActivityTarget
     let refresh: () -> Void
+    let dismiss: () -> Void
     @State private var confirmingClose = false
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, session: PullRequestActivitySession,
-         lifecycle: GitHubPullRequestLifecycle?, target: GitHubPullRequestActivityTarget, refresh: @escaping () -> Void) {
+         lifecycle: GitHubPullRequestLifecycle?, target: GitHubPullRequestActivityTarget,
+         dismiss: @escaping () -> Void, refresh: @escaping () -> Void) {
         self.reader = reader
         self.details = details
         self.session = session
         self.lifecycle = lifecycle
         self.target = target
+        self.dismiss = dismiss
         self.refresh = refresh
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            PullRequestMarkdownEditor(text: $session.comment, details: details, mentions: session.mentions)
+            PullRequestMarkdownEditor(text: $session.comment, details: details, mentions: session.mentions,
+                                     placeholder: "Leave a comment")
                 .disabled(session.busy)
             HStack {
-                Button("Post comment") { postComment(target) }
-                    .accessibilityIdentifier("pr-post-comment")
+                Spacer(minLength: 0)
                 if let lifecycle, lifecycle.matches(details),
                    let action = lifecycle.actions.first(where: { $0 == .close || $0 == .reopen }) {
                     Button {
@@ -576,6 +590,8 @@ struct PullRequestCommentComposer: View {
                         Button("Cancel") { confirmingClose = false }
                     }
                 }
+                Button("Comment") { postComment(target) }
+                    .accessibilityIdentifier("pr-post-comment")
             }
             .disabled(session.busy || session.comment.isPullRequestDraftBlank)
             .onChange(of: session.comment) { confirmingClose = false }
@@ -599,7 +615,7 @@ struct PullRequestCommentComposer: View {
                 }
                 try await reader.writePullRequestActivity(.comment(body), details: details, expected: target)
             }, then: changeState)
-        } onSuccess: {}
+        } onSuccess: { dismiss() }
     }
 }
 

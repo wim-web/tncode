@@ -1,6 +1,10 @@
 import SwiftUI
 
 struct PullRequestCodeView: View {
+    private struct AnnotationRead: Equatable {
+        let snapshot: GitHubPullRequestCodeRevision?
+        let revision: Int
+    }
     private struct Navigation: Equatable {
         let identity: PullRequestCodeSession.Identity
         let commit: String?
@@ -85,7 +89,9 @@ struct PullRequestCodeView: View {
         }
         .task(id: session.snapshot) { await session.loadCommits(reader: reader) }
         .task(id: session.snapshot) { await session.loadViewed(reader: reader) }
-        .task(id: session.snapshot) { await session.loadThreads(reader: reader) }
+        .task(id: AnnotationRead(snapshot: session.snapshot, revision: session.annotationRevision)) {
+            await session.loadThreads(reader: reader)
+        }
     }
 
     private func toolbar(wide: Bool) -> some View {
@@ -159,8 +165,12 @@ struct PullRequestCodeView: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .accessibilityLabel("Diff options")
             let allFolded = visibleFiles.allSatisfy { session.isFolded($0.path) }
-            tool(allFolded ? "Expand file diff" : "Collapse file diff",
-                 icon: allFolded ? "chevron.up.chevron.down" : "chevron.down.up") { session.foldAll(!allFolded) }
+            Button { session.foldAll(!allFolded) } label: {
+                LucideIcon(allFolded ? .chevronsUpDown : .chevronsDownUp, size: 14)
+            }
+            .buttonStyle(T3IconButtonStyle(size: 24))
+            .accessibilityLabel(allFolded ? Text("Expand file diff") : Text("Collapse file diff"))
+            .help(allFolded ? Text("Expand file diff") : Text("Collapse file diff"))
             tool("Changed files", icon: "list.bullet.indent", active: showTree) { showTree.toggle() }
                 .accessibilityIdentifier("pr-code-file-tree")
         }
@@ -198,6 +208,7 @@ struct PullRequestCodeView: View {
                     footer
                 }
                 .scrollTargetLayout()
+                .reportPullRequestScrollOffset()
             }
             .scrollPosition(id: $session.scrollPath, anchor: .top)
             .onChange(of: session.selection) { _, selection in
@@ -307,7 +318,7 @@ struct PullRequestCodeView: View {
                 Menu {
                     Button("Expand all folders") { session.collapsedFolders.removeAll() }
                     Button("Collapse all folders") { session.collapsedFolders = Set(PullRequestFileTree.folders(for: files.map(\.path))) }
-                } label: { Image(systemName: "chevron.down.up").accessibilityLabel("File tree options") }
+                } label: { Label("File tree options", systemImage: "ellipsis").labelStyle(.iconOnly) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }.padding(.horizontal, 12).frame(height: 38)
             Divider()
@@ -362,6 +373,7 @@ struct PullRequestCodeView: View {
             }
             if let next = session.nextPage {
                 Button("Load more files") { requestPage(next) }.disabled(session.loadingPage).padding(6)
+                    .accessibilityIdentifier("pr-files-tree-load-more")
             }
         }.t3Font(size: 12)
     }

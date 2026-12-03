@@ -60,6 +60,7 @@ final class PullRequestPanelSession: ObservableObject {
         enum Target {
             case url(PullRequestPanelLink)
             case file(String, line: Int?, side: PullRequestLineComment.Side)
+            case commit(String)
         }
         let id = UUID()
         let target: Target
@@ -72,6 +73,8 @@ final class PullRequestPanelSession: ObservableObject {
                 if case .code = link.destination { code = .init(url: link.url) } else { code = nil }
             case let .file(path, line, side):
                 code = .init(path: path, line: line, side: side)
+            case let .commit(oid):
+                code = .init(commit: oid)
             }
         }
     }
@@ -80,14 +83,66 @@ final class PullRequestPanelSession: ObservableObject {
     @Published private(set) var reveal: Reveal?
     @Published private(set) var commit: String?
     let draft: PullRequestReviewDraft
-    let activity = PullRequestActivitySession()
+    let activity: PullRequestActivitySession
+    let code: PullRequestCodeSession
+    private var snapshot: (details: GitHubPullRequestDetails, directory: String, loaded: ContinuousClock.Instant)?
+    private var pending: (id: UUID, reference: GitHubPullRequestReference, directory: String,
+                          task: Task<GitHubPullRequestDetails, Error>)?
+    private(set) var presentations = 0
     var codeReveal: PullRequestCodeReveal? { reveal?.code }
     var revealURL: URL? {
         if case .url(let link) = reveal?.target { return link.url }
         return nil
     }
 
-    init(draft: PullRequestReviewDraft) { self.draft = draft }
+    init(draft: PullRequestReviewDraft) {
+        self.draft = draft
+        let code = PullRequestCodeSession()
+        self.code = code
+        activity = PullRequestActivitySession(didWrite: code.invalidateAnnotations)
+    }
+
+    func presented() { presentations += 1 }
+    func dismissed() { presentations -= 1 }
+
+    func cachedDetails(_ reference: GitHubPullRequestReference, in reader: GitHubReader) -> GitHubPullRequestDetails? {
+        guard let snapshot, snapshot.details.reference == reference, snapshot.directory == reader.directory,
+              snapshot.loaded.duration(to: .now) < .seconds(30) else { return nil }
+        return snapshot.details
+    }
+
+    func read(_ reference: GitHubPullRequestReference, in reader: GitHubReader, refresh: Bool = false) async throws -> GitHubPullRequestDetails {
+        if !refresh {
+            if let pending, pending.reference == reference, pending.directory == reader.directory {
+                return try await pending.task.value
+            }
+            if let details = cachedDetails(reference, in: reader) { return details }
+        }
+        pending?.task.cancel()
+        let id = UUID()
+        let task = Task {
+            let details = try await reader.linkedPullRequestDetails(for: reference)
+            try Task.checkCancellation()
+            if refresh || snapshot != nil { invalidateTabs() }
+            snapshot = (details, reader.directory, .now)
+            return details
+        }
+        pending = (id, reference, reader.directory, task)
+        defer { if pending?.id == id { pending = nil } }
+        return try await task.value
+    }
+
+    func invalidateTabs() {
+        code.invalidate()
+        activity.invalidateRead()
+    }
+
+    fileprivate func releaseCachedReads() {
+        pending?.task.cancel()
+        pending = nil
+        snapshot = nil
+        invalidateTabs()
+    }
 
     func open(_ link: PullRequestPanelLink) {
         switch link.destination {
@@ -101,19 +156,25 @@ final class PullRequestPanelSession: ObservableObject {
             tab = .code
         case .web: return
         }
-        reveal = .init(target: .url(link))
+        navigate(to: .url(link))
     }
 
     func openFile(_ path: String, line: Int?, side: PullRequestLineComment.Side) {
         commit = nil
         tab = .code
-        reveal = .init(target: .file(path, line: line, side: side))
+        navigate(to: .file(path, line: line, side: side))
     }
 
     func openCommit(_ sha: String) {
         commit = sha
-        reveal = nil
+        navigate(to: .commit(sha))
         tab = .code
+    }
+
+    private func navigate(to target: Reveal.Target) {
+        let next = Reveal(target: target)
+        if let codeReveal = next.code { code.revealCached(codeReveal) }
+        reveal = next
     }
 }
 
@@ -127,6 +188,7 @@ final class PullRequestPanelSessions {
     private let root: URL
     private var drafts: [Key: PullRequestReviewDraft] = [:]
     private var panels: [UUID?: [Key: PullRequestPanelSession]] = [:]
+    private var recent: [PullRequestPanelSession] = []
 
     init(root: URL) { self.root = root }
 
@@ -136,12 +198,23 @@ final class PullRequestPanelSessions {
 
     func session(for reference: GitHubPullRequestReference, project: UUID, thread: UUID?) -> PullRequestPanelSession {
         let key = Key(project: project, reference: reference)
-        if let panel = panels[thread]?[key] { return panel }
-        let file = root.appending(path: "pull-request-reviews/\(project)/\(reference.repository.slug)/\(reference.number).json")
-        let draft = drafts[key] ?? PullRequestReviewDraft(file: file)
-        drafts[key] = draft
-        let panel = PullRequestPanelSession(draft: draft)
-        panels[thread, default: [:]][key] = panel
+        let panel: PullRequestPanelSession
+        if let existing = panels[thread]?[key] {
+            panel = existing
+        } else {
+            let file = root.appending(path: "pull-request-reviews/\(project)/\(reference.repository.slug)/\(reference.number).json")
+            let draft = drafts[key] ?? PullRequestReviewDraft(file: file)
+            drafts[key] = draft
+            panel = PullRequestPanelSession(draft: draft)
+            panels[thread, default: [:]][key] = panel
+        }
+        if recent.last !== panel {
+            recent.removeAll { $0 === panel }
+            recent.append(panel)
+            if recent.count > 8, let oldest = recent.firstIndex(where: { $0 !== panel && $0.presentations == 0 }) {
+                recent.remove(at: oldest).releaseCachedReads()
+            }
+        }
         return panel
     }
 }

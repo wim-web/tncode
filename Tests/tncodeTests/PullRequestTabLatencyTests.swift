@@ -4,6 +4,34 @@ import XCTest
 @testable import tncode
 
 extension PullRequestDetailsSnapshotTests {
+    func testOpeningTabsWhileOlderHistoryIsPending() async throws {
+        let output = try DesignSnapshotSession.open()
+        let fixture = try PullRequestLifecycleTests.Fixture(self)
+        try fixture.configure("detailsPanel", ["title": "First frame fixture", "body": "Loading fixture body."])
+        try fixture.configure("tabReadDelayMs", 180)
+        try fixture.configure("holdOlderTimeline", true)
+        let panel = PullRequestPanelSession(draft: .init())
+        let host = try makeHost(fixture, panel: panel, width: 600)
+        let release = fixture.file.appendingPathExtension("older-release")
+        defer { try? Data().write(to: release) }
+        try await capture(host, in: output, name: "cold-summary", expecting: ["First frame fixture"])
+        panel.tab = .code
+        try await capture(host, in: output, name: "first-code-click", expecting: ["Sources/Checkout", "All commits"])
+        panel.tab = .timeline
+        try await capture(host, in: output, name: "first-timeline-click", expecting: ["1 comment", "Pull request opened"])
+        let gate = fixture.file.appendingPathExtension("older-started")
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: gate.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: gate.path))
+        XCTAssertTrue(panel.activity.reading)
+        try Data().write(to: release)
+        let details = try await panel.read(fixture.reference, in: fixture.reader)
+        await panel.activity.prefetch(reader: fixture.reader, details: details)
+        XCTAssertNil(panel.activity.readError)
+        XCTAssertFalse(panel.activity.reading)
+    }
+
     func testMeasureTabContent() async throws {
         let output = try DesignSnapshotSession.open()
         let fixture = try PullRequestLifecycleTests.Fixture(self)

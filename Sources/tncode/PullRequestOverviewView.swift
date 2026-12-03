@@ -122,23 +122,13 @@ struct PullRequestOverviewView: View {
                 .padding(.top, 10)
                 .accessibilityIdentifier("pr-metadata-error")
             }
-            PullRequestSummarySection("Description", isExpanded: $descriptionExpanded) {
+            PullRequestSummarySection("Description", id: "pr-description-section", isExpanded: $descriptionExpanded) {
                 if draft != nil {
                     descriptionEditor
                 } else {
-                    HStack(alignment: .top, spacing: 4) {
-                        renderedDescription(description, canToggleTasks: metadata?.canEdit == true && !saving)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityIdentifier("pr-detail-description")
-                        if metadata?.canEdit == true {
-                            PullRequestOverviewEditButton(label: "Edit description", id: "pr-edit-description") {
-                                draft = PullRequestTextDraft(text: description)
-                                preview = false
-                                bodyFocused = true
-                            }
-                            .disabled(saving)
-                        }
-                    }
+                    renderedDescription(description, canToggleTasks: metadata?.canEdit == true && !saving)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("pr-detail-description")
                 }
                 if saving {
                     ProgressView().controlSize(.small).accessibilityLabel("Saving changes")
@@ -146,6 +136,17 @@ struct PullRequestOverviewView: View {
                 if let writeError {
                     Text(verbatim: writeError).foregroundStyle(palette.destructiveForeground).t3Font(size: 12)
                         .accessibilityIdentifier("pr-metadata-write-error")
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if metadata?.canEdit == true && draft == nil {
+                    PullRequestOverviewEditButton(label: "Edit description", id: "pr-edit-description") {
+                        descriptionExpanded = true
+                        draft = PullRequestTextDraft(text: description)
+                        preview = false
+                        bodyFocused = true
+                    }
+                    .disabled(saving)
                 }
             }
         }
@@ -398,13 +399,15 @@ struct PullRequestMetadataPickerButton: View {
 
 struct PullRequestSummarySection<Content: View>: View {
     let title: LocalizedStringKey
+    let id: String
     @Binding var isExpanded: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var themes
     @ViewBuilder let content: () -> Content
 
-    init(_ title: LocalizedStringKey, isExpanded: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) {
+    init(_ title: LocalizedStringKey, id: String, isExpanded: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
+        self.id = id
         _isExpanded = isExpanded
         self.content = content
     }
@@ -424,6 +427,7 @@ struct PullRequestSummarySection<Content: View>: View {
             .foregroundStyle(T3Palette(colorScheme, themes).mutedForeground)
             .accessibilityAddTraits(.isHeader)
             .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
+            .accessibilityIdentifier(id)
             if isExpanded {
                 VStack(alignment: .leading, spacing: 6, content: content)
                     .frame(maxWidth: .infinity, alignment: .leading)

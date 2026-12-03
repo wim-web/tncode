@@ -2253,7 +2253,12 @@ struct WorkspaceView: View {
             case .pullRequest(let reference):
                 let scope = ThreadGitHubScope(project: project, thread: thread)
                 PullRequestDetailsView(reader: model.gitHubReader(in: scope), reference: reference,
-                                       panel: model.pullRequestPanels.session(for: reference, in: scope)) {
+                                       panel: model.pullRequestPanels.session(for: reference, in: scope),
+                                       onBack: {
+                                           utilityPage = .pullRequests(scope: scope)
+                                           showsPanelOnUtilityPage = false
+                                       },
+                                       onClose: { hideRightPanel(thread.id) }) {
                     openInBrowserPanel(reference.url, thread: thread.id)
                 }
                 .id(reference)

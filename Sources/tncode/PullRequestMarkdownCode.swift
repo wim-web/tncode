@@ -128,7 +128,6 @@ enum PullRequestMarkdownSyntax {
     }
 
     static func highlight(_ code: String, language: String?, colors: Colors) -> AttributedString {
-        // Preview fences can contain generated files. Keep those selectable and copyable as plain text.
         guard code.utf8.count <= 24 * 1024, let language = language?.lowercased() else {
             return AttributedString(code)
         }

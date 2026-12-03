@@ -23,6 +23,9 @@ struct PullRequestListPageView: View {
     @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
     @AppStorage(DiffPreferences.pullRequestLinksOpenInApp) private var openLinksInApp = true
     @FocusState private var searchFocused: Bool
+    @FocusState private var focusedPR: GitHubPullRequestReference?
+    @State private var hoveredPR: GitHubPullRequestReference?
+    @State private var rowIntentTask: Task<Void, Never>?
     @State private var refreshID = 0
     @State private var closeSelection: PullRequestListCloseSelection?
 
@@ -94,6 +97,8 @@ struct PullRequestListPageView: View {
             }
         }
         .task(id: discovery) { await model.discover(discovery.sources) }
+        .onChange(of: focusedPR) { prefetchRow(hoveredPR ?? focusedPR) }
+        .onDisappear { rowIntentTask?.cancel() }
         .task(id: request) {
             if let request, !request.more, !request.query.text.isEmpty {
                 try? await Task.sleep(for: .milliseconds(250))
@@ -266,7 +271,8 @@ struct PullRequestListPageView: View {
     private func detail(_ tab: PullRequestListModel.Tab) -> some View {
         PullRequestDetailsView(reader: model.reader(for: tab.source), reference: tab.reference,
                                panel: workspace.pullRequestPanels.session(for: tab.reference, project: tab.source.project.projectID,
-                                                                         thread: nil))
+                                                                         thread: nil),
+                               onBack: model.hideDetails, onClose: { model.close(tab) })
             .id(DetailIdentity(reference: tab.reference, directory: tab.source.project.directory))
             .environment(\.openWorkspaceContentLink) { url in
                 guard openLinksInApp, !WorkspaceView.requestsExternalLink(NSApp.currentEvent),
@@ -280,6 +286,18 @@ struct PullRequestListPageView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func prefetchRow(_ reference: GitHubPullRequestReference?) {
+        rowIntentTask?.cancel()
+        guard let reference, model.selected?.reference != reference else { return }
+        rowIntentTask = Task {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let source = model.scopedSources.first(where: { $0.repository == reference.repository }),
+                  model.entries.contains(where: { $0.reference == reference }) else { return }
+            let session = workspace.pullRequestPanels.session(for: reference, project: source.project.projectID, thread: nil)
+            _ = try? await session.read(reference, in: model.reader(for: source))
+        }
     }
 
     private func row(_ entry: PullRequestListEntry) -> some View {
@@ -315,6 +333,13 @@ struct PullRequestListPageView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focused($focusedPR, equals: entry.reference)
+        .onHover { over in
+            if over { hoveredPR = entry.reference }
+            else if hoveredPR == entry.reference { hoveredPR = nil }
+            else { return }
+            prefetchRow(hoveredPR ?? focusedPR)
+        }
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("pr-row-\(entry.reference.repository.slug)-\(node.number)")
         .contextMenu {

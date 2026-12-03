@@ -2,10 +2,12 @@ import SwiftUI
 
 @MainActor
 final class PullRequestActivitySession: ObservableObject {
+    private let didWrite: () -> Void
+    init(didWrite: @escaping () -> Void = {}) { self.didWrite = didWrite }
     @Published private(set) var busy = false
     @Published private(set) var revision = 0
     @Published private(set) var error: String?
-    @Published private(set) var mentions: [String] = []
+    var mentions: [String] { snapshot?.participants ?? [] }
     @Published var comment = ""
     @Published var replies: [String: String] = [:]
     @Published var openReplies: Set<String> = []
@@ -36,11 +38,9 @@ final class PullRequestActivitySession: ObservableObject {
         readTask?.cancel()
         readTask = nil
         snapshot = nil
+        rowCache = nil
         readError = nil
         reading = false
-        mentions = []
-        findingsHead = nil
-        openFindings = []
     }
 
     func prefetch(reader: GitHubReader, details: GitHubPullRequestDetails) async {
@@ -65,16 +65,14 @@ final class PullRequestActivitySession: ObservableObject {
             do {
                 _ = try await reader.pullRequestActivity(for: details) { [weak self] page in
                     guard let self, self.generation == generation else { return }
+                    self.rowCache = nil
                     self.snapshot = page
-                    self.record(page, head: details.headOID)
                 }
             } catch {
                 guard let self, self.generation == generation else { return }
                 if let error = error as? GitHubPullRequestActivityError,
                    error == .headChanged || error == .selectionChanged {
                     self.snapshot = nil
-                    self.mentions = []
-                    self.openFindings = []
                 }
                 self.readError = error.localizedDescription
             }
@@ -86,10 +84,22 @@ final class PullRequestActivitySession: ObservableObject {
         await task.value
     }
 
-    private var findingsHead: String?
-    @Published private var openFindings: [String] = []
+    var counts: (comments: Int, commits: Int) { snapshot?.counts ?? (0, 0) }
 
-    func findings(for head: String) -> [String] { findingsHead == head ? openFindings : [] }
+    func findings(for head: String) -> [String] {
+        guard let snapshot, snapshot.target.headOID == head else { return [] }
+        return snapshot.unresolvedFindings
+    }
+
+    private var rowCache: (opened: Date?, newest: Bool, rows: [PullRequestTimelineRow])?
+
+    func timeline(for details: GitHubPullRequestDetails, openedAt: Date?, newestFirst: Bool) -> [PullRequestTimelineRow] {
+        guard let snapshot = activity(for: details) else { return [.opened] }
+        if let rowCache, rowCache.opened == openedAt, rowCache.newest == newestFirst { return rowCache.rows }
+        let rows = PullRequestTimelineRow.ordered(snapshot.entries, openedAt: openedAt, newestFirst: newestFirst)
+        rowCache = (openedAt, newestFirst, rows)
+        return rows
+    }
 
     func postComment(_ post: (String) async throws -> Void,
                      then changeState: (() async throws -> Void)? = nil) async throws {
@@ -102,29 +112,6 @@ final class PullRequestActivitySession: ObservableObject {
         } catch {
             throw GitHubPullRequestActivityError.commentPosted(error.localizedDescription)
         }
-    }
-
-    private func record(_ activity: GitHubPullRequestActivity, head: String) {
-        var logins = Set<String>()
-        var findings: [String] = []
-        for entry in activity.entries {
-            switch entry {
-            case .comment(let comment):
-                if let author = comment.author, !author.isBot { logins.insert(author.login) }
-            case .thread(let thread):
-                if !thread.isResolved && !thread.isOutdated {
-                    findings.append("\(thread.path) \(thread.root.url.absoluteString)\n\(thread.root.body)")
-                }
-                for comment in thread.comments {
-                    if let author = comment.author, !author.isBot { logins.insert(author.login) }
-                }
-            case .commit, .history:
-                break
-            }
-        }
-        mentions = logins.sorted()
-        findingsHead = head
-        openFindings = findings
     }
 
     func perform(_ operation: @escaping () async throws -> Void, onSuccess: @escaping () -> Void) {
@@ -140,6 +127,7 @@ final class PullRequestActivitySession: ObservableObject {
                 self.error = error.localizedDescription
             }
             invalidateRead()
+            didWrite()
         }
     }
 }
@@ -149,117 +137,76 @@ struct PullRequestReviewComposer: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
     @ObservedObject var draft: PullRequestReviewDraft
+    @ObservedObject var session: PullRequestActivitySession
+    let target: GitHubPullRequestActivityTarget
+    let dismiss: () -> Void
     let refresh: () -> Void
-
-    @ObservedObject private var session: PullRequestActivitySession
-    @Environment(\.dismiss) private var dismiss
-    @State private var target: GitHubPullRequestActivityTarget?
-    @State private var loadError: String?
     @State private var verdict = GitHubPullRequestReviewVerdict.comment
-
-    init(reader: GitHubReader, details: GitHubPullRequestDetails, draft: PullRequestReviewDraft,
-         session: PullRequestActivitySession, refresh: @escaping () -> Void) {
-        self.reader = reader
-        self.details = details
-        self.draft = draft
-        self.refresh = refresh
-        self.session = session
-    }
 
     private var hasStaleComments: Bool { draft.comments.contains { $0.headOID != details.headOID } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Submit review").t3Font(.headline)
-            if let loadError {
-                Text(verbatim: loadError).foregroundStyle(.red)
-            } else if target == nil {
-                ProgressView("Checking review permissions…")
-            } else if target?.allows(.comment) != true {
-                Text("Your GitHub account can’t make this change.").foregroundStyle(.secondary)
-            }
-            if let error = session.error {
-                Text(verbatim: error).foregroundStyle(.red)
-            }
             if hasStaleComments {
                 Text("The pull request head changed. Refresh and review your line comments before submitting.")
                     .foregroundStyle(.red)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    PullRequestMarkdownEditor(text: $draft.body, details: details, mentions: session.mentions)
-                    if !draft.comments.isEmpty {
+            PullRequestMarkdownEditor(text: $draft.body, details: details, mentions: session.mentions,
+                                      placeholder: "Summarize your review or add line comments")
+                .disabled(session.busy)
+            if !draft.comments.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text("Queued line comments (\(draft.comments.count))").t3Font(.callout, weight: .semibold)
-                    }
-                    ForEach($draft.comments) { $comment in
-                        let id = comment.id
-                        let line = comment.startLine.map { "\($0)–\(comment.line)" } ?? String(comment.line)
-                        DisclosureGroup {
-                            PullRequestMarkdownEditor(text: $comment.body, details: details, mentions: session.mentions)
-                        } label: {
-                            HStack {
-                                Text(verbatim: "\(comment.path):\(line)")
-                                    .t3Font(.caption, design: .monospaced)
-                                Spacer()
-                                if comment.headOID != details.headOID {
-                                    Text("Outdated").t3Font(.caption)
+                        ForEach($draft.comments) { $comment in
+                            let id = comment.id
+                            let line = comment.startLine.map { "\($0)–\(comment.line)" } ?? String(comment.line)
+                            DisclosureGroup {
+                                PullRequestMarkdownEditor(text: $comment.body, details: details, mentions: session.mentions)
+                            } label: {
+                                HStack {
+                                    Text(verbatim: "\(comment.path):\(line)")
+                                        .t3Font(.caption, design: .monospaced)
+                                    Spacer()
+                                    if comment.headOID != details.headOID {
+                                        Text("Outdated").t3Font(.caption)
+                                    }
+                                    Button("Remove") { draft.comments.removeAll { $0.id == id } }
+                                        .buttonStyle(.borderless)
                                 }
-                                Button("Remove") { draft.comments.removeAll { $0.id == id } }
-                                    .buttonStyle(.borderless)
                             }
                         }
                     }
+                    .disabled(session.busy)
                 }
-                .disabled(session.busy)
-                .padding(.trailing, 2)
+                .frame(height: 96)
             }
-            if let target, target.allows(.comment) {
+            HStack(spacing: 8) {
+                if hasStaleComments { Button("Refresh pull request", action: refresh) }
+                Spacer(minLength: 0)
                 Picker("Review verdict", selection: $verdict) {
-                    ForEach(GitHubPullRequestReviewVerdict.allCases.filter(target.allows)) { verdict in
-                        Text(verbatim: verdict.label).tag(verdict)
+                    ForEach(GitHubPullRequestReviewVerdict.allCases.filter(target.allows)) { choice in
+                        Text(verbatim: choice.label).tag(choice)
                     }
                 }
-                .disabled(session.busy)
-            }
-            HStack {
-                Button("Cancel") { dismiss() }
-                if loadError != nil || hasStaleComments {
-                    Button("Refresh pull request", action: refresh)
-                }
-                Spacer()
+                .labelsHidden().fixedSize().disabled(session.busy)
                 if session.busy { ProgressView().controlSize(.small) }
                 Button("Submit review", action: submit)
                     .disabled(!canSubmit)
                     .accessibilityIdentifier("pr-submit-review")
             }
         }
-        .padding(18)
-        .frame(minWidth: 320, idealWidth: 440, minHeight: 250, idealHeight: 410)
-        .task(id: details.reference.url.absoluteString + details.headOID) {
-            target = nil
-            loadError = nil
-            do {
-                let value = try await reader.pullRequestActivityTarget(for: details)
-                guard !Task.isCancelled else { return }
-                target = value
-                loadError = nil
-                if !value.allows(verdict) { verdict = .comment }
-            } catch {
-                guard !Task.isCancelled else { return }
-                target = nil
-                loadError = error.localizedDescription
-            }
-        }
+        .onChange(of: target.viewerID) { if !target.allows(verdict) { verdict = .comment } }
     }
 
     private var canSubmit: Bool {
-        guard target?.allows(verdict) == true, !session.busy, !hasStaleComments,
+        guard target.allows(verdict), !session.busy, !hasStaleComments,
               draft.comments.allSatisfy({ !$0.body.isPullRequestDraftBlank }) else { return false }
         return verdict == .approve || !draft.body.isPullRequestDraftBlank || (verdict == .comment && !draft.comments.isEmpty)
     }
 
     private func submit() {
-        guard canSubmit, let target else { return }
+        guard canSubmit else { return }
         let body = draft.body
         let comments = draft.comments
         let verdict = verdict
@@ -279,6 +226,9 @@ struct PullRequestMarkdownEditor: View {
     let details: GitHubPullRequestDetails
     let mentions: [String]
 
+    var placeholder: LocalizedStringKey?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var themes
     @State private var preview = false
 
     private var participants: [String] {
@@ -287,27 +237,29 @@ struct PullRequestMarkdownEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Picker("Comment mode", selection: $preview) {
-                    Text("Write").tag(false)
-                    Text("Preview").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                Spacer()
-                if !preview {
-                    Menu {
-                        ForEach(participants, id: \.self) { login in
-                            Button { insert("@\(login)") } label: { Text(verbatim: "@\(login)") }
-                        }
-                    } label: {
-                        Label("Mention participant", systemImage: "at").labelStyle(.iconOnly)
+            if placeholder == nil {
+                HStack {
+                    Picker("Comment mode", selection: $preview) {
+                        Text("Write").tag(false)
+                        Text("Preview").tag(true)
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                     .fixedSize()
-                    .disabled(participants.isEmpty)
-                    Button { insert("#\(details.reference.number)") } label: {
-                        Label("Reference this pull request", systemImage: "number").labelStyle(.iconOnly)
+                    Spacer()
+                    if !preview {
+                        Menu {
+                            ForEach(participants, id: \.self) { login in
+                                Button { insert("@\(login)") } label: { Text(verbatim: "@\(login)") }
+                            }
+                        } label: {
+                            Label("Mention participant", systemImage: "at").labelStyle(.iconOnly)
+                        }
+                        .fixedSize()
+                        .disabled(participants.isEmpty)
+                        Button { insert("#\(details.reference.number)") } label: {
+                            Label("Reference this pull request", systemImage: "number").labelStyle(.iconOnly)
+                        }
                     }
                 }
             }
@@ -322,13 +274,31 @@ struct PullRequestMarkdownEditor: View {
                     TextEditor(text: $text)
                         .t3Font(.callout)
                         .scrollContentBackground(.hidden)
+                        .overlay(alignment: .topLeading) {
+                            if let placeholder, text.isEmpty {
+                                Text(placeholder).t3Font(.callout).foregroundStyle(.secondary)
+                                    .padding(.leading, 5).padding(.top, 2).allowsHitTesting(false)
+                            }
+                        }
                         .accessibilityLabel("Comment")
                 }
             }
             .padding(6)
             .frame(minHeight: 70, alignment: .topLeading)
+            .frame(height: placeholder == nil ? nil : 72, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+            .background(T3Palette(colorScheme, themes).canvas, in: RoundedRectangle(cornerRadius: 7))
+            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(T3Palette(colorScheme, themes).border) }
+            .contextMenu {
+                Button(preview ? "Write" : "Preview") { preview.toggle() }
+                if !preview {
+                    Menu("Mention participant") {
+                        ForEach(participants, id: \.self) { login in Button("@" + login) { insert("@" + login) } }
+                    }
+                    .disabled(participants.isEmpty)
+                    Button("Reference this pull request") { insert("#\(details.reference.number)") }
+                }
+            }
         }
     }
 

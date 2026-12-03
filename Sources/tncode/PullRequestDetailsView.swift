@@ -3,8 +3,11 @@ import SwiftUI
 struct PullRequestDetailsView: View {
     let reader: GitHubReader
     let number: Int
-    private let read: () async throws -> GitHubPullRequestDetails
+    private let reference: GitHubPullRequestReference?
+    private let checkout: GitHubRepository?
     private let openInBrowser: (() -> Void)?
+    private let onBack: (() -> Void)?
+    private let onClose: (() -> Void)?
     var panel: PullRequestPanelSession?
 
     @Environment(\.pullRequestWorkspace) private var workspace
@@ -19,21 +22,32 @@ struct PullRequestDetailsView: View {
         self.reader = reader
         self.number = number
         self.panel = panel
+        reference = .init(repository: repository, number: number)
+        checkout = repository
+        onBack = nil
+        onClose = nil
         openInBrowser = nil
-        read = { try await reader.pullRequestDetails(for: number, in: repository) }
     }
 
     init(reader: GitHubReader, reference: GitHubPullRequestReference, panel: PullRequestPanelSession? = nil,
+         onBack: (() -> Void)? = nil, onClose: (() -> Void)? = nil,
          openInBrowser: (() -> Void)? = nil) {
         self.reader = reader
         number = reference.number
         self.panel = panel
+        self.reference = reference
+        checkout = nil
+        self.onBack = onBack
+        self.onClose = onClose
         self.openInBrowser = openInBrowser
-        read = { try await reader.linkedPullRequestDetails(for: reference) }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let session = panel ?? workspace.flatMap { model in
+            reference.flatMap { ref in model.gitHubScope.map { model.pullRequestPanels.session(for: ref, in: $0) } }
+        } ?? localPanel
+        let display = details ?? (checkout == nil ? reference.flatMap { session.cachedDetails($0, in: reader) } : nil)
+        return VStack(spacing: 0) {
             if let error {
                 VStack(spacing: 6) {
                     Text(verbatim: error).textSelection(.enabled).accessibilityIdentifier("pr-detail-error")
@@ -47,7 +61,7 @@ struct PullRequestDetailsView: View {
                 }
                 .padding(10)
             }
-            if let details {
+            if let details = display {
                 if let newHead, newHead != details.headOID {
                     HStack {
                         Text("New commits are available. You are reviewing \(String(details.headOID.prefix(8))).")
@@ -55,12 +69,16 @@ struct PullRequestDetailsView: View {
                     }
                     .t3Font(.callout).padding(8)
                 }
-                let session = panel ?? workspace.flatMap { model in
-                    model.gitHubScope.map { model.pullRequestPanels.session(for: details.reference, in: $0) }
-                } ?? localPanel
                 PullRequestDetailContent(reader: reader, details: details, workspace: workspace, session: session,
                                          draft: session.draft, activity: session.activity,
-                                         revision: loadedRevision, refresh: refresh)
+                                         revision: loadedRevision, refresh: refresh, onBack: onBack, onClose: onClose)
+                    .task(id: loadedRevision) {
+                        async let discussion: Void = session.activity.prefetch(reader: reader, details: details)
+                        if session.tab != .code {
+                            await session.code.prefetch(reader: reader, details: details)
+                        }
+                        await discussion
+                    }
                     .task(id: details.headOID) {
                         while !Task.isCancelled {
                             do { try await Task.sleep(for: .seconds(60)) } catch { return }
@@ -74,12 +92,22 @@ struct PullRequestDetailsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { session.presented() }
+        .onDisappear { session.dismissed() }
         .task(id: refreshID) {
             do {
-                let updated = try await read()
+                guard let reference else { throw GitHubReader.ReadError.invalidResponse(.pullRequests) }
+                let updated: GitHubPullRequestDetails
+                if let checkout {
+                    updated = try await reader.pullRequestDetails(for: number, in: checkout)
+                    try Task.checkCancellation()
+                    if refreshID > 0 { session.invalidateTabs() }
+                } else {
+                    updated = try await session.read(reference, in: reader, refresh: refreshID > 0)
+                }
                 guard !Task.isCancelled else { return }
                 details = updated
-                loadedRevision += 1
+                loadedRevision = refreshID
                 newHead = nil
                 error = nil
             } catch {
@@ -101,12 +129,8 @@ private struct PullRequestDetailContent: View {
     @ObservedObject var activity: PullRequestActivitySession
     let revision: Int
     let refresh: () -> Void
-    var onTabIntent: (PullRequestDetailTab) -> Void = { _ in }
-    var updatedAt: Date? = nil
-    var changedFiles: Int? = nil
     var onBack: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
-    var activityTarget: GitHubPullRequestActivityTarget? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var themes
@@ -130,7 +154,8 @@ private struct PullRequestDetailContent: View {
     @State private var lifecycle: GitHubPullRequestLifecycle?
     @State private var canStartThread = false
     @State private var actionError: String?
-    @State private var reviewPresented = false
+    @State private var composerPresented = false
+    @State private var reviewing = false
 
     private var tabs: [PullRequestDetailTab] {
         PullRequestDetailTab.allCases.filter { $0 != .guide || workspace?.pullRequestGuideSettings.isEnabled == true }
@@ -142,9 +167,7 @@ private struct PullRequestDetailContent: View {
     }
 
     private var reviewTarget: GitHubPullRequestActivityTarget? {
-        guard let activityTarget, activityTarget.reference == details.reference,
-              activityTarget.headOID == details.headOID else { return nil }
-        return activityTarget
+        activity.activity(for: details)?.target
     }
 
     private struct PanelRead: Equatable {
@@ -244,12 +267,12 @@ private struct PullRequestDetailContent: View {
             checksPresented = false
         }
         .onChange(of: focusedTab) { _, tab in
-            if let tab { onTabIntent(tab) }
+            if let tab { Task { await prepare(tab) } }
         }
         .task(id: hoveredTab) {
             guard let tab = hoveredTab else { return }
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-            onTabIntent(tab)
+            await prepare(tab)
         }
         .onChange(of: session.tab) { checksPresented = false }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -266,9 +289,6 @@ private struct PullRequestDetailContent: View {
                 }
                 return true
             }.frame(width: 0, height: 0)
-        }
-        .sheet(isPresented: $reviewPresented) {
-            PullRequestReviewComposer(reader: reader, details: details, draft: draft, session: activity, refresh: refresh)
         }
         .onChange(of: tabs, initial: true) { _, available in
             if !available.contains(session.tab) { session.tab = .summary }
@@ -412,11 +432,11 @@ private struct PullRequestDetailContent: View {
                         .lineLimit(1)
                 }
             }
-            if let date = updatedAt ?? metadata?.createdAt {
+            if let date = details.updatedAt ?? metadata?.createdAt ?? details.createdAt {
                 if !compact { Text(verbatim: "·").opacity(0.5) }
                 let relative = date.formatted(.relative(presentation: .numeric, unitsStyle: .narrow))
                 Group {
-                    if compact || updatedAt == nil {
+                    if compact || details.updatedAt == nil {
                         Text(verbatim: relative)
                     } else {
                         Text("updated \(relative)")
@@ -465,7 +485,7 @@ private struct PullRequestDetailContent: View {
     }
 
     @ViewBuilder private func stats(compact: Bool) -> some View {
-        if let count = metadata?.changedFiles ?? changedFiles {
+        if let count = metadata?.changedFiles ?? details.changedFiles {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
                     LucideIcon(.fileDiff, size: compact ? 12 : 14)
@@ -501,46 +521,83 @@ private struct PullRequestDetailContent: View {
 
     private func tabBar(width: CGFloat) -> some View {
         let tight = width < 380 && tabs.count > 3
-        return HStack(spacing: 8) {
-            HStack(spacing: 2) {
-                ForEach(tabs, id: \.self) { tab in
-                    let selected = session.tab == tab
-                    Button { session.tab = tab } label: {
-                        Text(verbatim: tab.title)
-                            .t3Font(size: tight ? 12 : 14, weight: .medium)
-                            .lineLimit(1)
-                            .padding(.horizontal, tight ? 7 : 12)
-                            .frame(minHeight: 24)
-                            .foregroundStyle(selected ? palette.foreground : palette.mutedForeground)
-                            .background(selected ? palette.segmentedSelected : .clear, in: RoundedRectangle(cornerRadius: 6))
-                            .shadow(color: .black.opacity(selected && !palette.isDark ? 0.08 : 0), radius: 1, y: 1)
-                            .contentShape(RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .focusable()
-                    .focused($focusedTab, equals: tab)
-                    .onHover { hovering in
-                        if hovering { hoveredTab = tab }
-                        else if hoveredTab == tab { hoveredTab = nil }
-                    }
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("pr-tab-\(tab.rawValue)")
+        let segments = HStack(spacing: 2) {
+            ForEach(tabs, id: \.self) { tab in
+                let selected = session.tab == tab
+                Button { session.tab = tab } label: {
+                    Text(verbatim: tab.title)
+                        .t3Font(size: tight ? 12 : 14, weight: .medium)
+                        .lineLimit(1)
+                        .padding(.horizontal, tight ? 7 : 12)
+                        .frame(minHeight: 24)
+                        .foregroundStyle(selected ? palette.foreground : palette.mutedForeground)
+                        .background(selected ? palette.segmentedSelected : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .shadow(color: .black.opacity(selected && !palette.isDark ? 0.08 : 0), radius: 1, y: 1)
+                        .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
+                .buttonStyle(.plain)
+                .focusable()
+                .focused($focusedTab, equals: tab)
+                .onHover { hovering in
+                    if hovering { hoveredTab = tab }
+                    else if hoveredTab == tab { hoveredTab = nil }
+                }
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("pr-tab-\(tab.rawValue)")
             }
-            .padding(2)
-            .background(palette.input.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-            .layoutPriority(1)
-            Spacer(minLength: 0)
-            if session.tab == .summary {
-                PullRequestChecksStatus(details: details, isPresented: $checksPresented,
-                                        compact: width < (tabs.count > 3 ? 440 : 385), workflowResult: workflowResult) {
-                    checksExpanded = true
-                    checksRevision += 1
+        }
+        .padding(2)
+        .background(palette.input.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .layoutPriority(1)
+        return Group {
+            if session.tab == .timeline {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        segments.fixedSize()
+                        Spacer(minLength: 0)
+                        timelineTools.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        segments
+                        HStack { Spacer(); timelineTools }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    segments
+                    Spacer(minLength: 0)
+                    if session.tab == .summary {
+                        PullRequestChecksStatus(details: details, isPresented: $checksPresented,
+                                                compact: width < (tabs.count > 3 ? 440 : 385), workflowResult: workflowResult) {
+                            checksExpanded = true
+                            checksRevision += 1
+                        }
+                    }
                 }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    private var timelineTools: some View {
+        let known = activity.activity(for: details) != nil
+        return HStack(spacing: 8) {
+            HStack(spacing: 3) {
+                LucideIcon(.messageSquare, size: 12)
+                Text(verbatim: known ? activity.counts.comments.formatted() : "…")
+            }
+            .accessibilityLabel("Comments")
+            HStack(spacing: 3) {
+                Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").t3GlyphFont(size: 11)
+                Text(verbatim: known ? activity.counts.commits.formatted() : "…")
+            }
+            .accessibilityLabel("Commits")
+            PullRequestTimelineOrderButton()
+        }
+        .foregroundStyle(palette.mutedForeground)
+        .t3Font(size: 12)
+        .frame(minHeight: 24)
     }
 
     private func copy(_ text: String) {
@@ -549,13 +606,16 @@ private struct PullRequestDetailContent: View {
     }
 
     @ViewBuilder private var composerControl: some View {
-        if reviewTarget?.allows(.comment) == true {
+        if reviewTarget?.canDiscuss != false {
             reviewButton
         }
     }
 
     private var reviewButton: some View {
-        Button { reviewPresented = true } label: {
+        Button {
+            if !composerPresented { reviewing = !draft.comments.isEmpty }
+            composerPresented.toggle()
+        } label: {
             LucideIcon(.messageSquare, size: 16)
                 .foregroundStyle(palette.foreground)
                 .frame(width: 32, height: 32)
@@ -574,25 +634,26 @@ private struct PullRequestDetailContent: View {
                 }
         }
         .buttonStyle(.plain)
-        .help("Review")
-        .accessibilityLabel("Review")
+        .help("Comment or review")
+        .accessibilityLabel("Comment or review")
         .accessibilityIdentifier("pr-open-review")
+        .t3Popup(isPresented: $composerPresented, placement: .init(side: .top, align: .end, sideOffset: 8),
+                 dismissDisabled: activity.busy) {
+            PullRequestPanelComposer(reader: reader, details: details, session: activity, draft: draft,
+                                     lifecycle: currentLifecycle, reviewing: $reviewing,
+                                     dismiss: { composerPresented = false }, refresh: refresh)
+        }
     }
 
-    @ViewBuilder private var scrollTrackedTabContent: some View {
-        if #available(macOS 15, *) {
-            let tab = session.tab
-            tabContent.onScrollGeometryChange(for: CGFloat.self, of: {
-                $0.contentOffset.y + $0.contentInsets.top
-            }) { _, top in
-                if condensedTabs.contains(tab) {
-                    if top < 4 { condensedTabs.remove(tab) }
-                } else if top > foldHeight + 32 {
-                    condensedTabs.insert(tab)
-                }
+    private var scrollTrackedTabContent: some View {
+        let tab = session.tab
+        return tabContent.onPreferenceChange(PullRequestScrollOffset.self) { offset in
+            guard let offset else { return }
+            if condensedTabs.contains(tab) {
+                if offset < 4 { condensedTabs.remove(tab) }
+            } else if offset > foldHeight + 32 {
+                condensedTabs.insert(tab)
             }
-        } else {
-            tabContent
         }
     }
 
@@ -605,7 +666,7 @@ private struct PullRequestDetailContent: View {
                         PullRequestOverviewView(reader: reader, details: details, refresh: refresh, metadata: metadata,
                                                 error: metadataError, retry: { metadataRetry += 1 },
                                                 descriptionExpanded: $descriptionExpanded)
-                        PullRequestSummarySection("Checks", isExpanded: $checksExpanded) {
+                        PullRequestSummarySection("Checks", id: "pr-checks-section", isExpanded: $checksExpanded) {
                             PullRequestChecksView(reader: reader, details: details, refresh: refresh,
                                                   canRerun: currentLifecycle?.repository.canWrite == true,
                                                   workflowResult: workflowResult, retryWorkflow: { workflowRetry += 1 })
@@ -616,6 +677,7 @@ private struct PullRequestDetailContent: View {
                                                 session: activity, lifecycle: lifecycle, refresh: refresh)
                     }
                     .padding(.horizontal, 16).padding(.bottom, 48)
+                    .reportPullRequestScrollOffset()
                 }
                 .task(id: session.reveal?.id) {
                     if case .url(let link) = session.reveal?.target, link.destination == .checks {
@@ -627,7 +689,8 @@ private struct PullRequestDetailContent: View {
             }
         case .timeline:
             PullRequestActivityView(reader: reader, details: details, mode: .timeline,
-                                    revealURL: session.revealURL, session: activity, lifecycle: lifecycle, refresh: refresh)
+                                    revealURL: session.revealURL, revealID: session.reveal?.id,
+                                    session: activity, lifecycle: lifecycle, refresh: refresh)
                 .id(revision)
         case .guide:
             if let workspace {
@@ -635,8 +698,16 @@ private struct PullRequestDetailContent: View {
             }
         case .code:
             PullRequestCodeView(reader: reader, details: details, refresh: refresh, reviewDraft: draft,
-                                reveal: session.codeReveal, selectedCommit: session.commit)
+                                reveal: session.codeReveal, selectedCommit: session.commit, codeSession: session.code)
                 .id(revision)
+        }
+    }
+
+    private func prepare(_ tab: PullRequestDetailTab) async {
+        switch tab {
+        case .timeline: await activity.prefetch(reader: reader, details: details)
+        case .code: await session.code.prefetch(reader: reader, details: details)
+        case .summary, .guide: break
         }
     }
 
@@ -650,7 +721,10 @@ private struct PullRequestDetailContent: View {
         }
         result.openCommit = session.openCommit
         if reviewTarget?.allows(.comment) != false {
-            result.openReview = { reviewPresented = true }
+            result.openReview = {
+                reviewing = true
+                composerPresented = true
+            }
         }
         guard let workspace else { return result }
         let scope = workspace.draftProjectScope
@@ -669,5 +743,23 @@ private struct PullRequestDetailContent: View {
             }
         }
         return result
+    }
+}
+
+private struct PullRequestScrollOffset: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+extension View {
+    func reportPullRequestScrollOffset() -> some View {
+        background {
+            GeometryReader { content in
+                Color.clear.preference(key: PullRequestScrollOffset.self,
+                                       value: -content.frame(in: .scrollView(axis: .vertical)).minY)
+            }
+        }
     }
 }

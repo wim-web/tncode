@@ -175,7 +175,9 @@ In **Summary**, read the formatted description, edit it or the title, manage rev
 
 The comment editor also offers **Close with comment** or **Reopen with comment** when your GitHub account can change the PR state. If GitHub accepts the comment and the state change fails, use **Pull request actions** to retry the state change.
 
-In **Code**, select a file or commit, switch diff layout, mark files viewed, and queue line or range comments. Choose **Review** to submit the notes with a comment, approval, or request for changes. Draft reviews survive relaunch. **Timeline** includes commits, discussions, review verdicts, and changes to the PR.
+**Code** opens with the changed files folded. Expand a path to read its diff, or use the file-tree button to jump to a file. You can switch commits and diff layouts, mark files viewed, and queue line or range comments. The speech-bubble button at the bottom right opens **Comment** and **Review**. Submit a review to send queued notes with a comment, approval, or request for changes. Draft reviews survive relaunch.
+
+**Timeline** shows the newest events first and groups comments into expandable conversations. Follow a link to a comment to open its group directly. Moving between **Code** and **Timeline** reuses the loaded diff and history. Choose **Refresh pull request** in the actions menu to read the current state again.
 
 Enable **Review guides** in **Settings → Source control & issues** to add the **Guide** tab. Select **Write guide** to generate a tour of the displayed revision with the configured model. You can jump to the cited lines, ask about them in chat, and finish a review from the guide.
 

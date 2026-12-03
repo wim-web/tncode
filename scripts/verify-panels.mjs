@@ -285,9 +285,18 @@ async function verifyPageControls({ press, visible, tree, until, setField, webFr
   await until(() => tree().includes("Server recovered") && !tree().includes('id="browser-error-details"'), "repaired server");
 }
 
-export async function verifyCheckLog({ press, dismiss, visible, tree, until }, stateFile, logFile, checkout) {
+async function refreshPullRequest({ pick, until, visible }) {
+  await until(() => visible("pr-lifecycle-menu"), "pull request actions");
+  pick("pr-lifecycle-menu", "Refresh pull request");
+}
+
+export async function verifyCheckLog(driver, stateFile, logFile, checkout) {
+  const { press, dismiss, visible, value, tree, until } = driver;
+  await until(() => value("pr-checks-section").includes("Collapsed"), "collapsed checks on the summary");
+  assert(!tree().includes('id="pr-check-log-1"'));
   writeFileSync(stateFile, "check-logs-denied\n");
-  press("pr-refresh");
+  await refreshPullRequest(driver);
+  press("pr-checks-section");
   await until(() => visible("pr-check-log-1"), "failed Actions job log");
   press("pr-check-log-1");
   await until(() => tree().includes("denied access") && visible("pr-check-log-retry"), "job log permission error");
@@ -301,32 +310,49 @@ export async function verifyCheckLog({ press, dismiss, visible, tree, until }, s
   await until(() => visible("pr-check-log-1") && !tree().includes('id="pr-check-log-text"'), "back to the PR checks");
 }
 
-export async function verifyPRCode({ press, visible, value, tree, until }, stateFile, logFile, checkout) {
+export async function verifyPRCode(driver, stateFile, logFile, checkout) {
+  const { press, visible, value, tree, until } = driver;
+  const section = path => "pr-file-section-" + path;
   writeFileSync(stateFile, "files-denied\n");
+  await refreshPullRequest(driver);
   press("pr-tab-code");
   await until(() => visible("pr-files-retry") && value("pr-files-error").includes("denied access"), "denied PR file list");
   writeFileSync(stateFile, "files-many\n");
   press("pr-files-retry");
-  await until(() => visible("pr-file-row-0"), "PR files after retry");
-  press("pr-file-row-0");
-  await until(() => value("pr-file-diff-text").includes("+FORGE-CHECKOUT"), "forge patch for the selected path");
-  press("pr-file-row-1");
+  await until(() => visible(section("src/checkout.swift")), "collapsed file sections after retry");
+  assert(!tree().includes('id="pr-file-diff-line-1"'));
+  press(section("src/checkout.swift"));
+  await until(() => value("pr-file-diff-line-2").includes("+ FORGE-CHECKOUT"), "forge patch for the selected path");
+  press(section("src/checkout.swift"));
+  press(section("docs/new guide.md"));
   await until(() => value("pr-file-diff-previous-path").includes("docs/old guide.md") &&
-                    value("pr-file-diff-text").includes("+FORGE-GUIDE"), "renamed file and its own patch");
-  press("pr-file-row-2");
-  await until(() => visible("pr-file-diff-unavailable") && !tree().includes('id="pr-file-diff-text"'), "binary selection clears the previous patch");
-  press("pr-files-load-more");
-  await until(() => value("pr-files-count").includes("31 of 31"), "second page of PR files");
+                    value("pr-file-diff-line-2").includes("+ FORGE-GUIDE"), "renamed file and its own patch");
+  press(section("docs/new guide.md"));
+  press(section("assets/fixture.bin"));
+  await until(() => visible("pr-file-diff-unavailable") && !tree().includes('id="pr-file-diff-line-1"'), "binary file without a text patch");
+  if (!tree().includes('id="pr-files-list"')) press("pr-code-file-tree");
+  await until(() => {
+    if (value("pr-files-count").includes("31 files")) return true;
+    if (!visible("pr-files-tree-load-more").includes("enabled=true")) return false;
+    press("pr-files-tree-load-more");
+    return true;
+  }, "pagination is available or was already loaded");
+  await until(() => value("pr-files-count").includes("31 files"), "second page of PR files");
   writeFileSync(stateFile, "files-stale\n");
   press("pr-file-row-0");
-  await until(() => visible("pr-files-refresh") && !tree().includes('id="pr-file-diff-text"'), "changed head clears the selected patch");
+  await until(() => value("pr-file-diff-line-2").includes("+ FORGE-CHECKOUT"), "the cached patch is available for the reviewed head");
+  press(section("src/checkout.swift"));
+  press("pr-file-row-2");
+  await until(() => visible("pr-file-diff-unavailable"), "the cached binary file is available");
+  press("pr-file-load-patch");
+  await until(() => visible("pr-files-refresh") && !tree().includes('id="pr-file-diff-line-1"'), "fresh patch read rejects a changed head");
   press("pr-files-refresh");
-  await until(() => value("pr-files-count").includes("7 of 7"), "current head file list after refresh");
+  await until(() => value("pr-files-count").includes("7 files"), "current head file list after refresh");
   const reads = readFileSync(logFile, "utf8").split("\n").filter(s => s.includes("/pulls/42/files?"));
   assert(reads.length >= 2 && reads.every(s => s.startsWith(realpathSync(checkout) + "|")));
   writeFileSync(stateFile, "initial\n");
   press("pr-tab-summary");
-  await until(() => value("pr-detail-title").includes("#42"), "the same PR summary");
+  await until(() => value("pr-detail-title").includes("Update checkout") && visible("pr-open"), "the same PR summary");
 }
 
 export async function verifyPRFilesCheckout(driver, { directory, project, workspace, git, launch, quit, record, forgeState, forgeLog }) {
@@ -348,7 +374,7 @@ export async function verifyPRFilesCheckout(driver, { directory, project, worksp
   press("pull-requests");
   await until(() => visible("pr-row-42"), "PR list in the selected worktree");
   press("pr-row-42");
-  await until(() => visible("pr-check-log-1"), "checks for the selected PR");
+  await until(() => visible("pr-checks-section"), "checks disclosure for the selected PR");
   await verifyCheckLog(driver, forgeState, forgeLog, checkout);
   await verifyPRCode(driver, forgeState, forgeLog, checkout);
   await verifyIssueLinks(driver, { conversation: () => JSON.parse(readFileSync(indexPath)).projects[0].conversations[0], quit, launch });
@@ -357,29 +383,30 @@ export async function verifyPRFilesCheckout(driver, { directory, project, worksp
   await quit();
   assert.deepEqual(gitState(), before);
   assert.equal(JSON.parse(readFileSync(indexPath)).projects[0].selectedConversation, threadID);
-  record("PR #42's denied check log recovered to job 61002 in the linked checkout. Code displayed the right file and rename patches, cleared the prior patch for binary content, loaded all 31 paths and refreshed after a changed head. Both checkouts and the draft were preserved.");
+  record("PR #42's denied check log recovered to job 61002 in the linked checkout. Code opened the regular, renamed and binary file sections and loaded all 31 paths. A cached patch stayed readable until a fresh request detected a changed head, then refresh loaded the current files. Both checkouts and the draft were preserved.");
   record("Issues linked from Details and from Linked items reopened after relaunch. Wrong-repository and duplicate input kept the existing links. Copy gave the issue URL; unlink preserved the other issue and the same-number fixture PR.");
 }
 
 export async function verifyPullRequests(driver, stateFile, logFile, checkout) {
-  const { press, visible, tree, until, setField, pick } = driver;
+  const { press, visible, value, tree, until, setField, pick } = driver;
   const checkoutPrefix = realpathSync(checkout) + "|";
   press("pull-requests");
   await until(() => visible("pr-row-42"), "pull requests in fixture checkout");
   press("pr-row-42");
-  await until(() => tree().includes("fixture-branch") && tree().includes('value="Failure"'), "initial pull request head and failing check");
+  await until(() => tree().includes("fixture-branch") && value("pr-checks-summary").includes("1 failed"), "initial pull request head and failing check");
   await verifyCheckLog(driver, stateFile, logFile, checkout);
   await verifyPRCode(driver, stateFile, logFile, checkout);
   writeFileSync(stateFile, "updated\n");
-  press("pr-refresh");
-  await until(() => tree().includes("new-head") && tree().includes("Update checkout (updated)") && tree().includes('value="Success"'),
+  await refreshPullRequest(driver);
+  await until(() => tree().includes("new-head") && value("pr-detail-title").includes("Update checkout (updated)") &&
+                    value("pr-checks-summary").includes("All checks passed"),
               "refreshed pull request head and successful check");
   const calls = readFileSync(logFile, "utf8").trim().split("\n");
   assert(calls.every(call => call.startsWith(checkoutPrefix)));
   assert(calls.filter(call => call.startsWith(checkoutPrefix + "api graphql ")).length >= 2);
   assert(calls.filter(call => call.startsWith(checkoutPrefix + "pr view ")).length >= 2);
   assert(visible("pr-open"));
-  assert(visible("pr-check-open-0"));
+  await until(() => visible("pr-check-open-0"), "the successful check's details link");
   writeFileSync(stateFile, "initial\n");
   await verifyPullRequestChoices(driver);
   async function search(prefix, text) {

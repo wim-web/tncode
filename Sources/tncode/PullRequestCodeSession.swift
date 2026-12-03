@@ -52,6 +52,7 @@ final class PullRequestCodeSession {
     private(set) var threadsError: Error?
     private(set) var viewed: GitHubPullRequestViewedFiles?
     private(set) var threads: [String: [GitHubPullRequestCodeThread]]?
+    private(set) var annotationRevision = 0
     private(set) var markingPath: String?
     private(set) var selection: Selection?
     private(set) var revealMissing = false
@@ -176,6 +177,15 @@ final class PullRequestCodeSession {
         await loadSelection(reader: reader, details: details)
     }
 
+    func revealCached(_ reveal: PullRequestCodeReveal) {
+        guard let identity, pageError == nil,
+              let target = reveal.target(in: identity.reference), target.commit == commitOID,
+              let requested = target.file, let file = files.first(where: requested.matches) else { return }
+        select(path: file.path, target: target)
+        lastReveal = reveal
+        lastExternalCommit = target.commit
+    }
+
     func selectCommit(_ oid: String?) {
         guard oid != commitOID else { return }
         commitOID = oid
@@ -187,6 +197,7 @@ final class PullRequestCodeSession {
         revealMissing = false
         setFolded(false, path: path)
         collapsedFolders.subtract(PullRequestFileTree.parents(of: path))
+        scrollPath = path
         selection = Selection(path: path, target: target)
     }
 
@@ -294,16 +305,23 @@ final class PullRequestCodeSession {
     func loadThreads(reader: GitHubReader, refresh: Bool = false) async {
         guard let snapshot, threads == nil || refresh else { return }
         let key = generation
+        let revision = annotationRevision
         do {
             let notes = try await reader.pullRequestCodeThreads(in: snapshot)
-            guard generation == key, !Task.isCancelled else { return }
+            guard generation == key, annotationRevision == revision, !Task.isCancelled else { return }
             threads = Dictionary(grouping: notes, by: \.path)
             threadsError = nil
         } catch {
-            guard generation == key, !Task.isCancelled else { return }
+            guard generation == key, annotationRevision == revision, !Task.isCancelled else { return }
             threadsError = error
             if error is GitHubPullRequestFilesError { pageError = error }
         }
+    }
+
+    func invalidateAnnotations() {
+        threads = nil
+        threadsError = nil
+        annotationRevision += 1
     }
 
     func retryPatch(_ file: GitHubPullRequestFile, reader: GitHubReader) async {

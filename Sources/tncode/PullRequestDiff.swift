@@ -51,6 +51,10 @@ struct PullRequestCodeReveal: Equatable, Sendable {
         source = .url(url)
     }
 
+    init(commit: String) {
+        source = .path(Target(commit: commit, choosesScope: true))
+    }
+
     func target(in reference: GitHubPullRequestReference) -> Target? {
         switch source {
         case .path(let target): return target

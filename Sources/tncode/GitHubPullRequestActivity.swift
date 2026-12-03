@@ -273,6 +273,39 @@ struct GitHubPullRequestActivity: Sendable {
     let target: GitHubPullRequestActivityTarget
     let entries: [Entry]
 
+    let participants: [String]
+    let unresolvedFindings: [String]
+    let counts: (comments: Int, commits: Int)
+
+    init(target: GitHubPullRequestActivityTarget, entries: [Entry]) {
+        self.target = target
+        self.entries = entries
+        var logins = Set<String>()
+        var findings: [String] = []
+        var counts = (comments: 0, commits: 0)
+        for entry in entries {
+            switch entry {
+            case .comment(let comment):
+                if comment.kind == .discussion { counts.comments += 1 }
+                if let author = comment.author, !author.isBot { logins.insert(author.login) }
+            case .thread(let thread):
+                if !thread.isResolved && !thread.isOutdated {
+                    findings.append("\(thread.path) \(thread.root.url.absoluteString)\n\(thread.root.body)")
+                }
+                for comment in thread.comments {
+                    if let author = comment.author, !author.isBot { logins.insert(author.login) }
+                }
+            case .commit:
+                counts.commits += 1
+            case .history:
+                break
+            }
+        }
+        participants = logins.sorted()
+        self.counts = counts
+        unresolvedFindings = findings
+    }
+
     func entry(for url: URL) -> Entry? {
         guard let anchor = GitHubPullRequestReference.normalizedAnchor(in: url),
               GitHubPullRequestReference.webLink(url.absoluteString)?.reference == target.reference else { return nil }
@@ -461,26 +494,31 @@ enum GitHubPullRequestActivityError: LocalizedError, Equatable {
     }
 }
 
-@MainActor
-private final class ActivityPages {
+private actor ActivityPages {
     let target: GitHubPullRequestActivityTarget
     let onPage: (@MainActor @Sendable (Activity) -> Void)?
     private var entries: [String: Activity.Entry] = [:]
+    private var sorted: Activity?
 
     init(target: GitHubPullRequestActivityTarget, onPage: (@MainActor @Sendable (Activity) -> Void)?) {
         self.target = target
         self.onPage = onPage
     }
 
-    func merge(_ page: [Activity.Entry]) {
+    func merge(_ page: [Activity.Entry]) async {
+        guard !page.isEmpty || sorted == nil else { return }
         for entry in page { entries[entry.id] = entry }
-        onPage?(snapshot())
+        sorted = nil
+        if let onPage { await onPage(snapshot()) }
     }
 
     func snapshot() -> Activity {
-        Activity(target: target, entries: entries.values.sorted {
+        if let sorted { return sorted }
+        let value = Activity(target: target, entries: entries.values.sorted {
             $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date
         })
+        sorted = value
+        return value
     }
 }
 
@@ -490,7 +528,7 @@ extension GitHubReader {
         async throws -> GitHubPullRequestActivity {
         let response = try await timelinePage(for: details, before: nil)
         let target = try response.target(for: details)
-        let result = await ActivityPages(target: target, onPage: onPage)
+        let result = ActivityPages(target: target, onPage: onPage)
         guard let page = response.repository?.pullRequest?.timelineItems else {
             throw GitHubPullRequestActivityError.invalidResponse
         }
