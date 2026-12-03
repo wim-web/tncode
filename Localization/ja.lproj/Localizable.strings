@@ -2904,3 +2904,29 @@
 "1 author" = "投稿者 1 人";
 "%lld comments" = "コメント %lld 件";
 "%lld authors" = "投稿者 %lld 人";
+
+/* GitHub issue lifecycle */
+"Pass a GitHub issue URL or a positive issue key such as #42." = "GitHub の Issue URL または #42 のような正の Issue 番号を指定してください。";
+"Invalid issue list filters or cursor." = "Issue 一覧の絞り込み条件またはカーソルが無効です。";
+"Invalid issue labels or assignees." = "Issue のラベルまたは担当者が無効です。";
+"GitHub created %@ but did not apply all requested fields." = "GitHub は %@ を作成しましたが、指定した項目の一部を反映できませんでした。";
+"Invalid GitHub tool arguments." = "GitHub ツールの引数が無効です。";
+"Completed" = "完了";
+"Not planned" = "対応予定なし";
+"Duplicate" = "重複";
+"Reopen the issue before changing its close reason." = "クローズ理由を変更するには、先に Issue を再オープンしてください。";
+"Another change to this issue is in progress. Check its result before trying again." = "この Issue の別の変更が処理中です。結果を確認してから、もう一度お試しください。";
+"GitHub has not confirmed issue creation. Check the repository before filing it again." = "GitHub で Issue の作成を確認できませんでした。再作成する前にリポジトリを確認してください。";
+"Change labels" = "ラベルを変更";
+"Change assignees" = "担当者を変更";
+"Assignees" = "担当者";
+"Change issue state" = "Issue の状態を変更";
+"Close issue" = "Issue をクローズ";
+"Reopen issue" = "Issue を再オープン";
+"Search assignees" = "担当者を検索";
+"Load more" = "さらに読み込む";
+"The target issue thread is unavailable." = "Issue の操作対象のスレッドを利用できません。";
+"The issue project is unavailable." = "Issue の操作対象のプロジェクトを利用できません。";
+"Use the selected checkout’s GitHub repository as the issue scope." = "Issue の対象には、選択したチェックアウトの GitHub リポジトリを指定してください。";
+"The issue change was declined." = "Issue の変更は承認されませんでした。";
+"Choose an issue state returned by read_issue." = "read_issue が返した Issue の状態から選んでください。";

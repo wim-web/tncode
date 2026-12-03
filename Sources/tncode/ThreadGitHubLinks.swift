@@ -76,8 +76,11 @@ struct ThreadPullRequestDiscoveryRequest: Hashable {
 }
 
 struct ThreadIssueLink: Codable, Identifiable {
+    enum Source: String, Codable { case manual, agent }
+
     let reference: GitHubIssueReference
     let title: String
+    var source: Source? = nil
 
     var id: GitHubIssueReference { reference }
 }

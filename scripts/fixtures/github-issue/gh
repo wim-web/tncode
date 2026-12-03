@@ -35,17 +35,21 @@ def record(kind, **values):
     with log.open("a") as file:
         file.write(json.dumps({"kind": kind, "cwd": os.getcwd(), **values}, ensure_ascii=False) + "\n")
 
+def page(nodes):
+    return {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}
+
 def issue_for(repo, number):
-    assert repo in {"fixture/workspace", "fixture/other"} and number in {42, 71, 72}
+    assert repo in {"fixture/workspace", "fixture/other"} and (number in {42, 71, 72} or number >= 80)
     key = f"{repo}/{number}"
     if key in data:
         return data[key]
     url = f"https://github.com/{repo}/issues/{number}"
     titles = {42: "Issue sharing a pull request number", 71: "Fix a fixture issue", 72: "Unrelated issue"}
     return data.setdefault(key, {
-        "id": key, "number": number, "url": url, "state": "OPEN", "title": titles[number],
+        "id": key, "number": number, "url": url, "state": "OPEN", "title": titles.get(number, "New issue"),
         "author": {"login": "fixture-author"}, "body": f"Original issue {number} body",
-        "labels": [{"name": "bug"}],
+        "labels": [{"id": "label-bug", "name": "bug", "color": "ff0000"}],
+        "assignees": [], "stateReason": None, "status": None,
         "comments": [{
             "id": "previous-1", "body": "Repeated text", "url": url + "#issuecomment-1",
             "author": {"login": "fixture-viewer"}, "createdAt": "2026-05-01T12:00:00Z", "viewerDidAuthor": True
@@ -58,6 +62,78 @@ if args[:2] == ["issue", "view"]:
     details = issue_for(repo, number)
     record("view", repo=repo, number=number)
     output({key: details[key] for key in ("number", "title", "state", "author", "labels", "body", "url")})
+elif args[:2] == ["api", "graphql"] and "query NativeIssueStatuses" in " ".join(args):
+    if mode not in {"preview", "preview-lost"}:
+        fail("gh: Field 'planningStatuses' doesn't exist on type 'Repository'")
+    fields = dict(arg.split("=", 1) for arg in args if arg.startswith(("owner=", "name=", "number=")))
+    details = issue_for(fields["owner"] + "/" + fields["name"], int(fields["number"]))
+    todo = {"id": "todo", "name": "Todo", "category": {"key": "todo", "state": "OPEN", "stateReason": None}}
+    done = {"id": "done", "name": "Done", "category": {"key": "done", "state": "CLOSED", "stateReason": "COMPLETED"}}
+    statuses = [todo, done]
+    current = next((status for status in statuses if status["id"] == details["status"]), todo)
+    output({"data": {"repository": {"planningStatuses": {"nodes": statuses},
+                                    "issue": {"id": details["id"], "viewerCanSetStatus": True, "status": current}}}})
+elif args[:2] == ["api", "graphql"] and "query NativeIssueMembers" in " ".join(args):
+    labels = "options: labels" in " ".join(args)
+    nodes = [{"id": "label-ui", "name": "ui", "color": "ff00ff"}] if labels else [{"id": "user-dev", "name": "developer"}]
+    output({"data": {"repository": {"nameWithOwner": "fixture/workspace", "options": page(nodes)}}})
+elif args[:2] == ["api", "graphql"] and "query NativeIssueCreationWindow" in " ".join(args):
+    repo = "fixture/workspace"
+    issue_for(repo, 71)
+    nodes = [
+        {**issue, "labels": {"nodes": issue["labels"]}, "assignees": {"nodes": issue["assignees"]}}
+        for key, issue in data.items() if key.startswith(repo + "/")
+    ]
+    nodes.sort(key=lambda node: -node["number"])
+    output({"data": {"viewer": {"id": "fixture-user", "login": "fixture-viewer"},
+                     "repository": {"nameWithOwner": repo, "issues": page(nodes)}}})
+elif args[:2] == ["api", "graphql"] and "orderBy: {field: UPDATED_AT" in " ".join(args):
+    repo = "fixture/workspace"
+    number = 72 if "after=next-issue-page" in args else 71
+    issue = issue_for(repo, number)
+    row = {**issue, "repository": {"nameWithOwner": repo}, "labels": {"nodes": issue["labels"]},
+           "assignees": {"nodes": [{"login": actor["name"]} for actor in issue["assignees"]]},
+           "comments": {"totalCount": len(issue["comments"])}, "updatedAt": "2026-05-01T12:00:00Z"}
+    items = {"nodes": [row], "pageInfo": {"hasNextPage": number == 71, "endCursor": "next-issue-page" if number == 71 else None}}
+    output({"data": {"repository": {"items": items}}})
+elif args[:2] == ["api", "graphql"] and "--input" in args:
+    payload = json.loads(Path(args[-1]).read_text())
+    query, variables = payload["query"], payload["variables"]
+    repo, number = variables["issue"].rsplit("/", 1)
+    issue = issue_for(repo, int(number))
+    if "setIssueStatus" in query:
+        issue["status"] = variables["status"]
+        issue["state"] = "CLOSED" if issue["status"] == "done" else "OPEN"
+        issue["stateReason"] = "COMPLETED" if issue["status"] == "done" else "REOPENED"
+    else:
+        labels = "Labelable" in query
+        field = "labels" if labels else "assignees"
+        member = {"id": "label-ui", "name": "ui", "color": "ff00ff"} if labels else {"id": "user-dev", "name": "developer"}
+        assert variables["member"] == member["id"]
+        issue[field] = [row for row in issue[field] if row["id"] != member["id"]]
+        if "addLabels" in query or "addAssignees" in query:
+            issue[field].append(member)
+    record("graphql-write", repo="fixture/workspace", number=issue["number"], method="POST")
+    save()
+    if mode == "preview-lost":
+        fail("connection reset while awaiting response")
+    output({"data": {}})
+elif args[:2] == ["api", "repos/fixture/workspace/issues"] and "--input" in args:
+    payload = json.loads(Path(args[-1]).read_text())
+    assert set(payload) == {"title", "body", "labels", "assignees"}
+    repo = "fixture/workspace"
+    number = max([79, *[issue["number"] for issue in data.values()]]) + 1
+    record("create", repo=repo, number=number, method="POST")
+    if mode == "create-unconfirmed":
+        fail("connection reset while awaiting response")
+    issue = issue_for(repo, number)
+    issue.update(title=payload["title"], body=payload["body"], author={"login": "fixture-viewer"},
+                 labels=[{"id": f"label-{label}", "name": label} for label in payload["labels"]],
+                 assignees=[{"id": f"user-{login}", "name": login} for login in payload["assignees"]])
+    save()
+    if mode == "create-lost":
+        fail("connection reset while awaiting response")
+    output({**issue, "html_url": issue["url"], "assignees": [{"login": user["name"]} for user in issue["assignees"]]})
 elif args[:2] == ["api", "graphql"] and "query NativeIssueDetail" in " ".join(args):
     assert args[2:5] == ["--hostname", "github.com", "--raw-field"]
     assert args[5].startswith("query=query NativeIssueDetail(")
@@ -80,7 +156,15 @@ elif args[:2] == ["api", "graphql"] and "query NativeIssueDetail" in " ".join(ar
         details["comments"].append(comment)
         save()
     result = {key: details[key] for key in ("id", "number", "title", "url", "body")}
-    result["viewerCanUpdate"] = mode != "edit-denied"
+    result.update(state=details["state"], stateReason=details["stateReason"], author=details["author"],
+                  createdAt="2026-05-01T12:00:00Z", updatedAt="2026-05-02T12:00:00Z",
+                  closedAt="2026-05-02T12:00:00Z" if details["state"] == "CLOSED" else None,
+                  viewerCanClose=True, viewerCanReopen=True, labels=page(details["labels"]),
+                  assignees=page(details["assignees"]), closedByPullRequestsReferences=page([]))
+    if mode == "triage":
+        result["viewerCanUpdate"] = False
+    else:
+        result["viewerCanUpdate"] = mode != "edit-denied"
     result["comments"] = {"totalCount": len(details["comments"]), "nodes": details["comments"][-25:]}
     if mode == "wrong-target":
         result["url"] = details["url"].replace("/issues/", "/pull/")
@@ -95,8 +179,8 @@ elif args[:2] == ["api", "graphql"] and "query NativeIssueDetail" in " ".join(ar
             if comment["id"] != "previous-1":
                 comment["viewerDidAuthor"] = False
     viewer = "another-user" if mode == "different-viewer" else "fixture-user"
-    output({"data": {"viewer": {"id": viewer}, "repository": {"issue": result}}})
-elif len(args) >= 2 and (args[0] == "api" and re.fullmatch(r"repos/fixture/(workspace|other)/issues/(42|71|72)(/comments)?", args[1])):
+    output({"data": {"viewer": {"id": viewer}, "repository": {"viewerPermission": "TRIAGE", "issue": result}}})
+elif len(args) >= 2 and (args[0] == "api" and re.fullmatch(r"repos/fixture/(workspace|other)/issues/[0-9]+(/comments)?", args[1])):
     assert len(args) == 10
     _, endpoint, hostname_flag, hostname, method_flag, method, header_flag, header, input_flag, filename = args
     assert (hostname_flag, hostname, method_flag, header_flag, header, input_flag) == (
@@ -113,9 +197,13 @@ elif len(args) >= 2 and (args[0] == "api" and re.fullmatch(r"repos/fixture/(work
         fail("gh: Validation Failed (HTTP 422)")
     details = issue_for(repo, number)
     if method == "PATCH":
-        assert len(parts) == 5 and payload.keys() in ({"title"}, {"body"})
+        assert len(parts) == 5 and payload.keys() in ({"title"}, {"body"}, {"state"}, {"state", "state_reason"})
         details.update(payload)
-        response = {"number": number, "html_url": details["url"], "title": details["title"], "body": details["body"]}
+        if "state" in payload:
+            details["state"] = payload["state"].upper()
+            details["stateReason"] = payload.get("state_reason", "completed" if details["state"] == "CLOSED" else "reopened").upper()
+        response = {"number": number, "html_url": details["url"], "title": details["title"], "body": details["body"],
+                    "state": details["state"].lower(), "state_reason": (details["stateReason"] or "").lower()}
     else:
         assert method == "POST" and len(parts) == 6 and payload.keys() == {"body"}
         ident = 1 + len(details["comments"])

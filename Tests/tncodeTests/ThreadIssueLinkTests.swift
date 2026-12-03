@@ -186,6 +186,44 @@ final class ThreadIssueLinkTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fixture.index), base)
     }
 
+    func testIssueSessionUpdatesMembershipAndReconcilesLostStatusAcknowledgement() async throws {
+        let fixture = try ThreadGitHubFixture()
+        fixture.issueWrites = true
+        try fixture.setMode("preview-lost")
+        let model = fixture.open()
+        defer { model.terminate() }
+        let scope = try XCTUnwrap(model.gitHubScope)
+        let reader = model.gitHubReader(in: scope)
+        let repository = try await reader.repository()
+        let reference = try XCTUnwrap(GitHubIssueReference(repository: repository, number: 71))
+        let before = try await reader.issueSnapshot(for: reference)
+        let session = model.gitHubIssueSessions.session(for: reference)
+        let statuses = try await reader.issueStatuses(for: reference, issueID: before.activity.id)
+        XCTAssertEqual(statuses.current?.name, "Todo")
+        XCTAssertEqual(statuses.options.map(\.name), ["Todo", "Done"])
+
+        for kind in [GitHubIssueCollection.labels, .assignees] {
+            let candidates = try await reader.issueMembers(kind, matching: "", in: repository)
+            let candidate = try XCTUnwrap(candidates.nodes.first)
+            for present in [true, false] {
+                try await session.perform(.membership(kind, id: candidate.id, present: present),
+                                          expectedID: before.activity.id, via: reader) { true }
+                let current = try await reader.issueSnapshot(for: reference)
+                XCTAssertEqual(kind.members(of: current.activity).nodes.contains { $0.id == candidate.id }, present)
+            }
+        }
+
+        let done = try XCTUnwrap(statuses.options.last)
+        for _ in 0..<2 {
+            try await session.perform(.state(done), expectedID: before.activity.id, via: reader) { true }
+        }
+        let after = try await reader.issueSnapshot(for: reference)
+        let current = try await reader.issueStatuses(for: reference, issueID: after.activity.id)
+        XCTAssertTrue(after.activity.isClosed)
+        XCTAssertEqual(current.current, done)
+        XCTAssertEqual(try fixture.issueRequestsLog().filter { $0.kind == "graphql-write" }.count, 5)
+    }
+
     func testNativeIssueDetailsLinkAndLinkedItemsReopenCopyAndUnlink() async throws {
         try requireTestDesktop()
         let fixture = try ThreadGitHubFixture()
