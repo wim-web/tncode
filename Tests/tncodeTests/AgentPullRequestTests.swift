@@ -606,8 +606,8 @@ private final class PullRequestAgentFixture {
                 "pullRequest": target.merging(fields) { _, replacement in replacement }]]], to: "activity-\(operation).json")
         }
         try response("Target", [:])
-        try response("Timeline", ["timelineItems": page([comment("first", day: 1)], next: "second")])
-        try response("Timeline-second", ["timelineItems": page([comment("page-two", day: 2)])])
+        try response("Timeline", ["timelineItems": page([comment("first", day: 2)], next: "second")])
+        try response("Timeline-second", ["timelineItems": page([comment("page-two", day: 1)])])
         try response("Threads", ["reviewThreads": page([
             thread("open-thread", comment: comment("open-comment", day: 3, kind: "PullRequestReviewComment"), resolved: false),
             thread("resolved-thread", comment: comment("resolved-comment", day: 4, kind: "PullRequestReviewComment"), resolved: true),

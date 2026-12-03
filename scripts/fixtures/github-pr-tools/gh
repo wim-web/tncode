@@ -110,7 +110,11 @@ case "$1 $2" in
                     query=$(/usr/bin/plutil -extract query raw -o - "$input")
                     op=$(printf '%s\n' "$query" | /usr/bin/sed -n '1s/^[^ ]* PullRequestActivity\([A-Za-z]*\)(.*/\1/p')
                     [ -n "$op" ] || exit 97
-                    cursor=$(/usr/bin/plutil -extract variables.after raw -o - "$input" 2>/dev/null) || cursor=''
+                    case "$op" in
+                        Timeline) cursor_key=before ;;
+                        *) cursor_key=after ;;
+                    esac
+                    cursor=$(/usr/bin/plutil -extract "variables.$cursor_key" raw -o - "$input" 2>/dev/null) || cursor=''
                     if [ -n "$cursor" ]; then op="$op-$cursor"; fi
                     case "$query" in
                         *'payload: addPullRequestReviewThreadReply'*)
