@@ -847,7 +847,7 @@ struct GitWorkspace: Sendable {
         process.arguments = ["--no-pager", "--literal-pathspecs", "-C", directory] + arguments
 
         let networkOperation = ["fetch", "push"].contains(arguments[0])
-        var environment = ProcessInfo.processInfo.environment
+        var environment = await LoginShellEnvironment.commandEnvironment()
         if arguments[0] == "init" {
             environment = environment.filter { !$0.key.hasPrefix("GIT_") }
         } else {

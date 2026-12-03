@@ -31,14 +31,23 @@ assert.equal(sdkVersion, readJSON(join(workspace, "Sidecar/package-lock.json")).
   "Bundle SDK differs from this checkout. Rebuild the app.");
 
 const swift = readFileSync(join(workspace, "Sources/tncode/PiProcess.swift"), "utf8");
-const environment = swift.match(/^\s*child\.environment\s*=\s*\[\n([\s\S]+?)^\s*\]/m)?.[1];
+const environment = swift.match(/child\.environment = LoginShellEnvironment\.applyingToolSettings\(from: LoginShellEnvironment\.available, to: \[\n([\s\S]+?)^\s*\]\)/m)?.[1];
 assert(environment, "Update the verifier for the current PiProcess launch environment.");
-const launchEnvironment = Object.fromEntries(environment.trim().split("\n").map((line) => {
-  const entry = line.match(/^\s*"([^"]+)":\s*(?:"([^"\\]*)"|(config\.path)),?\s*$/);
-  assert(entry, "Update the verifier for the current PiProcess launch environment.");
-  return [entry[1], entry[2] ?? null];
-}));
-assert.equal(launchEnvironment.PI_CODING_AGENT_DIR, null);
+function launchEnvironment(dir, agentDir) {
+  const values = new Map([
+    ["FileManager.default.homeDirectoryForCurrentUser.path", dir],
+    ["config.path", agentDir],
+    ["PiHistoryDiscovery.localAgentDirectory.path", join(dir, ".pi", "agent")],
+  ]);
+  return Object.fromEntries(environment.trim().split("\n").filter(line => !line.trimStart().startsWith("//")).map(line => {
+    const entry = line.trim().match(/^"([^"]+)":\s*(.*?),?$/);
+    assert(entry, "Update the verifier for the current PiProcess launch environment.");
+    const [, key, expression] = entry;
+    const value = values.get(expression) ?? expression.match(/^"([^"\\]*)"$/)?.[1];
+    assert(value !== undefined, `Unknown PiProcess environment expression for ${key}.`);
+    return [key, value];
+  }));
+}
 
 const host = "127.0.0.1";
 const idleMs = 3_000;
@@ -107,7 +116,7 @@ function start(args, { dir, allowedPort, result, instrument = true }) {
   const preload = instrument ? ["--import", observer] : [];
   const child = spawn("/usr/bin/sandbox-exec", ["-p", profile.join("\n"), helper, ...preload, ...args], {
     cwd,
-    env: { ...launchEnvironment, PI_CODING_AGENT_DIR: agentDir, HOME: dir, TMPDIR: dir,
+    env: { ...launchEnvironment(dir, agentDir), PATH: "/usr/bin:/bin", TMPDIR: dir,
       PI_VERIFY_LOOPBACK_PORT: allowedPort ? String(allowedPort) : "" },
     timeout: 30_000,
     killSignal: "SIGKILL",

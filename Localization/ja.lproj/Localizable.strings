@@ -400,7 +400,7 @@
 "This checkout has no github.com fetch remote." = "このチェックアウトには github.com のフェッチ用リモートがありません。";
 "This checkout has multiple GitHub remotes and no GitHub origin." = "このチェックアウトには複数の GitHub リモートがあり、GitHub の origin がありません。";
 "The checkout’s GitHub repository changed. Refresh the list." = "チェックアウトの GitHub リポジトリが変更されました。リストを更新してください。";
-"GitHub CLI (gh) is unavailable. Install it and make it available on the app’s PATH." = "GitHub CLI (gh) を利用できません。インストールして、アプリの PATH から使えるようにしてください。";
+"GitHub CLI (gh) is unavailable. Check that gh --version works in Terminal, then restart tncode." = "GitHub CLI (gh) が見つかりません。ターミナルで gh --version が動くことを確認してから、tncode を再起動してください。";
 "Couldn’t start GitHub CLI (gh) in this checkout." = "このチェックアウトで GitHub CLI (gh) を起動できませんでした。";
 "Sign in with `gh auth login` in Terminal, then refresh." = "ターミナルで `gh auth login` を実行してサインインしてから、更新してください。";
 "GitHub denied access. Check your GitHub CLI account’s repository permissions." = "GitHub がアクセスを拒否しました。GitHub CLI アカウントのリポジトリ権限を確認してください。";
