@@ -48,6 +48,52 @@ struct WindowKeyMonitor: NSViewRepresentable {
     }
 }
 
+/// The browser's `:focus-visible` for T3 Code's `focus-visible:` rings. A click focuses a control without a ring,
+/// and the next key press shows it, so focus a click left behind does not stay outlined.
+@MainActor
+final class FocusVisibility: ObservableObject {
+    static let shared = FocusVisibility()
+    @Published var fromKeyboard = false
+    private var monitor: Any?
+
+    private init() {
+        // It only watches: every event goes on to the window, so popups' own monitors still see their keys.
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) {
+            event in
+            if let keyboard = Self.isKeyboardInput(event) {
+                MainActor.assumeIsolated {
+                    let visibility = FocusVisibility.shared
+                    if visibility.fromKeyboard != keyboard { visibility.fromKeyboard = keyboard }
+                }
+            }
+            return event
+        }
+    }
+
+    /// Whether the event moves focus by keyboard (true) or pointer (false); a shortcut with ⌘, ⌥ or ⌃ is neither,
+    /// as in browsers.
+    nonisolated static func isKeyboardInput(_ event: NSEvent) -> Bool? {
+        switch event.type {
+        case .keyDown: event.modifierFlags.isDisjoint(with: [.command, .option, .control]) ? true : nil
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown: false
+        default: nil
+        }
+    }
+}
+
+extension View {
+    /// The system focus ring only while focus came from the keyboard (`FocusVisibility`).
+    func focusVisibleRing() -> some View { modifier(FocusVisibleRing()) }
+}
+
+private struct FocusVisibleRing: ViewModifier {
+    @ObservedObject private var visibility = FocusVisibility.shared
+
+    func body(content: Content) -> some View {
+        content.focusEffectDisabled(!visibility.fromKeyboard)
+    }
+}
+
 /// Carries how deep in T3 popups the monitor sits (`EnvironmentValues.t3PopupDepth`).
 final class WindowKeyMonitorAnchor: NSView {
     var popupDepth = 0

@@ -118,6 +118,7 @@ struct ChatFilePreview: View {
             action("Close", symbol: "xmark", id: "close-file-preview", palette: palette, perform: close)
                 .focusable()
                 .focused($closeFocused)
+                .focusVisibleRing()
         }
         .padding(.horizontal, 12)
         .frame(height: 40)

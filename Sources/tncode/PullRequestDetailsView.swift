@@ -566,6 +566,7 @@ private struct PullRequestDetailContent: View {
                 .buttonStyle(.plain)
                 .focusable()
                 .focused($focusedTab, equals: tab)
+                .focusVisibleRing()
                 .onHover { hovering in
                     if hovering { hoveredTab = tab }
                     else if hoveredTab == tab { hoveredTab = nil }

@@ -100,7 +100,9 @@ let mcpTools;
 let textRequest;
 const steeredMessages = new WeakMap();
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
+const maxAttachments = 100;
 const maxAttachmentBytes = 4 * 1024 * 1024;
+const maxTotalAttachmentBytes = 20 * 1024 * 1024;
 const maxTextAttachmentBytes = 64 * 1024;
 
 function requestCredential(operation) {
@@ -316,9 +318,9 @@ function supportsImages() {
 }
 
 function prepareInput(text, attachments = []) {
-  if (typeof text !== "string" || !Array.isArray(attachments) || attachments.length > 10 ||
+  if (typeof text !== "string" || !Array.isArray(attachments) || attachments.length > maxAttachments ||
       (!text.trim() && !attachments.length)) {
-    throw new Error("Enter a message or attach up to 10 files.");
+    throw new Error(`Enter a message or attach up to ${maxAttachments} files.`);
   }
   const parts = [redact(text)];
   const images = [];
@@ -337,7 +339,7 @@ function prepareInput(text, attachments = []) {
       throw new Error("Attach the unavailable files again or remove them to send.");
     }
     bytes += decoded.length;
-    if (bytes > maxAttachmentBytes) throw new Error("Attachments must total 4 MB or less.");
+    if (bytes > maxTotalAttachmentBytes) throw new Error("Attachments must total 20 MB or less.");
     const safeName = redact(name);
     let textData;
     if (mimeType === "text/plain") {

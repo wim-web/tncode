@@ -86,7 +86,9 @@ const contextReporter = createContextUsageReporter(emit);
 // Agents sign in on their own; nothing of the app's needs removing from what they say.
 const redact = (text) => text;
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
+const maxAttachments = 100;
 const maxAttachmentBytes = 4 * 1024 * 1024;
+const maxTotalAttachmentBytes = 20 * 1024 * 1024;
 const maxTextAttachmentBytes = 64 * 1024;
 
 let connected = true;
@@ -128,9 +130,9 @@ function settleApproval(decision) {
 }
 
 function prepareInput(text, attachments = []) {
-  if (typeof text !== "string" || !Array.isArray(attachments) || attachments.length > 10 ||
+  if (typeof text !== "string" || !Array.isArray(attachments) || attachments.length > maxAttachments ||
       (!text.trim() && !attachments.length)) {
-    throw new Error("Enter a message or attach up to 10 files.");
+    throw new Error(`Enter a message or attach up to ${maxAttachments} files.`);
   }
   const parts = [text];
   const images = [];
@@ -149,7 +151,7 @@ function prepareInput(text, attachments = []) {
       throw new Error("Attach the unavailable files again or remove them to send.");
     }
     bytes += decoded.length;
-    if (bytes > maxAttachmentBytes) throw new Error("Attachments must total 4 MB or less.");
+    if (bytes > maxTotalAttachmentBytes) throw new Error("Attachments must total 20 MB or less.");
     if (mimeType === "text/plain") {
       if (decoded.length > maxTextAttachmentBytes || decoded.includes(0)) {
         throw new Error("Choose a UTF-8 text file of 64 KB or smaller.");
