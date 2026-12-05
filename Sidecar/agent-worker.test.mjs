@@ -76,6 +76,129 @@ test("progress reopens separately from the final reply", async (t) => {
   reopened.close();
 });
 
+test("the agent's own subagents reach the app as child thread events, and Stop reaches one of them", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID()));
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "subagents" });
+  const { messages } = await worker.next((event) => event.type === "finished");
+  assert.deepEqual(messages.map(({ text }) => text), ["subagents", "delegated"]);
+  const reported = worker.events.filter((event) => event.type.startsWith("subagent"));
+  assert.deepEqual(reported, [
+    { type: "subagent", nativeId: "task-1", status: "running", stoppable: true, title: "Explore", model: "m",
+      prompt: "Map the repo", startedAt: 1_000 },
+    { type: "subagentMessage", nativeId: "task-1", id: "prompt:0", role: "user", text: "Map the repo" },
+    { type: "subagentActivity", nativeId: "task-1", text: "rg open" },
+  ]);
+  worker.send({ type: "stopSubagent", nativeId: "task-1" });
+  assert.deepEqual(await worker.next((event) => event.type === "subagent" && event.status === "cancelled"),
+    { type: "subagent", nativeId: "task-1", status: "cancelled", stoppable: false });
+  worker.close();
+});
+
+test("the agent's context readings reach the app once each, with only real counts", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID(), {
+    runtime: { binaryPath: "", launchArgs: "", autoCompactWindow: " 150000 " },
+    contextWindows: { "claude-next-1": 256_000, "": 5, "claude-zero": 0, "claude-text": "1" },
+  }));
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "usage" });
+  const { messages } = await worker.next((event) => event.type === "finished");
+  assert.equal(messages.at(-1).text, `counted window=150000 known=${JSON.stringify({ "claude-next-1": 256_000 })}`);
+  const context = ({ type, usage, afterTokens, model, tokens }) =>
+    type === "contextUsage" ? usage : type === "contextCompaction" ? { compacted: afterTokens } : { model, tokens };
+  // The same reading again after a compaction goes out, since it is newer than the compaction.
+  assert.deepEqual(worker.events.filter((event) => event.type.startsWith("context")).map(context), [
+    { usedTokens: 84_213, maxTokens: 200_000, autoCompactThreshold: 160_000 }, { usedTokens: 90_000 },
+    { compacted: 30_000 }, { usedTokens: 90_000 }, { compacted: undefined }, { model: "claude-next-1", tokens: 256_000 },
+    null,
+  ]);
+  worker.close();
+});
+
+test("an idle compaction keeps why it ran and the compaction on its message, and a turn's compaction shows at once", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const open = openCommand(home, randomUUID(), {
+    runtime: { binaryPath: "", launchArgs: "", idleCompaction: "beforeCacheExpires" },
+  });
+  const worker = startWorker(t, home);
+  worker.send(open);
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "idle-mode" });
+  assert.equal((await worker.next((event) => event.type === "finished")).messages.at(-1).text, "beforeCacheExpires");
+
+  const turnID = randomUUID();
+  worker.send({ type: "prompt", turnID, text: "/compact", idleCompaction: "beforeCacheExpires" });
+  assert.equal((await worker.next((event) => event.type === "inputMode" && event.turnID === turnID)).mode, "compacting");
+  const { messages, error } = await worker.next((event) => event.type === "finished");
+  assert.equal(error, undefined);
+  const compaction = messages.at(-1);
+  assert.equal(compaction.text, "/compact");
+  assert.equal(compaction.idleCompaction, "beforeCacheExpires");
+  assert.deepEqual(compaction.compactions, [{ beforeTokens: 250_000, afterTokens: 31_000, idleAge: "1h 5m" }]);
+  // Only the agent's compaction command keeps a reason, and an unknown reason is dropped.
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "idle-mode", idleCompaction: "onReturn" });
+  assert.equal((await worker.next((event) => event.type === "finished")).messages.at(-2).idleCompaction, undefined);
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "/compact", idleCompaction: "later" });
+  assert.equal((await worker.next((event) => event.type === "finished")).messages.at(-1).idleCompaction, undefined);
+
+  // A compaction in the middle of an ordinary turn reaches the app before the turn ends.
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "auto-compact" });
+  const mid = await worker.next((event) => event.type === "history" && event.messages.at(-1).text === "auto-compact" &&
+    event.messages.at(-1).compactions);
+  assert.deepEqual(mid.messages.at(-1).compactions, [{}]);
+  const ended = await worker.next((event) => event.type === "finished");
+  assert.deepEqual(ended.messages.slice(-2).map(({ role, text, compactions }) => [role, text, compactions]),
+    [["user", "auto-compact", [{}]], ["assistant", "After", undefined]]);
+
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "dismiss" });
+  await worker.next((event) => event.type === "resumeCompactionDismissed");
+  await worker.next((event) => event.type === "finished");
+  worker.close();
+  await worker.exited;
+  // The history reopens with the reasons and the compactions.
+  const reopened = startWorker(t, home);
+  reopened.send(open);
+  const history = (await reopened.next((event) => event.type === "ready")).messages;
+  assert.equal(history.find(({ idleCompaction }) => idleCompaction)?.compactions?.[0]?.afterTokens, 31_000);
+  reopened.close();
+});
+
+test("Skip compaction stops a compacting turn for the queued message, and a turn that is not compacting refuses it", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID(), { config: { provider: "codex", model: "gpt-slow-compact" } }));
+  await worker.next((event) => event.type === "ready");
+  const turnID = randomUUID();
+  const queuedID = randomUUID();
+  worker.send({ type: "prompt", turnID, text: "/compact", idleCompaction: "onReturn" });
+  await worker.next((event) => event.type === "inputMode" && event.mode === "compacting");
+  worker.send({ type: "steer", turnID, queuedID, text: "too early" });
+  assert.equal((await worker.next((event) => event.type === "queueRejected")).queuedID, queuedID);
+  worker.send({ type: "skipCompaction", turnID, queuedID });
+  assert.deepEqual(await worker.next((event) => event.type === "compactionSkipped"),
+    { type: "compactionSkipped", turnID, queuedID });
+  const finished = await worker.next((event) => event.type === "finished");
+  assert.equal(finished.turnID, turnID);
+  assert.equal(finished.error, undefined);
+
+  const steering = randomUUID();
+  worker.send({ type: "prompt", turnID: steering, text: "steer" });
+  await worker.next((event) => event.type === "inputMode" && event.mode === "steer");
+  worker.send({ type: "skipCompaction", turnID: steering, queuedID });
+  assert.deepEqual(await worker.next((event) => event.type === "queueRejected"),
+    { type: "queueRejected", turnID: steering, queuedID });
+  await worker.next((event) => event.type === "finished");
+  worker.close();
+});
+
 test("streamed snapshots arrive in order with activity, questions and the interrupted history", { timeout: 10000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -181,6 +304,38 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
   assert.equal((await other.next((event) => event.type === "fatal")).error, "This conversation was made with another agent.");
 });
 
+test("a fresh context starts the agent's new session, and a scheduled task's message keeps the task", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID().toUpperCase();
+  const taskID = randomUUID().toUpperCase();
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, threadID));
+  await worker.next((event) => event.type === "ready");
+
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "which-session", automationTaskID: "nope" });
+  const first = await worker.next((event) => event.type === "finished");
+  assert.equal(first.messages.at(-1).text, "fake-session-1");
+  assert.equal(first.messages[0].automationTaskID, undefined);
+
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "which-session", freshContext: true,
+    automationTaskID: taskID });
+  const fresh = await worker.next((event) => event.type === "finished");
+  assert.equal(fresh.messages.at(-1).text, "fake-fresh-1");
+  // tncode's history keeps the earlier messages; the scheduled task stays on the message it sent.
+  assert.deepEqual(fresh.messages.map(({ role }) => role), ["user", "assistant", "user", "assistant"]);
+  assert.equal(fresh.messages[2].automationTaskID, taskID);
+  worker.close();
+  await worker.exited;
+
+  const sessionDir = join(home, "sessions", threadID);
+  assert.equal(JSON.parse(readFileSync(join(sessionDir, agentThreadFile), "utf8")).session, "fake-fresh-1");
+  const reopened = startWorker(t, home);
+  reopened.send(openCommand(home, threadID));
+  const ready = await reopened.next((event) => event.type === "ready");
+  assert.equal(ready.messages[2].automationTaskID, taskID);
+});
+
 test("a message takes up to 100 attachments, as in T3 Code", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -223,6 +378,42 @@ test("an agent reads an attached Pi thread with read_thread", async (t) => {
   const read = JSON.parse(finished.messages.at(-1).text);
   assert.equal(read.title, "Pi thread");
   assert.deepEqual(read.messages.map(({ role, text }) => [role, text]), [["user", "Pi question"], ["assistant", "Pi answer"]]);
+});
+
+test("a merged-back fork leads the agent's prompt, and the transcript keeps the user's words", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+  const fork = randomUUID().toUpperCase();
+  const forkDir = join(home, "sessions", fork);
+  mkdirSync(forkDir, { recursive: true });
+  const manager = SessionManager.create(home, forkDir, { id: fork });
+  manager.appendMessage({ role: "user", content: [{ type: "text", text: "Fork question" }], timestamp: Date.now() });
+  manager.appendMessage({
+    role: "assistant", content: [{ type: "text", text: "Fork answer" }], stopReason: "stop", timestamp: Date.now(),
+  });
+
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID().toUpperCase()));
+  await worker.next((event) => event.type === "ready");
+  const context = "Context handoff (merge_back / fork_delta_summary):\nFork delta";
+  const contextHandoff = { context, thread: { threadID: fork, title: "Fork", sessionDir: forkDir } };
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "hello", contextHandoff });
+  const merged = await worker.next((event) => event.type === "finished");
+  assert.equal(merged.messages.at(-2).text, "hello");
+  assert.ok(merged.messages.at(-1).text.endsWith(` | ${context}\n\nUser message:\nhello`), merged.messages.at(-1).text);
+
+  // Skills and mentions still count only in the user's own words.
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "mentions $review", contextHandoff });
+  assert.equal((await worker.next((event) => event.type === "finished")).messages.at(-1).text, "typed=mentions $review");
+
+  // The fork it named stays readable with read_thread, which the open command did not offer.
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: `read-thread ${fork}` });
+  const read = JSON.parse((await worker.next((event) => event.type === "finished")).messages.at(-1).text);
+  assert.deepEqual(read.messages.map(({ role, text }) => [role, text]), [["user", "Fork question"], ["assistant", "Fork answer"]]);
+
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "plain", contextHandoff: { context: "x".repeat(64_001) } });
+  assert.ok((await worker.next((event) => event.type === "finished")).messages.at(-1).text.endsWith(" | plain"));
 });
 
 test("approvals, questions, steering and Stop go through tncode's cards and inputs", async (t) => {

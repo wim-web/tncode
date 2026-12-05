@@ -74,7 +74,11 @@ final class ComposerStashTests: XCTestCase {
         let model = fixture.open()
 
         XCTAssertFalse(model.stashCurrentPrompt())
-        XCTAssertEqual(model.error, "The stash holds 100 prompts. Restore or delete one to make room; the composer was left as-is.")
+        XCTAssertEqual(model.toasts.toasts.map(\.kind), [.warning])
+        XCTAssertEqual(model.toasts.toasts.first?.title, "Stash is full")
+        XCTAssertEqual(model.toasts.toasts.first?.description,
+                       "The stash holds 100 prompts. Restore or delete one to make room; the composer was left as-is.")
+        XCTAssertNil(model.error)
         XCTAssertEqual(model.draft, "Overflow")
         XCTAssertEqual(model.composerAttachments, [fixture.attachment])
         XCTAssertEqual(model.stashedPrompts.map(\.id), full.map(\.id))

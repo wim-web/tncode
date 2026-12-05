@@ -144,6 +144,20 @@ final class ThreadSnoozeTests: XCTestCase {
         XCTAssertEqual(model.conversation?.id, fixture.selected.threadID)
     }
 
+    func testAnElapsedPresetShowsT3CodesWarningToast() throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        let elapsed = ThreadSnoozeSchedule.Preset(id: "this-evening", label: "This evening",
+                                                  shownDeadline: fixture.now.addingTimeInterval(-60))
+        XCTAssertFalse(model.snooze(fixture.selected, preset: elapsed))
+        XCTAssertEqual(model.toasts.toasts.map(\.kind), [.warning])
+        XCTAssertEqual(model.toasts.toasts.first?.title, "Could not snooze thread")
+        XCTAssertEqual(model.toasts.toasts.first?.description, "That snooze time has passed. Choose another time.")
+        XCTAssertNil(model.error)
+        XCTAssertNil(try fixture.saved()[fixture.selected.threadID]?.snoozedUntil)
+    }
+
     func testDeadlineAndRelaunchKeepWokeScopedToEachThreadAndWorkspace() async throws {
         try requireTestDesktop()
         let fixture = try Fixture()

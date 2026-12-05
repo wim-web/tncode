@@ -198,6 +198,14 @@ async function prompt(id, { sessionId, prompt: blocks }) {
     return send({ id, error: { code: -32603, message: "Internal error", data: { details: "session event delivery failed: session not found: " + sessionId } } });
   }
   if (word === "refuse") return answer("refusal");
+  if (word === "usage") {
+    // Copilot turns its session.usage_info into ACP's usage_update; another session's is not this thread's.
+    update("other-session", { sessionUpdate: "usage_update", used: 1, size: 2 });
+    update(sessionId, { sessionUpdate: "usage_update", used: 84_213, size: 200_000 });
+    update(sessionId, { sessionUpdate: "usage_update", used: 90_000, size: 0 });
+    say("counted");
+    return answer();
+  }
   say("ok");
   answer();
 }

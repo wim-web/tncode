@@ -1,8 +1,11 @@
 // A stand-in agent adapter for agent-worker.test.mjs: it answers each prompt by its first word.
-export async function open({ model, effort, permission, session, mcp, host }) {
+export async function open({ model, effort, permission, session, mcp, runtime, contextWindows, host }) {
   if (!session) host.saveSession("fake-session-1");
   host.notice("info", `opened ${model}`);
   let steered = [];
+  // The session the next turn runs in; a fresh session replaces it.
+  let current = session ?? "fake-session-1";
+  let fresh = 0;
   return {
     supportsImages: true,
     // A model named gpt-skills lists skills the way the Claude and Codex adapters return them.
@@ -15,7 +18,18 @@ export async function open({ model, effort, permission, session, mcp, host }) {
       { name: "Review", description: "Same name, other case." },
       { name: " ", description: "No name." },
     ] : undefined,
+    // `/compact` is this agent's compaction command, as it is Claude Code's.
+    compacts: (text) => text.trim() === "/compact",
     async turn({ text, images, mentions, onText, onActivity, signal }) {
+      if (text.trim() === "/compact") {
+        // A model named gpt-slow-compact compacts until the turn stops.
+        if (model === "gpt-slow-compact") {
+          await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+          return { text: "" };
+        }
+        host.contextCompaction(31_000, { beforeTokens: 250_000, idleAge: "1h 5m", ignored: true });
+        return { text: "" };
+      }
       const typed = mentions ? text.slice(mentions.from, mentions.to) : undefined;
       if (typed?.startsWith("mentions")) return { text: `typed=${typed}` };
       const word = text.split(/\s/, 1)[0];
@@ -49,6 +63,41 @@ export async function open({ model, effort, permission, session, mcp, host }) {
         return { text: "steered: " + steered.join(",") };
       }
       if (word === "fail") return { text: "", error: "The agent failed on purpose." };
+      if (word === "subagents") {
+        // The worker passes on what the app reads of each report and drops the rest.
+        host.subagent({ nativeId: "task-1", status: "running", title: "Explore", prompt: "Map the repo", model: "m",
+          startedAt: 1_000, completedAt: -1, stoppable: true, secret: "x" });
+        host.subagent({ nativeId: "", status: "running" });
+        host.subagent({ nativeId: "task-2", status: "sleeping" });
+        host.subagentMessage({ nativeId: "task-1", id: "prompt:0", role: "user", text: "Map the repo" });
+        host.subagentMessage({ nativeId: "task-1", id: "x", role: "system", text: "Not a role the app shows" });
+        host.subagentActivity({ nativeId: "task-1", text: "rg open" });
+        return { text: "delegated" };
+      }
+      if (word === "which-session") return { text: current };
+      if (word === "idle-mode") return { text: String(runtime.idleCompaction) };
+      if (word === "dismiss") {
+        host.resumeCompactionDismissed();
+        return { text: "dismissed" };
+      }
+      if (word === "auto-compact") {
+        onText("Before");
+        host.contextCompaction(undefined);
+        return { text: "After" };
+      }
+      if (word === "usage") {
+        const reading = { usedTokens: 84_213, maxTokens: 200_000, autoCompactThreshold: 160_000 };
+        host.contextUsage(reading);
+        host.contextUsage({ ...reading });
+        host.contextUsage({ usedTokens: 90_000.4, maxTokens: -1 });
+        host.contextCompaction(30_000);
+        host.contextUsage({ usedTokens: 90_000 });
+        host.contextCompaction(undefined);
+        host.contextWindow("claude-next-1", 256_000);
+        host.contextWindow("claude-bad", 0);
+        host.contextUsage(undefined);
+        return { text: `counted window=${runtime.autoCompactWindow} known=${JSON.stringify(contextWindows)}` };
+      }
       if (word === "read-thread" || word === "read-pr") {
         const { McpClient, StreamableHttpTransport } = await import("@earendil-works/pi-mcp");
         const client = new McpClient({ name: "fake-agent", version: "1.0.0" });
@@ -72,6 +121,14 @@ export async function open({ model, effort, permission, session, mcp, host }) {
     async steer({ text }) {
       steered = [...steered, text];
       return true;
+    },
+    async stopSubagent(nativeId) {
+      host.subagent({ nativeId, status: "cancelled", stoppable: false });
+      return true;
+    },
+    async freshSession() {
+      current = `fake-fresh-${++fresh}`;
+      host.saveSession(current);
     },
     async close() {},
   };

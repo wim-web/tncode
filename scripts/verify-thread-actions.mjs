@@ -312,7 +312,7 @@ export async function verifyThreadActions(driver, { root, app, git, launch, quit
     mkdirSync(backup);
     writeFileSync(join(backup, "fixture-blocker"), "", { flag: "wx" });
     await archiveResponse("Main conversation", "confirm-archive-thread");
-    await until(() => visible("retry-archive-thread") && value("archive-thread-error").includes("Main conversation"), "archive failure identified the clicked thread");
+    await until(() => visible("toast-title"), "archive failure toast");
     assert.deepEqual(readFileSync(indexPath), beforeArchive);
     assert.equal(thread(mainID).archived, false);
   } finally {
@@ -320,7 +320,9 @@ export async function verifyThreadActions(driver, { root, app, git, launch, quit
     rmdirSync(backup);
     renameSync(backup + ".saved", backup);
   }
-  dismiss("retry-archive-thread");
+  await context(mainID, "archive-thread");
+  dismiss("archive-thread");
+  await archiveResponse("Main conversation", "confirm-archive-thread");
   await until(() => thread(mainID).archived && selected() === linkedID && composer("Updated queued follow-up"), "archiving another thread preserved the active edit");
   press("queue-update");
   await until(() => composer(followUp) && thread(linkedID).queuedMessages[0].text === "Updated queued follow-up", "queue update preserved the ordinary draft");

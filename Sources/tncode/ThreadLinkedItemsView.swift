@@ -248,13 +248,18 @@ struct ThreadLinkedItemsView: View {
         }
     }
 
+    /// Unlinking an issue or a pull request; a failure shows T3 Code's toast.
     private func unlink(_ item: Selection, perform operation: () throws -> Void) {
         do {
             try operation()
             if selection == item { select(nil) }
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            let title = switch item {
+            case .issue: String(localized: "Could not unlink the issue")
+            case .pullRequest: String(localized: "Could not unlink the pull request")
+            }
+            workspace.toasts.error(title, error)
         }
     }
 

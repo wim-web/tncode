@@ -324,3 +324,234 @@ struct ComposerLimitsPanel: View {
         return ProviderLimits.Failure.signedOut.message(for: provider)
     }
 }
+
+/// ThreadDetailsUsageSection: the thread's provider windows, each a label, a 3pt bar of the share left with a tick
+/// where even spending would be, and the percentage. A row opens Settings › Usage. The section shows nothing until
+/// the provider has reported, and a provider whose limits cannot be read shows one Limits · Unavailable row.
+struct DetailsUsageLimits: View {
+    @ObservedObject var store: ProviderLimitsStore
+    let provider: Provider
+    let separated: Bool
+    let openUsage: () -> Void
+    @State private var labelWidth: CGFloat = 0
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        if let reading = store.limits[provider], reading.failure != nil || !reading.windows.isEmpty {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                VStack(spacing: 0) {
+                    if let failure = reading.failure {
+                        DetailsMeterRow(label: String(localized: "Limits"), fill: nil,
+                                        value: String(localized: "Unavailable"),
+                                        tooltip: [failure.message(for: provider)], labelWidth: labelWidth,
+                                        action: openUsage)
+                    } else {
+                        ForEach(reading.windows) { window in
+                            DetailsMeterRow(label: window.title, fill: Double(window.remainingPercent),
+                                            tone: DetailsMeterTone(remainingPercent: window.remainingPercent),
+                                            tick: window.paceRemainingPercent(at: context.date).map(Double.init),
+                                            value: "\(window.remainingPercent)%",
+                                            tooltip: [window.title + ": " + window.summary(at: context.date)],
+                                            labelWidth: labelWidth, action: openUsage)
+                                .accessibilityIdentifier("details-limit-\(window.id)")
+                        }
+                    }
+                }
+            }
+            .modifier(DetailsMeterSection(separated: separated, palette: palette))
+            .onPreferenceChange(DetailsMeterLabelWidth.self) { labelWidth = $0 }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text("Usage limits"))
+        }
+    }
+}
+
+/// ThreadDetailsContextWindow: how full the thread's context is, as one meter row under no heading. The bar fills in
+/// the muted color, turns to a warning at 80% and an error at 90%, and marks where the agent compacts on its own. A
+/// window the agent did not report leaves the bar out. The row opens nothing.
+struct DetailsContextWindow: View {
+    let usage: ThreadContextUsage
+    let separated: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        DetailsMeterRow(label: String(localized: "Context", comment: "Context window row label"),
+                        fill: usage.usedPercent.map(Double.init), tone: usage.tone, tick: usage.autoCompactTick,
+                        muted: true, value: usage.value, accessibilityValue: usage.accessibilityValue,
+                        tooltip: usage.tooltip())
+            .modifier(DetailsMeterSection(separated: separated, palette: T3Palette(colorScheme, t3Themes)))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text("Context window"))
+    }
+}
+
+/// T3 Code's usage tones: the bar and the value turn to an error or a warning.
+enum DetailsMeterTone {
+    case error, warning
+
+    /// usageTone: an error at 10% left or less, a warning at 20% or less.
+    init?(remainingPercent: Int) {
+        if remainingPercent <= 10 { self = .error } else if remainingPercent <= 20 { self = .warning } else { return nil }
+    }
+}
+
+/// ThreadDetailsSection without a heading: 8pt around the rows, 10pt below, and a hairline above after another section.
+private struct DetailsMeterSection: ViewModifier {
+    let separated: Bool
+    let palette: T3Palette
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+            .overlay(alignment: .top) {
+                if separated { Rectangle().fill(palette.border.opacity(0.65)).frame(height: 1) }
+            }
+    }
+}
+
+/// The widest label in a section, so the rows' bars start together as in T3 Code's subgrid.
+struct DetailsMeterLabelWidth: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// The usage and context meter row (T3 Code's ThreadDetailsMeterRow): a muted label of up to 112pt, a 3pt bar filled
+/// to at least 6pt with an optional 1×9 tick, and the value, 12pt in a 24pt row with radius 8 and the details rows'
+/// hover fill. Without `fill` there is no bar and the muted value takes its place. A row with `action` opens it and
+/// says so under its tooltip; one without stays put.
+struct DetailsMeterRow: View {
+    let label: String
+    /// The filled share, 0–100.
+    let fill: Double?
+    var tone: DetailsMeterTone? = nil
+    /// Where the tick stands, 0–100.
+    var tick: Double? = nil
+    /// The context row fills in the muted color; usage rows in the text color.
+    var muted = false
+    let value: String
+    var accessibilityValue: String? = nil
+    let tooltip: [String]
+    var labelWidth: CGFloat = 0
+    var action: (() -> Void)? = nil
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let fillColor = switch tone {
+        case .error: palette.destructive
+        case .warning: palette.warningFill
+        case nil: muted ? palette.mutedForeground : palette.foreground.opacity(0.8)
+        }
+        let valueColor = switch tone {
+        case .error: palette.destructiveForeground
+        case .warning: palette.warning
+        case nil: fill == nil ? palette.mutedForeground : palette.foreground.opacity(0.8)
+        }
+        let row = HStack(spacing: 12) {
+            Text(verbatim: label)
+                .foregroundStyle(palette.mutedForeground)
+                .lineLimit(1)
+                .frame(maxWidth: 112, alignment: .leading)
+                .fixedSize()
+                .background(GeometryReader { Color.clear.preference(key: DetailsMeterLabelWidth.self, value: $0.size.width) })
+                .frame(width: labelWidth > 0 ? labelWidth : nil, alignment: .leading)
+            if let fill {
+                DetailsMeterBar(fill: fill, tick: tick, color: fillColor, palette: palette)
+                    .frame(minWidth: 48)
+            } else {
+                Spacer(minLength: 0)
+            }
+            Text(verbatim: value)
+                .fontWeight(.medium)
+                .monospacedDigit()
+                .foregroundStyle(valueColor)
+        }
+        .t3Font(size: 12)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, minHeight: 24)
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        let lines = tooltip + (action == nil ? [] : [String(localized: "Open usage")])
+        Group {
+            if let action {
+                Button(action: action) { row }
+                    .buttonStyle(DetailsMeterRowStyle())
+            } else {
+                row.modifier(DetailsMeterHover())
+                    .accessibilityElement(children: .ignore)
+            }
+        }
+        .help(Text(verbatim: lines.joined(separator: "\n")))
+        .accessibilityLabel(Text(verbatim: "\(label): \(accessibilityValue ?? value)"))
+    }
+}
+
+private struct DetailsMeterBar: View {
+    let fill: Double
+    let tick: Double?
+    let color: Color
+    let palette: T3Palette
+
+    var body: some View {
+        // The 3pt track and fill sit in the middle of the tick's 9pt, so the tick reaches 3pt past each edge.
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(palette.mutedForeground.opacity(palette.isDark ? 0.2 : 0.3))
+                    .frame(width: width, height: 3)
+                if fill > 0 {
+                    Capsule().fill(color).frame(width: min(width, max(width * CGFloat(fill) / 100, 6)), height: 3)
+                }
+                if let tick {
+                    Rectangle()
+                        .fill(palette.foreground.opacity(0.75))
+                        .frame(width: 1, height: 9)
+                        .offset(x: min(max(0.5, width * CGFloat(tick) / 100), width - 0.5) - 0.5)
+                }
+            }
+            .frame(width: width, height: geometry.size.height, alignment: .leading)
+        }
+        .frame(height: 9)
+        .accessibilityHidden(true)
+    }
+}
+
+/// `hover:bg-black/[0.035]` on a row that opens nothing.
+private struct DetailsMeterHover: ViewModifier {
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    func body(content: Content) -> some View {
+        content
+            .background(hovering ? T3Palette(colorScheme, t3Themes).detailsRowFill : .clear,
+                        in: RoundedRectangle(cornerRadius: 8))
+            .onHover { hovering = $0 }
+    }
+}
+
+/// `hover:bg-black/[0.035]` and a darker fill while pressed, without the details rows' shrink.
+private struct DetailsMeterRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { RowBody(configuration: configuration) }
+
+    private struct RowBody: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.t3Themes) private var t3Themes
+
+        var body: some View {
+            let palette = T3Palette(colorScheme, t3Themes)
+            let pressed = palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.06)
+            configuration.label
+                .background(configuration.isPressed ? pressed : hovering ? palette.detailsRowFill : .clear,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .onHover { hovering = $0 }
+        }
+    }
+}

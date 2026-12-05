@@ -140,6 +140,10 @@ struct TncodeApp: App {
                     showWelcomeAfterSettings = true
                     model.settingsRequest = nil
                 })
+                // Over the workspace, Settings and popups, as T3 Code's toast viewport is.
+                .overlay {
+                    ToastViewport(center: model.toasts, threadID: model.conversation?.id, pasteboard: workspacePasteboard)
+                }
                 .onChange(of: model.settingsRequest == nil) { _, closed in
                     guard closed, showWelcomeAfterSettings else { return }
                     showWelcomeAfterSettings = false
@@ -162,6 +166,7 @@ struct TncodeApp: App {
                 .frame(minWidth: 800, minHeight: 540)
                 // Outermost so Settings and other overlays use the chosen themes too.
                 .environment(\.t3Themes, appearance.themes)
+                .environment(\.toasts, model.toasts)
                 .t3Typography(appearance.typography)
                 .environment(\.environmentIdentification, appearance.identification)
         }

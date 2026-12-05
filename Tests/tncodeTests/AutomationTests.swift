@@ -122,9 +122,17 @@ final class AutomationTests: XCTestCase {
         let task = try XCTUnwrap(model.automationTasks.first)
         XCTAssertEqual(task.projectID, fixture.selected)
         XCTAssertEqual(task.nextRunAt, fixture.clock.addingTimeInterval(60))
+        XCTAssertEqual(task.destination, .continue, "A task scheduled from a thread posts there by default")
+        XCTAssertEqual(task.boundThreadID, fixture.foreground)
         let list = try worker.call(.list, thread: fixture.foreground, turn: turn, arguments: [:])
         try await waitFor { worker.reply(list) != nil }
-        XCTAssertTrue(worker.reply(list)?.resultJSON?.contains(task.id.uuidString) == true)
+        let listed = try XCTUnwrap(worker.reply(list)?.resultJSON)
+        XCTAssertTrue(listed.contains(task.id.uuidString))
+        let fields = try XCTUnwrap((try JSONSerialization.jsonObject(with: Data(listed.utf8)) as? [String: Any])?["tasks"]
+            as? [[String: Any]]).first
+        XCTAssertEqual(fields?["boundThreadId"] as? String, fixture.foreground.uuidString)
+        XCTAssertEqual(fields?["freshSession"] as? Bool, false)
+        XCTAssertEqual(fields?["lastRunStatus"] as? String, "never")
         let delete = try worker.call(.delete, thread: fixture.foreground, turn: turn,
                                      arguments: ["scheduledTaskId": task.id.uuidString])
         try await waitFor { model.pendingToolApproval?.requestID == delete.uuidString }
@@ -149,6 +157,216 @@ final class AutomationTests: XCTestCase {
         XCTAssertEqual(interval.nextRun(after: friday.addingTimeInterval(125), since: friday), friday.addingTimeInterval(180))
     }
 
+    func testTasksSavedBeforeThreadBindingStartANewThreadEachRun() throws {
+        let project = UUID()
+        let saved = """
+        {"id":"\(UUID().uuidString)","projectID":"\(project.uuidString)","title":"Old","prompt":"Check",
+         "trigger":{"interval":{"seconds":3600}},"enabled":true,"lastThreadID":"\(UUID().uuidString)"}
+        """
+        let task = try JSONDecoder().decode(AutomationTask.self, from: Data(saved.utf8))
+        XCTAssertEqual(task.destination, .newThread)
+        XCTAssertNil(task.boundThreadID)
+        XCTAssertNil(task.lastRunStatus)
+        XCTAssertEqual(Workspace().automationRunStatus(of: task), .never)
+        // A new-thread task writes nothing new, so an earlier version still reads it.
+        let encoded = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(task)) as? [String: Any])
+        XCTAssertNil(encoded["threadMode"])
+        XCTAssertNil(encoded["threadID"])
+
+        let thread = UUID()
+        let bound = AutomationTask(projectID: project, prompt: "Check", trigger: .interval(seconds: 3600),
+                                   threadMode: .freshSession, threadID: thread)
+        let decoded = try JSONDecoder().decode(AutomationTask.self, from: JSONEncoder().encode(bound))
+        XCTAssertEqual(decoded.destination, .freshSession)
+        XCTAssertEqual(decoded.boundThreadID, thread)
+        let raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(bound)) as? [String: Any])
+        XCTAssertEqual(raw["threadMode"] as? String, "fresh_session")
+
+        let oldRun = try JSONDecoder().decode(AutomationRun.self, from: JSONEncoder().encode(AutomationRun(id: UUID(), task: task)))
+        XCTAssertNil(oldRun.bound)
+        XCTAssertNil(oldRun.freshSession)
+        XCTAssertEqual(AutomationRun(id: UUID(), task: decoded).freshSession, true)
+
+        // GitHub tasks keep their own thread per item; a new-thread task drops a stray thread.
+        let github = try AutomationTask(projectID: project, prompt: "Look", trigger: .github(kind: .issue, label: ""),
+                                        threadMode: .continue, threadID: thread).configured(replacing: nil, at: .now)
+        XCTAssertEqual(github.destination, .newThread)
+        XCTAssertNil(github.threadID)
+        var stray = bound
+        stray.threadMode = nil
+        XCTAssertNil(try stray.configured(replacing: nil, at: .now).threadID)
+    }
+
+    func testContinueRunsWaitForTheBoundThreadsTurnAndPostThere() throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        model.connect()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        worker.emit(.ready([]))
+        let task = try model.saveAutomation(AutomationTask(projectID: fixture.selected, title: "Daily check",
+                                                           prompt: "Check the build", trigger: .interval(seconds: 60),
+                                                           threadMode: .continue, threadID: fixture.foreground))
+        XCTAssertEqual(task.boundThreadID, fixture.foreground)
+        model.draft = "Work on it"
+        model.send()
+        let userTurn = try XCTUnwrap(worker.prompts.last?.turnID)
+
+        fixture.clock = fixture.clock.addingTimeInterval(60)
+        model.advanceAutomations()
+        XCTAssertEqual(fixture.workers.count, 1, "The run goes to the open thread's own worker")
+        XCTAssertEqual(worker.prompts.count, 1, "The run waits for the turn that is running")
+        XCTAssertEqual(model.project?.conversations.map(\.id), [fixture.foreground], "No thread is started")
+        XCTAssertEqual(model.automationTasks.first?.lastRunStatus, .running)
+        XCTAssertEqual(model.automationTasks.first?.nextRunAt, fixture.clock.addingTimeInterval(60))
+
+        worker.emit(.finished(turnID: userTurn, [], error: nil))
+        XCTAssertEqual(worker.prompts.count, 2)
+        let run = try XCTUnwrap(worker.prompts.last)
+        XCTAssertEqual(run.text, "Check the build")
+        XCTAssertNil(run.freshContext, "Continue keeps the thread's session")
+        XCTAssertEqual(run.automationTaskID, task.id)
+        XCTAssertEqual(model.conversation?.lastActiveAt, fixture.clock)
+        worker.emit(.finished(turnID: run.turnID, [], error: nil))
+        XCTAssertEqual(model.automationTasks.first?.lastRunStatus, .succeeded)
+        XCTAssertEqual(model.conversation?.automationRun?.stage, .finished)
+        XCTAssertEqual(model.conversation?.allowsAutomationTools, true, "The thread keeps its scheduling tools")
+
+        try model.runAutomationNow(task.id)
+        XCTAssertEqual(worker.prompts.count, 3, "An idle thread takes a run at once")
+        XCTAssertThrowsError(try model.runAutomationNow(task.id), "One run at a time in a thread")
+        XCTAssertEqual(model.automationTasks(boundTo: fixture.foreground).map(\.id), [task.id])
+    }
+
+    func testFreshSessionTaskStartsItsThreadWithTheFirstRunAndPostsThereAfterwards() throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        let task = try model.saveAutomation(AutomationTask(projectID: fixture.target, prompt: "Summarize today",
+                                                           trigger: .interval(seconds: 60), threadMode: .freshSession))
+        XCTAssertNil(task.boundThreadID)
+
+        fixture.clock = fixture.clock.addingTimeInterval(60)
+        model.advanceAutomations()
+        let bound = try XCTUnwrap(model.automationTasks.first?.boundThreadID, "The first run binds the thread it starts")
+        let first = try XCTUnwrap(fixture.workers.last)
+        XCTAssertEqual(first.opening?.threadID, bound.uuidString)
+        XCTAssertEqual(first.opening?.automationTools, true)
+        first.emit(.ready([]))
+        let prompt = try XCTUnwrap(first.prompts.first)
+        XCTAssertEqual(prompt.freshContext, true)
+        XCTAssertEqual(prompt.automationTaskID, task.id)
+        first.emit(.finished(turnID: prompt.turnID, [], error: nil))
+        XCTAssertEqual(model.automationTasks.first?.lastRunStatus, .succeeded)
+
+        fixture.clock = fixture.clock.addingTimeInterval(60)
+        model.advanceAutomations()
+        let second = try XCTUnwrap(fixture.workers.last)
+        XCTAssertFalse(first === second)
+        XCTAssertEqual(second.opening?.threadID, bound.uuidString)
+        second.emit(.ready([]))
+        XCTAssertEqual(second.prompts.first?.freshContext, true, "Each run starts a new session in the thread")
+        second.emit(.finished(turnID: try XCTUnwrap(second.prompts.first?.turnID), [], error: nil))
+        XCTAssertEqual(model.projects.first { $0.id == fixture.target }?.conversations.map(\.id), [bound])
+
+        // An archived thread takes no run; the occurrence fails and the task waits for its next one.
+        try model.archiveConversation(bound, in: fixture.target, archived: true)
+        fixture.clock = fixture.clock.addingTimeInterval(60)
+        model.advanceAutomations()
+        XCTAssertEqual(fixture.workers.count, 2)
+        XCTAssertEqual(model.automationTasks.first?.lastRunStatus, .failed)
+        XCTAssertNotNil(model.automationErrors[task.id])
+        XCTAssertEqual(model.automationTasks.first?.nextRunAt, fixture.clock.addingTimeInterval(60))
+    }
+
+    func testRemovingTheBoundThreadDeletesItsTask() throws {
+        let draft = UUID()
+        var boundTask: AutomationTask?
+        var otherTask: AutomationTask?
+        let fixture = try Fixture { workspace, target in
+            workspace.projects[1].conversations = [Conversation(id: draft, title: "New thread", isDraft: true)]
+            let bound = AutomationTask(projectID: target, prompt: "Bound", trigger: .interval(seconds: 3600),
+                                       threadMode: .continue, threadID: draft)
+            let other = AutomationTask(projectID: target, prompt: "Other", trigger: .interval(seconds: 3600))
+            workspace.automationTasks = [bound, other]
+            boundTask = bound
+            otherTask = other
+        }
+        let model = fixture.open()
+        defer { model.terminate() }
+        XCTAssertEqual(model.automationTasks.map(\.id), [boundTask?.id, otherTask?.id].compactMap { $0 })
+        model.discardDraft(draft, in: fixture.target)
+        XCTAssertEqual(model.automationTasks.map(\.id), [otherTask?.id].compactMap { $0 })
+
+        var workspace = Workspace()
+        workspace.automationTasks = [AutomationTask(projectID: fixture.target, prompt: "Gone", trigger: .interval(seconds: 60),
+                                                    threadMode: .freshSession, threadID: UUID())]
+        workspace.removeAutomationsOfMissingThreads()
+        XCTAssertEqual(workspace.automationTasks?.count, 0)
+    }
+
+    func testAutomationRowSubtitlesFollowT3Code() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_GB")
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-01-05T00:00:00Z"))
+        var task = AutomationTask(projectID: UUID(), prompt: "Check",
+                                  trigger: .fixedTime(hour: 9, minute: 0, weekdays: [], timeZone: "Asia/Tokyo"))
+        task.nextRunAt = now.addingTimeInterval(3 * 3600)
+        XCTAssertEqual(task.subtitle(now: now, calendar: calendar), "Daily at 9:00 GMT+9 · next in 3h")
+        task.trigger = .fixedTime(hour: 9, minute: 0, weekdays: [1, 2, 3, 4, 5], timeZone: "Asia/Tokyo")
+        task.nextRunAt = now.addingTimeInterval(30)
+        XCTAssertEqual(task.subtitle(now: now, calendar: calendar), "Weekdays at 9:00 GMT+9 · next in under a minute")
+        task.trigger = .fixedTime(hour: 18, minute: 30, weekdays: [6, 0], timeZone: "UTC")
+        task.nextRunAt = now.addingTimeInterval(2 * 86_400)
+        XCTAssertEqual(task.subtitle(now: now, calendar: calendar), "Sun, Sat at 18:30 UTC · next in 2d")
+        task.trigger = .interval(seconds: 900)
+        task.nextRunAt = now.addingTimeInterval(90)
+        XCTAssertEqual(task.subtitle(now: now, calendar: calendar), "Every 15 min · next in 2m")
+        task.enabled = false
+        XCTAssertEqual(task.subtitle(now: now, calendar: calendar), "Every 15 min · paused")
+        task.enabled = true
+        task.trigger = .interval(seconds: 90)
+        task.nextRunAt = nil
+        XCTAssertEqual(task.subtitle(now: now, calendar: calendar), "Every 90 sec")
+        task.trigger = .once(now)
+        XCTAssertTrue(task.subtitle(now: now, calendar: calendar).hasPrefix("Once, 5 Jan 2026"))
+        XCTAssertEqual(AutomationTiming.untilNextRun(now.addingTimeInterval(59 * 60), now: now), "in 59m")
+        XCTAssertEqual(AutomationTiming.untilNextRun(now.addingTimeInterval(23.6 * 3600), now: now), "in 1d")
+    }
+
+    func testScheduleToolBindsLikeT3Code() throws {
+        let caller = UUID(), home = UUID(), elsewhere = UUID(), otherThread = UUID()
+        func input(_ fields: [String: Any]) throws -> AutomationToolInput {
+            try JSONDecoder().decode(AutomationToolInput.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        func destination(_ fields: [String: Any], existing: AutomationTask? = nil, target: UUID? = nil) throws
+            -> (AutomationThreadMode, UUID?) {
+            let result = try input(fields).destination(existing: existing, callerThread: caller, callerProject: home,
+                                                       targetProject: target ?? existing?.projectID ?? home)
+            return (result.mode, result.threadID)
+        }
+        XCTAssertTrue(try destination([:]) == (.continue, caller))
+        XCTAssertTrue(try destination(["freshSession": true]) == (.freshSession, caller))
+        XCTAssertTrue(try destination(["bindToCurrentThread": false]) == (.newThread, nil))
+        XCTAssertTrue(try destination(["bindToCurrentThread": false, "freshSession": true]) == (.freshSession, nil))
+        XCTAssertTrue(try destination([:], target: elsewhere) == (.newThread, nil), "Another project's task is not bound")
+        XCTAssertThrowsError(try destination(["bindToCurrentThread": true], target: elsewhere))
+
+        let bound = AutomationTask(projectID: home, prompt: "Check", trigger: .interval(seconds: 60),
+                                   threadMode: .freshSession, threadID: otherThread)
+        XCTAssertTrue(try destination([:], existing: bound) == (.freshSession, otherThread), "Updates keep the binding")
+        XCTAssertTrue(try destination(["bindToCurrentThread": true], existing: bound) == (.freshSession, caller))
+        XCTAssertTrue(try destination(["freshSession": false], existing: bound) == (.continue, otherThread))
+        XCTAssertTrue(try destination(["bindToCurrentThread": false], existing: bound) == (.newThread, nil))
+        XCTAssertThrowsError(try destination(["bindToCurrentThread": false, "freshSession": true], existing: bound))
+        let unbound = AutomationTask(projectID: home, prompt: "Check", trigger: .interval(seconds: 60))
+        XCTAssertTrue(try destination(["freshSession": true], existing: unbound) == (.freshSession, nil))
+        XCTAssertTrue(try destination(["bindToCurrentThread": true], existing: unbound) == (.continue, caller))
+        let foreign = AutomationTask(projectID: elsewhere, prompt: "Check", trigger: .interval(seconds: 60))
+        XCTAssertThrowsError(try destination(["bindToCurrentThread": true], existing: foreign))
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         for _ in 0..<100 {
             if condition() { return }
@@ -168,7 +386,7 @@ private final class Fixture {
     var clock: Date
     var workers: [Worker] = []
 
-    init() throws {
+    init(configure: (inout Workspace, UUID) -> Void = { _, _ in }) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         checkout = root.appendingPathComponent("checkout", isDirectory: true)
         clock = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-01-02T23:59:00Z"))
@@ -179,6 +397,7 @@ private final class Fixture {
         var workspace = Workspace()
         workspace.projects = [project, Project(id: target, path: checkout.path, title: "Target")]
         workspace.selectedProject = selected
+        configure(&workspace, target)
         try WorkspaceStore(root: root).save(workspace)
     }
 

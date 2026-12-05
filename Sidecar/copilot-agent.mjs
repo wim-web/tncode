@@ -2,7 +2,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentError, agentEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
+import { tokenCount } from "./context-usage.mjs";
 import { JsonRpcProcess } from "./json-rpc.mjs";
+import { createCopilotSubagents } from "./provider-subagents.mjs";
 
 // GitHub Copilot through the Copilot CLI's ACP server (`copilot --acp`), as T3 Code runs its ACP Registry agent
 // "github-copilot-cli". Copilot reads, edits and runs commands itself; tncode answers its permission requests by the
@@ -148,6 +150,17 @@ const choiceID = (value) => value === "" ? emptyChoice : value;
 const trimmed = (value, fallback) => typeof value === "string" && value.trim() ? value.trim() : fallback;
 
 /**
+ * An ACP usage_update as T3 Code's ACP adapters read it: `used` tokens in the context, and `size`, the window, when
+ * the agent gives one.
+ */
+export function copilotContextUsage(update) {
+  const usedTokens = tokenCount(update?.used);
+  if (usedTokens === undefined) return undefined;
+  const maxTokens = tokenCount(update.size);
+  return { usedTokens, ...(maxTokens > 0 && { maxTokens }) };
+}
+
+/**
  * The options Copilot offers besides the model and its effort, such as its mode, agent and permissions, as T3 Code's
  * acpProviderOptionDescriptors describes a session's config options.
  */
@@ -233,7 +246,9 @@ export async function open(options) {
   let approvals = Promise.resolve();
   let warnedModel = false;
 
-  const session = { supportsImages: false, turn, close };
+  const session = { supportsImages: false, turn, freshSession, close };
+  // Copilot's own subagents (its task tool), each a child thread in tncode, as T3 Code's copilotAcp.ts routes them.
+  const subagents = createCopilotSubagents(host, { activityLabel });
 
   async function connect() {
     const previous = conn;
@@ -358,20 +373,42 @@ export async function open(options) {
       next.configOptions = update.configOptions;
       return;
     }
-    const turn = conn === next && !next.loading ? run : undefined;
+    // ACP's usage_update: Copilot sends its session's current tokens and token limit, also while a session loads.
+    if (update.sessionUpdate === "usage_update") {
+      const usage = copilotContextUsage(update);
+      if (conn === next && usage) host.contextUsage?.(usage);
+      return;
+    }
+    const current = conn === next && !next.loading;
+    const turn = current ? run : undefined;
+    const agentId = record(record(update._meta)?.[metaKey])?.agentId;
     if (update.sessionUpdate === "agent_message_chunk") {
       const delta = next.delta;
       next.delta = undefined;
       const content = record(update.content);
-      if (!turn || content?.type !== "text" || typeof content.text !== "string") return;
-      // A subagent's text streams on the same session; it is not part of the reply.
-      const fromSubagent = record(record(update._meta)?.[metaKey])?.agentId != null;
-      if (fromSubagent || (delta?.subagent && delta.text === content.text)) return;
+      if (content?.type !== "text" || typeof content.text !== "string") return;
+      // A subagent's text streams on the same session; it goes to its child thread, not into the reply.
+      const named = delta?.text === content.text;
+      if (agentId != null || (delta?.subagent && named)) {
+        const task = subagents.taskOf(agentId) ?? (named ? delta.task : undefined);
+        if (current && task) subagents.childText(task, content.text);
+        return;
+      }
+      if (!turn) return;
       turn.reply += content.text;
       turn.onText?.(turn.reply);
     } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-      if (!turn || typeof update.toolCallId !== "string") return;
-      turn.tools.set(update.toolCallId, mergeToolCall(turn.tools.get(update.toolCallId), update));
+      if (typeof update.toolCallId !== "string") return;
+      // A subagent's own tool call shows in its child thread.
+      if (agentId != null) {
+        const task = subagents.taskOf(agentId);
+        if (current && task) subagents.childToolCall(task, update);
+        return;
+      }
+      if (!turn) return;
+      const tool = mergeToolCall(turn.tools.get(update.toolCallId), update);
+      turn.tools.set(update.toolCallId, tool);
+      subagents.toolCall({ ...tool, status: update.status, rawOutput: update.rawOutput });
       const activity = activityLabel(update);
       if (activity) turn.onActivity?.(activity);
     }
@@ -384,10 +421,13 @@ export async function open(options) {
     // Each chunk follows the delta that names its sender.
     if (event.type === "assistant.message_delta") {
       if (typeof data.deltaContent === "string") {
-        next.delta = { text: data.deltaContent, subagent: subagent || typeof data.parentToolCallId === "string" };
+        const parent = typeof data.parentToolCallId === "string" ? data.parentToolCallId : undefined;
+        next.delta = { text: data.deltaContent, subagent: subagent || parent !== undefined,
+          task: parent ?? subagents.taskOf(event.agentId) };
       }
       return;
     }
+    if (conn === next) subagents.sessionEvent(event);
     const turn = conn === next ? run : undefined;
     if (!turn || subagent || data.aborted === true) return;
     // Copilot holds session/prompt open while an async shell it started runs (github/copilot-cli#5293). The turn ends
@@ -469,11 +509,25 @@ export async function open(options) {
       return { text: reply, error: outcome.error.message || "GitHub Copilot could not complete the request." };
     }
     const unfinished = unfinishedMessage(record(outcome.result)?.stopReason);
-    return unfinished ? { text: reply, error: unfinished } : { text: reply };
+    if (unfinished) return { text: reply, error: unfinished };
+    // T3 Code's ACP adapter after a /compact that completed: the session's usage is gone until Copilot reports it
+    // again, and a compaction stands in its place.
+    if (text.trim() === "/compact" && !images?.length) host.contextCompaction?.();
+    return { text: reply };
+  }
+
+  // A fresh session (/clear, and scheduled tasks that run in one): the next turn reconnects on a new Copilot session
+  // instead of loading this one.
+  async function freshSession() {
+    if (run || closed) return;
+    sessionId = undefined;
+    restart = true;
+    host.contextUsage?.(undefined);
   }
 
   async function close() {
     closed = true;
+    subagents.settleWorking("cancelled");
     run?.end({ closed: true });
     const current = conn;
     conn = undefined;

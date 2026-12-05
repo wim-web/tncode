@@ -2,13 +2,15 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { query as sdkQuery, resolveSettings as sdkResolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import { AgentError, agentEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
-import { compileClaudeSelection, modelList } from "./claude-models.mjs";
+import { claudeCatalogContextWindow, claudeModelID, compileClaudeSelection, modelList } from "./claude-models.mjs";
 import { discoverClaudeSkills, planClaudeSkillDispatch, userInvocableSkills } from "./claude-skills.mjs";
+import { tokenCount } from "./context-usage.mjs";
 import { claudeWindows } from "./limit-windows.mjs";
+import { createClaudeSubagents } from "./provider-subagents.mjs";
 
 export { modelList };
 
@@ -31,6 +33,48 @@ const statusBudget = 28_000;
 const probeTimeout = 25_000;
 // request_secret waits up to an hour for the user; Claude's own MCP tool timeout is 60 s.
 const mcpToolTimeout = 65 * 60_000;
+// T3 Code's CLAUDE_AUTO_COMPACT_RESERVE_TOKENS: Claude Code compacts this far short of its auto-compact window.
+const autoCompactReserve = 33_000;
+// T3 Code's CLAUDE_AUTO_COMPACT_WINDOW_PATTERN: an instance's Auto-compact after, 100,000 to 1,000,000 tokens.
+const autoCompactSettingPattern = /^(?:[1-9]\d{5}|1000000)$/;
+// T3 Code's IDLE_COMPACTION_MODES: when an idle thread compacts; Never also answers Claude's resume prompt itself.
+const idleCompactionModes = ["onReturn", "beforeCacheExpires", "off"];
+
+/**
+ * T3 Code's claudeCompaction.ts: the answers of Claude Code's resume prompt (its `resume_return` dialog) and the
+ * question tncode asks with them, in T3 Code's words.
+ */
+export const resumeCompaction = {
+  header: "Resume session",
+  compact: "Compact and continue",
+  keep: "Keep full history",
+  never: "Don't ask again",
+  question({ ageMinutes, estimatedTokens }) {
+    return `This session is ${idleAge(ageMinutes)} old and uses ${estimatedTokens.toLocaleString("en-US")} tokens. ` +
+      "Compact it before continuing?";
+  },
+};
+
+/** T3 Code's age in the resume question: "1h 5m", or "45m" under an hour. */
+function idleAge(minutes) {
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
+}
+
+/** A message that only asks Claude Code to compact (T3 Code's isCompactionCommandMessage): its turn is the compaction. */
+export function isCompactionCommand(text) {
+  return typeof text === "string" && text.trim().toLowerCase() === "/compact";
+}
+
+/**
+ * How long Claude keeps the prompt of a model call cached, from what the call wrote to the cache (T3 Code's
+ * claudePromptCacheTtlMs): an hour on subscriptions, five minutes on API keys, unknown when it wrote nothing.
+ */
+export function claudePromptCacheTtlMs(cacheCreation) {
+  if (!cacheCreation || typeof cacheCreation !== "object") return undefined;
+  if ((tokenCount(cacheCreation.ephemeral_1h_input_tokens) ?? 0) > 0) return 3_600_000;
+  if ((tokenCount(cacheCreation.ephemeral_5m_input_tokens) ?? 0) > 0) return 300_000;
+  return undefined;
+}
 
 
 /**
@@ -42,6 +86,9 @@ export async function open(options, overrides = {}) {
   const selection = compileClaudeSelection({ model, effort, modelOptions });
   const runtime = options.runtime ?? {};
   const sdk = { query: sdkQuery, resolveSettings: sdkResolveSettings, ...overrides };
+  const clock = overrides.now ?? Date.now;
+  // The instance's Compact idle threads, resolved against Settings › Providers › Advanced, for the resume prompt.
+  const idleCompaction = idleCompactionModes.includes(runtime.idleCompaction) ? runtime.idleCompaction : "onReturn";
   const program = locate(runtime, cwd, overrides);
   const launch = parseLaunchArguments(runtime.launchArgs);
   const env = claudeEnvironment(runtime, program.folders);
@@ -60,6 +107,17 @@ export async function open(options, overrides = {}) {
   let current;
   let closed = false;
   const askHost = oneAtATime();
+  // How full the context is, as T3 Code's ClaudeAdapterV2 reads it: the root model call's usage while it streams, the
+  // count Claude reports after compacting, and the model's window: the catalog's (claudeContextWindow), else the one a
+  // result's modelUsage reported for the model this thread sends, here or in an earlier thread (`contextWindows`).
+  const catalogWindow = claudeCatalogContextWindow({ model, modelOptions });
+  const context = { stream: undefined, compacted: undefined, windows: new Map(Object.entries(options.contextWindows ?? {})) };
+  let autoCompactWindow;
+  // How long the thread sat idle when the user chose Compact and continue at Claude's resume prompt: the compaction
+  // that follows reads as T3 Code's "Context compacted after {age} idle".
+  let resumedIdleAge;
+  // Claude's own subagents (its Agent tool), each a child thread in tncode, as T3 Code's ClaudeAdapterV2 tracks them.
+  const subagents = createClaudeSubagents(host, { parentModel: model, resolveModel: claudeModelID, activityLabel });
 
   function launchSetup() {
     setup ??= readLaunchSetup(launch, { cwd, userHome });
@@ -163,10 +221,57 @@ export async function open(options, overrides = {}) {
       : { behavior: "deny", message: "User declined tool execution.", toolUseID, decisionClassification: "user_reject" };
   }
 
+  /**
+   * Claude Code's resume prompt (its `resume_return` dialog), which it raises when a long-idle, large conversation
+   * resumes, as T3 Code's onUserDialog answers it: Never in Compact idle threads keeps the history without asking, and
+   * so does a turn that compacts anyway; otherwise the user picks in tncode's question card. Don't ask again tells
+   * Claude Code to stop asking and the app to stop offering Compact before sending for this instance.
+   */
+  async function onUserDialog(request, { signal } = {}) {
+    if (request?.dialogKind !== "resume_return") return { behavior: "cancelled" };
+    const turn = current;
+    if (idleCompaction === "off" || turn?.compacts) return { behavior: "completed", result: "continue" };
+    if (!turn || turn.done || turn.stopping) return { behavior: "cancelled" };
+    const whole = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
+    const ageMinutes = whole(request.payload?.sessionAgeMinutes);
+    const prompt = resumeCompaction.question({ ageMinutes, estimatedTokens: whole(request.payload?.estimatedTokens) });
+    const result = await askHost(() => (signal?.aborted || turn.stopping ? { status: "cancelled" } : host.ask([{
+      header: resumeCompaction.header,
+      prompt,
+      options: [
+        { label: resumeCompaction.compact, description: "Resume with a summary and use fewer tokens." },
+        { label: resumeCompaction.keep, description: "Resume without changing the conversation." },
+        { label: resumeCompaction.never, description: "Keep full history and skip future resume prompts." },
+      ],
+      multiSelect: false,
+    }], signal)));
+    if (result?.status !== "answered" || signal?.aborted || turn.stopping) return { behavior: "cancelled" };
+    const selected = result.answers?.find(({ questionID }) => questionID === "1")?.selected?.[0];
+    if (selected === resumeCompaction.compact) {
+      resumedIdleAge = idleAge(ageMinutes);
+      return { behavior: "completed", result: "compact" };
+    }
+    if (selected === resumeCompaction.never) {
+      host.resumeCompactionDismissed?.();
+      return { behavior: "completed", result: "never" };
+    }
+    return { behavior: "completed", result: "continue" };
+  }
+
+  // Where Claude Code compacts on its own, read again for each turn as T3 Code does.
+  function readAutoCompactWindow() {
+    autoCompactWindow = claudeAutoCompactWindow({
+      cwd, home: configHome, userHome, launchSettings: launchSetup().settings, env, model: selection.model,
+      setting: runtime.autoCompactWindow,
+    });
+  }
+
   function startQuery({ resume }) {
     const { settings: launchSettings, append, extraArgs, directories, plugins } = launchSetup();
-    // The chosen Fast Mode, Ultracode and Thinking go over the --settings launch argument, as in T3 Code.
-    const settings = Object.keys(selection.settings).length ? { ...launchSettings, ...selection.settings } : launchSettings;
+    readAutoCompactWindow();
+    // The chosen Fast Mode, Ultracode and Thinking go over the --settings launch argument, as in T3 Code, and so does
+    // the instance's Auto-compact after.
+    const settings = claudeQuerySettings(launchSettings, selection.settings, runtime.autoCompactWindow);
     const input = inputQueue();
     const handle = { input, ended: false, answered: false, missing: false, stderr: "", exited: Promise.resolve() };
     const queryOptions = {
@@ -177,7 +282,12 @@ export async function open(options, overrides = {}) {
       ...(policy.mode === "bypassPermissions" && { allowDangerouslySkipPermissions: true }),
       // Always installed, as T3 Code does: AskUserQuestion and Claude's own ask rules come through it in every mode.
       canUseTool,
+      // T3 Code renders Claude Code's resume prompt, the one dialog it declares.
+      onUserDialog,
+      supportedDialogKinds: ["resume_return"],
       includePartialMessages: true,
+      // A subagent's own words, for its child thread; the parent's reply leaves them out.
+      forwardSubagentText: true,
       promptSuggestions: false,
       pathToClaudeCodeExecutable: program.path,
       env,
@@ -208,6 +318,9 @@ export async function open(options, overrides = {}) {
         if (message?.type === "system" && message.subtype === "init") handle.mode = message.permissionMode;
         if (message?.type === "result" && message.subtype !== "success" &&
             message.errors?.some((error) => String(error).startsWith(missingConversation))) handle.missing = true;
+        trackContext(message);
+        // Every subagent frame counts, also those of a background subagent that outlives the turn.
+        if (live === handle || current?.live === handle) subagents.receive(message);
         if (current?.live === handle) receive(current, message);
       }
     } catch (error) {
@@ -215,6 +328,8 @@ export async function open(options, overrides = {}) {
     } finally {
       handle.ended = true;
       handle.input.close();
+      // Claude Code's subagents end with its process: stopped by tncode, or lost with it.
+      if (handle.answered) subagents.settleWorking(handle.closing ? "cancelled" : "failed");
       if (handle.stderr.includes(missingConversation)) handle.missing = true;
       if (live === handle) live = undefined;
       if (current?.live === handle && !current.stopping) current.finish({ error: endedError(handle) });
@@ -271,12 +386,95 @@ export async function open(options, overrides = {}) {
   }
 
   function closeQuery(handle) {
+    handle.closing = true;
     if (live === handle) live = undefined;
     handle.input.close();
     try { handle.query.close(); } catch { /* already closed */ }
     const done = Promise.all([handle.done, handle.exited]);
     closing = within(done, closeTimeout).catch(() => {});
     return closing;
+  }
+
+  // Every root message counts, also those of a prompt Claude started on its own, such as a finished background task.
+  function trackContext(message) {
+    if (!message || typeof message !== "object") return;
+    if (message.type === "stream_event" && !message.parent_tool_use_id) {
+      const event = message.event;
+      if (event?.type === "message_start") {
+        // When the call went out, which starts its prompt cache's lifetime (T3 Code's streamUsage.requestedAt).
+        context.stream = { messageId: event.message?.id, usage: event.message?.usage ?? {}, requestedAt: clock() };
+        reportContext(context.stream.usage, context.stream.requestedAt);
+      } else if (event?.type === "message_delta" && context.stream?.usage && event.usage) {
+        context.stream.usage = mergeStreamUsage(context.stream.usage, event.usage);
+        reportContext(context.stream.usage, context.stream.requestedAt);
+      }
+    } else if (message.type === "assistant" && !message.parent_tool_use_id && message.message?.usage &&
+               message.message.model !== "<synthetic>") {
+      const snapshot = message.message.usage;
+      const stream = context.stream;
+      if (!stream || stream.messageId !== message.message.id) {
+        context.stream = { messageId: message.message.id, usage: snapshot };
+        reportContext(snapshot);
+      } else if (stream.usage && claudeContextTokens(stream.usage).input <= 0 && claudeContextTokens(snapshot).input > 0) {
+        stream.usage = {
+          ...snapshot,
+          output_tokens: Math.max(tokenCount(snapshot.output_tokens) ?? 0, tokenCount(stream.usage.output_tokens) ?? 0),
+        };
+        reportContext(stream.usage, stream.requestedAt);
+      }
+    } else if (message.type === "system" && message.subtype === "compact_boundary") {
+      if (context.stream) context.stream.usage = null;
+      const after = tokenCount(message.compact_metadata?.post_tokens);
+      const before = tokenCount(message.compact_metadata?.pre_tokens);
+      context.compacted = after > 0 ? after : undefined;
+      // T3 Code's completed compaction item, then the count as the turn's usage, which is the newer of the two.
+      host.contextCompaction?.(context.compacted, {
+        ...(before > 0 && { beforeTokens: before }), ...(resumedIdleAge && { idleAge: resumedIdleAge }),
+      });
+      resumedIdleAge = undefined;
+      if (context.compacted !== undefined) reportContext(context.compacted);
+    } else if (message.type === "conversation_reset") {
+      if (context.stream) context.stream.usage = null;
+      context.compacted = 0;
+      reportContext(0);
+    } else if (message.type === "result") {
+      let windowChanged = false;
+      for (const [model, entry] of Object.entries(message.modelUsage ?? {})) {
+        const window = tokenCount(entry?.contextWindow);
+        if (!window || context.windows.get(model) === window) continue;
+        context.windows.set(model, window);
+        host.contextWindow?.(model, window);
+        windowChanged = true;
+      }
+      const usage = context.stream?.usage ?? context.compacted;
+      if (windowChanged && usage != null) reportContext(usage, context.stream?.requestedAt);
+    }
+  }
+
+  /** The window of the model this thread runs on: the catalog's, else the one reported for the model id it sends. */
+  function contextWindow() {
+    return catalogWindow ?? context.windows.get(selection.model);
+  }
+
+  // A count stands for itself (after compacting); a usage counts the whole input and the output of the model call,
+  // and says how long Claude keeps its prompt cached: from `requestedAt`, when the call went out, the cache lasts
+  // until `promptCacheExpiresAt` (T3 Code's claudeProviderTurnTokenUsage).
+  function reportContext(usage, requestedAt) {
+    let usedTokens = usage;
+    let cacheTtl;
+    if (typeof usage !== "number") {
+      const tokens = claudeContextTokens(usage);
+      if (tokens.input <= 0) return;
+      context.compacted = undefined;
+      usedTokens = tokens.used;
+      cacheTtl = claudePromptCacheTtlMs(usage.cache_creation);
+    }
+    const maxTokens = contextWindow();
+    host.contextUsage?.({
+      usedTokens, maxTokens, autoCompactThreshold: claudeAutoCompactThreshold(autoCompactWindow, maxTokens),
+      ...(cacheTtl && { promptCacheTtlMs: cacheTtl }),
+      ...(cacheTtl && requestedAt && { promptCacheExpiresAt: requestedAt + cacheTtl }),
+    });
   }
 
   function receive(turn, message) {
@@ -336,6 +534,8 @@ export async function open(options, overrides = {}) {
   }
 
   function assistantMessage(turn, message) {
+    // T3 Code drops the output of the `/compact` command itself.
+    if (turn.compacts && "local_command_source" in message) return;
     const content = Array.isArray(message.message?.content) ? message.message.content : [];
     for (const block of content) {
       if (block?.type === "tool_use") turn.onActivity?.(activityLabel(block.name, block.input));
@@ -377,12 +577,17 @@ export async function open(options, overrides = {}) {
     const run = {
       uuid: randomUUID(), prompts: new Set(), steers: new Map(), segments: [], blocks: new Map(), streamed: new Set(),
       onActivity, done: false, stopping: false, retried: false,
+      // `/compact` alone: the turn is the compaction, and Claude Code's echo of its local command is no reply.
+      compacts: isCompactionCommand(text) && !images.length,
     };
     run.prompts.add(run.uuid);
+    // T3 Code reads each turn's stream and compaction afresh; the window and the reading it last sent stay.
+    context.stream = undefined;
+    context.compacted = undefined;
     let lastText = "";
     run.reply = () => {
       const reply = run.segments.filter((segment) => segment.trim()).join("\n\n");
-      if (reply || run.result?.subtype !== "success" || run.result.is_error) return reply;
+      if (reply || run.compacts || run.result?.subtype !== "success" || run.result.is_error) return reply;
       return typeof run.result.result === "string" ? run.result.result : "";
     };
     run.emitText = () => {
@@ -402,6 +607,7 @@ export async function open(options, overrides = {}) {
             "with approval checks.");
         }
         handle = await ensureQuery(signal);
+        readAutoCompactWindow();
       } catch (error) {
         if (signal?.aborted) return { text: "" };
         return { text: "", error: startError(error) };
@@ -428,6 +634,8 @@ export async function open(options, overrides = {}) {
   return {
     supportsImages: true,
     skills: skills(),
+    // Claude Code takes `/compact` as its command: the worker shows the turn as compacting, which also stops a steer.
+    compacts: isCompactionCommand,
     turn,
     async steer({ text, images = [], mentions }) {
       const run = current;
@@ -439,6 +647,30 @@ export async function open(options, overrides = {}) {
       // "now" would cancel the tool calls in flight; "next" waits for them, as T3 Code steers.
       handle.input.push(userMessage(text, images, { uuid, priority: "next", skills: skillsByName(), mentions }));
       return true;
+    },
+    // T3 Code's stopSubagent: Claude Code stops the one task and reports it as stopped.
+    async stopSubagent(nativeId) {
+      const handle = live;
+      if (!handle || handle.ended || !subagents.stoppable(nativeId)) return false;
+      try {
+        await within(Promise.resolve().then(() => handle.query.stopTask(nativeId)), interruptTimeout);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    // A fresh session (/clear, and scheduled tasks that run in one): the next query starts a new Claude Code
+    // conversation instead of resuming this one.
+    async freshSession() {
+      if (current || closed) return;
+      if (live) await closeQuery(live);
+      await closing;
+      sessionID = randomUUID();
+      resumable = false;
+      host.saveSession(sessionID);
+      context.stream = undefined;
+      context.compacted = undefined;
+      host.contextUsage?.(undefined);
     },
     async close() {
       closed = true;
@@ -595,6 +827,136 @@ function locate(runtime, cwd, overrides) {
     if (error?.code === "not_installed") throw new AgentError("not_installed", notFound);
     throw error;
   }
+}
+
+/**
+ * The tokens in Claude's context after a model call, from its last model iteration when the usage lists them (T3 Code's
+ * claudeProviderTurnTokenUsage): `input` is the whole prompt, cached or not, and `used` adds the reply.
+ */
+export function claudeContextTokens(usage) {
+  const iterations = Array.isArray(usage?.iterations) ? usage.iterations : [];
+  const sample = iterations.findLast((iteration) => iteration?.type === "message") ?? usage ?? {};
+  const input = (tokenCount(sample.input_tokens) ?? 0) + (tokenCount(sample.cache_creation_input_tokens) ?? 0) +
+    (tokenCount(sample.cache_read_input_tokens) ?? 0);
+  return { input, used: input + (tokenCount(sample.output_tokens) ?? 0) };
+}
+
+/** T3 Code's mergeClaudeStreamUsage: message_delta's counts replace the ones message_start gave. */
+function mergeStreamUsage(current, delta) {
+  const pick = (key, fallback) => tokenCount(delta[key]) ?? tokenCount(current[key]) ?? fallback;
+  return {
+    ...current,
+    iterations: delta.iterations ?? current.iterations,
+    input_tokens: pick("input_tokens", 0),
+    cache_creation_input_tokens: pick("cache_creation_input_tokens", null),
+    cache_read_input_tokens: pick("cache_read_input_tokens", null),
+    output_tokens: pick("output_tokens", 0),
+  };
+}
+
+/**
+ * The settings Claude Code gets over --settings: the launch argument's, the selection's Fast Mode, Ultracode and
+ * Thinking, and the instance's Auto-compact after as `autoCompactWindow` and CLAUDE_CODE_AUTO_COMPACT_WINDOW, as T3
+ * Code's makeClaudeQueryOptions sends them. Undefined when there is nothing to send.
+ */
+export function claudeQuerySettings(launchSettings, selectionSettings = {}, autoCompactWindow) {
+  const settings = Object.keys(selectionSettings).length ? { ...launchSettings, ...selectionSettings } : launchSettings;
+  if (!autoCompactSettingPattern.test(autoCompactWindow ?? "")) return settings;
+  return {
+    ...settings,
+    autoCompactWindow: Number(autoCompactWindow),
+    env: { ...settings?.env, CLAUDE_CODE_AUTO_COMPACT_WINDOW: autoCompactWindow },
+  };
+}
+
+/**
+ * T3 Code's claudeLocalSettingsDirectory: where Claude Code reads settings.local.json, the main checkout of the
+ * repository holding `cwd` (a worktree's main checkout), unless that is the home folder; `cwd` outside a repository.
+ */
+export function claudeLocalSettingsDirectory(cwd, userHome) {
+  for (let directory = resolve(cwd); ; directory = dirname(directory)) {
+    if (existsSync(join(directory, ".git"))) {
+      const root = mainCheckoutRoot(directory);
+      return root === userHome ? cwd : root;
+    }
+    if (dirname(directory) === directory) return cwd;
+  }
+}
+
+function mainCheckoutRoot(checkout) {
+  let pointer;
+  try {
+    pointer = readFileSync(join(checkout, ".git"), "utf8");
+  } catch {
+    return checkout;
+  }
+  const gitDirectory = /^gitdir:\s*(.+)$/m.exec(pointer)?.[1]?.trim();
+  if (gitDirectory === undefined) return checkout;
+  const worktreeGitDirectory = resolve(checkout, gitDirectory);
+  try {
+    const common = resolve(worktreeGitDirectory, readFileSync(join(worktreeGitDirectory, "commondir"), "utf8").trim());
+    return basename(common) === ".git" ? dirname(common) : checkout;
+  } catch {
+    return checkout;
+  }
+}
+
+/**
+ * The auto-compact window Claude Code is set to, as T3 Code's resolveAutoCompactWindow finds it: nothing when
+ * DISABLE_COMPACT, DISABLE_AUTO_COMPACT or `autoCompactEnabled: false` turn compaction off, else the instance's
+ * Auto-compact after (`setting`), then CLAUDE_CODE_AUTO_COMPACT_WINDOW, then the model's `modelSettings` entry (where
+ * "auto" means Claude's own choice, which is not known) or `autoCompactWindow`, from the --settings launch argument
+ * first and then the settings files: the local settings in the main checkout and in `cwd`, the project's, then the
+ * user's. Only windows from 100,000 to 1,000,000 count. Without one, Claude Code decides alone and the threshold is
+ * unknown.
+ */
+export function claudeAutoCompactWindow({ cwd, home, userHome = homedir(), launchSettings, env = {}, model, setting }) {
+  const read = (path) => {
+    try {
+      const value = JSON.parse(readFileSync(path, "utf8"));
+      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    } catch {
+      return {};
+    }
+  };
+  const local = cwd ? claudeLocalSettingsDirectory(cwd, userHome) : undefined;
+  const files = [
+    ...(cwd ? [
+      join(local, ".claude", "settings.local.json"),
+      ...(local === cwd ? [] : [join(cwd, ".claude", "settings.local.json")]),
+      join(cwd, ".claude", "settings.json"),
+    ] : []),
+    ...(home ? [join(home, "settings.json")] : []),
+  ];
+  const sources = [launchSettings ?? {}, ...files.map(read)];
+  const variable = (name) => {
+    for (const source of sources) {
+      if (typeof source.env?.[name] === "string") return source.env[name];
+    }
+    return env[name];
+  };
+  const truthy = (value) => typeof value === "string" && ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
+  if (truthy(variable("DISABLE_COMPACT")) || truthy(variable("DISABLE_AUTO_COMPACT"))) return undefined;
+  if (sources.map((source) => source.autoCompactEnabled).find((value) => typeof value === "boolean") === false) return undefined;
+  if (autoCompactSettingPattern.test(setting ?? "")) return Number(setting);
+  const valid = (value) => (Number.isInteger(value) && value >= 100_000 && value <= 1_000_000 ? value : undefined);
+  const fromEnvironment = variable("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+  const environmentWindow = fromEnvironment === undefined ? undefined : valid(Number(fromEnvironment));
+  if (environmentWindow) return environmentWindow;
+  const modelID = String(model ?? "").replace(/\[1m\]$/i, "");
+  for (const source of sources) {
+    const models = source.modelSettings;
+    const modelWindow = models && typeof models === "object" ? models[modelID]?.autoCompactWindow : undefined;
+    if (modelWindow === "auto") return undefined;
+    const window = valid(modelWindow) ?? valid(source.autoCompactWindow);
+    if (window) return window;
+  }
+  return undefined;
+}
+
+/** Where Claude Code compacts on its own: its window less the reserve, when that window is below the model's. */
+export function claudeAutoCompactThreshold(window, maxTokens) {
+  return window > 0 && (maxTokens === undefined || window < maxTokens) ? window - autoCompactReserve : undefined;
 }
 
 /** The environment Claude Code runs with: the agent's, which leaves out a parent Claude session's variables. */

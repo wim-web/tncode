@@ -161,7 +161,6 @@ private struct PullRequestDetailContent: View {
     @State private var stackMembership = PullRequestStackMembership.checking
     @State private var lifecycle: GitHubPullRequestLifecycle?
     @State private var canStartThread = false
-    @State private var actionError: String?
     @State private var composerPresented = false
     @State private var reviewing = false
 
@@ -227,7 +226,7 @@ private struct PullRequestDetailContent: View {
         GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 0) {
                 header(width: geometry.size.width)
-                if let error = actionError ?? draft.storageError {
+                if let error = draft.storageError {
                     Text(verbatim: error).t3Font(size: 12).foregroundStyle(palette.destructiveForeground).padding(8)
                 }
                 scrollTrackedTabContent
@@ -761,14 +760,17 @@ private struct PullRequestDetailContent: View {
         if let scope, workspace.canAddPullRequestContext(to: scope) {
             result.addToChat = { text in
                 do { try workspace.addPullRequestContext(text, details: details, to: scope) }
-                catch { actionError = error.localizedDescription }
+                catch { workspace.toasts.error(String(localized: "Unable to add to chat"), error) }
             }
         }
         if canStartThread {
             result.startThread = { text in
                 Task {
                     do { try await workspace.startPullRequestThread(text, details: details, preferring: scope?.projectID, from: scope) }
-                    catch { actionError = error.localizedDescription }
+                    catch {
+                        workspace.toasts.add(.error, title: String(localized: "Could not open a thread"),
+                                             description: String(localized: "Try again from the project, or open a thread first."))
+                    }
                 }
             }
         }

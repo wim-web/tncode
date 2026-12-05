@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 enum ComposerSendShortcut: String, CaseIterable {
     case enter
@@ -55,4 +55,49 @@ enum ComposerFollowUp: String, CaseIterable {
     }
 
     var alternate: Self { self == .steer ? .queue : .steer }
+}
+
+/// Settings → Chat → Subagents and side chats (T3 Code's `sideThreadOpenTarget`): where a click opens a subagent's
+/// thread. ⌘-click or a middle click opens it in the other place.
+enum SideThreadOpenTarget: String, CaseIterable {
+    case panel, main
+
+    static let key = "chat.sideThreadOpenTarget"
+    static let initial: Self = .panel
+
+    var title: String {
+        switch self {
+        case .panel: String(localized: "Side panel")
+        case .main: String(localized: "Main view")
+        }
+    }
+
+    /// The setting's hint, naming the place a ⌘-click or middle click opens instead.
+    var description: String {
+        switch self {
+        case .panel:
+            String(localized: "Where a click opens a subagent, a side chat, or a thread on a linked environment. ⌘-click or middle-click opens it in the main view instead.")
+        case .main:
+            String(localized: "Where a click opens a subagent, a side chat, or a thread on a linked environment. ⌘-click or middle-click opens it in the side panel instead.")
+        }
+    }
+
+    var alternate: Self { self == .panel ? .main : .panel }
+
+    /// Where a click opens a thread: the setting, or the other place when the click asks for it. The thread the main
+    /// view already shows stays there instead of opening beside itself.
+    static func resolve(_ setting: Self, flipped: Bool, targetIsCurrent: Bool) -> Self {
+        if targetIsCurrent { return .main }
+        return flipped ? setting.alternate : setting
+    }
+
+    /// A ⌘-click or a middle click asks for the place the setting does not name.
+    static func flips(_ event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp: return event.modifierFlags.contains(.command)
+        case .otherMouseDown, .otherMouseUp: return event.buttonNumber == 2
+        default: return false
+        }
+    }
 }

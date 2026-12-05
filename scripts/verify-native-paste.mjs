@@ -104,8 +104,9 @@ try {
   execFileSync(writer, [board, "text"], { input: boundary });
   commandKey(9);
   await until(() => {
-    const notice = drive("get", ["large-paste-attached", "--values"]);
-    return notice.includes("pasted-text.txt") && notice.includes("32") && notice.includes("⌘⇧V");
+    const title = drive("get", ["toast-title", "--values"]);
+    const description = drive("get", ["toast-description", "--values"]);
+    return title.includes("pasted-text.txt") && description.includes("32") && description.includes("⌘⇧V");
   }, "the attached filename, size and inline shortcut");
   await expectDraft(seed, [textAttachment], "Cmd-V attached exactly 32,768 UTF-8 bytes and preserved the seed.");
 

@@ -13,10 +13,6 @@ struct SideChatPane: View {
     let close: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
-    @Environment(\.t3Typography) private var typography
-    @State private var commandMenu = ComposerCommandMenu()
-    @State private var expandedProgress: Set<String> = []
-    @State private var transcriptSelection = TranscriptSelectionController()
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
     private var scope: SideChatScope { session.scope }
@@ -43,7 +39,13 @@ struct SideChatPane: View {
                            addToChat: { model.addSideChatToParent(scope) },
                            canDelete: session.phase != .connecting && !session.phase.isRunning,
                            delete: delete, close: close)
-            transcript
+            PanelTranscript(threadID: scope.id, messages: session.messages, partial: session.partial,
+                            pasteboard: pasteboard, identifier: "side-chat") {
+                PanelParentDivider(label: "Context from", glyph: .messagesSquare, parentTitle: parentTitle,
+                                   identifier: "side-chat-parent")
+                    .padding(.top, 4)
+                    .padding(.bottom, 12)
+            }
             composer
         }
         .accessibilityElement(children: .contain)
@@ -51,85 +53,6 @@ struct SideChatPane: View {
         .task(id: scope) {
             await Task.yield()
             if !Task.isCancelled { focus.wrappedValue = scope.id }
-        }
-    }
-
-    private var transcript: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    SideChatContextDivider(parentTitle: parentTitle)
-                        .padding(.top, 4)
-                        .padding(.bottom, 12)
-                    ForEach(Array(session.messages.enumerated()), id: \.element.id) { index, message in
-                        messageRow(message.text, role: message.role, attachments: message.attachments ?? [])
-                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: index))
-                            .modifier(TranscriptProgressDisclosure(id: message.isProgress == true ? message.id : nil,
-                                                                   expanded: $expandedProgress))
-                            .accessibilityElement(children: .contain)
-                            .accessibilityIdentifier("side-chat-message-\(message.id)")
-                            .padding(.bottom, 16)
-                    }
-                    if !session.partial.isEmpty {
-                        messageRow(session.partial, role: .assistant)
-                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: session.messages.count))
-                            .accessibilityIdentifier("side-chat-streaming-reply")
-                            .padding(.bottom, 8)
-                    }
-                    Color.clear.frame(height: 1).id("side-chat-bottom")
-                }
-                .padding(.horizontal, 16)
-                .background {
-                    TranscriptSelectionSurface(owner: transcriptSelection, thread: scope.id, bottomInset: 0,
-                                               pasteboard: pasteboard, document: .init(messages: session.messages,
-                                               partial: session.partial, expandedProgress: expandedProgress))
-                }
-            }
-            .onChange(of: session.messages.last?.id, initial: true) { _, _ in
-                if !transcriptSelection.holdsScrollPosition { reader.scrollTo("side-chat-bottom") }
-            }
-            .onChange(of: session.partial) { _, _ in
-                if !transcriptSelection.holdsScrollPosition { reader.scrollTo("side-chat-bottom") }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("side-chat-transcript")
-    }
-
-    /// The main transcript's look: the user's words in a right-aligned bubble, replies as plain Markdown.
-    @ViewBuilder
-    private func messageRow(_ source: String, role: ChatMessage.Role, attachments: [SentAttachment] = []) -> some View {
-        let text = TranscriptText.displaySource(source, role: role, forMarkdown: true)
-        let body = VStack(alignment: .leading, spacing: 6) {
-            if !text.isEmpty {
-                if role == .assistant {
-                    ChatMarkdownView(text: text)
-                } else {
-                    let spacing = T3Type.bodyLineSpacing * typography.scale
-                    SelectableTranscriptText(AttributedString(text), color: palette.foreground, spacing: spacing)
-                        .padding(.vertical, spacing / 2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            ForEach(attachments) { attachment in
-                Label(attachment.name, systemImage: attachment.mimeType.hasPrefix("image/") ? "photo" : "doc.text")
-                    .t3Font(size: 12)
-                    .foregroundStyle(palette.mutedForeground)
-                    .lineLimit(1)
-            }
-        }
-        if role == .user {
-            HStack(spacing: 0) {
-                Spacer(minLength: 48)
-                body
-                    .padding(12)
-                    .background(palette.userBubble, in: RoundedRectangle(cornerRadius: 16))
-            }
-        } else {
-            body
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -172,60 +95,231 @@ struct SideChatPane: View {
         .padding(.bottom, 12)
     }
 
-    /// The main composer's card and its round 32pt Send / Stop button.
     private var composerCard: some View {
+        PanelComposerCard(target: .init(threadID: child.id),
+                          text: Binding(get: { model.sideChat(scope)?.draft ?? "" },
+                                        set: { model.editSideChat($0, in: scope) }),
+                          pasteboard: pasteboard, focus: focus, focusID: scope.id, identifier: "side-chat",
+                          commandMenuContext: commandMenuContext, editable: child.submissionID == nil,
+                          running: session.phase.isRunning, canStop: session.phase.canStop, canSend: canSend,
+                          send: { model.sendSideChat(scope) }, stop: { model.stopSideChat(scope) }) {
+            ForEach(child.attachments ?? []) { attachment in
+                HStack(spacing: 6) {
+                    Label(attachment.name, systemImage: "paperclip").lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button { model.removeSideChatFile(attachment.id, in: scope) } label: {
+                        Image(systemName: "xmark").t3Font(size: 10, weight: .semibold)
+                    }
+                    .buttonStyle(T3IconButtonStyle(size: 20))
+                    .help(String(localized: "Remove \(attachment.name)"))
+                    .accessibilityLabel(String(localized: "Remove \(attachment.name)"))
+                    .accessibilityIdentifier("remove-side-file-\(attachment.id)")
+                    .disabled(child.submissionID != nil)
+                }
+                .t3Font(size: 12)
+                .foregroundStyle(palette.mutedForeground)
+            }
+        }
+    }
+}
+
+/// A conversation in the right panel: the user's words in a right-aligned bubble and replies as plain Markdown, as
+/// the main transcript shows them, under a leading row and over the reply streaming in. Side chats and threads opened
+/// beside the main view show their messages this way. `identifier` prefixes the accessibility identifiers.
+struct PanelTranscript<Leading: View, Trailing: View>: View {
+    let threadID: UUID
+    let messages: [ChatMessage]
+    let partial: String
+    let pasteboard: NSPasteboard
+    let identifier: String
+    let leading: Leading
+    let trailing: Trailing
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.t3Typography) private var typography
+    @State private var expandedProgress: Set<String> = []
+    @State private var transcriptSelection = TranscriptSelectionController()
+
+    init(threadID: UUID, messages: [ChatMessage], partial: String, pasteboard: NSPasteboard, identifier: String,
+         @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
+        self.threadID = threadID
+        self.messages = messages
+        self.partial = partial
+        self.pasteboard = pasteboard
+        self.identifier = identifier
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+
+    private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
+    private var bottom: String { "\(identifier)-bottom" }
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    leading
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                        messageRow(message.text, role: message.role, attachments: message.attachments ?? [])
+                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: index))
+                            .modifier(TranscriptProgressDisclosure(id: message.isProgress == true ? message.id : nil,
+                                                                   expanded: $expandedProgress))
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("\(identifier)-message-\(message.id)")
+                            .padding(.bottom, 16)
+                    }
+                    if !partial.isEmpty {
+                        messageRow(partial, role: .assistant)
+                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: messages.count))
+                            .accessibilityIdentifier("\(identifier)-streaming-reply")
+                            .padding(.bottom, 8)
+                    }
+                    trailing
+                    Color.clear.frame(height: 1).id(bottom)
+                }
+                .padding(.horizontal, 16)
+                .background {
+                    TranscriptSelectionSurface(owner: transcriptSelection, thread: threadID, bottomInset: 0,
+                                               pasteboard: pasteboard, document: .init(messages: messages,
+                                               partial: partial, expandedProgress: expandedProgress))
+                }
+            }
+            .onChange(of: messages.last?.id, initial: true) { _, _ in
+                if !transcriptSelection.holdsScrollPosition { reader.scrollTo(bottom) }
+            }
+            .onChange(of: partial) { _, _ in
+                if !transcriptSelection.holdsScrollPosition { reader.scrollTo(bottom) }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("\(identifier)-transcript")
+    }
+
+    /// The main transcript's look: the user's words in a right-aligned bubble, replies as plain Markdown.
+    @ViewBuilder
+    private func messageRow(_ source: String, role: ChatMessage.Role, attachments: [SentAttachment] = []) -> some View {
+        let text = TranscriptText.displaySource(source, role: role, forMarkdown: true)
+        let body = VStack(alignment: .leading, spacing: 6) {
+            if !text.isEmpty {
+                if role == .assistant {
+                    ChatMarkdownView(text: text)
+                } else {
+                    let spacing = T3Type.bodyLineSpacing * typography.scale
+                    SelectableTranscriptText(AttributedString(text), color: palette.foreground, spacing: spacing)
+                        .padding(.vertical, spacing / 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            ForEach(attachments) { attachment in
+                Label(attachment.name, systemImage: attachment.mimeType.hasPrefix("image/") ? "photo" : "doc.text")
+                    .t3Font(size: 12)
+                    .foregroundStyle(palette.mutedForeground)
+                    .lineLimit(1)
+            }
+        }
+        if role == .user {
+            HStack(spacing: 0) {
+                Spacer(minLength: 48)
+                body
+                    .padding(12)
+                    .background(palette.userBubble, in: RoundedRectangle(cornerRadius: 16))
+            }
+        } else {
+            body
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// The main composer's card in the right panel and its round 32pt Send / Stop button, with the `@`, `/`, `$` and `#`
+/// menu over it. `identifier` names the field (`{identifier}-composer`) and its buttons (`send-{identifier}`,
+/// `stop-{identifier}`); `attachments` lists files above the field.
+struct PanelComposerCard<Attachments: View>: View {
+    let target: ComposerAttachmentTarget
+    @Binding var text: String
+    let pasteboard: NSPasteboard
+    let focus: FocusState<UUID?>.Binding
+    let focusID: UUID
+    let identifier: String
+    let commandMenuContext: ComposerCommandMenu.Context
+    var sendShortcut = ComposerSendShortcut.initial
+    /// Return sends when set; without it the window's ⌘Return does.
+    var submit: ((ComposerTextField.Submission) -> Void)? = nil
+    let editable: Bool
+    let running: Bool
+    let canStop: Bool
+    let canSend: Bool
+    let send: () -> Void
+    let stop: () -> Void
+    let attachments: Attachments
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @State private var commandMenu = ComposerCommandMenu()
+
+    init(target: ComposerAttachmentTarget, text: Binding<String>, pasteboard: NSPasteboard,
+         focus: FocusState<UUID?>.Binding, focusID: UUID, identifier: String,
+         commandMenuContext: ComposerCommandMenu.Context, sendShortcut: ComposerSendShortcut = .initial,
+         submit: ((ComposerTextField.Submission) -> Void)? = nil, editable: Bool, running: Bool, canStop: Bool,
+         canSend: Bool, send: @escaping () -> Void, stop: @escaping () -> Void,
+         @ViewBuilder attachments: () -> Attachments = { EmptyView() }) {
+        self.target = target
+        _text = text
+        self.pasteboard = pasteboard
+        self.focus = focus
+        self.focusID = focusID
+        self.identifier = identifier
+        self.commandMenuContext = commandMenuContext
+        self.sendShortcut = sendShortcut
+        self.submit = submit
+        self.editable = editable
+        self.running = running
+        self.canStop = canStop
+        self.canSend = canSend
+        self.send = send
+        self.stop = stop
+        self.attachments = attachments()
+    }
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
         let shape = RoundedRectangle(cornerRadius: 16)
         return VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(child.attachments ?? []) { attachment in
-                    HStack(spacing: 6) {
-                        Label(attachment.name, systemImage: "paperclip").lineLimit(1)
-                        Spacer(minLength: 0)
-                        Button { model.removeSideChatFile(attachment.id, in: scope) } label: {
-                            Image(systemName: "xmark").t3Font(size: 10, weight: .semibold)
-                        }
-                        .buttonStyle(T3IconButtonStyle(size: 20))
-                        .help(String(localized: "Remove \(attachment.name)"))
-                        .accessibilityLabel(String(localized: "Remove \(attachment.name)"))
-                        .accessibilityIdentifier("remove-side-file-\(attachment.id)")
-                        .disabled(child.submissionID != nil)
-                    }
-                    .t3Font(size: 12)
-                    .foregroundStyle(palette.mutedForeground)
-                }
-                ComposerTextField(target: .init(threadID: child.id), placeholder: String(localized: "Ask anything..."),
-                                  text: Binding(get: { model.sideChat(scope)?.draft ?? "" },
-                                                set: { model.editSideChat($0, in: scope) }),
+                attachments
+                ComposerTextField(target: target, placeholder: String(localized: "Ask anything..."), text: $text,
                                   pasteboard: pasteboard,
                                   drop: .init(canDrop: false, perform: { _ in false }, isTargeted: { _ in }),
-                                  fileMentionRevision: nil, identifier: "side-chat-composer",
+                                  fileMentionRevision: nil, identifier: "\(identifier)-composer",
+                                  sendShortcut: sendShortcut, submit: submit,
                                   commandMenu: commandMenu, commandMenuContext: commandMenuContext,
                                   foldPastedText: { _, _ in false })
-                    .focused(focus, equals: scope.id)
+                    .focused(focus, equals: focusID)
                     .focusedValue(\.editingComposer, true)
-                    .accessibilityIdentifier("side-chat-composer")
-                    .disabled(child.submissionID != nil)
+                    .accessibilityIdentifier("\(identifier)-composer")
+                    .disabled(!editable)
             }
             .padding(.horizontal, WorkspaceLayout.editorInset)
             .padding(.top, WorkspaceLayout.editorInset)
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
-                if session.phase.isRunning {
-                    Button { model.stopSideChat(scope) } label: {
+                if running {
+                    Button(action: stop) {
                         RoundedRectangle(cornerRadius: 1.5).frame(width: 8, height: 8)
                     }
                     .buttonStyle(T3StopButtonStyle())
                     .help("Stop")
                     .accessibilityLabel("Stop")
-                    .accessibilityIdentifier("stop-side-chat")
-                    .disabled(!session.phase.canStop)
+                    .accessibilityIdentifier("stop-\(identifier)")
+                    .disabled(!canStop)
                 } else {
-                    Button { model.sendSideChat(scope) } label: {
+                    Button(action: send) {
                         T3SendGlyph()
                     }
                     .buttonStyle(T3SendButtonStyle())
                     .accessibilityLabel("Send")
-                    .accessibilityIdentifier("send-side-chat")
+                    .accessibilityIdentifier("send-\(identifier)")
                     .disabled(!canSend)
                 }
             }
@@ -295,40 +389,84 @@ private struct SideChatHeader: View {
     }
 }
 
-/// T3 Code's TimelineSystemDivider for a side chat: lines on both sides of "Context from · {parent}".
-private struct SideChatContextDivider: View {
+/// T3 Code's TimelineSystemDivider over a panel conversation: lines on both sides of "{label} · {parent}". With an
+/// action the middle becomes a pill button that opens the parent thread.
+struct PanelParentDivider: View {
+    let label: LocalizedStringKey
+    let glyph: LucideGlyph
     let parentTitle: String
+    var actionLabel: String? = nil
+    var action: (() -> Void)? = nil
+    let identifier: String
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @State private var hovering = false
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 8) {
             palette.border.opacity(0.7).frame(height: 1)
-            HStack(spacing: 6) {
-                HStack(spacing: 6) {
-                    LucideIcon(.messagesSquare, size: 12)
-                    Text("Context from")
-                        .fontWeight(.medium)
+            if let action {
+                Button(action: action) {
+                    content
+                        .foregroundStyle(hovering ? palette.foreground : palette.mutedForeground)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(hovering ? palette.accentFill : palette.canvas, in: Capsule())
+                        .overlay { Capsule().strokeBorder(palette.border.opacity(0.7)) }
+                        .contentShape(Capsule())
                 }
-                .fixedSize()
-                Text(verbatim: "·\u{00a0}\(parentTitle)")
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .opacity(0.7)
-                    .frame(maxWidth: 320)
-                    .fixedSize(horizontal: false, vertical: true)
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .help(Text(verbatim: actionLabel ?? ""))
+                .accessibilityLabel(Text(verbatim: actionLabel ?? ""))
+                .layoutPriority(1)
+            } else {
+                content
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .layoutPriority(1)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .layoutPriority(1)
             palette.border.opacity(0.7).frame(height: 1)
         }
         .t3Font(size: 11)
         .foregroundStyle(palette.mutedForeground)
         .padding(.vertical, 8)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("side-chat-parent")
+        .accessibilityElement(children: action == nil ? .combine : .contain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var content: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                LucideIcon(glyph, size: 12)
+                Text(label)
+                    .fontWeight(.medium)
+            }
+            .fixedSize()
+            // max-w-80: at most 320pt, and no wider than the title.
+            CappedWidth(max: 320) {
+                Text(verbatim: "·\u{00a0}\(parentTitle)")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .opacity(0.7)
+            }
+        }
+    }
+
+    /// Offers its content at most `max` points and takes only the width the content uses, where a flexible frame
+    /// would spread a short title across all of it.
+    private struct CappedWidth: Layout {
+        let max: CGFloat
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let width = proposal.width.map { Swift.min($0, max) } ?? max
+            return subviews.first?.sizeThatFits(.init(width: width, height: proposal.height)) ?? .zero
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, proposal: .init(width: bounds.width, height: bounds.height))
+        }
     }
 }
 

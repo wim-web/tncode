@@ -5,12 +5,22 @@ import { join } from "node:path";
 // tncode's own history for a thread that runs on an agent's program (Codex, Claude, GitHub Copilot), as T3 Code keeps
 // its own: what the user sent and the agent's replies, beside the id of the agent's session that continues it.
 // Pi threads keep Pi's session file instead.
+//
+// Besides the messages, a `compaction` record notes a compaction the agent finished during a turn (T3 Code's
+// compaction turn item): the turn's user message (`turn`), the tokens before and after when the agent counted them,
+// and how long the thread sat idle when the compaction answered Claude's resume prompt (`idleAge`).
 
 export const agentThreadFile = "agent-thread.json";
 export const agentMessagesFile = "messages.ndjson";
 export const agentProviders = ["codex", "claude", "copilot"];
 
 const maxImageBase64 = Math.ceil((4 * 1024 * 1024) / 3) * 4;
+// Why T3 Code sent a `/compact` on its own (OrchestrationV2IdleCompaction).
+const idleCompactions = ["beforeCacheExpires", "onReturn"];
+
+const isMessage = (record) => (record?.role === "user" || record?.role === "assistant") && typeof record.id === "string" &&
+  typeof record.text === "string";
+const isCompaction = (record) => record?.kind === "compaction" && typeof record.turn === "string" && record.turn !== "";
 
 /** The agent and its session for a thread folder, or undefined when the folder has no agent thread. */
 export function readAgentThread(sessionDir) {
@@ -25,20 +35,24 @@ export function readAgentThread(sessionDir) {
   }
 }
 
-/** The saved records, oldest first. Lines a crash cut short are skipped. */
-export function readAgentMessages(sessionDir) {
+/** The saved messages and compactions, oldest first. Lines a crash cut short are skipped. */
+export function readAgentRecords(sessionDir) {
   const path = join(sessionDir, agentMessagesFile);
   if (!existsSync(path)) return [];
   return readFileSync(path, "utf8").split("\n").flatMap((line) => {
     if (!line.trim()) return [];
     try {
       const record = JSON.parse(line);
-      return (record?.role === "user" || record?.role === "assistant") && typeof record.id === "string" &&
-        typeof record.text === "string" ? [record] : [];
+      return isMessage(record) || isCompaction(record) ? [record] : [];
     } catch {
       return [];
     }
   });
+}
+
+/** The saved messages, oldest first. */
+export function readAgentMessages(sessionDir) {
+  return readAgentRecords(sessionDir).filter(isMessage);
 }
 
 function sentText(attachment) {
@@ -52,10 +66,27 @@ function sentImage(attachment) {
     imageData.length <= maxImageBase64 ? { mimeType, data: imageData } : undefined;
 }
 
-/** A thread's history in the form the app shows, like worker.mjs's history(). */
+const count = (value) => (Number.isInteger(value) && value >= 0 ? value : undefined);
+
+/**
+ * A thread's history in the form the app shows, like worker.mjs's history(). A user message carries the compactions
+ * its turn finished, and a `/compact` T3 Code sent on its own says why (`idleCompaction`).
+ */
 export function agentHistory(records) {
-  return records.map(({ id, role, text, queuedID, submissionID, attachments, incompleteReply, isProgress }) => ({
-    id, role, text, queuedID, submissionID,
+  const compactions = new Map();
+  for (const record of records) {
+    if (!isCompaction(record)) continue;
+    const idleAge = typeof record.idleAge === "string" && record.idleAge ? record.idleAge.slice(0, 40) : undefined;
+    const compaction = {
+      ...(count(record.beforeTokens) !== undefined && { beforeTokens: record.beforeTokens }),
+      ...(count(record.afterTokens) !== undefined && { afterTokens: record.afterTokens }),
+      ...(idleAge && { idleAge }),
+    };
+    compactions.set(record.turn, [...(compactions.get(record.turn) ?? []), compaction]);
+  }
+  return records.filter(isMessage).map(({ id, role, text, queuedID, submissionID, automationTaskID, attachments,
+    incompleteReply, isProgress, idleCompaction }) => ({
+    id, role, text, queuedID, submissionID, automationTaskID,
     attachments: attachments?.map((attachment) => ({
       id: attachment.id, name: attachment.name, mimeType: attachment.mimeType,
       hasImage: Boolean(sentImage(attachment)),
@@ -64,6 +95,8 @@ export function agentHistory(records) {
     // Forks copy Pi's session file; an agent's session cannot be cut at a message yet.
     canFork: false,
     incompleteReply, ...(isProgress === true && { isProgress }),
+    ...(role === "user" && idleCompactions.includes(idleCompaction) && { idleCompaction }),
+    ...(role === "user" && compactions.has(id) && { compactions: compactions.get(id) }),
   }));
 }
 
@@ -87,7 +120,7 @@ export function openAgentTranscript(sessionDir, { agent }) {
   // Earlier versions named the agent when the draft opened; with no message yet, the draft is still unclaimed.
   if (!claimed) rmSync(join(sessionDir, agentThreadFile), { force: true });
   else if (!saved) writeThread();
-  let records = readAgentMessages(sessionDir);
+  let records = readAgentRecords(sessionDir);
 
   return {
     get session() { return session; },

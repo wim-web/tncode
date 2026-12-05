@@ -526,7 +526,7 @@ async function openProject() {
   await openAddProject("empty-open-project");
   await setField("add-project-search", join(directory, "missing folder"));
   press("add-project-folder");
-  await until(() => visible("add-project-error"), "invalid path feedback");
+  await until(() => visible("toast-title"), "invalid path toast");
   assert.equal(index().projects.length, 0);
   await setField("add-project-search", project);
   press("add-project-folder");
@@ -921,7 +921,7 @@ async function verifyScratch(originalThread) {
   press("conversation-title");
   await until(() => visible("turn-into-project"), "scratch conversion");
   press("turn-into-project");
-  await until(() => visible("project-created"), "project created in place");
+  await until(() => visible("toast-title"), "Project created toast");
   const converted = index().projects.find(p => p.id === scratch.id);
   assert.equal(converted.path, scratch.path);
   assert.equal(converted.selectedConversation, scratch.selectedConversation);

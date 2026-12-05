@@ -95,9 +95,9 @@ struct PullRequestOverviewView: View {
 
     @State private var draft: PullRequestTextDraft?
     @State private var preview = false
-    @State private var writeError: String?
     @State private var saving = false
     @FocusState private var bodyFocused: Bool
+    @Environment(\.toasts) private var toasts
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var themes
 
@@ -132,10 +132,6 @@ struct PullRequestOverviewView: View {
                 }
                 if saving {
                     ProgressView().controlSize(.small).accessibilityLabel("Saving changes")
-                }
-                if let writeError {
-                    Text(verbatim: writeError).foregroundStyle(palette.destructiveForeground).t3Font(size: 12)
-                        .accessibilityIdentifier("pr-metadata-write-error")
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -304,13 +300,11 @@ struct PullRequestOverviewView: View {
     private func cancelEditing() {
         guard !saving else { return }
         draft = nil
-        writeError = nil
     }
 
     private func write(_ change: GitHubPullRequestMetadataChange) {
         guard !saving else { return }
         saving = true
-        writeError = nil
         Task { @MainActor in
             defer { saving = false }
             do {
@@ -318,7 +312,7 @@ struct PullRequestOverviewView: View {
                 if case .description = change { draft = nil }
                 refresh()
             } catch {
-                writeError = error.localizedDescription
+                change.showFailure(error, in: toasts)
             }
         }
     }
@@ -358,6 +352,7 @@ struct PullRequestMetadataPickerButton: View {
     @State private var presented = false
     @State private var saving = false
     @State private var error: String?
+    @Environment(\.toasts) private var toasts
 
     var body: some View {
         Button { presented = true } label: {
@@ -378,7 +373,8 @@ struct PullRequestMetadataPickerButton: View {
                         try await reader.changePullRequestMetadata(change, for: details.reference)
                         refresh()
                     } catch {
-                        self.error = error.localizedDescription
+                        if case .base = change { self.error = error.localizedDescription }
+                        else { change.showFailure(error, in: toasts) }
                     }
                 }
             }
@@ -609,5 +605,31 @@ private extension GitHubPullRequestMetadata.Label {
     var displayColor: Color? {
         guard let color, color.count == 6, let rgb = UInt32(color, radix: 16) else { return nil }
         return Color(hex: rgb)
+    }
+}
+
+extension GitHubPullRequestMetadataChange {
+    /// T3 Code's toast when the host refuses a pull request change; a base change keeps its alert, as T3 Code has
+    /// no toast for it.
+    @MainActor
+    func showFailure(_ error: Error, in toasts: ToastCenter?) {
+        let triage = String(localized: "The host refused it. Check that you have triage access on this repository.")
+        let write = String(localized: "The host refused it. Check that you have write access on this repository, and that they still have access to it.")
+        switch self {
+        case .title:
+            toasts?.add(.error, title: String(localized: "The title could not be saved"),
+                        description: String(localized: "The host refused the new title."))
+        case .description:
+            toasts?.add(.error, title: String(localized: "Could not save the description"))
+        case .label(let name, let applied):
+            toasts?.add(.error, title: applied ? String(localized: "Could not put \(name) on")
+                            : String(localized: "Could not take \(name) off"), description: triage)
+        case .reviewer(let reviewer, let requested):
+            toasts?.add(.error, title: requested ? String(localized: "Could not ask \(reviewer.name) for a review")
+                            : String(localized: "Could not take back the review request to \(reviewer.name)"),
+                        description: write)
+        case .base:
+            toasts?.error(String(localized: "Action failed"), error)
+        }
     }
 }

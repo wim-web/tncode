@@ -20,6 +20,7 @@ struct PullRequestActivityView: View {
     @AppStorage("pullRequestUnresolvedOnly") private var unresolvedOnly = false
     @AppStorage("pullRequestShowBots") private var showBots = true
     @ObservedObject private var session: PullRequestActivitySession
+    @Environment(\.toasts) private var toasts
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var themes
     @State private var expandedComments = Set<String>()
@@ -533,9 +534,9 @@ struct PullRequestActivityView: View {
 
     private func write(_ change: GitHubPullRequestActivityChange, target: GitHubPullRequestActivityTarget,
                        completion: @escaping () -> Void = {}) {
-        session.perform {
+        session.perform({
             try await reader.writePullRequestActivity(change, details: details, expected: target)
-        } onSuccess: {
+        }, failure: PullRequestWriteFailure(change), toasts: toasts) {
             completion()
         }
     }
@@ -551,6 +552,7 @@ struct PullRequestCommentComposer: View {
     let refresh: () -> Void
     let dismiss: () -> Void
     @State private var confirmingClose = false
+    @Environment(\.toasts) private var toasts
 
     init(reader: GitHubReader, details: GitHubPullRequestDetails, session: PullRequestActivitySession,
          lifecycle: GitHubPullRequestLifecycle?, target: GitHubPullRequestActivityTarget,
@@ -606,7 +608,7 @@ struct PullRequestCommentComposer: View {
                 _ = try await reader.performPullRequestAction(change.action, on: change.snapshot)
             }
         }
-        session.perform {
+        session.perform({
             try await session.postComment({ body in
                 if let change {
                     let current = try await reader.pullRequestLifecycle(for: details.reference)
@@ -615,7 +617,7 @@ struct PullRequestCommentComposer: View {
                 }
                 try await reader.writePullRequestActivity(.comment(body), details: details, expected: target)
             }, then: changeState)
-        } onSuccess: { dismiss() }
+        }, failure: .comment, toasts: toasts) { dismiss() }
     }
 }
 

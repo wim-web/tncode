@@ -7,7 +7,9 @@ import { test } from "node:test";
 import { AgentError } from "./agent-exec.mjs";
 import { compileClaudeSelection } from "./claude-models.mjs";
 import {
-  activityLabel, modelList, open, parseLaunchArguments, readLimits, resultError, spawnClaudeCode, status,
+  activityLabel, claudeAutoCompactThreshold, claudeAutoCompactWindow, claudeContextTokens, claudeLocalSettingsDirectory,
+  claudePromptCacheTtlMs, isCompactionCommand, modelList, open, parseLaunchArguments, readLimits, resultError,
+  resumeCompaction, spawnClaudeCode, status,
 } from "./claude-agent.mjs";
 import { fakeClaudeSdk, reply, result, toolUse } from "./fixtures/claude-fake-sdk.mjs";
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
@@ -55,7 +57,8 @@ async function openClaude(t, sdk, options = {}) {
       ...options.runtime,
     },
     host,
-  }, { query: sdk.query, resolveSettings: sdk.resolveSettings, findAgent: () => program });
+  }, { query: sdk.query, resolveSettings: sdk.resolveSettings, findAgent: () => program,
+    ...(options.clock && { now: options.clock }) });
   return { session, host, home };
 }
 
@@ -353,6 +356,60 @@ test("top-level replies stream as text, tool calls show as activity, and errors 
   await session.close();
 });
 
+test("Claude's subagents become child threads with their own frames, and Stop on one stops its task", async (t) => {
+  const sdk = fakeClaudeSdk({
+    onPrompt: (record, message) => {
+      const uuid = message.uuid;
+      if (message.message.content !== "delegate") return;
+      record.emit(
+        toolUse(uuid, ["Agent", { description: "Explore", prompt: "Map the repo", model: "inherit" }]),
+        { type: "system", subtype: "task_started", task_id: "task-1", tool_use_id: "tool_0", description: "Explore the repo",
+          prompt: "Map the repo", task_type: "local_agent", uuid: "s1", session_id: "s" },
+        { type: "system", subtype: "task_started", task_id: "bash-1", description: "npm run dev", task_type: "local_bash",
+          uuid: "s2", session_id: "s" },
+        ...reply(uuid, "Child words", { parent: "tool_0" }),
+        { type: "system", subtype: "task_progress", task_id: "task-1", tool_use_id: "tool_0", description: "Reading README.md",
+          usage: { total_tokens: 1, tool_uses: 1, duration_ms: 1 }, uuid: "s3", session_id: "s" },
+        { type: "user", parent_tool_use_id: null, uuid: "u1", session_id: "s",
+          message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tool_0",
+            content: [{ type: "text", text: "Mapped.\nagentId: a1 (use SendMessage with to: 'a1' to continue)\n<usage>x</usage>" }] }] } },
+        ...reply(uuid, "Parent reply"),
+        result(uuid, { result: "Parent reply" }),
+      );
+    },
+  });
+  const host = fakeHost();
+  host.states = [];
+  host.messages = [];
+  host.subagent = (state) => host.states.push(state);
+  host.subagentMessage = (message) => host.messages.push(message);
+  host.subagentActivity = () => {};
+  const { session } = await openClaude(t, sdk, { host });
+  assert.deepEqual(await turnOf(session, "delegate"), { text: "Parent reply" });
+  assert.equal(sdk.queries[0].options.forwardSubagentText, true);
+  assert.deepEqual(host.states.map(({ nativeId, status, model, progress, result: text }) => [nativeId, status, model, progress, text]), [
+    ["task-1", "running", "claude-opus-5-5", undefined, undefined],
+    ["task-1", "running", "claude-opus-5-5", "Reading README.md", undefined],
+    ["task-1", "completed", "claude-opus-5-5", "Reading README.md", "Mapped."],
+  ]);
+  // The child's own words are its message; the parent's reply leaves them out.
+  assert.deepEqual(host.messages.map(({ id, role, text }) => [id.replace(/^message:msg_\d+$/, "message"), role, text]), [
+    ["prompt:0", "user", "Map the repo"], ["message", "assistant", "Child words"], ["result:0", "assistant", "Mapped."],
+  ]);
+
+  // Only a working subagent of the live query can be stopped.
+  assert.equal(await session.stopSubagent("task-1"), false);
+  sdk.queries[0].emit(
+    { type: "system", subtype: "task_started", task_id: "task-2", description: "Background", prompt: "Watch",
+      task_type: "local_agent", uuid: "s4", session_id: "s" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(await session.stopSubagent("task-2"), true);
+  assert.deepEqual(sdk.queries[0].stoppedTasks, ["task-2"]);
+  await session.close();
+  assert.equal(host.states.at(-1).nativeId, "task-2");
+  assert.equal(host.states.at(-1).status, "cancelled", "a subagent ends with the Claude Code that ran it");
+});
+
 test("a new thread names its session and saves it at once; a saved one is resumed, or replaced when Claude lost it", async (t) => {
   const sdk = fakeClaudeSdk({ onPrompt: echoWords });
   const { session, host } = await openClaude(t, sdk);
@@ -391,6 +448,26 @@ test("a new thread names its session and saves it at once; a saved one is resume
   assert.deepEqual(lostHost.notices,
     [["warning", "Claude could not find this thread’s earlier conversation, so it started a new one."]]);
   await lost.close();
+});
+
+test("a fresh session closes the query and starts the next turn in a new Claude conversation", async (t) => {
+  const sdk = fakeClaudeSdk({ onPrompt: echoWords });
+  const host = fakeHost();
+  const readings = [];
+  host.contextUsage = (usage) => readings.push(usage);
+  const { session } = await openClaude(t, sdk, { session: "11111111-2222-3333-4444-555555555555", host });
+  await turnOf(session, "before");
+  assert.equal(sdk.queries[0].options.resume, "11111111-2222-3333-4444-555555555555");
+  await session.freshSession();
+  assert.equal(sdk.queries[0].closed, true);
+  assert.equal(host.saved.length, 1);
+  assert.notEqual(host.saved[0], "11111111-2222-3333-4444-555555555555");
+  assert.equal(readings.at(-1), undefined);
+  assert.deepEqual(await turnOf(session, "after"), { text: "after" });
+  assert.equal(sdk.queries.length, 2);
+  assert.equal(sdk.queries[1].options.sessionId, host.saved[0]);
+  assert.equal(sdk.queries[1].options.resume, undefined);
+  await session.close();
 });
 
 test("a Claude Code that cannot start fails the turn with what it reported", async (t) => {
@@ -721,6 +798,233 @@ test("the chosen options become the model id, effort and settings Claude Code ta
   await session.close();
 });
 
+test("the context window follows the root model call's usage, the catalog's window and compaction, as in T3 Code", async (t) => {
+  const usage = (input, cached, output) => ({ input_tokens: input, cache_creation_input_tokens: 2_000,
+    cache_read_input_tokens: cached, output_tokens: output });
+  const sdk = fakeClaudeSdk({
+    onPrompt: (record, message) => {
+      const echo = { parent_tool_use_id: null, user_message_uuid: message.uuid };
+      const id = `msg_${record.prompts.length}`;
+      if (record.prompts.length === 1) {
+        record.emit(
+          { type: "stream_event", event: { type: "message_start", message: { id, usage: usage(10, 80_000, 1) } }, ...echo },
+          { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 300 } }, ...echo },
+          { type: "assistant", message: { id, model: "claude-opus-5-5", content: [{ type: "text", text: "a" }],
+            usage: usage(10, 80_000, 1) }, ...echo },
+          // A subagent's calls fill its own context, not the thread's.
+          { type: "assistant", parent_tool_use_id: "task-1", user_message_uuid: message.uuid,
+            message: { id: "sub", model: "claude-haiku-4-5", content: [], usage: usage(900_000, 0, 1) } },
+          // The catalog's window wins over the one a result reports, as T3 Code's claudeContextWindow reads it.
+          result(message.uuid, { modelUsage: {
+            "claude-opus-5-5": { contextWindow: 200_000 }, "claude-haiku-4-5": { contextWindow: 100_000 },
+          } }),
+        );
+      } else if (record.prompts.length === 2) {
+        record.emit(
+          { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 190_000,
+            post_tokens: 30_000 }, ...echo },
+          // An answer from before the prompt's input arrives carries no input yet.
+          { type: "stream_event", event: { type: "message_start", message: { id, usage: { output_tokens: 1 } } }, ...echo },
+          { type: "assistant", message: { id, model: "claude-opus-5-5", content: [{ type: "text", text: "b" }],
+            usage: { input_tokens: 5, cache_read_input_tokens: 31_000, output_tokens: 40 } }, ...echo },
+          result(message.uuid, { modelUsage: { "claude-opus-5-5": { contextWindow: 200_000 } } }),
+        );
+      } else {
+        // A compaction Claude did not count leaves the context unknown until the next reading.
+        record.emit(
+          { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 40_000 },
+            ...echo },
+          result(message.uuid),
+        );
+      }
+    },
+  });
+  const host = fakeHost();
+  host.usages = [];
+  host.contextUsage = (value) => host.usages.push(value);
+  host.contextCompaction = (afterTokens) => host.usages.push({ compacted: afterTokens });
+  host.windows = [];
+  host.contextWindow = (model, tokens) => host.windows.push([model, tokens]);
+  const { session } = await openClaude(t, sdk, {
+    host, runtime: { env: { HOME: folder(t), PATH: "/usr/bin:/bin", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "150000" } },
+  });
+  await turnOf(session, "first");
+  // The window is known from the first reading, so the bar and the tick show while the first turn runs. A result that
+  // reports a new window reads the usage again, as T3 Code does.
+  assert.deepEqual(host.usages, [
+    { usedTokens: 82_011, maxTokens: 1_000_000, autoCompactThreshold: 117_000 },
+    { usedTokens: 82_310, maxTokens: 1_000_000, autoCompactThreshold: 117_000 },
+    { usedTokens: 82_310, maxTokens: 1_000_000, autoCompactThreshold: 117_000 },
+  ]);
+  assert.deepEqual(host.windows, [["claude-opus-5-5", 200_000], ["claude-haiku-4-5", 100_000]]);
+  host.usages.length = 0;
+  await turnOf(session, "second");
+  assert.deepEqual(host.usages, [
+    { compacted: 30_000 },
+    { usedTokens: 30_000, maxTokens: 1_000_000, autoCompactThreshold: 117_000 },
+    { usedTokens: 31_045, maxTokens: 1_000_000, autoCompactThreshold: 117_000 },
+  ]);
+  host.usages.length = 0;
+  await turnOf(session, "third");
+  assert.deepEqual(host.usages, [{ compacted: undefined }]);
+  await session.close();
+});
+
+test("Claude's window comes from the catalog's 200k/1M choice, else from the window reported for the model it sends", async (t) => {
+  const usage = { input_tokens: 40_000, output_tokens: 10 };
+  const sdk = fakeClaudeSdk({
+    onPrompt: (record, message) => {
+      const echo = { parent_tool_use_id: null, user_message_uuid: message.uuid };
+      const model = record.options.model;
+      record.emit(
+        { type: "assistant", message: { id: `msg_${record.prompts.length}`, model, content: [{ type: "text", text: "a" }],
+          usage }, ...echo },
+        result(message.uuid, { modelUsage: { [model]: { contextWindow: 256_000 } } }),
+      );
+    },
+  });
+  const firstReading = async (options) => {
+    const host = fakeHost();
+    host.usages = [];
+    host.contextUsage = (value) => host.usages.push(value);
+    host.contextWindow = () => {};
+    const { session } = await openClaude(t, sdk, { host, ...options });
+    await turnOf(session, "count");
+    await turnOf(session, "again");
+    await session.close();
+    return host.usages;
+  };
+  const used = 40_010;
+  assert.deepEqual((await firstReading({ model: "claude-opus-4-6" }))[0],
+    { usedTokens: used, maxTokens: 1_000_000, autoCompactThreshold: undefined }, "Opus 4.6 runs at 1M by default.");
+  assert.deepEqual((await firstReading({ model: "claude-opus-4-6", modelOptions: { contextWindow: "200k" } }))[0],
+    { usedTokens: used, maxTokens: 200_000, autoCompactThreshold: undefined });
+  assert.deepEqual((await firstReading({ model: "claude-sonnet-4-6" }))[0],
+    { usedTokens: used, maxTokens: 200_000, autoCompactThreshold: undefined }, "Sonnet 4.6 runs at 200k by default.");
+  assert.deepEqual((await firstReading({ model: "claude-sonnet-4-6", modelOptions: { contextWindow: "1m" } }))[0],
+    { usedTokens: used, maxTokens: 1_000_000, autoCompactThreshold: undefined });
+  assert.deepEqual((await firstReading({ model: "claude-haiku-4-5" }))[0],
+    { usedTokens: used, maxTokens: 200_000, autoCompactThreshold: undefined });
+  // A model outside the catalog has no window until a result reports one for the id it sends, then keeps it.
+  assert.deepEqual(await firstReading({ model: "claude-next-1" }), [
+    { usedTokens: used, maxTokens: undefined, autoCompactThreshold: undefined },
+    { usedTokens: used, maxTokens: 256_000, autoCompactThreshold: undefined },
+    { usedTokens: used, maxTokens: 256_000, autoCompactThreshold: undefined },
+  ]);
+  // One an earlier thread reported (the app's contextWindows) counts from the first reading.
+  assert.deepEqual((await firstReading({ model: "claude-next-1", contextWindows: { "claude-next-1": 256_000 } }))[0],
+    { usedTokens: used, maxTokens: 256_000, autoCompactThreshold: undefined });
+  assert.deepEqual((await firstReading({ model: "claude-next-1", contextWindows: { "claude-other": 256_000 } }))[0],
+    { usedTokens: used, maxTokens: undefined, autoCompactThreshold: undefined });
+});
+
+test("the auto-compact tick shows only for a configured window below the model's, as T3 Code's claudeAutoCompactThreshold", async (t) => {
+  assert.equal(claudeAutoCompactThreshold(150_000, 200_000), 117_000);
+  assert.equal(claudeAutoCompactThreshold(150_000, undefined), 117_000, "An unknown window keeps the threshold.");
+  assert.equal(claudeAutoCompactThreshold(200_000, 200_000), undefined, "Not below the model's window.");
+  assert.equal(claudeAutoCompactThreshold(300_000, 200_000), undefined);
+  assert.equal(claudeAutoCompactThreshold(undefined, 200_000), undefined, "Claude Code decides alone.");
+
+  const sdk = fakeClaudeSdk({
+    onPrompt: (record, message) => {
+      record.emit(
+        { type: "assistant", message: { id: "m", model: record.options.model, content: [{ type: "text", text: "a" }],
+          usage: { input_tokens: 5_000, output_tokens: 1 } }, parent_tool_use_id: null, user_message_uuid: message.uuid },
+        result(message.uuid),
+      );
+    },
+  });
+  const reading = async (options) => {
+    const host = fakeHost();
+    host.usages = [];
+    host.contextUsage = (value) => host.usages.push(value);
+    const { session } = await openClaude(t, sdk, { host, ...options });
+    await turnOf(session, "count");
+    await session.close();
+    return { usage: host.usages[0], settings: sdk.queries.at(-1).options.settings };
+  };
+  // The instance's Auto-compact after goes to Claude Code and sets the tick.
+  assert.deepEqual(await reading({ model: "claude-sonnet-4-6", runtime: { autoCompactWindow: "150000" } }), {
+    usage: { usedTokens: 5_001, maxTokens: 200_000, autoCompactThreshold: 117_000 },
+    settings: { autoCompactWindow: 150_000, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "150000" } },
+  });
+  // At or above the model's window there is no tick, though Claude Code still gets the setting.
+  assert.deepEqual((await reading({ model: "claude-sonnet-4-6", runtime: { autoCompactWindow: "200000" } })).usage,
+    { usedTokens: 5_001, maxTokens: 200_000, autoCompactThreshold: undefined });
+  assert.deepEqual((await reading({ model: "claude-opus-5-5", runtime: { autoCompactWindow: "400000" } })).usage,
+    { usedTokens: 5_001, maxTokens: 1_000_000, autoCompactThreshold: 367_000 });
+  // Without a configured window there is no tick; one outside 100,000 to 1,000,000 is not sent.
+  assert.deepEqual(await reading({ model: "claude-opus-5-5" }),
+    { usage: { usedTokens: 5_001, maxTokens: 1_000_000, autoCompactThreshold: undefined }, settings: { fastMode: false } });
+  assert.deepEqual(await reading({ model: "claude-sonnet-4-6", runtime: { autoCompactWindow: "99999" } }),
+    { usage: { usedTokens: 5_001, maxTokens: 200_000, autoCompactThreshold: undefined }, settings: undefined });
+});
+
+test("Claude's context counts its last model iteration and its auto-compact window from settings, as in T3 Code", (t) => {
+  assert.deepEqual(claudeContextTokens({ input_tokens: 1, cache_read_input_tokens: 2, output_tokens: 3,
+    iterations: [{ type: "message", input_tokens: 100, cache_creation_input_tokens: 20, output_tokens: 7 },
+      { type: "message", input_tokens: 10, cache_read_input_tokens: 5_000, output_tokens: 70 }, { type: "tool" }] }),
+  { input: 5_010, used: 5_080 });
+  assert.deepEqual(claudeContextTokens({}), { input: 0, used: 0 });
+
+  const cwd = folder(t);
+  const home = folder(t);
+  const write = (path, value) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(value));
+  };
+  const window = (options = {}) => claudeAutoCompactWindow({ cwd, home, userHome: home, model: "claude-opus-4-6[1m]",
+    ...options });
+  assert.equal(window(), undefined, "Claude Code decides alone.");
+  write(join(home, "settings.json"), { autoCompactWindow: 400_000 });
+  assert.equal(window(), 400_000);
+  write(join(cwd, ".claude", "settings.json"), { modelSettings: { "claude-opus-4-6": { autoCompactWindow: 300_000 } } });
+  assert.equal(window(), 300_000, "The project's model setting comes first, matched without [1m].");
+  assert.equal(window({ launchSettings: { autoCompactWindow: 250_000 } }), 250_000);
+  assert.equal(window({ launchSettings: { modelSettings: { "claude-opus-4-6": { autoCompactWindow: "auto" } } } }),
+    undefined, "Auto leaves the choice to Claude.");
+  assert.equal(window({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "180000" } }), 180_000);
+  assert.equal(window({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "50000" } }), 300_000, "Too small a window is ignored.");
+  assert.equal(window({ setting: "500000", env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "180000" } }), 500_000,
+    "The instance's Auto-compact after comes before the environment and the settings files.");
+  assert.equal(window({ setting: "5000" }), 300_000, "An invalid one is ignored.");
+  write(join(cwd, ".claude", "settings.local.json"), { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } });
+  assert.equal(window({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "180000" } }), 200_000, "Settings env comes first.");
+  assert.equal(window({ env: { DISABLE_AUTO_COMPACT: "1" } }), undefined);
+  assert.equal(window({ env: { DISABLE_COMPACT: "true" }, setting: "500000" }), undefined,
+    "Compaction turned off wins over the instance's setting.");
+  assert.equal(window({ launchSettings: { autoCompactEnabled: false } }), undefined);
+  write(join(home, "settings.json"), { autoCompactWindow: 400_000, autoCompactEnabled: false });
+  assert.equal(window(), undefined, "Auto-compaction is off.");
+  assert.equal(window({ setting: "500000" }), undefined);
+  assert.equal(window({ launchSettings: { autoCompactEnabled: true } }), 200_000, "The launch argument wins.");
+});
+
+test("a worktree reads its main checkout's settings.local.json first, as T3 Code's claudeLocalSettingsDirectory", (t) => {
+  const base = folder(t);
+  const main = join(base, "repo");
+  const worktree = join(base, "worktrees", "feature");
+  const write = (path, value) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
+  };
+  write(join(main, ".git", "worktrees", "feature", "commondir"), "../..\n");
+  write(join(worktree, ".git"), `gitdir: ${join(main, ".git", "worktrees", "feature")}\n`);
+  mkdirSync(join(worktree, "src"), { recursive: true });
+  assert.equal(claudeLocalSettingsDirectory(join(worktree, "src"), base), main);
+  assert.equal(claudeLocalSettingsDirectory(main, base), main);
+  assert.equal(claudeLocalSettingsDirectory(main, main), main, "The home folder's own repository is not used.");
+  assert.equal(claudeLocalSettingsDirectory(join(main, "sub"), main), join(main, "sub"));
+  assert.equal(claudeLocalSettingsDirectory(join(base, "plain"), "/nowhere"), join(base, "plain"));
+
+  const home = folder(t);
+  const window = () => claudeAutoCompactWindow({ cwd: join(worktree, "src"), home, userHome: base, model: "claude-opus-4-6" });
+  write(join(worktree, "src", ".claude", "settings.local.json"), { autoCompactWindow: 300_000 });
+  assert.equal(window(), 300_000);
+  write(join(main, ".claude", "settings.local.json"), { autoCompactWindow: 250_000 });
+  assert.equal(window(), 250_000, "The main checkout's local settings come first.");
+});
+
 test("Claude Code runs in its own process group, which ends with it", async (t) => {
   const child = spawnClaudeCode({ command: "/bin/sh", args: ["-c", "sleep 30 & echo $!; wait"], env: { PATH: "/usr/bin:/bin" } });
   const line = await new Promise((resolveLine) => createInterface({ input: child.stdout }).once("line", resolveLine));
@@ -733,4 +1037,153 @@ test("Claude Code runs in its own process group, which ends with it", async (t) 
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
   for (let wait = 0; wait < 40 && alive(); wait += 1) await new Promise((resolveWait) => setTimeout(resolveWait, 50));
   assert.equal(alive(), false);
+});
+
+test("a reading says how long Claude keeps the prompt cached and when the cache of the call ends", async (t) => {
+  assert.equal(claudePromptCacheTtlMs({ ephemeral_1h_input_tokens: 10, ephemeral_5m_input_tokens: 5 }), 3_600_000);
+  assert.equal(claudePromptCacheTtlMs({ ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 5 }), 300_000);
+  assert.equal(claudePromptCacheTtlMs({ ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 }), undefined);
+  assert.equal(claudePromptCacheTtlMs(undefined), undefined);
+  const usage = (cache) => ({ input_tokens: 10, cache_read_input_tokens: 240_000, cache_creation_input_tokens: 9_000,
+    output_tokens: 5, ...(cache && { cache_creation: cache }) });
+  let time = 1_700_000_000_000;
+  const sdk = fakeClaudeSdk({
+    onPrompt: (record, message) => {
+      const echo = { parent_tool_use_id: null, user_message_uuid: message.uuid };
+      const id = `cache_${record.prompts.length}`;
+      if (record.prompts.length === 1) {
+        record.emit(
+          { type: "stream_event", event: { type: "message_start", message: { id, usage: usage({ ephemeral_1h_input_tokens: 9_000 }) } }, ...echo },
+          { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 300 } }, ...echo },
+          result(message.uuid),
+        );
+      } else {
+        // A call tncode did not see start has no known start, so its cache's end is unknown; one that wrote nothing
+        // to the cache has no known lifetime.
+        record.emit(
+          { type: "assistant", message: { id, model: "claude-opus-5-5", content: [], usage: usage({ ephemeral_5m_input_tokens: 9_000 }) }, ...echo },
+          { type: "stream_event", event: { type: "message_start", message: { id: `${id}b`, usage: usage({ ephemeral_1h_input_tokens: 0 }) } }, ...echo },
+          result(message.uuid),
+        );
+      }
+    },
+  });
+  const host = fakeHost();
+  host.usages = [];
+  host.contextUsage = (value) => host.usages.push(value);
+  const { session } = await openClaude(t, sdk, { host, clock: () => time });
+  await turnOf(session, "first");
+  const start = 1_700_000_000_000;
+  assert.deepEqual(host.usages.map(({ usedTokens, promptCacheTtlMs, promptCacheExpiresAt }) =>
+    [usedTokens, promptCacheTtlMs, promptCacheExpiresAt]), [
+    [249_015, 3_600_000, start + 3_600_000], [249_310, 3_600_000, start + 3_600_000],
+  ]);
+  host.usages.length = 0;
+  time += 60_000;
+  await turnOf(session, "second");
+  assert.deepEqual(host.usages.map(({ promptCacheTtlMs, promptCacheExpiresAt }) => [promptCacheTtlMs, promptCacheExpiresAt]),
+    [[300_000, undefined], [undefined, undefined]]);
+  await session.close();
+});
+
+test("a /compact turn is the compaction: no reply from its command, and the compaction keeps its counts", async (t) => {
+  assert.equal(isCompactionCommand(" /Compact "), true);
+  assert.equal(isCompactionCommand("/compact focus on tests"), false);
+  const sdk = fakeClaudeSdk({
+    onPrompt: (record, message) => {
+      const echo = { parent_tool_use_id: null, user_message_uuid: message.uuid };
+      record.emit(
+        { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 250_000,
+          post_tokens: 31_000 }, ...echo },
+        { type: "assistant", local_command_source: "compact", message: { id: "local", model: "<synthetic>",
+          content: [{ type: "text", text: "Compacted. ctrl+o to see full summary" }] }, ...echo },
+        result(message.uuid, { result: "Compacted. ctrl+o to see full summary" }),
+      );
+    },
+  });
+  const host = fakeHost();
+  host.compactions = [];
+  host.contextCompaction = (afterTokens, details) => host.compactions.push([afterTokens, details]);
+  host.contextUsage = () => {};
+  const { session } = await openClaude(t, sdk, { host });
+  assert.equal(session.compacts("/compact"), true);
+  assert.deepEqual(await turnOf(session, "/compact"), { text: "" });
+  assert.deepEqual(host.compactions, [[31_000, { beforeTokens: 250_000 }]]);
+  // With an image the message is a prompt, and Claude's words are its reply.
+  assert.deepEqual(await turnOf(session, "/compact", { images: [{ mimeType: "image/png", data: png }] }),
+    { text: "Compacted. ctrl+o to see full summary" });
+  await session.close();
+});
+
+test("Claude Code's resume prompt asks in tncode's card unless Compact idle threads is Never", async (t) => {
+  const answers = [];
+  let dialog;
+  const sdk = fakeClaudeSdk({
+    onPrompt: async (record, message) => {
+      const echo = { parent_tool_use_id: null, user_message_uuid: message.uuid };
+      const answer = await record.options.onUserDialog({
+        dialogKind: "resume_return", payload: { sessionAgeMinutes: 75.6, estimatedTokens: 250_431, hasPrecomputedSummary: true },
+      }, { signal: new AbortController().signal });
+      answers.push(answer);
+      if (answer.result === "compact") {
+        record.emit({ type: "system", subtype: "compact_boundary",
+          compact_metadata: { trigger: "manual", pre_tokens: 250_431, post_tokens: 28_000 }, ...echo });
+      }
+      record.emit(...reply(message.uuid, "resumed"), result(message.uuid));
+    },
+  });
+  const choose = (label) => async (questions) => {
+    dialog = questions;
+    return label ? { status: "answered", answers: [{ questionID: "1", selected: [label] }] } : { status: "declined" };
+  };
+  const host = fakeHost({ ask: choose(resumeCompaction.compact) });
+  host.compactions = [];
+  host.contextCompaction = (afterTokens, details) => host.compactions.push([afterTokens, details]);
+  host.contextUsage = () => {};
+  host.dismissed = 0;
+  host.resumeCompactionDismissed = () => { host.dismissed += 1; };
+  const { session } = await openClaude(t, sdk, { host });
+  assert.deepEqual(await turnOf(session, "hello"), { text: "resumed" });
+  const [{ options }] = sdk.queries;
+  assert.deepEqual(options.supportedDialogKinds, ["resume_return"]);
+  assert.deepEqual(await options.onUserDialog({ dialogKind: "refusal_fallback_prompt", payload: {} }), { behavior: "cancelled" });
+  assert.deepEqual(dialog, [{
+    header: "Resume session",
+    prompt: "This session is 1h 15m old and uses 250,431 tokens. Compact it before continuing?",
+    options: [
+      { label: "Compact and continue", description: "Resume with a summary and use fewer tokens." },
+      { label: "Keep full history", description: "Resume without changing the conversation." },
+      { label: "Don't ask again", description: "Keep full history and skip future resume prompts." },
+    ],
+    multiSelect: false,
+  }]);
+  assert.deepEqual(answers.at(-1), { behavior: "completed", result: "compact" });
+  assert.deepEqual(host.compactions, [[28_000, { beforeTokens: 250_431, idleAge: "1h 15m" }]]);
+
+  host.ask = choose(resumeCompaction.never);
+  await turnOf(session, "again");
+  assert.deepEqual(answers.at(-1), { behavior: "completed", result: "never" });
+  assert.equal(host.dismissed, 1);
+  host.ask = choose(resumeCompaction.keep);
+  await turnOf(session, "keep");
+  assert.deepEqual(answers.at(-1), { behavior: "completed", result: "continue" });
+  host.ask = choose(undefined);
+  await turnOf(session, "declined");
+  assert.deepEqual(answers.at(-1), { behavior: "cancelled" });
+  // The turn that compacts anyway resumes without the question.
+  const asked = host.questions.length;
+  await turnOf(session, "/compact");
+  assert.deepEqual(answers.at(-1), { behavior: "completed", result: "continue" });
+  assert.equal(host.questions.length, asked);
+  // Only the compaction that answered the prompt reads as idle.
+  assert.equal(host.compactions.length, 1);
+  await session.close();
+
+  const never = fakeHost({ ask: choose(resumeCompaction.compact) });
+  never.contextUsage = () => {};
+  const off = await openClaude(t, sdk, { host: never, runtime: { idleCompaction: "off", env: { HOME: folder(t), PATH: "/usr/bin:/bin" } } });
+  await turnOf(off.session, "hello");
+  assert.deepEqual(answers.at(-1), { behavior: "completed", result: "continue" });
+  assert.equal(never.questions.length, 0);
+  await off.session.close();
 });

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 import {
-  codexSkillMentionText, codexSkills, elicitationAcceptance, open, readLimits, status, turnPermissions,
+  codexContextUsage, codexSkillMentionText, codexSkills, elicitationAcceptance, open, readLimits, status, turnPermissions,
 } from "./codex-agent.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
@@ -75,6 +75,46 @@ test("Codex streams progress, then keeps it separate from the final answer", asy
   assert.ok(partials.includes("Checking.\n\nFirst result.\n\nChecking again."));
   assert.deepEqual(await agent.turn({ text: "no-final-phase" }), { text: "First result.", progress: "Checking." });
   assert.deepEqual(await agent.turn({ text: "commentary-only" }), { text: "I need the file to continue." });
+});
+
+test("a spawned agent's thread becomes its child thread and stays out of the parent's reply", async (t) => {
+  const states = [];
+  const messages = [];
+  const activity = [];
+  const fake = { ...host(), subagent: (state) => states.push(state), subagentMessage: (message) => messages.push(message),
+    subagentActivity: (entry) => activity.push(entry) };
+  const { agent } = await session(t, fixture(t), { host: fake });
+  assert.deepEqual(await agent.turn({ text: "subagents" }), { text: "The child says the tests pass." });
+  assert.deepEqual(states.map(({ nativeId, status, prompt, model, effort, progress, result }) =>
+    [nativeId, status, prompt, model, effort, progress, result]), [
+    ["thread-child", "running", "Audit the tests", "gpt-test", "low", undefined, undefined],
+    ["thread-child", "pending", "Audit the tests", "gpt-test", "low", undefined, undefined],
+    ["thread-child", "pending", "Audit the tests", "gpt-test", "low", "npm test", undefined],
+    ["thread-child", "pending", "Audit the tests", "gpt-test", "low", "npm test", "Tests pass."],
+    ["thread-child", "completed", "Audit the tests", "gpt-test", "low", "npm test", "Tests pass."],
+  ]);
+  assert.deepEqual(messages.map(({ id, role, text }) => [id, role, text]), [
+    ["prompt:0", "user", "Audit the tests"], ["message:child-m1", "assistant", "Tests pass."],
+  ]);
+  assert.deepEqual(activity, [{ nativeId: "thread-child", text: "npm test" }]);
+});
+
+test("the context window comes from thread/tokenUsage/updated: the last call's total against the model window", async (t) => {
+  const fake = host();
+  const usages = [];
+  fake.contextUsage = (value) => usages.push(value);
+  fake.contextCompaction = (afterTokens) => usages.push({ compacted: afterTokens });
+  const { agent } = await session(t, fixture(t), { host: fake });
+  assert.deepEqual(await agent.turn({ text: "usage" }), { text: "Counted." });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // Another thread's usage and usage after the turn are dropped, as T3 Code reads usage only for its running turn. A
+  // finished compaction carries no count.
+  assert.deepEqual(usages, [{ usedTokens: 45_000, maxTokens: 258_400 }, { compacted: undefined }, { usedTokens: 12_000 }]);
+
+  assert.deepEqual(codexContextUsage({ last: { inputTokens: 300, outputTokens: 20 }, modelContextWindow: 0 }),
+    { usedTokens: 320 });
+  assert.equal(codexContextUsage({ total: { totalTokens: 5 } }), undefined);
+  assert.equal(codexContextUsage(null), undefined);
 });
 
 async function session(t, f, options = {}) {
@@ -195,6 +235,15 @@ test("every turn carries its permission mode, and the user's search and summary 
   assert.deepEqual(turns.map(({ effort, summary }) => [effort, summary]), Array(3).fill(["xhigh", "detailed"]));
 });
 
+test("the thread tncode started the helper for reaches Codex's commands, as T3 Code sets it", async (t) => {
+  const f = fixture(t, { T3CODE_THREAD_ID: "4F2C9A1E-0000-4000-8000-000000000001" });
+  const { agent } = await session(t, f);
+  await agent.turn({ text: "ping" });
+  assert.deepEqual(f.requests("thread/start")[0].params.config, {
+    ...mcpConfig, "shell_environment_policy.set.T3CODE_THREAD_ID": "4F2C9A1E-0000-4000-8000-000000000001",
+  });
+});
+
 test("delegated Plan mode reaches Codex's collaboration settings", async (t) => {
   const f = fixture(t);
   const { agent } = await session(t, f, { interactionMode: "plan", effort: "high" });
@@ -222,6 +271,20 @@ test("a saved thread resumes without its turns, unarchiving it first when Codex 
   const busy = fixture(t);
   await assert.rejects(open({ cwd: busy.cwd, model: "gpt-test", permission: "supervised", session: "thread-busy", mcp,
     runtime: busy.runtime, host: host() }), /open in another Codex client/);
+});
+
+test("a fresh session starts the next turn on a new Codex thread and saves it", async (t) => {
+  const f = fixture(t);
+  const readings = [];
+  const fake = { ...host(), contextUsage: (usage) => readings.push(usage) };
+  const { agent } = await session(t, f, { session: "thread-saved", host: fake });
+  assert.deepEqual(await agent.turn({ text: "before" }), { text: "echo before" });
+  await agent.freshSession();
+  assert.equal(readings.at(-1), undefined);
+  assert.deepEqual(await agent.turn({ text: "after" }), { text: "echo after" });
+  assert.equal(f.requests("thread/start").length, 1);
+  assert.deepEqual(f.requests("turn/start").map(({ params }) => params.threadId), ["thread-saved", "thread-new"]);
+  assert.deepEqual(fake.calls.sessions, ["thread-new"]);
 });
 
 test("command, edit and permission requests become approval cards and answer Codex", async (t) => {

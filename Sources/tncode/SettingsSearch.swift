@@ -114,12 +114,14 @@ enum SettingsAnchor: String {
     case pullRequestLinks = "pull-request-links-open-in-app"
     case sendShortcut = "send-shortcut"
     case followUpBehavior = "follow-up-behavior"
+    case sideThreadOpenTarget = "side-thread-open-target"
     case accountSignIn = "provider-account-sign-in"
     case endpoint = "endpoint"
     case contextWindow = "context-window"
     case localTools = "local-tools"
     case localImages = "local-images"
     case apiKey = "key-input"
+    case compactIdleThreads = "compact-idle-threads"
     case commitWritingStyle = "commit-writing-style"
     case commitWriterModel = "source-control-writer-model"
     case reviewGuides = "review-guides"
@@ -229,6 +231,8 @@ final class SettingsRequest: ObservableObject, Identifiable {
         let projectID: UUID?
         /// A command whose row on Settings › Keybindings to scroll to.
         var keybinding: KeybindingCommand? = nil
+        /// A scheduled task whose editor Settings › Scheduled tasks opens (T3 Code's `taskId` search parameter).
+        var automationTaskID: UUID? = nil
     }
 
     let id = UUID()
@@ -242,9 +246,10 @@ final class SettingsRequest: ObservableObject, Identifiable {
     var projectID: UUID? { destination.projectID }
 
     init(page: SettingsPage, anchor: SettingsAnchor?, projectID: UUID?, focusDestination: Bool = false,
-         keybinding: KeybindingCommand? = nil) {
+         keybinding: KeybindingCommand? = nil, automationTaskID: UUID? = nil) {
         destination = Destination(navigationID: focusDestination ? UUID() : nil,
-                                  page: page, anchor: anchor, projectID: projectID, keybinding: keybinding)
+                                  page: page, anchor: anchor, projectID: projectID, keybinding: keybinding,
+                                  automationTaskID: automationTaskID)
     }
 
     func navigate(to page: SettingsPage, anchor: SettingsAnchor?, projectID: UUID?, keybinding: KeybindingCommand? = nil) {
@@ -377,11 +382,13 @@ struct SettingsSearch {
         .init(page: .appearance, anchor: .fontSmoothing, title: "Font smoothing",
               keywords: "typography text grayscale anti aliasing macos thin"),
         .init(page: .appearance, anchor: .wordWrap, title: "Word wrap", keywords: "long lines code blocks diffs file previews"),
-        .init(page: .chat, title: "Chat", keywords: "composer follow-ups"),
+        .init(page: .chat, title: "Chat", keywords: "composer follow-ups subagents side chats"),
         .init(page: .chat, anchor: .sendShortcut, title: "Send shortcut",
               keywords: "enter return command ctrl multiline prompt new line composer"),
         .init(page: .chat, anchor: .followUpBehavior, title: "Follow-up behavior",
               keywords: "queue steer running turn send default behavior composer"),
+        .init(page: .chat, anchor: .sideThreadOpenTarget, title: "Open subagents and side chats in",
+              keywords: "subagent side chat thread side panel main view right panel click command middle"),
         .init(page: .diffs, title: "Diffs & pull requests", keywords: "git changes"),
         .init(page: .diffs, anchor: .pullRequestLinks, title: "Open pull request links in the app",
               keywords: "github pr link browser right panel"),
@@ -391,6 +398,8 @@ struct SettingsSearch {
         .init(page: .model, title: "Providers",
               keywords: "provider pi claude chatgpt copilot openai anthropic local endpoint models favorites launch arguments cli approve trust"),
         .init(page: .model, anchor: .apiKey, title: "API key", keywords: "provider credentials authentication keychain"),
+        .init(page: .model, anchor: .compactIdleThreads, title: "Compact idle threads",
+              keywords: "claude context compaction idle cache tokens usage summary resume"),
         .init(page: .threads, title: "Threads", keywords: "new projects new threads snooze"),
         .init(page: .threads, anchor: .addProjectStartsIn, title: "Add project starts in",
               keywords: "base directory folder browser path home"),

@@ -38,7 +38,10 @@ extension Conversation {
 }
 
 extension SidebarThread {
-    var isListedByDefault: Bool { project.isScratch || thread.hasSidebarContent }
+    /// A provider's own subagent is reached from its parent, as T3 Code lists no subagent thread in the sidebar.
+    var isListedByDefault: Bool {
+        thread.providerSubagent?.nativeID == nil && (project.isScratch || thread.hasSidebarContent)
+    }
 }
 
 struct SnoozedRow: Identifiable {

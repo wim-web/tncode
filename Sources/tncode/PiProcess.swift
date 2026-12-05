@@ -13,6 +13,12 @@ struct ChatMessage: Codable, Equatable, Identifiable {
     var isProgress: Bool? = nil
     var submissionID: UUID? = nil
     var attachments: [SentAttachment]? = nil
+    /// The scheduled task that posted this message: its row offers Open automation.
+    var automationTaskID: UUID? = nil
+    /// A `/compact` the app sent on its own while the thread sat idle: the transcript shows it as the compaction.
+    var idleCompaction: IdleCompactionReason? = nil
+    /// The compactions the agent finished in this message's turn (agent-transcript.mjs).
+    var compactions: [TranscriptCompaction]? = nil
 }
 
 /// A command in the composer's `/` and `$` menus: Pi RPC's get_commands with /compact first, or the skills of
@@ -97,17 +103,33 @@ enum PiEvent: Decodable {
     case toolApprovalEnded(requestID: String)
     case notice(PiNotice)
     case extensionStatus(key: String, text: String?)
+    /// How full the thread's context is now, or nil once the agent's session starts over without it (context-usage.mjs).
+    case contextUsage(ThreadContextUsage?)
+    /// A compaction the agent finished, and the tokens it left when the agent counted them.
+    case contextCompaction(afterTokens: Int?)
+    /// A model's context window the agent read, which later threads on the same provider start from.
+    case contextWindow(model: String, tokens: Int)
+    /// provider-subagents.mjs: one of the agent's own subagents as it is now.
+    case subagent(ProviderSubagentUpdate)
+    /// A message of that subagent's own conversation; a later one with the same id replaces it.
+    case subagentMessage(ProviderSubagentMessage)
+    /// What that subagent is doing now.
+    case subagentActivity(nativeID: String, text: String)
     case agentQuestion(AgentQuestionRequest)
     case agentQuestionEnded(AgentQuestionEnd)
     case agentQuestionRejected(AgentQuestionScope)
     case inputMode(turnID: UUID, PiInputMode)
     case queueRejected(turnID: UUID, queuedID: UUID, error: String? = nil)
     case compactionSkipped(turnID: UUID, queuedID: UUID)
+    /// The user chose Don't ask again at Claude Code's resume prompt.
+    case resumeCompactionDismissed
     case forked(threadID: UUID, error: String?)
     /// `handled` is a message Pi took without recording it: /compact or an extension's command.
     case finished(turnID: UUID, [ChatMessage], error: String?, handled: Bool = false)
     case commitMessage(String)
     case reviewGuide(String)
+    /// pull-request-content.mjs: the title and body Git actions open a pull request with.
+    case pullRequestContent(title: String, body: String)
     case fatal(String)
     /// agent-status.mjs: one agent's program checked, then `statusDone`.
     case agentStatus(AgentStatus)
@@ -115,16 +137,18 @@ enum PiEvent: Decodable {
 
     private enum Field: String, CodingKey {
         case type, requestID, operation, messages, image, file, text, error, turnID, queuedID, mode, threadID, scope, models
-        case thinkingLevels, commands, key, handled
+        case thinkingLevels, commands, key, handled, usage, title, body, nativeId, afterTokens, model, tokens
     }
     private enum Capability: String, CodingKey { case supportsImages }
     private enum Kind: String, Decodable {
         case credential, modelCatalog, ready, history, sentImage, sentFile, partial, activity, toolApproval, finished, fatal
-        case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage, reviewGuide
-        case inputMode, queueRejected, compactionSkipped, forked
-        case toolApprovalEnded, notice, extensionStatus, pullRequestTool, pullRequestToolCancelled
+        case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage, reviewGuide, pullRequestContent
+        case inputMode, queueRejected, compactionSkipped, resumeCompactionDismissed, forked
+        case toolApprovalEnded, notice, extensionStatus, contextUsage, contextCompaction, contextWindow
+        case pullRequestTool, pullRequestToolCancelled
         case delegationTool, delegationToolCancelled
         case automationTool, automationToolCancelled
+        case subagent, subagentMessage, subagentActivity
         case agentStatus, done
     }
     private enum Operation: String, Decodable { case exists, read }
@@ -174,6 +198,18 @@ enum PiEvent: Decodable {
         case .extensionStatus:
             self = .extensionStatus(key: try fields.decode(String.self, forKey: .key),
                                     text: try fields.decodeIfPresent(String.self, forKey: .text))
+        case .contextUsage:
+            self = .contextUsage(try fields.decodeIfPresent(ThreadContextUsage.self, forKey: .usage))
+        case .contextCompaction:
+            self = .contextCompaction(afterTokens: try fields.decodeIfPresent(Int.self, forKey: .afterTokens))
+        case .contextWindow:
+            self = .contextWindow(model: try fields.decode(String.self, forKey: .model),
+                                  tokens: try fields.decode(Int.self, forKey: .tokens))
+        case .subagent: self = .subagent(try ProviderSubagentUpdate(from: decoder))
+        case .subagentMessage: self = .subagentMessage(try ProviderSubagentMessage(from: decoder))
+        case .subagentActivity:
+            self = .subagentActivity(nativeID: try fields.decode(String.self, forKey: .nativeId),
+                                     text: try fields.decode(String.self, forKey: .text))
         case .agentQuestion: self = .agentQuestion(try AgentQuestionRequest(from: decoder))
         case .agentQuestionEnded: self = .agentQuestionEnded(try AgentQuestionEnd(from: decoder))
         case .agentQuestionRejected:
@@ -188,6 +224,7 @@ enum PiEvent: Decodable {
                 ? .queueRejected(turnID: turnID, queuedID: queuedID,
                                  error: try fields.decodeIfPresent(String.self, forKey: .error))
                 : .compactionSkipped(turnID: turnID, queuedID: queuedID)
+        case .resumeCompactionDismissed: self = .resumeCompactionDismissed
         case .forked:
             self = .forked(threadID: try fields.decode(UUID.self, forKey: .threadID),
                            error: try fields.decodeIfPresent(String.self, forKey: .error))
@@ -198,6 +235,9 @@ enum PiEvent: Decodable {
                              handled: try fields.decodeIfPresent(Bool.self, forKey: .handled) ?? false)
         case .commitMessage: self = .commitMessage(try fields.decode(String.self, forKey: .text))
         case .reviewGuide: self = .reviewGuide(try fields.decode(String.self, forKey: .text))
+        case .pullRequestContent:
+            self = .pullRequestContent(title: try fields.decode(String.self, forKey: .title),
+                                       body: try fields.decode(String.self, forKey: .body))
         case .fatal: self = .fatal(try fields.decode(String.self, forKey: .error))
         case .agentStatus: self = .agentStatus(try AgentStatus(from: decoder))
         case .done: self = .statusDone
@@ -232,6 +272,9 @@ struct OpenConversation: Encodable, Equatable {
     var launchArgs: [String]?
     /// How Codex, Claude or GitHub Copilot starts; nil for Pi.
     var runtime: AgentRuntime?
+    /// The context windows the agent reported for models earlier in the app's run, by model id: Claude reads a model
+    /// outside its catalog against it from the first reading (T3 Code's reportedContextWindows).
+    var contextWindows: [String: Int]? = nil
 }
 
 struct ForkConversation: Encodable {
@@ -260,6 +303,20 @@ struct SendPrompt: Encodable {
     /// After /clear: Pi starts this message on a fresh context. The transcript keeps the earlier messages.
     var freshContext: Bool?
     var threadContexts: [PiThreadContext]?
+    /// The scheduled task that sent this message, kept on it in the transcript (T3 Code's `scheduledTaskId`).
+    var automationTaskID: UUID?
+    /// Why the app sent this `/compact` on its own (T3 Code's `idleCompaction` on the message).
+    var idleCompaction: IdleCompactionReason?
+    /// A fork's merged-back conversation, which this turn reads ahead of the user's text. The transcript keeps only
+    /// the text.
+    var contextHandoff: PiContextHandoff?
+}
+
+/// T3 Code's fork_delta_context handoff for one turn: the context block, and the fork that read_thread may open
+/// for what the block leaves out.
+struct PiContextHandoff: Encodable, Equatable {
+    let context: String
+    let thread: PiThreadContext?
 }
 
 /// Decodes what it can and leaves the rest out.
@@ -276,6 +333,86 @@ struct SendQueuedInput: Encodable {
     var attachments: [ComposerAttachment]?
 }
 struct CancelPrompt: Encodable { let type = "cancel"; let turnID: UUID }
+/// Stops one of the agent's own subagents, where its provider can (Claude Code's stop_task).
+struct StopSubagent: Encodable { let type = "stopSubagent"; let nativeId: String }
+
+/// provider-subagents.mjs's report of one of the agent's own subagents.
+struct ProviderSubagentUpdate: Decodable, Equatable {
+    let nativeID: String
+    let status: ProviderSubagentStatus
+    var title: String?
+    var prompt: String?
+    var model: String?
+    var effort: String?
+    var progress: String?
+    var result: String?
+    var startedAt: Date?
+    var completedAt: Date?
+    /// Whether the agent can stop this subagent alone now.
+    var stoppable = false
+
+    private enum Key: String, CodingKey {
+        case nativeId, status, title, prompt, model, effort, progress, result, startedAt, completedAt, stoppable
+    }
+
+    init(nativeID: String, status: ProviderSubagentStatus, title: String? = nil, prompt: String? = nil,
+         model: String? = nil, effort: String? = nil, progress: String? = nil, result: String? = nil,
+         startedAt: Date? = nil, completedAt: Date? = nil, stoppable: Bool = false) {
+        self.nativeID = nativeID
+        self.status = status
+        self.title = title
+        self.prompt = prompt
+        self.model = model
+        self.effort = effort
+        self.progress = progress
+        self.result = result
+        self.startedAt = startedAt
+        self.completedAt = completedAt
+        self.stoppable = stoppable
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: Key.self)
+        nativeID = try values.decode(String.self, forKey: .nativeId)
+        status = try values.decode(ProviderSubagentStatus.self, forKey: .status)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        prompt = try values.decodeIfPresent(String.self, forKey: .prompt)
+        model = try values.decodeIfPresent(String.self, forKey: .model)
+        effort = try values.decodeIfPresent(String.self, forKey: .effort)
+        progress = try values.decodeIfPresent(String.self, forKey: .progress)
+        result = try values.decodeIfPresent(String.self, forKey: .result)
+        // Epoch milliseconds, as the Sidecar's clock reads them.
+        startedAt = try values.decodeIfPresent(Double.self, forKey: .startedAt).map { Date(timeIntervalSince1970: $0 / 1000) }
+        completedAt = try values.decodeIfPresent(Double.self, forKey: .completedAt)
+            .map { Date(timeIntervalSince1970: $0 / 1000) }
+        stoppable = try values.decodeIfPresent(Bool.self, forKey: .stoppable) ?? false
+    }
+}
+
+/// A message of a provider subagent's own conversation: its prompt (user) or its own words (assistant).
+struct ProviderSubagentMessage: Decodable, Equatable {
+    let nativeID: String
+    let id: String
+    let role: ChatMessage.Role
+    let text: String
+
+    private enum Key: String, CodingKey { case nativeId, id, role, text }
+
+    init(nativeID: String, id: String, role: ChatMessage.Role, text: String) {
+        self.nativeID = nativeID
+        self.id = id
+        self.role = role
+        self.text = text
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: Key.self)
+        nativeID = try values.decode(String.self, forKey: .nativeId)
+        id = try values.decode(String.self, forKey: .id)
+        role = try values.decode(ChatMessage.Role.self, forKey: .role)
+        text = try values.decode(String.self, forKey: .text)
+    }
+}
 struct GenerateCommitMessage: Encodable {
     let type = "generateCommitMessage"
     let config: ModelSettings
@@ -283,6 +420,19 @@ struct GenerateCommitMessage: Encodable {
     let style: CommitWritingSettings.Style
     let instructions: String?
     let relatedSubjects: String
+    /// How Codex or Claude starts; nil for Pi.
+    var runtime: AgentRuntime? = nil
+}
+
+/// pull-request-content.mjs: a pull request's title and body from the branch's commits and diff.
+struct GeneratePullRequestContent: Encodable {
+    let type = "generatePullRequestContent"
+    let config: ModelSettings
+    let baseBranch: String
+    let headBranch: String
+    let commitSummary: String
+    let diffSummary: String
+    let diffPatch: String
     /// How Codex or Claude starts; nil for Pi.
     var runtime: AgentRuntime? = nil
 }
@@ -323,19 +473,20 @@ final class PiJSONProcess<Event: Decodable> {
     var onEvent: ((Event) -> Void)?
     var onClose: (() -> Void)?
 
-    convenience init(config: URL, cwd: String, loginDirectory: URL? = nil, script: String = "worker.mjs") throws {
+    convenience init(config: URL, cwd: String, loginDirectory: URL? = nil, script: String = "worker.mjs",
+                     thread: UUID? = nil) throws {
         guard let resources = Bundle.main.resourceURL else { throw WorkspaceError("App resources are missing.") }
         let sidecar = resources.appendingPathComponent("Sidecar", isDirectory: true)
         try self.init(
             config: config, cwd: cwd,
             executable: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/node"),
-            arguments: [sidecar.appendingPathComponent(script).path], loginDirectory: loginDirectory
+            arguments: [sidecar.appendingPathComponent(script).path], loginDirectory: loginDirectory, thread: thread
         )
     }
 
     /// A helper for the agents that run on their own program (agent-worker.mjs, agent-status.mjs). They start with
     /// the user's login shell environment, as the agents do in a terminal, so their commands find the user's tools.
-    convenience init(agentScript script: String, cwd: String) throws {
+    convenience init(agentScript script: String, cwd: String, thread: UUID? = nil) throws {
         guard let resources = Bundle.main.resourceURL else { throw WorkspaceError("App resources are missing.") }
         let sidecar = resources.appendingPathComponent("Sidecar", isDirectory: true)
         var environment = LoginShellEnvironment.available
@@ -346,12 +497,14 @@ final class PiJSONProcess<Event: Decodable> {
         try self.init(
             config: nil, cwd: cwd,
             executable: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/node"),
-            arguments: [sidecar.appendingPathComponent(script).path], environment: environment
+            arguments: [sidecar.appendingPathComponent(script).path], environment: environment, thread: thread
         )
     }
 
+    /// `thread` is the thread the helper works for, if any. Its agent and every command it runs carry it in
+    /// T3CODE_THREAD_ID, so Thread details' Servers can find the dev servers they start.
     init(config: URL?, cwd: String, executable: URL, arguments: [String], loginDirectory: URL? = nil,
-         environment: [String: String]? = nil) throws {
+         environment: [String: String]? = nil, thread: UUID? = nil) throws {
         child.executableURL = executable
         child.arguments = arguments
         child.currentDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
@@ -372,6 +525,8 @@ final class PiJSONProcess<Event: Decodable> {
                 child.environment?["TNCODE_LOGIN_DIR"] = loginDirectory.path
             }
         }
+        // Without a thread, none inherited from whatever started tncode either.
+        child.environment?[ThreadServerDiscovery.threadVariable] = thread?.uuidString
         child.standardInput = input
         child.standardOutput = output
         child.standardError = FileHandle.nullDevice

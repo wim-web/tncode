@@ -25,6 +25,9 @@ const threadID = randomUUID().toUpperCase();
 const key = randomBytes(32).toString("hex");
 const invalidKey = randomBytes(32).toString("hex");
 const model = "sidecar-fixture";
+// A fork merged back into the thread: its handoff leads the second prompt.
+const mergedContext = "Context handoff (merge_back / fork_delta_summary):\nFork delta";
+const mergedPrompt = `${mergedContext}\n\nUser message:\nSecond prompt`;
 const requests = [];
 let activeChild;
 let fixtureError;
@@ -70,7 +73,7 @@ const server = createServer(async (request, response) => {
     chunk(response, { role: "assistant" });
     switch (messages.at(-1)?.[1]) {
       case "First prompt": chunk(response, { content: "First" }); break;
-      case "Second prompt":
+      case mergedPrompt:
         chunk(response, { content: "Second answer." });
         complete(response);
         break;
@@ -135,6 +138,8 @@ async function receive(worker, type, { credential, partial } = {}) {
       send(worker.child, { type: "credentialResult", requestID: event.requestID, ...reply });
     } else if (event.type === "partial") {
       partial?.(event.text);
+    } else if (event.type === "contextUsage") {
+      worker.contextUsage = event.usage;
     } else if (event.type === type) {
       return event;
     } else {
@@ -145,15 +150,19 @@ async function receive(worker, type, { credential, partial } = {}) {
   assert.fail(`Worker exited before ${type}: ${worker.stderr()}`);
 }
 
-function finish(worker, text, credential = key, partial) {
+function finish(worker, text, credential = key, partial, fields = {}) {
   worker.turnID = randomUUID();
-  send(worker.child, { type: "prompt", turnID: worker.turnID, text });
+  send(worker.child, { type: "prompt", turnID: worker.turnID, text, ...fields });
   return receive(worker, "finished", { credential, partial });
 }
 
 async function close(worker) {
   worker.child.stdin.end();
-  for await (const line of worker.output) assertRedacted(line, "worker stdout");
+  for await (const line of worker.output) {
+    assertRedacted(line, "worker stdout");
+    const event = JSON.parse(line);
+    if (event.type === "contextUsage") worker.contextUsage = event.usage;
+  }
   const [code, signal] = await worker.closed;
   activeChild = undefined;
   assertRedacted(worker.stderr(), "worker stderr");
@@ -189,19 +198,29 @@ try {
   assert.deepEqual(transcript(sent.messages), expected);
   await close(first);
   console.log("PASS first send emitted two partial updates before completion");
+  assert.equal(first.contextUsage?.maxTokens, 8192, "Pi reports the model's context window");
+  assert(first.contextUsage.usedTokens > 0, "Pi reports the tokens in the context after a reply");
+  assert.equal(first.contextUsage.autoCompactThreshold, undefined, "T3 Code reports no auto-compact threshold for Pi");
+  console.log("PASS Pi reported the context window after the reply");
 
   const resumed = await open();
   assert.notEqual(resumed.child.pid, first.child.pid);
   assert.deepEqual(resumed.messages, sent.messages);
-  const second = await finish(resumed, "Second prompt");
+  const automationTaskID = randomUUID().toUpperCase();
+  const second = await finish(resumed, "Second prompt", key, undefined, {
+    automationTaskID, contextHandoff: { context: mergedContext },
+  });
   assert.equal(second.error, undefined);
+  assert.equal(second.messages[2].automationTaskID, automationTaskID, "a scheduled task stays on the message it sent");
+  assert.equal(second.messages[0].automationTaskID, undefined);
   expected.push(["user", "Second prompt"]);
   assert.equal(requests.length, 2);
-  assert.deepEqual(requests[1].messages, expected);
+  assert.deepEqual(requests[1].messages, [...expected.slice(0, -1), ["user", mergedPrompt]]);
   expected.push(["assistant", "Second answer."]);
   assert.deepEqual(transcript(second.messages), expected);
   assert.deepEqual(second.messages.slice(0, 2), sent.messages);
   console.log("PASS restart returned the same message IDs and second send appended one turn");
+  console.log("PASS a merged-back fork led the model's prompt and the transcript kept the user's words");
 
   const missing = await finish(resumed, "Missing key prompt", null);
   assert.match(missing.error, /Save an API key/);

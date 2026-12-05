@@ -64,6 +64,26 @@ async function playTurn(threadId, turnId, prompt, cwd) {
       say("p2", '::browser-complete{title="Verified import"}', "commentary");
       say("answer", "Import restored.", "final_answer");
       return complete();
+    case "subagents": {
+      // A spawned agent works in its own thread, whose turn and items stream on the same connection.
+      const child = { threadId: "thread-child", turnId: "turn-child" };
+      notify("turn/started", { threadId: child.threadId, turn: { id: child.turnId, status: "inProgress", items: [] } });
+      notify("item/completed", { ...at, item: {
+        type: "collabAgentToolCall", id: "spawn-1", tool: "spawnAgent", status: "completed", senderThreadId: threadId,
+        receiverThreadIds: [child.threadId], prompt: "Audit the tests", model: "gpt-test", reasoningEffort: "low",
+        agentsStates: { [child.threadId]: { status: "pendingInit", message: null } },
+      } });
+      notify("item/started", { ...child, item: { type: "commandExecution", id: "child-cmd", command: "npm test", cwd } });
+      notify("item/agentMessage/delta", { ...child, itemId: "child-m1", delta: "Tests pass." });
+      notify("item/completed", { ...child, item: { type: "agentMessage", id: "child-m1", text: "Tests pass.", phase: "final_answer" } });
+      notify("turn/completed", { threadId: child.threadId, turn: { id: child.turnId, status: "completed", items: [] } });
+      notify("item/completed", { ...at, item: {
+        type: "collabAgentToolCall", id: "wait-1", tool: "wait", status: "completed", senderThreadId: threadId,
+        receiverThreadIds: [child.threadId], agentsStates: { [child.threadId]: { status: "completed", message: "Tests pass." } },
+      } });
+      say("answer", "The child says the tests pass.", "final_answer");
+      return complete();
+    }
     case "partial-answer":
       say("p1", "Checking.", "commentary");
       say("a1", "First result.", "partial_answer");
@@ -78,6 +98,24 @@ async function playTurn(threadId, turnId, prompt, cwd) {
     case "commentary-only":
       say("p1", "I need the file to continue.", "commentary");
       return complete();
+    case "usage": {
+      const breakdown = (total) => ({ totalTokens: total, inputTokens: total - 500, cachedInputTokens: 1_000,
+        outputTokens: 500, reasoningOutputTokens: 100 });
+      notify("thread/tokenUsage/updated", { threadId: "thread-other", turnId,
+        tokenUsage: { last: breakdown(9_999), total: breakdown(9_999), modelContextWindow: 1_000 } });
+      notify("thread/tokenUsage/updated", { ...at,
+        tokenUsage: { last: breakdown(45_000), total: breakdown(90_000), modelContextWindow: 258_400 } });
+      notify("item/started", { ...at, item: { type: "contextCompaction", id: "compact-1" } });
+      notify("item/completed", { ...at, item: { type: "contextCompaction", id: "compact-1" } });
+      notify("thread/tokenUsage/updated", { ...at,
+        tokenUsage: { last: breakdown(12_000), total: breakdown(102_000), modelContextWindow: null } });
+      say("m1", "Counted.");
+      complete();
+      // Usage for no running turn, which T3 Code drops.
+      notify("thread/tokenUsage/updated", { threadId, turnId,
+        tokenUsage: { last: breakdown(46_000), total: breakdown(136_000), modelContextWindow: null } });
+      return;
+    }
     case "hello": {
       const command = { type: "commandExecution", id: "cmd-1", command: "/bin/zsh -lc 'ls -la'", cwd };
       notify("item/started", { ...at, item: command });

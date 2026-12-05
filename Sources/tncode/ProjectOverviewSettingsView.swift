@@ -6,7 +6,6 @@ struct ProjectOverviewSettingsView: View {
     @ObservedObject var model: WorkspaceModel
     let project: Project
     @Binding var title: String
-    @State private var error: String?
     @State private var choosingIcon = false
     @State private var choosingIconFile = false
     @State private var iconError: String?
@@ -39,9 +38,6 @@ struct ProjectOverviewSettingsView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Project")
-            if let error {
-                SettingsMessage(error).accessibilityIdentifier("project-settings-error")
-            }
             SettingsSection("New threads") {
                 DefaultModelRow(model: model, project: project)
             }
@@ -121,16 +117,11 @@ struct ProjectOverviewSettingsView: View {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             title = project.title
-            error = String(localized: "Project title cannot be empty")
+            model.toasts.add(.warning, title: String(localized: "Project title cannot be empty"))
             return
         }
         guard name != project.title else { return }
-        if model.renameProject(project.id, title: name) {
-            title = name
-            error = nil
-        } else {
-            error = model.error ?? String(localized: "Failed to rename project")
-        }
+        if model.renameProject(project.id, title: name) { title = name }
     }
 }
 

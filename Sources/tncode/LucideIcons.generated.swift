@@ -7,11 +7,14 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case arrowLeft = "arrow-left"
     case arrowRight = "arrow-right"
     case arrowUp = "arrow-up"
+    case arrowUpLeft = "arrow-up-left"
     case arrowUpRight = "arrow-up-right"
     case blocks = "blocks"
     case bookmark = "bookmark"
+    case bot = "bot"
     case braces = "braces"
     case calendar = "calendar"
+    case calendarClock = "calendar-clock"
     case chartNoAxesColumn = "chart-no-axes-column"
     case check = "check"
     case chevronDown = "chevron-down"
@@ -22,9 +25,12 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case chevronsUpDown = "chevrons-up-down"
     case circleAlert = "circle-alert"
     case circleCheck = "circle-check"
+    case circleDashed = "circle-dashed"
     case circleDot = "circle-dot"
     case circleX = "circle-x"
     case clock = "clock"
+    case cloudDownload = "cloud-download"
+    case cloudUpload = "cloud-upload"
     case codeXml = "code-xml"
     case copy = "copy"
     case cornerLeftUp = "corner-left-up"
@@ -57,6 +63,8 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case folderTree = "folder-tree"
     case gauge = "gauge"
     case gitBranch = "git-branch"
+    case gitBranchPlus = "git-branch-plus"
+    case gitCommitHorizontal = "git-commit-horizontal"
     case gitFork = "git-fork"
     case gitMerge = "git-merge"
     case gitPullRequestArrow = "git-pull-request-arrow"
@@ -91,12 +99,14 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case pictureInPicture2 = "picture-in-picture-2"
     case pin = "pin"
     case pinOff = "pin-off"
+    case play = "play"
     case plus = "plus"
     case refreshCw = "refresh-cw"
     case rotateCcw = "rotate-ccw"
     case search = "search"
     case server = "server"
     case settings = "settings"
+    case settings2 = "settings-2"
     case shieldCheck = "shield-check"
     case shieldOff = "shield-off"
     case slidersHorizontal = "sliders-horizontal"
@@ -112,6 +122,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case textWrap = "text-wrap"
     case trash2 = "trash-2"
     case triangleAlert = "triangle-alert"
+    case unplug = "unplug"
     case userRound = "user-round"
     case workflow = "workflow"
     case x = "x"
@@ -122,11 +133,14 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .arrowLeft: [.path("m12 19-7-7 7-7"), .path("M19 12H5")]
         case .arrowRight: [.path("M5 12h14"), .path("m12 5 7 7-7 7")]
         case .arrowUp: [.path("m5 12 7-7 7 7"), .path("M12 19V5")]
+        case .arrowUpLeft: [.path("M7 17V7h10"), .path("M17 17 7 7")]
         case .arrowUpRight: [.path("M7 7h10v10"), .path("M7 17 17 7")]
         case .blocks: [.path("M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2"), .rect(x: 14, y: 2, width: 8, height: 8, rx: 1, ry: 1)]
         case .bookmark: [.path("M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z")]
+        case .bot: [.path("M12 8V4H8"), .rect(x: 4, y: 8, width: 16, height: 12, rx: 2, ry: 2), .path("M2 14h2"), .path("M20 14h2"), .path("M15 13v2"), .path("M9 13v2")]
         case .braces: [.path("M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"), .path("M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1")]
         case .calendar: [.path("M8 2v4"), .path("M16 2v4"), .rect(x: 3, y: 4, width: 18, height: 18, rx: 2, ry: 2), .path("M3 10h18")]
+        case .calendarClock: [.path("M16 14v2.2l1.6 1"), .path("M16 2v4"), .path("M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5"), .path("M3 10h5"), .path("M8 2v4"), .circle(cx: 16, cy: 16, r: 6)]
         case .chartNoAxesColumn: [.path("M5 21v-6"), .path("M12 21V3"), .path("M19 21V9")]
         case .check: [.path("M20 6 9 17l-5-5")]
         case .chevronDown: [.path("m6 9 6 6 6-6")]
@@ -137,9 +151,12 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .chevronsUpDown: [.path("m7 15 5 5 5-5"), .path("m7 9 5-5 5 5")]
         case .circleAlert: [.circle(cx: 12, cy: 12, r: 10), .line(x1: 12, y1: 8, x2: 12, y2: 12), .line(x1: 12, y1: 16, x2: 12.01, y2: 16)]
         case .circleCheck: [.circle(cx: 12, cy: 12, r: 10), .path("m9 12 2 2 4-4")]
+        case .circleDashed: [.path("M10.1 2.182a10 10 0 0 1 3.8 0"), .path("M13.9 21.818a10 10 0 0 1-3.8 0"), .path("M17.609 3.721a10 10 0 0 1 2.69 2.7"), .path("M2.182 13.9a10 10 0 0 1 0-3.8"), .path("M20.279 17.609a10 10 0 0 1-2.7 2.69"), .path("M21.818 10.1a10 10 0 0 1 0 3.8"), .path("M3.721 6.391a10 10 0 0 1 2.7-2.69"), .path("M6.391 20.279a10 10 0 0 1-2.69-2.7")]
         case .circleDot: [.circle(cx: 12, cy: 12, r: 10), .circle(cx: 12, cy: 12, r: 1)]
         case .circleX: [.circle(cx: 12, cy: 12, r: 10), .path("m15 9-6 6"), .path("m9 9 6 6")]
         case .clock: [.path("M12 6v6l4 2"), .circle(cx: 12, cy: 12, r: 10)]
+        case .cloudDownload: [.path("M12 13v8l-4-4"), .path("m12 21 4-4"), .path("M4.393 15.269A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.436 8.284")]
+        case .cloudUpload: [.path("M12 13v8"), .path("M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"), .path("m8 17 4-4 4 4")]
         case .codeXml: [.path("m18 16 4-4-4-4"), .path("m6 8-4 4 4 4"), .path("m14.5 4-5 16")]
         case .copy: [.rect(x: 8, y: 8, width: 14, height: 14, rx: 2, ry: 2), .path("M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2")]
         case .cornerLeftUp: [.path("M14 9 9 4 4 9"), .path("M20 20h-7a4 4 0 0 1-4-4V4")]
@@ -172,6 +189,8 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .folderTree: [.path("M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"), .path("M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"), .path("M3 5a2 2 0 0 0 2 2h3"), .path("M3 3v13a2 2 0 0 0 2 2h3")]
         case .gauge: [.path("m12 14 4-4"), .path("M3.34 19a10 10 0 1 1 17.32 0")]
         case .gitBranch: [.path("M15 6a9 9 0 0 0-9 9V3"), .circle(cx: 18, cy: 6, r: 3), .circle(cx: 6, cy: 18, r: 3)]
+        case .gitBranchPlus: [.path("M6 3v12"), .path("M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"), .path("M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"), .path("M15 6a9 9 0 0 0-9 9"), .path("M18 15v6"), .path("M21 18h-6")]
+        case .gitCommitHorizontal: [.circle(cx: 12, cy: 12, r: 3), .line(x1: 3, y1: 12, x2: 9, y2: 12), .line(x1: 15, y1: 12, x2: 21, y2: 12)]
         case .gitFork: [.circle(cx: 12, cy: 18, r: 3), .circle(cx: 6, cy: 6, r: 3), .circle(cx: 18, cy: 6, r: 3), .path("M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"), .path("M12 12v3")]
         case .gitMerge: [.circle(cx: 18, cy: 18, r: 3), .circle(cx: 6, cy: 6, r: 3), .path("M6 21V9a9 9 0 0 0 9 9")]
         case .gitPullRequestArrow: [.circle(cx: 5, cy: 6, r: 3), .path("M5 9v12"), .circle(cx: 19, cy: 18, r: 3), .path("m15 9-3-3 3-3"), .path("M12 6h5a2 2 0 0 1 2 2v7")]
@@ -206,12 +225,14 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .pictureInPicture2: [.path("M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"), .rect(x: 12, y: 13, width: 10, height: 7, rx: 2, ry: 2)]
         case .pin: [.path("M12 17v5"), .path("M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z")]
         case .pinOff: [.path("M12 17v5"), .path("M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"), .path("m2 2 20 20"), .path("M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11")]
+        case .play: [.path("M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z")]
         case .plus: [.path("M5 12h14"), .path("M12 5v14")]
         case .refreshCw: [.path("M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"), .path("M21 3v5h-5"), .path("M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"), .path("M8 16H3v5")]
         case .rotateCcw: [.path("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"), .path("M3 3v5h5")]
         case .search: [.path("m21 21-4.34-4.34"), .circle(cx: 11, cy: 11, r: 8)]
         case .server: [.rect(x: 2, y: 2, width: 20, height: 8, rx: 2, ry: 2), .rect(x: 2, y: 14, width: 20, height: 8, rx: 2, ry: 2), .line(x1: 6, y1: 6, x2: 6.01, y2: 6), .line(x1: 6, y1: 18, x2: 6.01, y2: 18)]
         case .settings: [.path("M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"), .circle(cx: 12, cy: 12, r: 3)]
+        case .settings2: [.path("M14 17H5"), .path("M19 7h-9"), .circle(cx: 17, cy: 17, r: 3), .circle(cx: 7, cy: 7, r: 3)]
         case .shieldCheck: [.path("M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"), .path("m9 12 2 2 4-4")]
         case .shieldOff: [.path("m2 2 20 20"), .path("M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.67 8.94a1 1 0 0 0 .67.01c2.35-.82 4.48-1.97 5.9-3.71"), .path("M9.309 3.652A12.252 12.252 0 0 0 11.24 2.28a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1v7a9.784 9.784 0 0 1-.08 1.264")]
         case .slidersHorizontal: [.path("M10 5H3"), .path("M12 19H3"), .path("M14 3v4"), .path("M16 17v4"), .path("M21 12h-9"), .path("M21 19h-5"), .path("M21 5h-7"), .path("M8 10v4"), .path("M8 12H3")]
@@ -227,6 +248,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .textWrap: [.path("m16 16-3 3 3 3"), .path("M3 12h14.5a1 1 0 0 1 0 7H13"), .path("M3 19h6"), .path("M3 5h18")]
         case .trash2: [.path("M10 11v6"), .path("M14 11v6"), .path("M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"), .path("M3 6h18"), .path("M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2")]
         case .triangleAlert: [.path("m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"), .path("M12 9v4"), .path("M12 17h.01")]
+        case .unplug: [.path("m19 5 3-3"), .path("m2 22 3-3"), .path("M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"), .path("M7.5 13.5 10 11"), .path("M10.5 16.5 13 14"), .path("m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z")]
         case .userRound: [.circle(cx: 12, cy: 8, r: 5), .path("M20 21a8 8 0 0 0-16 0")]
         case .workflow: [.rect(x: 3, y: 3, width: 8, height: 8, rx: 2, ry: 2), .path("M7 11v4a2 2 0 0 0 2 2h4"), .rect(x: 13, y: 13, width: 8, height: 8, rx: 2, ry: 2)]
         case .x: [.path("M18 6 6 18"), .path("m6 6 12 12")]

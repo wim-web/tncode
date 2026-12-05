@@ -336,6 +336,19 @@ enum UnseenTurnEnd: String, Codable {
     case done, failed
 }
 
+/// T3 Code's subagent statuses.
+enum ProviderSubagentStatus: String, Codable, CaseIterable {
+    case pending, running, waiting, idle, completed, failed, cancelled, interrupted
+
+    /// T3 Code's isOrchestrationV2WorkActive: the subagent is still at work.
+    var isWorking: Bool { self == .pending || self == .running || self == .waiting }
+
+    /// A status this version does not know reads as interrupted, so the workspace still opens.
+    init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .interrupted
+    }
+}
+
 struct Conversation: Codable, Identifiable {
     struct ComposerSubmission: Codable {
         let previousUserMessageID: String?
@@ -345,6 +358,42 @@ struct Conversation: Codable, Identifiable {
     struct ForkOrigin: Codable {
         let threadID: UUID
         let messageID: String
+        /// The parent's reading at the fork point, on the parent's provider: the fork's context window until the fork
+        /// reads its own (T3 Code's fork transfer `sourceTokenUsage`).
+        var sourceContext: ThreadContextRecord? = nil
+    }
+
+    /// T3 Code's `delegatedFrom`: the thread on a linked environment whose agent delegated this one.
+    struct DelegatedFrom: Codable, Equatable {
+        let environmentID: String
+        let threadID: String
+        let title: String
+    }
+
+    /// A thread that a provider's own subagent runs in (Claude's Agent tool, Codex's spawnAgent, GitHub Copilot's task
+    /// tool), as opposed to the child of an app-owned `delegate_task`. Its parent agent drives it, so it shows with a
+    /// read-only footer instead of a composer and never starts an agent of its own (T3 Code's `origin:
+    /// provider_native` subagent record, kept on its child thread).
+    struct ProviderSubagent: Codable, Equatable {
+        let parentThreadID: UUID
+        /// The model and effort the provider reported for the subagent, when it reported them.
+        var model: String?
+        var effort: String?
+        /// The provider's own id for it: Claude's task id, Codex's thread id, Copilot's tool call id.
+        var nativeID: String? = nil
+        /// The parent's agent, whose logo stands for the subagent.
+        var provider: Provider? = nil
+        var prompt: String? = nil
+        var status: ProviderSubagentStatus? = nil
+        /// Its last line of progress when its state last changed; the live one is WorkspaceModel's.
+        var progress: String? = nil
+        var result: String? = nil
+        var startedAt: Date? = nil
+        var completedAt: Date? = nil
+        /// The parent's message it started after: its row in the parent's timeline follows that message.
+        var parentMessageID: String? = nil
+
+        var isWorking: Bool { status?.isWorking == true }
     }
 
     let id: UUID
@@ -381,6 +430,10 @@ struct Conversation: Codable, Identifiable {
     var unseenTurnEnd: UnseenTurnEnd?
     var delegatedPermission: ToolPermission?
     var delegatedInteractionMode: DelegationInteractionMode?
+    var delegatedFrom: DelegatedFrom?
+    var providerSubagent: ProviderSubagent?
+    /// Merge-backs from this thread's forks, oldest first (T3 Code's context transfers into the thread).
+    var contextTransfers: [ContextTransfer]?
 
     var workingLocation: ThreadLocation { location ?? .project }
     /// Untitled drafts store the English placeholder title; show it in the interface language.
@@ -526,7 +579,7 @@ struct Project: Codable, Identifiable {
     }
 
     mutating func openLatestThreadOrDraft(startingIn start: NewThreadWorkspace) {
-        let latest = conversations.filter { !$0.archived && $0.isDraft != true }.max {
+        let latest = conversations.filter { !$0.archived && $0.isDraft != true && $0.providerSubagent?.nativeID == nil }.max {
             ($0.lastActiveAt ?? .distantPast, $0.id.uuidString) < ($1.lastActiveAt ?? .distantPast, $1.id.uuidString)
         }
         if let latest, latest.threadShelf != .settled {
@@ -641,6 +694,12 @@ struct Workspace: Codable {
     var favoriteModels: [FavoriteModel]?
     /// Settings → Providers, keyed by `Provider.rawValue`.
     var providers: [String: ProviderPreferences]?
+    /// Settings → Providers → Advanced → Compact idle threads, the default each Claude instance can override. Nil is
+    /// When you return.
+    var idleCompaction: IdleCompactionMode?
+    /// The instances (`Provider.rawValue`) whose resume prompt the user answered Don't ask again: the composer no
+    /// longer offers to compact before sending in their threads, as T3 Code remembers it on the device.
+    var dismissedResumeCompaction: [String]?
     /// Settings → Threads → Permissions for projects added from now on. Nil is Full access.
     var defaultToolPermission: ToolPermission?
     /// Named sets of projects the sidebar's project filter switches between, in the order they were made.
@@ -908,6 +967,25 @@ final class WorkspaceStore {
             throw WorkspaceError("The workspace index is missing. Reopen the workspace to recover it.")
         }
         try write(updated, to: index)
+    }
+
+    private var contextUsageFile: URL { root.appendingPathComponent("context-usage.json") }
+
+    /// The threads' context readings for Thread details, by thread. A damaged file, or a record this version cannot
+    /// read, reads as none.
+    func loadContextUsage() -> [UUID: ThreadContextRecord] {
+        guard let data = (try? read(contextUsageFile)) ?? nil,
+              let saved = try? JSONDecoder().decode([String: Lenient<ThreadContextRecord>].self, from: data) else { return [:] }
+        return Dictionary(uniqueKeysWithValues: saved.compactMap { key, record in
+            UUID(uuidString: key).flatMap { id in record.value.map { (id, $0) } }
+        })
+    }
+
+    func saveContextUsage(_ records: [UUID: ThreadContextRecord]) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let saved = Dictionary(uniqueKeysWithValues: records.map { ($0.key.uuidString, $0.value) })
+        try write(encoder.encode(saved), to: contextUsageFile)
     }
 
     private var pendingIssueCommentsFile: URL { root.appendingPathComponent("pending-issue-comments.json") }

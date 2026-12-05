@@ -440,37 +440,79 @@ struct GitHubAgentPullRequests {
         let branch: String
         let head: String
         let base: String
+        /// What the description's commits and diff are read against (`resolvePrBase`'s `baseRef`).
+        let baseRef: String
         let remote: String
     }
 
     func createTarget(_ input: PullRequestToolArguments) async throws -> CreateTarget {
+        try await createTarget(base: input.base)
+    }
+
+    /// The checkout's branch and commit, the base and the GitHub remote to push to. Without an explicit base the
+    /// pull request targets T3 Code's `resolvePrBase`: the branch the checkout's branch was cut from when it was
+    /// recorded, else the repository's default branch. Thread details' Git actions open their pull requests through
+    /// this too.
+    func createTarget(base explicit: String?) async throws -> CreateTarget {
         let branch = try await currentBranch()
         let git = GitWorkspace(path: reader.directory)
         guard let head = try await git.headObjectID(), Self.validSHA(head) else {
             throw WorkspaceError("Commit to the branch before creating a pull request.")
         }
-        let base: String
-        if let explicit = input.base {
-            base = explicit
+        let allRemotes = try await git.fetchRemotes()
+        let base: GitPullRequestBase
+        if let explicit {
+            guard branch != explicit, !explicit.isEmpty else {
+                throw WorkspaceError("Select a base branch different from the checkout's branch.")
+            }
+            base = GitPullRequestBase(branch: explicit, ref: explicit)
         } else {
-            struct Repo: Decodable { struct Branch: Decodable { let name: String }; let defaultBranchRef: Branch }
-            let repo: Repo = try await reader.read(["repo", "view", repository.cliName, "--json", "defaultBranchRef"], for: .pullRequests)
-            base = repo.defaultBranchRef.name
+            base = try await pullRequestBase(branch: branch, git: git, remotes: allRemotes)
         }
-        guard branch != base, !base.isEmpty else { throw WorkspaceError("Select a base branch different from the checkout's branch.") }
-        let remotes = try await git.fetchRemotes().filter { remote in
+        let remotes = allRemotes.filter { remote in
             GitHubRepository.remotePath(remote.url, hosts: ["github.com"]).flatMap(GitHubRepository.init(remotePath:)) == repository
         }
         guard let remote = remotes.first(where: { $0.name == "origin" }) ?? remotes.first else {
             throw GitHubReader.ReadError.repositoryChanged
         }
-        return CreateTarget(branch: branch, head: head, base: base, remote: remote.name)
+        return CreateTarget(branch: branch, head: head, base: base.branch, baseRef: base.ref, remote: remote.name)
+    }
+
+    /// `resolvePrBase` for the checkout's branch, refused as T3 Code's `ensurePrHeadIsNotBase` refuses it when the
+    /// branch is its own base and has no open pull request to return.
+    func pullRequestBase(branch: String, git: GitWorkspace, remotes: [(name: String, url: String)]? = nil) async throws
+        -> GitPullRequestBase {
+        var remotes = remotes ?? []
+        if remotes.isEmpty { remotes = try await git.fetchRemotes() }
+        // A branch that tracks a fork's branch is not compared with its upstream.
+        var crossRepository = false
+        if let name = try await git.configValue("branch.\(branch).remote"), name != ".",
+           let url = remotes.first(where: { $0.name == name })?.url,
+           let tracked = GitHubRepository.remotePath(url, hosts: ["github.com"]).flatMap(GitHubRepository.init(remotePath:)) {
+            crossRepository = tracked != repository
+        }
+        let base = try await git.pullRequestBase(branch: branch, crossRepository: crossRepository) {
+            struct Repo: Decodable { struct Branch: Decodable { let name: String }; let defaultBranchRef: Branch }
+            let repo: Repo? = try? await reader.read(["repo", "view", repository.cliName, "--json", "defaultBranchRef"],
+                                                     for: .pullRequests)
+            return repo?.defaultBranchRef.name
+        }
+        if base.branch == branch, try await branchPullRequest(branch) == nil {
+            throw WorkspaceError(String(localized: "\(base.branch) is the base branch. Check out a feature branch to create a PR."))
+        }
+        return base
     }
 
     func create(_ input: PullRequestToolArguments, target: CreateTarget, beforeWrite: @escaping BeforeWrite)
         async throws -> (GitHubPullRequestDetails, created: Bool) {
         guard let title = input.title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let body = input.body else { throw WorkspaceError("The pull request needs a title and body.") }
+        return try await create(title: title, body: body, draft: input.draft == true, target: target, beforeWrite: beforeWrite)
+    }
+
+    /// Pushes the target's commit to its branch and opens the pull request, or returns the branch's open one.
+    func create(title: String, body: String, draft: Bool, target: CreateTarget, beforeWrite: @escaping BeforeWrite)
+        async throws -> (GitHubPullRequestDetails, created: Bool) {
         _ = try await reader.repository(matching: repository)
         let git = GitWorkspace(path: reader.directory)
         guard try await currentBranch() == target.branch, try await git.headObjectID() == target.head else {
@@ -492,7 +534,7 @@ struct GitHubAgentPullRequests {
              "\(target.head):refs/heads/\(target.branch)"], outputLimit: 64 * 1024
         )
         let values: [String: Any] = ["title": title, "body": body, "base": target.base,
-                                     "head": target.branch, "draft": input.draft == true]
+                                     "head": target.branch, "draft": draft]
         let output: [String: Any]
         do {
             output = try object(try await apiPost(path: repoEndpoint + "/pulls", values: values, beforeWrite: beforeWrite))

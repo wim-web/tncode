@@ -38,3 +38,20 @@ test("schedule calls require a live turn and reject replies outside that turn", 
   automation.respond({ ...events[2], resultJSON: '{"accepted":true}' });
   assert.deepEqual(JSON.parse((await live).content[0].text), { accepted: true });
 });
+
+test("schedule_task offers T3 Code's thread binding and fresh sessions", () => {
+  const automation = createAutomationTools({ enabled: true, threadID, currentTurn: () => turnID, emit: () => {},
+    redact: (s) => s });
+  const save = automation.tools.find((tool) => tool.name === "schedule_task");
+  const { properties, additionalProperties } = save.inputSchema;
+  assert.equal(additionalProperties, false);
+  assert.deepEqual(properties.bindToCurrentThread, { type: "boolean",
+    description: "Post here, else new thread per run. Unset: true in own project, else false; updates keep it." });
+  assert.deepEqual(properties.freshSession, { type: "boolean",
+    description: "Runs share one thread but each starts a fresh session. Unbound: the first run makes the thread." });
+  assert.match(save.description, /always starts a new thread for each item/);
+  for (const name of ["list_scheduled_tasks", "delete_scheduled_task"]) {
+    const tool = automation.tools.find((candidate) => candidate.name === name);
+    assert.equal(tool.inputSchema.properties.bindToCurrentThread, undefined);
+  }
+});

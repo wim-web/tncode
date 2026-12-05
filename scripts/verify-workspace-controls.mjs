@@ -166,7 +166,7 @@ export async function verifyWorkspaceControls(driver, fixture, git, record, rela
   assert.equal(git(project, "branch", "--show-current"), "main");
   focus("git-branch-search");
   keyFor("git-branch-search", 36);
-  await until(() => visible("git-branch-error"), "Git blocked a conflicting change");
+  await until(() => visible("toast-title"), "Git blocked a conflicting change");
   assert.equal(git(project, "branch", "--show-current"), "main");
   assert.equal(git(project, "status", "--porcelain=v1"), before);
   assert.equal(readFileSync(note, "utf8"), "keep the local edit\n");
@@ -186,7 +186,7 @@ export async function verifyWorkspaceControls(driver, fixture, git, record, rela
   press("git-new-branch");
   await setField("git-new-branch-name", "main");
   press("git-create-and-switch");
-  await until(() => visible("git-branch-error") && git(project, "branch", "--show-current") === "main", "duplicate branch name rejected");
+  await until(() => visible("toast-title") && git(project, "branch", "--show-current") === "main", "duplicate branch name rejected");
   await setField("git-new-branch-name", "fixture/selected-base");
   pick("git-new-branch-base", "alternate");
   await until(() => displayed("git-new-branch-base", "alternate"), "selected alternate base before creating the branch");

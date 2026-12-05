@@ -131,7 +131,6 @@ struct DefaultModelRow: View {
     @ObservedObject var model: WorkspaceModel
     let project: Project?
     var settingsFocus: FocusState<SettingsFocus?>.Binding?
-    @State private var error: String?
 
     private var current: ModelSettings { model.selectableModel(project?.modelOverride ?? model.workspace.model) }
     private var scope: ModelSettingsScope { project.map { .project($0.id) } ?? .workspace }
@@ -154,8 +153,6 @@ struct DefaultModelRow: View {
             if effort.isChoosable && status == nil {
                 ThinkingLevelPicker(effort: effort) { level in chooseLevel(level, effort: effort) }
             }
-        } detail: {
-            if let error { SettingsMessage(error).accessibilityIdentifier("default-model-error") }
         }
     }
 
@@ -182,12 +179,12 @@ struct DefaultModelRow: View {
         apply(next)
     }
 
+    /// A failure shows T3 Code's "Default model not saved" toast.
     private func apply(_ settings: ModelSettings) {
         do {
             try model.applySettings(settings, in: scope, newKey: "", removeKey: false)
-            error = nil
         } catch {
-            self.error = String(localized: "Default model not saved. \(error.localizedDescription)")
+            model.toasts.error(String(localized: "Default model not saved"), error)
         }
     }
 
@@ -195,9 +192,8 @@ struct DefaultModelRow: View {
         guard let project else { return }
         do {
             try model.resetProjectModel(project.id)
-            error = nil
         } catch {
-            self.error = error.localizedDescription
+            model.toasts.error(String(localized: "Default model not saved"), error)
         }
     }
 }

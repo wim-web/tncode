@@ -3,16 +3,18 @@ import { mkdirSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { createAgentQuestions } from "./agent-questions.mjs";
+import { createContextUsageReporter } from "./context-usage.mjs";
 import { generateText } from "./agent-text.mjs";
 import { agentProviders, openAgentTranscript } from "./agent-transcript.mjs";
 import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
+import { formatPullRequestContent, pullRequestContentPrompt, pullRequestContentSchema } from "./pull-request-content.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
 import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
-import { createThreadReader, threadContextNote } from "./thread-reader.mjs";
+import { createThreadReader, promptHandoff, threadContextNote, withInlineContext } from "./thread-reader.mjs";
 import { toolPermissions } from "./tool-approval.mjs";
 import { createWorkerOutput } from "./worker-output.mjs";
 
@@ -29,9 +31,28 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   options.permission  "supervised" | "autoAcceptEdits" | "auto" | "fullAccess" (T3 Code's runtime modes)
 //   options.session     the agent's own session id saved for this thread, or undefined for a new thread
 //   options.mcp         tncode's MCP server entry: { name: "tncode", type: "http", url, headers: { Authorization } }
-//   options.runtime     { binaryPath?, launchArgs?, home?, env } from Settings › Providers; env is the agent's environment
+//   options.runtime     { binaryPath?, launchArgs?, home?, autoCompactWindow?, idleCompaction?, env } from Settings ›
+//                       Providers; env is the agent's environment, autoCompactWindow is Claude's "Auto-compact after",
+//                       and idleCompaction is Claude's "Compact idle threads" resolved against the default
+//                       (onReturn, beforeCacheExpires or off)
+//   options.contextWindows  { [model]: tokens }: the windows this agent reported for models earlier in the app's run,
+//                       which Claude reads for a model outside its catalog until it reports one again
 //   options.host        { saveSession(id), approve({ tool, details, title? }) → Promise<boolean>,
-//                         ask(questions, signal) → Promise<{ status, answers? }>, notice(level, text) }
+//                         ask(questions, signal) → Promise<{ status, answers? }>, notice(level, text),
+//                         contextUsage({ usedTokens, maxTokens?, autoCompactThreshold?, promptCacheTtlMs?,
+//                         promptCacheExpiresAt? } | undefined), contextCompaction(afterTokens?, { beforeTokens?,
+//                         idleAge? }?), contextWindow(model, tokens), resumeCompactionDismissed(),
+//                         subagent(state), subagentMessage({ nativeId, id, role, text }), subagentActivity({ nativeId,
+//                         text }) }
+//                       contextUsage reports how full the thread's context is whenever the agent says, also between
+//                       turns; undefined means the agent's session started over without its context.
+//                       contextCompaction reports a finished compaction and the tokens it left, when counted
+//                       (context-usage.mjs); during a turn the transcript keeps it on the turn's message, with the
+//                       tokens before and the idle age when it answered Claude's resume prompt. contextWindow reports
+//                       a model's window the agent read, for later threads. resumeCompactionDismissed says the user
+//                       chose Don't ask again at Claude's resume prompt.
+//                       The subagent calls report the agent's own subagents, each a child thread in the app
+//                       (provider-subagents.mjs)
 // AgentSession:
 //   supportsImages      whether turns accept PNG and JPEG images
 //   skills?             the agent's skills for the folder: [{ name, path?, description?, shortDescription?, scope?,
@@ -41,6 +62,12 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //                       user typed, where `$name` names a skill; onText(reply so far); onActivity(short label).
 //                       Resolves when the turn ends, also after `signal` aborts; `text` is the reply to save.
 //   steer?({ text, images, mentions }) → Promise<boolean>   adds input to the running turn; false when the agent refused it
+//   compacts?(text) → boolean   whether the message is the agent's own compaction command, whose turn only compacts:
+//                       the turn reads as compacting, takes no steer, and Skip compaction stops it
+//   stopSubagent?(nativeId) → Promise<boolean>   stops one of the agent's own subagents, where the agent can
+//   freshSession?() → Promise<void>   the next turn starts a new session of the agent's own, without the earlier
+//                       context (/clear, and scheduled tasks that run in a fresh session); tncode's history keeps
+//                       the earlier messages, and saveSession names the new session once it exists
 //   close() → Promise<void>
 const adapters = {
   codex: "./codex-agent.mjs",
@@ -55,6 +82,7 @@ const loadPi = () => import("@earendil-works/pi-coding-agent");
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const { emit, close: closeOutput } = createWorkerOutput(write);
+const contextReporter = createContextUsageReporter(emit);
 // Agents sign in on their own; nothing of the app's needs removing from what they say.
 const redact = (text) => text;
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
@@ -200,8 +228,12 @@ async function open(command) {
       binaryPath: typeof runtime?.binaryPath === "string" && runtime.binaryPath.trim() ? runtime.binaryPath.trim() : undefined,
       launchArgs: typeof runtime?.launchArgs === "string" ? runtime.launchArgs : undefined,
       home: typeof runtime?.home === "string" && runtime.home.trim() ? runtime.home.trim() : undefined,
+      autoCompactWindow: typeof runtime?.autoCompactWindow === "string" && runtime.autoCompactWindow.trim()
+        ? runtime.autoCompactWindow.trim() : undefined,
+      idleCompaction: idleCompactionModes.includes(runtime?.idleCompaction) ? runtime.idleCompaction : undefined,
       env: process.env,
     },
+    contextWindows: reportedContextWindows(command.contextWindows),
     host: {
       saveSession: (id) => transcript.saveSession(id),
       approve,
@@ -209,6 +241,36 @@ async function open(command) {
       notice: (level, text) => {
         if (["info", "warning", "error"].includes(level) && typeof text === "string" && text) {
           emit({ type: "notice", level, text });
+        }
+      },
+      contextUsage: (usage) => {
+        if (connected) contextReporter.usage(usage);
+      },
+      contextCompaction: (afterTokens, details) => {
+        if (!connected) return;
+        contextReporter.compaction(afterTokens);
+        recordCompaction(afterTokens, details);
+      },
+      resumeCompactionDismissed: () => {
+        if (connected) emit({ type: "resumeCompactionDismissed" });
+      },
+      contextWindow: (model, tokens) => {
+        const window = reportedContextWindows({ [model]: tokens });
+        if (connected && Object.keys(window).length) emit({ type: "contextWindow", model, tokens: window[model] });
+      },
+      subagent: (state) => {
+        const update = subagentUpdate(state);
+        if (connected && update) emit({ type: "subagent", ...update });
+      },
+      subagentMessage: ({ nativeId, id, role, text } = {}) => {
+        if (connected && validNativeID(nativeId) && typeof id === "string" && id && id.length <= 512 &&
+            ["user", "assistant"].includes(role) && typeof text === "string" && text.trim()) {
+          emit({ type: "subagentMessage", nativeId, id, role, text: text.slice(0, subagentTextLimit) });
+        }
+      },
+      subagentActivity: ({ nativeId, text } = {}) => {
+        if (connected && validNativeID(nativeId) && typeof text === "string" && text.trim()) {
+          emit({ type: "subagentActivity", nativeId, text: text.slice(0, 280) });
         }
       },
     },
@@ -222,6 +284,32 @@ async function open(command) {
     type: "ready", messages: transcript.history(), supportsImages: agent.supportsImages === true,
     commands: skillCommands(agent.skills),
   });
+}
+
+/**
+ * Keeps a compaction the agent finished during the running turn on the turn's message, as T3 Code keeps its
+ * compaction turn item, and shows it at once.
+ */
+function recordCompaction(afterTokens, details) {
+  const run = active;
+  if (!run?.userRecord || run.cancelled) return;
+  const count = (value) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : undefined);
+  const after = count(afterTokens);
+  const before = count(details?.beforeTokens);
+  const idleAge = typeof details?.idleAge === "string" && details.idleAge.trim() ? details.idleAge.trim().slice(0, 40) : undefined;
+  transcript.append({
+    kind: "compaction", turn: run.userRecord,
+    ...(before !== undefined && { beforeTokens: before }), ...(after !== undefined && { afterTokens: after }),
+    ...(idleAge && { idleAge }),
+  });
+  emit({ type: "history", messages: transcript.history() });
+}
+
+/** The model windows the app remembers for this agent, each a model id of up to 256 characters and a positive count. */
+function reportedContextWindows(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(([model, tokens]) =>
+    model.length > 0 && model.length <= 256 && Number.isInteger(tokens) && tokens > 0).slice(0, 256));
 }
 
 /**
@@ -244,6 +332,29 @@ function skillCommands(skills) {
   });
 }
 
+const subagentTextLimit = 100_000;
+// T3 Code's IDLE_COMPACTION_MODES, and why it sends a `/compact` on its own (OrchestrationV2IdleCompaction).
+const idleCompactionModes = ["onReturn", "beforeCacheExpires", "off"];
+const idleCompactionReasons = ["beforeCacheExpires", "onReturn"];
+const subagentStatuses = ["pending", "running", "waiting", "idle", "completed", "failed", "cancelled", "interrupted"];
+const validNativeID = (id) => typeof id === "string" && id.length > 0 && id.length <= 512;
+
+/** An agent's report of one of its subagents, with only the fields the app reads. */
+function subagentUpdate(state) {
+  if (!state || !validNativeID(state.nativeId) || !subagentStatuses.includes(state.status)) return;
+  const update = { nativeId: state.nativeId, status: state.status, stoppable: state.stoppable === true };
+  for (const key of ["title", "model", "effort", "progress"]) {
+    if (typeof state[key] === "string" && state[key].trim()) update[key] = state[key].slice(0, 280);
+  }
+  for (const key of ["prompt", "result"]) {
+    if (typeof state[key] === "string" && state[key].trim()) update[key] = state[key].slice(0, subagentTextLimit);
+  }
+  for (const key of ["startedAt", "completedAt"]) {
+    if (Number.isFinite(state[key]) && state[key] > 0) update[key] = state[key];
+  }
+  return update;
+}
+
 /** The model options in the thread's settings: string and boolean values by option id. */
 function chosenModelOptions(config) {
   const options = config?.options;
@@ -258,11 +369,13 @@ const defaultCommitEffort = "low";
 async function generateTextResponse(command) {
   const { config, style, runtime } = command;
   const guide = command.type === "generateReviewGuide";
+  const pullRequest = command.type === "generatePullRequestContent";
   if (!agentProviders.includes(config?.provider) || typeof config.model !== "string" || !config.model.trim()) {
     throw new Error("Choose a provider and a model in Settings.");
   }
   commitRequest = new AbortController();
-  const { systemPrompt, content } = guide ? reviewGuidePrompt(command) : commitPrompt(command);
+  const { systemPrompt, content } = guide ? reviewGuidePrompt(command)
+    : pullRequest ? pullRequestContentPrompt(command) : commitPrompt(command);
   const text = await generateText({
     provider: config.provider,
     model: config.model.trim(),
@@ -277,11 +390,12 @@ async function generateTextResponse(command) {
     cwd: process.cwd(),
     systemPrompt,
     prompt: content,
-    schema: guide ? reviewGuideSchema : commitMessageSchema,
+    schema: guide ? reviewGuideSchema : pullRequest ? pullRequestContentSchema : commitMessageSchema,
     promptOnly: guide,
     signal: commitRequest.signal,
   });
   emit(guide ? { type: "reviewGuide", text: reviewGuideReply(text) }
+    : pullRequest ? { type: "pullRequestContent", ...formatPullRequestContent(text) }
     : { type: "commitMessage", text: formatCommitMessage(text, style) });
 }
 
@@ -295,6 +409,8 @@ async function prompt(command) {
   const { turnID, text, queuedID, submissionID, attachments, sideChatContext } = command;
   if (!agent || active || !validID(turnID) || (queuedID !== undefined && !validID(queuedID)) ||
       (submissionID !== undefined && !validID(submissionID))) return;
+  // The scheduled task that sent the message stays on it, for the transcript's Open automation link.
+  const automationTaskID = validID(command.automationTaskID) ? command.automationTaskID : undefined;
   const controller = new AbortController();
   const run = { id: turnID, mode: "waiting", cancelled: false, controller };
   active = run;
@@ -315,6 +431,15 @@ async function prompt(command) {
       mentions.from += sideChatContext.length + 2;
       mentions.to += sideChatContext.length + 2;
     }
+    // A fork merged back into this thread: its conversation leads the prompt, and the transcript keeps the text.
+    const handoff = promptHandoff(command.contextHandoff);
+    if (handoff) {
+      threadReader.remember(handoff.threads);
+      const length = prepared.prompt.length;
+      prepared.prompt = withInlineContext(handoff.context, prepared.prompt);
+      mentions.from += prepared.prompt.length - length;
+      mentions.to += prepared.prompt.length - length;
+    }
     // Threads mentioned with `@` go along as T3 Code's thread context, read with tncode's read_thread.
     const threads = Array.isArray(command.threadContexts) ? command.threadContexts.slice(0, 20) : [];
     if (threads.length) {
@@ -323,10 +448,18 @@ async function prompt(command) {
         .map(({ threadID: id, title }) => threadContextNote({ threadID: id, title }));
       if (notes.length) prepared.prompt += "\n\n" + notes.join("\n");
     }
-    transcript.append({ role: "user", text, queuedID, submissionID, attachments: prepared.attachments });
+    // Only the agent's compaction command keeps why the app sent it unasked: T3 Code shows it as the compaction.
+    const compacts = !attachments?.length && agent.compacts?.(text) === true;
+    const idleCompaction = compacts && idleCompactionReasons.includes(command.idleCompaction)
+      ? command.idleCompaction : undefined;
+    run.userRecord = transcript.append({
+      role: "user", text, queuedID, submissionID, automationTaskID, attachments: prepared.attachments, idleCompaction,
+    }).id;
     emit({ type: "history", messages: transcript.history() });
     if (run.cancelled) return;
-    setInputMode(agent.steer ? "steer" : "waiting");
+    if (command.freshContext === true) await agent.freshSession?.();
+    if (run.cancelled) return;
+    setInputMode(compacts ? "compacting" : agent.steer ? "steer" : "waiting");
     const result = await agent.turn({
       text: prepared.prompt,
       images: prepared.images,
@@ -362,6 +495,20 @@ async function prompt(command) {
     settleApproval();
     emit({ type: "finished", turnID, messages: transcript.history(), error, handled: false });
   }
+}
+
+/**
+ * Skip compaction and send a queued message (T3 Code's promote over a compaction run): the compacting turn stops, and
+ * the app sends the message as the next turn.
+ */
+function skipCompaction({ turnID, queuedID }) {
+  if (!validID(turnID) || !validID(queuedID)) return;
+  const run = active;
+  if (!run || run.id !== turnID || run.cancelled || run.mode !== "compacting") {
+    return emit({ type: "queueRejected", turnID, queuedID });
+  }
+  emit({ type: "compactionSkipped", turnID, queuedID });
+  stopActive();
 }
 
 function steer({ turnID, queuedID, text, attachments }) {
@@ -407,6 +554,7 @@ input.on("line", (line) => {
     case "open":
     case "generateCommitMessage":
     case "generateReviewGuide":
+    case "generatePullRequestContent":
       if (initializing) return;
       initializing = true;
       void (command.type === "open" ? open : generateTextResponse)(command).catch((error) => {
@@ -422,7 +570,7 @@ input.on("line", (line) => {
       steer(command);
       return;
     case "skipCompaction":
-      emit({ type: "queueRejected", turnID: command.turnID, queuedID: command.queuedID });
+      skipCompaction(command);
       return;
     case "fork":
       emit({ type: "forked", threadID: command.threadID, error: "Forking is not available for this agent." });
@@ -449,6 +597,9 @@ input.on("line", (line) => {
     case "agentQuestionResult":
       questions?.respond(command);
       secrets?.respond(command);
+      return;
+    case "stopSubagent":
+      if (validNativeID(command.nativeId)) void agent?.stopSubagent?.(command.nativeId).catch(() => {});
       return;
     case "cancel":
       if (active && active.id === command.turnID) stopActive();

@@ -5,42 +5,62 @@ import SystemConfiguration
 
 // MARK: Items
 
-/// threadDetailsItems.ts: the parts of the card people can show or hide. T3 Code also lists Project scripts,
-/// Git actions, Servers, Automations, Usage limits and Context window; tncode has none of those, so they are left out.
+/// threadDetailsItems.ts: the parts of the card people can show or hide, in T3 Code's order. T3 Code also lists
+/// Project scripts; tncode has no project scripts, so that one is left out.
 enum ThreadDetailsItem: String, CaseIterable {
-    case environment, openIn, branch, changes, lineage, sideChats
+    case environment, openIn, branch, gitActions, changes, servers, automations, lineage, sideChats, usage, context
 
     var label: String {
         switch self {
         case .environment: "Environment and worktree"
         case .openIn: "Open in editor"
         case .branch: "Branch and pull request"
+        case .gitActions: "Git actions"
         case .changes: "Changes"
+        case .servers: "Servers"
+        case .automations: "Automations"
         case .lineage: "Lineage"
         case .sideChats: "Side chats"
+        case .usage: "Usage limits"
+        case .context: "Context window"
         }
     }
+
+    /// Usage limits and the context window start hidden, as in T3 Code (`defaultVisible: false`).
+    var defaultVisible: Bool { ![.usage, .context].contains(self) }
 }
 
 /// Which items the card shows. Like T3 Code's `threadDetailsItems`, only choices that differ from the default
-/// (every item on) are stored, so a later default change still reaches everyone else.
+/// are stored, so a later default change still reaches everyone else: a hidden default item by its name, a shown
+/// hidden-by-default one as `+name`.
 struct ThreadDetailsItems: Equatable {
     static let storageKey = "threadDetailsHiddenItems"
 
-    private(set) var hidden: Set<ThreadDetailsItem>
+    private(set) var overrides: [ThreadDetailsItem: Bool] = [:]
 
     init(stored: String) {
-        hidden = Set(stored.split(separator: ",").compactMap { ThreadDetailsItem(rawValue: String($0)) })
+        for entry in stored.split(separator: ",") {
+            let shown = entry.hasPrefix("+")
+            guard let item = ThreadDetailsItem(rawValue: String(shown ? entry.dropFirst() : entry)),
+                  shown != item.defaultVisible else { continue }
+            overrides[item] = shown
+        }
     }
 
-    var stored: String { ThreadDetailsItem.allCases.filter(hidden.contains).map(\.rawValue).joined(separator: ",") }
-    var isDefault: Bool { hidden.isEmpty }
-    var shownCount: Int { ThreadDetailsItem.allCases.count - hidden.count }
+    var stored: String {
+        ThreadDetailsItem.allCases.compactMap { item in
+            overrides[item].map { $0 ? "+" + item.rawValue : item.rawValue }
+        }.joined(separator: ",")
+    }
 
-    func shows(_ item: ThreadDetailsItem) -> Bool { !hidden.contains(item) }
+    var hidden: Set<ThreadDetailsItem> { Set(ThreadDetailsItem.allCases.filter { !shows($0) }) }
+    var isDefault: Bool { overrides.isEmpty }
+    var shownCount: Int { ThreadDetailsItem.allCases.filter(shows).count }
+
+    func shows(_ item: ThreadDetailsItem) -> Bool { overrides[item] ?? item.defaultVisible }
 
     mutating func set(_ item: ThreadDetailsItem, visible: Bool) {
-        if visible { hidden.remove(item) } else { hidden.insert(item) }
+        overrides[item] = visible == item.defaultVisible ? nil : visible
     }
 
     /// ThreadDetailsItemsMenuItems: the card's menu and Settings → Appearance share it.
@@ -454,7 +474,7 @@ struct ThreadDetailsSplitRow<Primary: View>: View {
 }
 
 /// The 97% press of ThreadDetailsControl, for halves that draw their own fill.
-private struct ThreadDetailsPressStyle: ButtonStyle {
+struct ThreadDetailsPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.scaleEffect(configuration.isPressed ? 0.97 : 1)
     }
@@ -481,88 +501,24 @@ struct ThreadDetailsMoreButton: View {
 /// ThreadDetailsSection's heading: 11pt medium muted text in a 32pt line, 4pt above the rows.
 struct ThreadDetailsHeading: View {
     let title: String
+    /// The section's actions on the right, 8pt after the title (lay out several 4pt apart).
+    var actions: AnyView?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
-        Text(verbatim: title)
-            .t3Font(size: 11, weight: .medium)
-            .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
-            .lineLimit(1)
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-            .padding(.bottom, 4)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// ThreadRelationshipIcon: a 16pt icon with an 8pt status dot ringed in the card's color at its lower right.
-struct ThreadRelationshipIcon: View {
-    enum Status { case running, done, failed, other }
-
-    let glyph: LucideGlyph
-    let status: Status
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
-
-    var body: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
-        let dot: Color = switch status {
-        case .running: palette.info
-        case .done: palette.success
-        case .failed: palette.destructive
-        case .other: palette.mutedForeground.opacity(0.45)
-        }
-        LucideIcon(glyph)
-            .foregroundStyle(palette.mutedForeground)
-            .overlay(alignment: .bottomTrailing) {
-                Circle()
-                    .fill(dot)
-                    .frame(width: 8, height: 8)
-                    .overlay { Circle().strokeBorder(palette.popover, lineWidth: 2) }
-                    .offset(x: 4, y: 4)
-            }
-            .frame(width: 16, height: 16)
-            .accessibilityHidden(true)
-    }
-}
-
-/// renderRelationshipRow's content: the icon, the title in 14pt medium at 85%, an arrow on hover, then the status.
-struct ThreadRelationshipRow: View {
-    let glyph: LucideGlyph
-    let title: String
-    let status: ThreadRelationshipIcon.Status
-    @State private var hovering = false
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
-
-    var statusLabel: String {
-        switch status {
-        case .running: String(localized: "Running")
-        case .done: String(localized: "Done")
-        case .failed: String(localized: "Failed")
-        case .other: String(localized: "Idle")
-        }
-    }
-
-    var body: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
-        HStack(spacing: 10) {
-            ThreadRelationshipIcon(glyph: glyph, status: status)
+        HStack(spacing: 8) {
             Text(verbatim: title)
-                .t3Font(size: 14, weight: .medium)
-                .foregroundStyle(palette.foreground.opacity(0.85))
+                .t3Font(size: 11, weight: .medium)
+                .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            LucideIcon(.arrowRight, size: 12)
-                .foregroundStyle(palette.mutedForeground)
-                .opacity(hovering ? 1 : 0)
-            Text(verbatim: statusLabel)
-                .t3Font(size: 11)
-                .foregroundStyle(status == .failed ? palette.destructiveForeground : palette.mutedForeground)
-                .fixedSize()
+                .accessibilityAddTraits(.isHeader)
+            if let actions { actions }
         }
-        .onHover { hovering = $0 }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+        .padding(.bottom, 4)
     }
 }
 

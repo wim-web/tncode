@@ -174,6 +174,23 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var threadNotices: [UUID: [ThreadNotice]] = [:]
     /// Status text the open thread's extensions publish, shown above the composer as in T3 Code.
     @Published private(set) var extensionStatuses: [ExtensionStatus] = []
+    /// Each thread's latest context reading and compaction, on the provider that reported them, for Thread details'
+    /// context window. Saved with the workspace (context-usage.json) as T3 Code keeps them with the thread.
+    @Published private(set) var threadContextRecords: [UUID: ThreadContextRecord] = [:]
+    /// The context windows each agent reported by model id while the app runs, which threads it opens later read
+    /// from their first reading (T3 Code's reportedContextWindows, per provider instance).
+    private var reportedContextWindows: [Provider: [String: Int]] = [:]
+    private var contextUsageSave: Task<Void, Never>?
+    /// Claude threads waiting to compact shortly before their prompt cache expires, one timer each, as T3 Code's
+    /// IdleCompactionService keeps them: in memory, so quitting drops the ones still waiting.
+    private var idleCompactionTimers: [UUID: Task<Void, Never>] = [:]
+    /// Background threads whose worker starts for a compaction before the cache expires.
+    private var idleCompactionStarts: Set<UUID> = []
+    /// Threads whose running turn is an idle compaction: T3 Code's silent run, which the sidebar does not show as work
+    /// and which leaves no Done behind unless it fails.
+    @Published private(set) var silentCompactionThreads: Set<UUID> = []
+    /// Threads whose next message keeps its full history instead of compacting first (the composer's Keep).
+    @Published private(set) var keepFullHistoryThreads: Set<UUID> = []
     /// Threads whose next message starts a fresh Pi context, armed with `/clear`.
     @Published private(set) var freshSessionThreads: Set<UUID> = []
     @Published private(set) var gitMutationInProgress = false
@@ -192,6 +209,21 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var snoozeUndoCount = 0
     @Published private(set) var sideChatToOpen: SideChatOpenRequest?
     @Published private var sideChatSessions: [SideChatScope: SideChatSession] = [:]
+    /// Threads open in a right panel tab beside the main view, by thread.
+    @Published private var threadPanelSessions: [UUID: ThreadPanelSession] = [:]
+    /// Messages sent from a panel's composer, waiting for their thread's background worker to open.
+    private var threadPanelPrompts: [UUID: String] = [:]
+    /// The conversations of the agents' own subagents (provider-subagents.mjs) while the app runs, by child thread;
+    /// each is saved as its thread's transcript snapshot.
+    private var subagentTranscripts: [UUID: [ChatMessage]] = [:]
+    /// What each working provider subagent is doing now, by child thread.
+    private var subagentActivity: [UUID: String] = [:]
+    /// The provider subagents at work now, by child thread.
+    private var workingSubagentThreads: Set<UUID> = []
+    /// Each working provider subagent's latest line of progress, by child thread.
+    @Published private(set) var liveSubagentProgress: [UUID: String] = [:]
+    /// The provider subagents their parent's agent can stop now (Claude Code's stop_task), by child thread.
+    @Published private(set) var stoppableSubagents: Set<UUID> = []
     let fileSaves = WorkspaceFileSaves()
     private let now: () -> Date
     private var snoozeTimer: Timer?
@@ -432,19 +464,26 @@ final class WorkspaceModel: ObservableObject {
         return pendingAttachmentImports[attachmentTarget(for: id)] != nil
     }
 
+    /// Moves the composer's prompt to the stash. What stops it shows as T3 Code's stash toasts.
     @discardableResult
     func stashCurrentPrompt() -> Bool {
-        guard canMoveStashedPrompt, let thread = conversation,
-              attachmentImportsFinished(), hasStashablePrompt else { return false }
+        guard canMoveStashedPrompt, let thread = conversation else { return false }
+        guard !isImportingComposerAttachments else {
+            toasts.add(.error, title: String(localized: "Wait for file uploads before stashing this prompt"))
+            return false
+        }
+        guard hasStashablePrompt else { return false }
         let attachments = thread.composerAttachments ?? []
         guard attachments.allSatisfy({ $0.payload != nil }) else {
-            error = String(localized: "Attach unavailable files again or remove them before stashing.")
+            toasts.add(.error, title: String(localized: "Attach dropped files again or remove them before stashing"))
             return false
         }
         // Never discard a stashed prompt to make room; the composer stays as it is.
         let limit = StashedPrompt.maxCount
         guard stashedPrompts.count < limit else {
-            error = String(localized: "The stash holds \(limit) prompts. Restore or delete one to make room; the composer was left as-is.")
+            toasts.add(.warning, title: String(localized: "Stash is full"),
+                       description: String(localized: "The stash holds \(limit) prompts. Restore or delete one to make room; the composer was left as-is."),
+                       hideCopyButton: true)
             return false
         }
         let prompt = StashedPrompt(prompt: StashedPrompt.trimmed(draft), attachments: attachments)
@@ -693,6 +732,11 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @Published private(set) var errorNotice: ErrorNotice?
+    /// T3 Code's toasts for this window, drawn over the workspace and Settings.
+    let toasts = ToastCenter()
+    /// The failure toasts of Merge back and Disconnect agent session, closed when the action is tried again.
+    private var mergeBackFailureToast: UUID?
+    private var disconnectFailureToast: UUID?
     @Published var threadLinkError: String?
     @Published var promptLinkReview: PromptLinkReview?
     private var lastOpenedPromptLink: PromptLinkReview?
@@ -727,9 +771,10 @@ final class WorkspaceModel: ObservableObject {
     private var keybindingChanges: AnyCancellable?
     private let readCredential: (String) throws -> String?
     private let credentialExists: (String) throws -> Bool
-    private let makeProcess: (URL, String) throws -> any PiConnection
-    /// Starts a helper for the agents that run on their own program: (script, working folder).
-    private let makeAgentProcess: (String, String) throws -> any PiConnection
+    /// Starts Pi's helper: (config, working folder, the thread it works for).
+    private let makeProcess: (URL, String, UUID?) throws -> any PiConnection
+    /// Starts a helper for the agents that run on their own program: (script, working folder, the thread it works for).
+    private let makeAgentProcess: (String, String, UUID?) throws -> any PiConnection
     private let makeGitHubReader: (String) -> GitHubReader
     private let makeGhq: () async -> GhqClient?
     private var process: (any PiConnection)?
@@ -779,6 +824,16 @@ final class WorkspaceModel: ObservableObject {
     private var sentAttachmentReadsAfterOpening: [ReadSentAttachment] = []
     private var activeTurnID: UUID?
     private var stopTimeout: Task<Void, Never>?
+    /// A Disconnect agent session that waits for the open thread's turn to end before the agent's process closes.
+    private struct AgentSessionDisconnect {
+        let turnID: UUID
+        /// Codex's turn ends interrupted, as Stop ends it, and the queue goes on; any other agent's turn fails.
+        let interrupts: Bool
+        /// Whether the queue was paused before the disconnect held it.
+        let queuePaused: Bool
+    }
+    @Published private var agentSessionDisconnect: AgentSessionDisconnect?
+    private var agentSessionDisconnectTimeout: Task<Void, Never>?
     /// What Codex, Claude and GitHub Copilot's programs reported (agent-status.mjs), for Settings › Providers and
     /// the model pickers, as T3 Code's provider status checks.
     @Published private(set) var agentStatuses: [Provider: AgentStatus] = [:]
@@ -813,8 +868,10 @@ final class WorkspaceModel: ObservableObject {
             if account.hasPrefix("pi:") { return logins.profiles().contains { $0.account == account } }
             return try keyExists(account)
         }
-        self.makeProcess = makeProcess ?? { try PiProcess(config: $0, cwd: $1, loginDirectory: logins.directory) }
-        self.makeAgentProcess = makeAgentProcess ?? { try PiProcess(agentScript: $0, cwd: $1) }
+        self.makeProcess = makeProcess.map { make in { config, cwd, _ in try make(config, cwd) } }
+            ?? { try PiProcess(config: $0, cwd: $1, loginDirectory: logins.directory, thread: $2) }
+        self.makeAgentProcess = makeAgentProcess.map { make in { script, cwd, _ in try make(script, cwd) } }
+            ?? { try PiProcess(agentScript: $0, cwd: $1, thread: $2) }
         self.makeGitHubReader = makeGitHubReader
         self.makeGhq = makeGhq
         keybindings = KeybindingStore(root: root)
@@ -854,10 +911,12 @@ final class WorkspaceModel: ObservableObject {
         do {
             let store = try WorkspaceStore(root: root)
             workspace = try store.load(restoringPrevious: restoringPrevious, initialModel: .chatGPT)
+            if workspace.settleStaleProviderSubagents() { try? store.save(workspace) }
             selectedDraftListing = OpenDraftListing(conversation)
             workspace.model = withSavedLogin(workspace.model)
             try? store.recoverHistory(in: workspace)
             self.store = store
+            threadContextRecords = store.loadContextUsage()
             recoverInterruptedAutomations()
             refreshSnoozes()
             startSecretSweep()
@@ -956,6 +1015,8 @@ final class WorkspaceModel: ObservableObject {
     /// The sidebar status of a thread whose turn is running, open or in the background.
     func turnStatus(of threadID: UUID, automationApproval: Bool = false) -> BackgroundTurnStatus? {
         if let status = backgroundTurns[threadID] { return status }
+        // A provider's own subagent works in its parent's turn, not one of its own.
+        if workingSubagentThreads.contains(threadID) { return .working }
         if conversation?.id != threadID || !phase.isRunning { return automationApproval ? .pendingApproval : nil }
         if pendingToolApproval != nil { return .pendingApproval }
         return pendingAgentQuestion != nil ? .awaitingInput : .working
@@ -963,7 +1024,8 @@ final class WorkspaceModel: ObservableObject {
 
     /// When the thread's running turn started, open or in the background.
     func workingSince(_ threadID: UUID) -> Date? {
-        turnStatus(of: threadID) == nil ? nil : turnStartTimes[threadID]
+        if workingSubagentThreads.contains(threadID) { return panelThread(threadID)?.thread.providerSubagent?.startedAt }
+        return turnStatus(of: threadID) == nil ? nil : turnStartTimes[threadID]
     }
 
     /// Clears the unsent message a thread keeps while another thread is open, as T3 Code's Discard draft does from
@@ -983,13 +1045,15 @@ final class WorkspaceModel: ObservableObject {
     var canOpenModelSettings: Bool { startupFailure == nil }
 
     func openSettings(_ page: SettingsPage = .general, anchor: SettingsAnchor? = nil, projectID: UUID? = nil,
-                      focusDestination: Bool = false, keybinding: KeybindingCommand? = nil) {
+                      focusDestination: Bool = false, keybinding: KeybindingCommand? = nil,
+                      automationTaskID: UUID? = nil) {
         guard settingsRequest == nil else { return }
         // Settings opens for all projects, like T3 Code; only the Projects page starts on the current one.
         let project = projects.first { $0.id == (projectID ?? (page == .project ? self.project?.id : nil)) }
         guard page != .project || project != nil else { return }
         settingsRequest = SettingsRequest(page: page, anchor: anchor, projectID: project?.id,
-                                          focusDestination: focusDestination, keybinding: keybinding)
+                                          focusDestination: focusDestination, keybinding: keybinding,
+                                          automationTaskID: automationTaskID)
     }
 
     func openSettingsLink(_ url: URL) -> Bool {
@@ -1132,8 +1196,9 @@ final class WorkspaceModel: ObservableObject {
     func composerThreadCandidates(excluding threadID: UUID?) -> [ComposerThreadMention] {
         threadProjects.flatMap { project in
             project.conversations.compactMap { thread in
+                // A provider's own subagent keeps only its transcript snapshot, which read_thread cannot open.
                 guard thread.id != threadID, !thread.archived, thread.isDraft != true,
-                      thread.importedPiSessionID == nil else { return nil }
+                      thread.importedPiSessionID == nil, thread.providerSubagent?.nativeID == nil else { return nil }
                 return ComposerThreadMention(id: thread.id, projectID: project.id, title: thread.title,
                                              lastActive: thread.lastActiveAt)
             }
@@ -1150,7 +1215,8 @@ final class WorkspaceModel: ObservableObject {
     private func readableThread(_ threadID: UUID, in projectID: UUID) -> PiThreadContext? {
         guard let store, let project = threadProjects.first(where: { $0.id == projectID }),
               let thread = project.conversations.first(where: { $0.id == threadID }),
-              thread.isDraft != true, thread.importedPiSessionID == nil else { return nil }
+              thread.isDraft != true, thread.importedPiSessionID == nil, thread.providerSubagent?.nativeID == nil
+        else { return nil }
         return PiThreadContext(threadID: thread.id, title: thread.title,
                                sessionDir: store.history(project: project.id, conversation: thread.id).path)
     }
@@ -1181,6 +1247,72 @@ final class WorkspaceModel: ObservableObject {
     private func addNotice(_ notice: PiNotice, to threadID: UUID, after messageID: String?) {
         guard !notice.message.isEmpty else { return }
         threadNotices[threadID, default: []].append(ThreadNotice(notice: notice, afterMessageID: messageID))
+    }
+
+    /// The thread's context window for its details card, as T3 Code derives it: the newer of its agent's latest
+    /// reading and latest finished compaction, while the thread still runs on that agent's provider. A fork that has
+    /// no reading of its own yet reads its parent's from the fork point, while it runs on the parent's provider.
+    func contextUsage(of thread: Conversation, provider: Provider) -> ThreadContextUsage? {
+        let own = threadContextRecords[thread.id].flatMap { $0.provider == provider ? $0 : nil }
+        var reading = own?.reading
+        if reading == nil, let source = thread.forkOrigin?.sourceContext, source.provider == provider {
+            reading = source.reading
+        }
+        return ThreadContextRecord.usage(reading: reading, compaction: own?.compaction)
+    }
+
+    /// A reading from the thread's agent, or nil when its session started over without its context, as a fresh
+    /// session starts T3 Code's thread on a new provider thread with no usage.
+    private func recordContextUsage(_ usage: ThreadContextUsage?, of threadID: UUID?, provider: Provider?) {
+        guard let threadID else { return }
+        guard let provider, let usage else { return setContextRecord(nil, for: threadID) }
+        var record = contextRecord(of: threadID, on: provider)
+        record.reading = .init(usage: usage, at: record.nextTime(after: now()))
+        setContextRecord(record, for: threadID)
+    }
+
+    private func recordContextCompaction(afterTokens: Int?, of threadID: UUID?, provider: Provider?) {
+        guard let threadID, let provider else { return }
+        var record = contextRecord(of: threadID, on: provider)
+        record.compaction = .init(afterTokens: afterTokens, at: record.nextTime(after: now()))
+        setContextRecord(record, for: threadID)
+    }
+
+    private func recordContextWindow(model: String, tokens: Int, provider: Provider?) {
+        guard let provider, !model.isEmpty, tokens > 0 else { return }
+        reportedContextWindows[provider, default: [:]][model] = tokens
+    }
+
+    /// The thread's record on `provider`: a reading or compaction from another provider starts it again.
+    private func contextRecord(of threadID: UUID, on provider: Provider) -> ThreadContextRecord {
+        threadContextRecords[threadID].flatMap { $0.provider == provider ? $0 : nil } ?? ThreadContextRecord(provider: provider)
+    }
+
+    private func setContextRecord(_ record: ThreadContextRecord?, for threadID: UUID) {
+        guard threadContextRecords[threadID] != record else { return }
+        threadContextRecords[threadID] = record
+        contextUsageSave?.cancel()
+        contextUsageSave = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            self?.saveContextUsage()
+        }
+    }
+
+    /// Saves the records of the threads the workspace still has. Streaming readings come in bursts, so saving waits
+    /// for a second without one; quitting saves at once.
+    private func saveContextUsage() {
+        contextUsageSave?.cancel()
+        contextUsageSave = nil
+        let threads = Set(workspace.projects.flatMap(\.conversations).map(\.id))
+        try? store?.saveContextUsage(threadContextRecords.filter { threads.contains($0.key) })
+    }
+
+    /// The parent's reading at a fork point: what T3 Code hands a fork from a finished run, here the parent's latest
+    /// reading when the fork starts from its latest reply.
+    private func forkSourceContext(of source: Conversation, at messageID: String) -> ThreadContextRecord? {
+        guard messages.last(where: { $0.role == .assistant })?.id == messageID,
+              let record = threadContextRecords[source.id], let reading = record.reading else { return nil }
+        return ThreadContextRecord(provider: record.provider, reading: reading)
     }
 
     /// `/clear` (T3 Code's fresh session): the thread has messages and no approval or question waits.
@@ -1247,11 +1379,13 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func shutdown(keepingQueue: Bool = false) {
+        if let thread = connectedThread?.threadID, process != nil { settleProviderSubagents(of: thread) }
         cancelPullRequestCalls(for: connectedThread?.threadID)
         cancelDelegationCalls(for: connectedThread?.threadID)
         cancelAutomationCalls(for: connectedThread?.threadID)
         stopTimeout?.cancel()
         stopTimeout = nil
+        endAgentSessionDisconnect()
         rejectPendingThreadLink()
         process?.close()
         process = nil
@@ -1301,6 +1435,9 @@ final class WorkspaceModel: ObservableObject {
         for id in automationCalls.keys { cancelAutomationCall(id) }
         for run in agentGuideRuns.values { run.cancel() }
         shutdown()
+        // A message still waiting for its thread's worker goes back to that thread's composer.
+        for id in Array(threadPanelPrompts.keys) { restoreThreadPanelPrompt(id) }
+        threadPanelSessions.removeAll()
         for turn in parkedTurns.values { turn.worker.close() }
         parkedTurns.removeAll()
         backgroundTurns.removeAll()
@@ -1309,6 +1446,7 @@ final class WorkspaceModel: ObservableObject {
         agentStatusCheck?.close()
         agentStatusCheck = nil
         providerLimits.cancel()
+        if contextUsageSave != nil { saveContextUsage() }
         return true
     }
 
@@ -1330,6 +1468,20 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    /// `save` for a thread action T3 Code reports in a toast: a failure shows there, under `title`.
+    @discardableResult
+    private func save(failure title: String, _ edit: (inout Workspace) -> Void) -> Bool {
+        var updated = workspace
+        edit(&updated)
+        do {
+            try persist(updated)
+            return true
+        } catch {
+            toasts.error(title, error)
+            return false
+        }
+    }
+
     private func persist(_ state: Workspace, navigation: NavigationChange = .visit) throws {
         var updated = state
         guard let store else { throw WorkspaceError("Could not open the workspace.") }
@@ -1340,6 +1492,7 @@ final class WorkspaceModel: ObservableObject {
         if updated.selectedProject != workspace.selectedProject, let visited = updated.activeProject ?? workspace.activeProject {
             updated.lastUsedProject = visited.id
         }
+        updated.removeAutomationsOfMissingThreads()
         try store.save(updated)
         composerSave?.cancel()
         composerSave = nil
@@ -1796,7 +1949,7 @@ final class WorkspaceModel: ObservableObject {
     @discardableResult
     func renameProject(_ id: UUID, title: String) -> Bool {
         guard let index = workspace.projects.firstIndex(where: { $0.id == id && $0.detached != true }) else { return false }
-        return save { $0.projects[index].title = title }
+        return save(failure: String(localized: "Failed to rename project")) { $0.projects[index].title = title }
     }
 
     func setProjectIcon(_ icon: ProjectIcon?, for id: UUID) throws {
@@ -2098,12 +2251,14 @@ final class WorkspaceModel: ObservableObject {
               let thread = workspace.projects[index].conversations.first(where: { $0.id == id }) else { return false }
         let path = workspace.projects[index].path
         let folder = URL(fileURLWithPath: path, isDirectory: true)
+        let failure = String(localized: "Could not turn thread into a project")
         guard folder.resolvingSymlinksInPath().path == path,
               (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
-            error = String(localized: "The thread’s workspace folder is no longer available.")
+            toasts.add(.error, title: failure,
+                       description: String(localized: "The thread’s workspace folder is no longer available."))
             return false
         }
-        return save {
+        return save(failure: failure) {
             $0.projects[index].kind = nil
             $0.projects[index].title = thread.title
             $0.projects[index].inSidebarScope = nil
@@ -2783,6 +2938,10 @@ final class WorkspaceModel: ObservableObject {
         makeGitHubReader(scope.directory)
     }
 
+    func gitHubReader(directory: String) -> GitHubReader {
+        makeGitHubReader(directory)
+    }
+
     func linkedGitHubReader(in scope: ThreadGitHubScope) -> GitHubReader {
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: scope.directory, isDirectory: &isDirectory)
@@ -2900,6 +3059,106 @@ final class WorkspaceModel: ObservableObject {
         if conversation?.id == id { showArchive = conversation?.archived == true }
     }
 
+    /// What Merge back takes from the open fork: its messages since the fork point through its latest finished
+    /// turn. Nil while a turn runs or before one finished (T3 Code's finished run).
+    var mergeBackSource: MergeBack.Source? {
+        guard let thread = conversation, let origin = thread.forkOrigin else { return nil }
+        return MergeBack.source(in: messages, after: origin.messageID,
+                                running: phase.isRunning || turnStatus(of: thread.id) != nil)
+    }
+
+    /// T3 Code's thread.merge_back from the open fork, which is not a git merge: its conversation since the fork
+    /// point waits for the parent's next turn, and the parent opens. A refusal shows T3 Code's toast, which
+    /// replaces the one from the previous attempt.
+    func mergeBack() {
+        if let toast = mergeBackFailureToast { toasts.close(toast) }
+        mergeBackFailureToast = nil
+        do {
+            openForkLink(try queueMergeBack())
+        } catch {
+            mergeBackFailureToast = toasts.add(.error, title: String(localized: "Could not merge back"))
+        }
+    }
+
+    /// Adds the pending merge-back to the parent, after T3 Code's checks, and supersedes the parent's earlier
+    /// pending one from this fork. Returns the parent.
+    func queueMergeBack() throws -> UUID {
+        guard let fork = conversation, let origin = fork.forkOrigin, let p = selectedProjectIndex else {
+            throw WorkspaceError("This thread is not a fork of the target thread.")
+        }
+        let project = workspace.projects[p]
+        guard let t = project.conversations.firstIndex(where: { $0.id == origin.threadID }),
+              !project.conversations[t].archived else {
+            throw WorkspaceError("The target thread is archived or deleted.")
+        }
+        let target = project.conversations[t]
+        // Its turn, open or in the background, and every turn waiting to start in it.
+        if turnStatus(of: target.id) != nil || parkedTurns[target.id] != nil || threadPanelPrompts[target.id] != nil
+            || !(target.queuedMessages ?? []).isEmpty || !(target.pullRequestWakes ?? []).isEmpty
+            || target.automationRun?.stage.isQueued == true
+            || pendingDelegationDelivery(ThreadKey(projectID: project.id, threadID: target.id)) != nil {
+            throw WorkspaceError("Finish or stop the target thread's active work and clear its queue before merging back.")
+        }
+        let transfers = target.contextTransfers ?? []
+        if transfers.contains(where: { $0.status == .pending && $0.sourceThreadID != fork.id }) {
+            throw WorkspaceError(
+                "The target thread already has pending context from another side chat or fork. Send a message there first.")
+        }
+        guard let source = mergeBackSource else {
+            throw WorkspaceError("Complete a run in this fork before merging it back")
+        }
+        let id = UUID()
+        let date = now()
+        var updated = workspace
+        updated.projects[p].conversations[t].contextTransfers = transfers.map { transfer in
+            guard transfer.status == .pending, transfer.sourceThreadID == fork.id else { return transfer }
+            var superseded = transfer
+            superseded.status = .superseded
+            superseded.error = "Superseded by merge-back transfer \(id.uuidString)."
+            superseded.context = nil
+            superseded.updatedAt = date
+            return superseded
+        } + [ContextTransfer(id: id, type: .mergeBack, sourceThreadID: fork.id, targetThreadID: target.id,
+                             sourcePoint: .init(threadID: fork.id, messageID: source.endMessageID),
+                             basePoint: .init(threadID: target.id, messageID: origin.messageID), status: .pending,
+                             context: MergeBack.context(forkID: fork.id, items: source.items),
+                             createdAt: date, updatedAt: date)]
+        try persist(updated, navigation: .replace)
+        return target.id
+    }
+
+    /// The merge-back `key`'s next turn takes. T3 Code hands it to the target's next run; a run that starts a fresh
+    /// session or opens with a slash command leaves it for the one after.
+    private func pendingMergeBack(for key: ThreadKey, text: String, freshContext: Bool)
+        -> (id: UUID, handoff: PiContextHandoff)? {
+        guard !freshContext, !MergeBack.isSlashCommand(text),
+              let thread = workspace.projects.first(where: { $0.id == key.projectID })?
+                  .conversations.first(where: { $0.id == key.threadID }),
+              let transfer = thread.contextTransfers?.last(where: { $0.status == .pending }),
+              let context = transfer.context else { return nil }
+        return (transfer.id, PiContextHandoff(context: context,
+                                              thread: readableThread(transfer.sourceThreadID, in: key.projectID)))
+    }
+
+    /// Sends a turn's prompt with the merge-back context the turn takes, then marks that merge-back consumed.
+    private func sendPrompt(_ prompt: SendPrompt, to worker: any PiConnection, in key: ThreadKey?) throws {
+        var prompt = prompt
+        let mergeBack = key.flatMap {
+            pendingMergeBack(for: $0, text: prompt.text, freshContext: prompt.freshContext == true)
+        }
+        prompt.contextHandoff = mergeBack?.handoff
+        try worker.send(prompt)
+        guard let key, let mergeBack else { return }
+        let date = now()
+        try? savePullRequestThread(key) { thread in
+            guard let index = thread.contextTransfers?.firstIndex(where: { $0.id == mergeBack.id }) else { return }
+            thread.contextTransfers?[index].status = .consumed
+            thread.contextTransfers?[index].context = nil
+            thread.contextTransfers?[index].updatedAt = date
+            thread.contextTransfers?[index].consumedAt = date
+        }
+    }
+
     func canForkResponse(_ message: ChatMessage) -> Bool {
         message.canFork == true && phase == .ready && !operationsInProgress && canUseQueue && queueEdit == nil
             && conversation?.workingLocation.needsWorktree == false
@@ -2911,7 +3170,8 @@ final class WorkspaceModel: ObservableObject {
         let destination = PendingConversationHistory(projectID: project.id, threadID: UUID())
         let child = Conversation(id: destination.threadID, title: source.title + " fork",
                                  lastActiveAt: Date(), location: source.location, isDraft: false,
-                                 forkOrigin: .init(threadID: source.id, messageID: messageID),
+                                 forkOrigin: .init(threadID: source.id, messageID: messageID,
+                                                   sourceContext: forkSourceContext(of: source, at: messageID)),
                                  modelSelection: source.modelSelection, historyModel: connectedModel)
         do {
             try store.prepareHistory(destination, in: workspace)
@@ -2982,7 +3242,7 @@ final class WorkspaceModel: ObservableObject {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, let p = workspace.projects.firstIndex(where: { $0.id == projectID }),
               let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == id }) else { return }
-        save { $0.projects[p].conversations[t].title = title }
+        save(failure: String(localized: "Failed to rename thread")) { $0.projects[p].conversations[t].title = title }
     }
 
     func canChangeArchive(for id: UUID) -> Bool {
@@ -3139,15 +3399,17 @@ final class WorkspaceModel: ObservableObject {
     @discardableResult
     func snooze(_ target: ThreadSnoozeTarget, preset: ThreadSnoozeSchedule.Preset) -> Bool {
         let current = now()
+        let deadline = preset.deadline(at: current)
+        guard ThreadSnoozeSchedule.isFuture(deadline, after: current) else {
+            toasts.add(.warning, title: String(localized: "Could not snooze thread"),
+                       description: String(localized: "That snooze time has passed. Choose another time."))
+            return false
+        }
         do {
-            let deadline = preset.deadline(at: current)
-            guard ThreadSnoozeSchedule.isFuture(deadline, after: current) else {
-                throw WorkspaceError("That snooze time has passed. Choose another time.")
-            }
             try snooze(target, until: deadline)
             return true
         } catch {
-            self.error = error.localizedDescription
+            toasts.error(String(localized: "Failed to snooze thread"), error)
             return false
         }
     }
@@ -3195,7 +3457,7 @@ final class WorkspaceModel: ObservableObject {
     func wakeThread(_ target: ThreadSnoozeTarget, until deadline: Date) {
         guard let (p, t) = snoozeIndices(target),
               workspace.projects[p].conversations[t].snoozeStatus(at: now()) == .snoozed(until: deadline) else { return }
-        save { $0.projects[p].conversations[t].snoozedUntil = nil }
+        save(failure: String(localized: "Failed to wake thread")) { $0.projects[p].conversations[t].snoozedUntil = nil }
     }
 
     func dismissWoke(_ target: ThreadSnoozeTarget, at deadline: Date) {
@@ -3529,7 +3791,7 @@ final class WorkspaceModel: ObservableObject {
         let request = AgentProbeRequest(type: .status, agents: probes)
         let worker: any PiConnection
         do {
-            worker = try makeAgentProcess("agent-status.mjs", FileManager.default.homeDirectoryForCurrentUser.path)
+            worker = try makeAgentProcess("agent-status.mjs", FileManager.default.homeDirectoryForCurrentUser.path, nil)
         } catch {
             return
         }
@@ -3895,7 +4157,10 @@ final class WorkspaceModel: ObservableObject {
             }
             return true
         } catch {
-            self.error = error.localizedDescription
+            let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = message.isEmpty ? String(localized: "Try again.") : message
+            toasts.add(.error, title: String(localized: "Could not apply model selection"),
+                       description: String(localized: "This model pick was not saved. \(detail)"))
             return false
         }
     }
@@ -4273,8 +4538,8 @@ final class WorkspaceModel: ObservableObject {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
-        let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", folder.path)
-            : try makeProcess(store.config, folder.path)
+        let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", folder.path, nil)
+            : try makeProcess(store.config, folder.path, nil)
         defer { worker.close() }
         let (events, responses) = AsyncStream<PiEvent>.makeStream()
         defer { responses.finish() }
@@ -4318,8 +4583,8 @@ final class WorkspaceModel: ObservableObject {
         if config.provider == .copilot {
             throw WorkspaceError("GitHub Copilot can’t write commit messages. Choose another model under Settings › Source control & issues.")
         }
-        let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", context.checkout.root)
-            : try makeProcess(store.config, context.checkout.root)
+        let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", context.checkout.root, nil)
+            : try makeProcess(store.config, context.checkout.root, nil)
         defer { worker.close() }
         let (events, input) = AsyncStream<PiEvent>.makeStream()
         defer { input.finish() }
@@ -4347,6 +4612,69 @@ final class WorkspaceModel: ObservableObject {
         throw WorkspaceError("The Pi helper exited while generating the commit message. Try again or enter a message.")
     }
 
+    /// Thread details' Git actions: a pull request's title and body from the branch's commits and diff, written by
+    /// the commit writing model as T3 Code's `generatePrContent` does.
+    func generatePullRequestContent(base: String, head: String, range: GitRangeContext, directory: String,
+                                    writing: CommitWritingSettings, inheritedModel: ModelSettings)
+        async throws -> (title: String, body: String) {
+        guard let store else { throw WorkspaceError("Open a workspace before generating a commit message.") }
+        var inherited = inheritedModel
+        inherited.thinkingLevel = nil
+        inherited.options = nil
+        let config = try (writing.writerModel.map(selectableModel) ?? inherited).validated()
+        try Task.checkCancellation()
+        if config.provider == .copilot {
+            throw WorkspaceError("GitHub Copilot can’t write pull request descriptions. Choose another model under Settings › Source control & issues.")
+        }
+        let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", directory, nil)
+            : try makeProcess(store.config, directory, nil)
+        defer { worker.close() }
+        let (events, input) = AsyncStream<PiEvent>.makeStream()
+        defer { input.finish() }
+        worker.onEvent = { input.yield($0) }
+        worker.onClose = { input.finish() }
+        try worker.send(GeneratePullRequestContent(config: config, baseBranch: base, headBranch: head,
+                                                   commitSummary: range.commitSummary, diffSummary: range.diffSummary,
+                                                   diffPatch: range.diffPatch,
+                                                   runtime: config.provider.isAgent
+                                                     ? workspace.preferences(for: config.provider).agentRuntime : nil))
+        for await event in events {
+            try Task.checkCancellation()
+            switch event {
+            case let .credential(id, read):
+                try replyToCredential(id, read: read, account: config.account, worker: worker)
+            case let .pullRequestContent(title, body):
+                return (title, body)
+            case let .fatal(message):
+                throw WorkspaceError(message)
+            default:
+                break
+            }
+        }
+        try Task.checkCancellation()
+        throw WorkspaceError("The helper exited while writing the pull request description. Try again.")
+    }
+
+    /// T3 Code's `pr.state === "open"` for the Git actions: the open thread links or found an open pull request
+    /// whose head is `branch`.
+    func hasOpenPullRequest(branch: String) -> Bool {
+        guard let scope = gitHubScope else { return false }
+        let tracked = Set(branchLinks(in: scope).map(\.reference))
+        return selectedPullRequestLinks(in: scope).contains { link in
+            let snapshot = pullRequestStatus(for: link).snapshot
+            if let state = snapshot?.state, state != .open && state != .draft { return false }
+            return tracked.contains(link.reference) || snapshot?.headBranch == branch
+        }
+    }
+
+    /// Links a pull request the Git actions opened, or found already open, to its thread, as `pull_request_create`
+    /// does.
+    func linkGitActionsPullRequest(_ details: GitHubPullRequestDetails, created: Bool, projectID: UUID, threadID: UUID) throws {
+        try savePullRequestThread(ThreadKey(projectID: projectID, threadID: threadID)) {
+            $0.setPullRequestLink(details, source: created ? .created : .branch, at: now())
+        }
+    }
+
     private func runGitMutation<T>(_ operation: () async throws -> T) async throws -> T {
         gitMutationInProgress = true
         defer {
@@ -4368,6 +4696,11 @@ final class WorkspaceModel: ObservableObject {
             return
         }
         guard let process, let conversation else { return }
+        // T3 Code refuses a fresh session while a merge-back waits for this thread's next turn.
+        if freshSessionArmed, conversation.contextTransfers?.contains(where: { $0.status == .pending }) == true {
+            error = String(localized: "Send a message without /clear to apply the merged context first.")
+            return
+        }
         let text = promptText
         let attachments = conversation.composerAttachments
         let submissionID = attachments == nil ? nil : UUID()
@@ -4380,6 +4713,10 @@ final class WorkspaceModel: ObservableObject {
                     $0.worktreeLaunch = launch
                 }
                 try startWorktreeLaunch(launch, in: conversation)
+                return
+            }
+            if compactsBeforeSending(text, at: now()) {
+                try compactBeforeSending(text, attachments: attachments, in: conversation, using: process)
                 return
             }
             let submission = Conversation.ComposerSubmission(
@@ -4644,7 +4981,7 @@ final class WorkspaceModel: ObservableObject {
                             try Task.checkCancellation()
                             try saveThread(thread.id) { $0.worktreeLaunch?.checkout = checkout }
                         }
-                        return try await git.createWorktree(checkout, legacy: launch.id == nil)
+                        return try await git.createWorktreeRecordingBase(checkout, legacy: launch.id == nil)
                     }
                     location = .worktree(path: path, base: base)
                 }
@@ -4751,16 +5088,25 @@ final class WorkspaceModel: ObservableObject {
 
     private func beginTurn(_ text: String, using process: any PiConnection, queuedID: UUID? = nil,
                            skippingCompaction: Bool = false, submissionID: UUID? = nil,
-                           attachments: [ComposerAttachment]? = nil, watchWake: Bool = false, turnID: UUID = UUID()) throws {
+                           attachments: [ComposerAttachment]? = nil, watchWake: Bool = false, turnID: UUID = UUID(),
+                           freshContext: Bool = false, automationTaskID: UUID? = nil,
+                           idleCompaction: IdleCompactionReason? = nil) throws {
         let thread = connectedThread?.threadID ?? conversation?.id
-        // Read once: a /clear armed while this message is on its way belongs to the next one.
-        let fresh = !watchWake && (thread.map { freshSessionThreads.contains($0) } ?? false)
+        // Read once: a /clear armed while this message is on its way belongs to the next one. An idle compaction
+        // leaves it for the message after.
+        let armed = !watchWake && idleCompaction == nil && (thread.map { freshSessionThreads.contains($0) } ?? false)
         let mentioned = threadContexts(in: text)
-        try process.send(SendPrompt(turnID: turnID, text: text, queuedID: queuedID,
-                                    skipCompaction: skippingCompaction ? true : nil, submissionID: submissionID,
-                                    attachments: attachments, freshContext: fresh ? true : nil,
-                                    threadContexts: mentioned.isEmpty ? nil : mentioned))
-        if fresh, let thread { freshSessionThreads.remove(thread) }
+        try sendPrompt(SendPrompt(turnID: turnID, text: text, queuedID: queuedID,
+                                  skipCompaction: skippingCompaction ? true : nil, submissionID: submissionID,
+                                  attachments: attachments, freshContext: armed || freshContext ? true : nil,
+                                  threadContexts: mentioned.isEmpty ? nil : mentioned,
+                                  automationTaskID: automationTaskID, idleCompaction: idleCompaction),
+                       to: process, in: connectedThread ?? openThreadKey)
+        if armed, let thread { freshSessionThreads.remove(thread) }
+        if let thread {
+            cancelIdleCompaction(thread)
+            if idleCompaction != nil { silentCompactionThreads.insert(thread) } else { silentCompactionThreads.remove(thread) }
+        }
         activeTurnID = turnID
         if let thread = connectedThread?.threadID ?? conversation?.id { turnStartTimes[thread] = now() }
         setPartial("")
@@ -4906,6 +5252,102 @@ final class WorkspaceModel: ObservableObject {
         connect(keepingThread: false)
     }
 
+    /// The open thread has an agent process running for it (T3 Code's live provider session).
+    var hasLiveAgentSession: Bool {
+        process != nil && connectedThread != nil && connectedThread == openThreadKey && phase != .closed
+    }
+
+    /// T3 Code offers Disconnect agent session whenever the thread has a live session, a running turn included, and
+    /// holds it only while a disconnect is under way (here also while the new process opens). tncode also waits for
+    /// what uses the open process itself: a fork, a thread link, and a new worktree handing over its first message.
+    var canDisconnectAgentSession: Bool {
+        hasLiveAgentSession && phase != .connecting && agentSessionDisconnect == nil && forkRequest == nil &&
+            pendingThreadLink == nil && !preparingWorktree && worktreeTask == nil
+    }
+
+    /// A disconnect waits for the open thread's turn to end.
+    var isDisconnectingAgentSession: Bool { agentSessionDisconnect != nil }
+
+    /// T3 Code's failure for a turn whose agent session closed under it.
+    static var disconnectedTurnFailure: String {
+        String(localized: "The provider event stream closed unexpectedly. Retry the turn; if it keeps failing, check the provider and server logs.")
+    }
+
+    /// T3 Code's Disconnect agent session: ends the open thread's agent process and opens the thread again on its
+    /// saved session, so the next message resumes the conversation in a new process. Nothing is deleted.
+    ///
+    /// A running turn ends first, as T3 Code ends it when the session goes: its reply so far stays. Codex shares one
+    /// app-server between threads in T3 Code, so there the turn is interrupted, as Stop interrupts it, and the queue
+    /// goes on in the new process; every other agent's session closes under the turn, so the turn fails and the queue
+    /// is held.
+    func disconnectAgentSession() {
+        if let toast = disconnectFailureToast { toasts.close(toast) }
+        disconnectFailureToast = nil
+        guard canDisconnectAgentSession, let process else {
+            disconnectFailureToast = toasts.add(.error, title: String(localized: "Could not disconnect agent session"))
+            return
+        }
+        guard phase.isRunning, let turnID = activeTurnID else {
+            connect(keepingThread: true, reopeningForSettings: true)
+            return
+        }
+        // Stopped already, the turn keeps Stop's ending.
+        let disconnect = AgentSessionDisconnect(turnID: turnID,
+                                                interrupts: connectedModel?.provider == .codex || phase != .running,
+                                                queuePaused: queueDelivery.paused)
+        agentSessionDisconnect = disconnect
+        // Nothing more goes to the turn that is ending.
+        queueDelivery.paused = true
+        if phase == .stopTimedOut {
+            forceAgentSessionDisconnect(disconnect)
+            return
+        }
+        if phase == .running {
+            cancelPullRequestCalls(for: connectedThread?.threadID)
+            cancelAutomationCalls(for: connectedThread?.threadID)
+            pendingToolApproval = nil
+            pendingAgentQuestion = nil
+            do {
+                try process.send(CancelPrompt(turnID: turnID))
+            } catch {
+                forceAgentSessionDisconnect(disconnect)
+                return
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        agentSessionDisconnectTimeout = Task { [weak self, weak process] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, let process, self.process === process,
+                  self.agentSessionDisconnect?.turnID == turnID else { return }
+            self.forceAgentSessionDisconnect(disconnect)
+        }
+    }
+
+    private func endAgentSessionDisconnect() {
+        agentSessionDisconnectTimeout?.cancel()
+        agentSessionDisconnectTimeout = nil
+        if agentSessionDisconnect != nil { agentSessionDisconnect = nil }
+    }
+
+    /// The process did not end its turn in time, or could not be told to: it closes with the turn still open, as T3
+    /// Code closes a session under a turn, and the thread opens again on its saved session.
+    private func forceAgentSessionDisconnect(_ disconnect: AgentSessionDisconnect) {
+        endAgentSessionDisconnect()
+        let failure = disconnect.interrupts ? nil : Self.disconnectedTurnFailure
+        if let thread = connectedThread {
+            delegationBackgroundStarts.remove(thread.threadID)
+            finishLocalDelegation(thread: thread, runID: activeTurnID, error: failure, history: nil,
+                                  cancelled: disconnect.interrupts)
+            if let turnID = activeTurnID {
+                finishAutomationTurn(thread, turnID: turnID, failure: failure, completed: false)
+            }
+            if !workspaceViewed { recordUnseenTurnEnd(thread, failed: failure != nil) }
+        }
+        if let failure { error = failure }
+        queueDelivery.paused = failure != nil || disconnect.queuePaused
+        connect(keepingThread: true, reopeningForSettings: true)
+    }
+
     /// `reopeningForSettings` restarts Pi for a model, effort or permission change without a loading state.
     private func connect(keepingThread: Bool, reopeningForSettings reopening: Bool = false) {
         guard worktreeTask == nil, forkRequest == nil else { return }
@@ -4922,6 +5364,11 @@ final class WorkspaceModel: ObservableObject {
                 resume(parked)
                 return
             }
+        }
+        // A provider's own subagent is driven by its parent's agent: it opens on its conversation, without an agent.
+        if conversation.providerSubagent?.nativeID != nil {
+            messages = providerSubagentTranscript(conversation.id, projectID: project.id)
+            return
         }
         if conversation.workingLocation.needsWorktree,
            workspace.delegatedTasks?.contains(where: { $0.childThreadID == conversation.id }) == true { return }
@@ -4981,15 +5428,23 @@ final class WorkspaceModel: ObservableObject {
                                     pullRequestTools: !imported && !thread.archived && !thread.workingLocation.needsWorktree
                                         && thread.automationRun?.context == nil && config?.supportsTools == true,
                                     automationTools: !imported && !thread.archived && !project.isScratch &&
-                                        thread.automationRun == nil && thread.delegatedPermission == nil && config?.supportsTools == true,
+                                        thread.allowsAutomationTools && config?.supportsTools == true,
                                     automationContext: automationContext,
                                     delegationTools: !imported && !thread.archived && !thread.workingLocation.needsWorktree
                                         && thread.automationRun?.context == nil && config?.supportsTools == true,
                                     interactionMode: thread.delegatedInteractionMode,
                                     launchArgs: config?.provider.isAgent == true ? nil : try launchArguments(for: config),
-                                    runtime: config.flatMap {
-                                        $0.provider.isAgent ? workspace.preferences(for: $0.provider).agentRuntime : nil
-                                    })
+                                    runtime: config.flatMap { agentRuntime(for: $0.provider) },
+                                    contextWindows: config.flatMap { reportedContextWindows[$0.provider] })
+    }
+
+    /// How a thread's agent program starts: its instance's runtime, and Claude's Compact idle threads resolved against
+    /// the default in Settings › Providers › Advanced, which answers Claude Code's resume prompt.
+    private func agentRuntime(for provider: Provider) -> AgentRuntime? {
+        guard provider.isAgent else { return nil }
+        var runtime = workspace.preferences(for: provider).agentRuntime
+        if provider == .claude { runtime.idleCompaction = workspace.idleCompactionMode(for: provider).rawValue }
+        return runtime
     }
 
     /// The Launch arguments of the instance a session runs on.
@@ -5003,8 +5458,12 @@ final class WorkspaceModel: ObservableObject {
 
     private func conversationWorker(_ store: WorkspaceStore, command: OpenConversation) throws -> any PiConnection {
         // Codex, Claude and GitHub Copilot run on their own program, as T3 Code runs them.
-        if command.config?.provider.isAgent == true { return try makeAgentProcess("agent-worker.mjs", command.cwd) }
-        return try makeProcess(store.config, command.config == nil ? store.root.path : command.cwd)
+        // What the thread's agent runs carries the thread, for Thread details' Servers.
+        let thread = UUID(uuidString: command.threadID)
+        if command.config?.provider.isAgent == true {
+            return try makeAgentProcess("agent-worker.mjs", command.cwd, thread)
+        }
+        return try makeProcess(store.config, command.config == nil ? store.root.path : command.cwd, thread)
     }
 
     private func attach(_ worker: any PiConnection, command: OpenConversation) {
@@ -5062,6 +5521,7 @@ final class WorkspaceModel: ObservableObject {
     private func installParkedTurn(_ turn: ParkedTurn) {
         let thread = turn.thread
         let worker = turn.worker
+        cancelIdleCompaction(thread.threadID)
         worker.onEvent = { [weak self, weak worker] event in
             guard let self, let worker, let parked = self.parkedTurns[thread.threadID], parked.worker === worker else { return }
             self.receive(event, parked: parked)
@@ -5073,10 +5533,17 @@ final class WorkspaceModel: ObservableObject {
         }
         parkedTurns[thread.threadID] = turn
         backgroundTurns[thread.threadID] = turn.status
+        syncThreadPanel(thread.threadID)
     }
 
     /// Opening a thread whose turn is still running in the background picks that turn up.
     private func resume(_ turn: ParkedTurn) {
+        // A message the side panel sent waits in the composer: the open thread sends its own.
+        restoreThreadPanelPrompt(turn.thread.threadID)
+        // A compaction before the cache expires that has not gone out yet gives way to the thread the user opened.
+        if turn.phase == .connecting, idleCompactionStarts.remove(turn.thread.threadID) != nil {
+            silentCompactionThreads.remove(turn.thread.threadID)
+        }
         backgroundTurns[turn.thread.threadID] = nil
         bind(turn.worker, config: turn.model, permission: turn.permission)
         messages = turn.messages
@@ -5096,6 +5563,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func receive(_ event: PiEvent, parked turn: ParkedTurn) {
         let id = turn.thread.threadID
+        defer { syncThreadPanel(id) }
         switch event {
         case let .credential(requestID, read):
             guard let account = turn.model?.account else {
@@ -5114,6 +5582,10 @@ final class WorkspaceModel: ObservableObject {
                 deliverParkedDelegation(turn, history: history, supportsImages: supportsImages)
             } else if automationState(turn.thread)?.thread.automationRun?.stage.isQueued == true {
                 deliverParkedAutomation(turn, history: history, supportsImages: supportsImages)
+            } else if threadPanelPrompts[id] != nil {
+                deliverParkedPanelPrompt(turn, history: history, supportsImages: supportsImages)
+            } else if idleCompactionStarts.remove(id) != nil {
+                deliverParkedIdleCompaction(turn, history: history, supportsImages: supportsImages)
             } else {
                 deliverParkedPullRequestWake(turn, history: history, supportsImages: supportsImages)
             }
@@ -5155,6 +5627,18 @@ final class WorkspaceModel: ObservableObject {
             backgroundTurns[id] = turn.status
         case let .notice(notice):
             addNotice(notice, to: id, after: turn.messages.last?.id)
+        case let .contextUsage(usage):
+            recordContextUsage(usage, of: id, provider: turn.model?.provider)
+        case let .contextCompaction(afterTokens):
+            recordContextCompaction(afterTokens: afterTokens, of: id, provider: turn.model?.provider)
+        case let .contextWindow(model, tokens):
+            recordContextWindow(model: model, tokens: tokens, provider: turn.model?.provider)
+        case let .subagent(update):
+            receiveProviderSubagent(update, parent: turn.thread, provider: turn.model?.provider, after: turn.messages.last?.id)
+        case let .subagentMessage(message):
+            receiveProviderSubagentMessage(message, parent: turn.thread)
+        case let .subagentActivity(nativeID, text):
+            receiveProviderSubagentActivity(nativeID: nativeID, text: text, parent: turn.thread)
         case let .agentQuestion(request):
             guard turn.phase == .running, request.scope.turnID == turn.turnID, request.scope.threadID == id,
                   !request.questions.isEmpty || request.secret != nil, turn.question == nil else { return }
@@ -5184,15 +5668,20 @@ final class WorkspaceModel: ObservableObject {
             turn.queueDelivery.paused = true
         case let .finished(turnID, history, error, _):
             guard turnID == turn.turnID else { return }
+            let completed = turn.phase == .running
             reconcileDelegationDelivery(history, thread: turn.thread)
-            finishAutomationTurn(turn.thread, turnID: turnID, failure: error, completed: turn.phase == .running)
+            finishAutomationTurn(turn.thread, turnID: turnID, failure: error, completed: completed)
             reconcilePullRequestWakes(history, thread: turn.thread)
             saveTranscriptSnapshot(history, of: turn.thread)
             endParkedTurn(id, error: error, finalHistory: history)
+            armIdleCompaction(turn.thread, history: history, completed: completed && error == nil,
+                              provider: turn.model?.provider)
         case let .fatal(error):
             endParkedTurn(id, error: error)
-        case .sentAttachment, .compactionSkipped, .forked, .commitMessage, .reviewGuide, .extensionStatus,
-             .agentStatus, .statusDone:
+        case .resumeCompactionDismissed:
+            dismissResumeCompaction(for: turn.model?.provider)
+        case .sentAttachment, .compactionSkipped, .forked, .commitMessage, .reviewGuide, .pullRequestContent,
+             .extensionStatus, .agentStatus, .statusDone:
             break
         }
     }
@@ -5206,9 +5695,13 @@ final class WorkspaceModel: ObservableObject {
         cancelAutomationCalls(for: threadID)
         if let error { failAutomation(turn.thread, message: error) }
         turn.worker.close()
+        settleProviderSubagents(of: threadID)
         backgroundTurns[threadID] = nil
         turnStartTimes[threadID] = nil
-        if turn.phase != .connecting || error != nil {
+        idleCompactionStarts.remove(threadID)
+        // An idle compaction leaves no Done behind, only a failure (T3 Code's silent run).
+        let silent = silentCompactionThreads.remove(threadID) != nil
+        if (turn.phase != .connecting && !silent) || error != nil {
             let failed = error != nil || automationState(turn.thread)?.thread.automationRun?.stage == .failed
             recordUnseenTurnEnd(turn.thread, failed: failed)
         }
@@ -5220,6 +5713,8 @@ final class WorkspaceModel: ObservableObject {
         finishLocalDelegation(thread: turn.thread, runID: turn.turnID, error: error, history: finalHistory,
                               cancelled: turn.phase == .stopping || turn.phase == .stopTimedOut)
         if finalHistory != nil { drainDelegationDelivery(turn.thread) }
+        restoreThreadPanelPrompt(threadID)
+        syncThreadPanel(threadID, history: finalHistory ?? turn.messages)
     }
 
     /// How the thread's last turn ended, while the user hasn't viewed it since: the sidebar's Done or Failed.
@@ -5274,6 +5769,7 @@ final class WorkspaceModel: ObservableObject {
         let interruptedTurn = phase.isRunning ? connectedThread : nil
         if let thread = connectedThread {
             delegationBackgroundStarts.remove(thread.threadID)
+            silentCompactionThreads.remove(thread.threadID)
             finishLocalDelegation(thread: thread, runID: activeTurnID, error: message, history: nil,
                                   cancelled: phase == .stopping || phase == .stopTimedOut)
         }
@@ -5491,6 +5987,20 @@ final class WorkspaceModel: ObservableObject {
         case let .extensionStatus(key, text):
             extensionStatuses.removeAll { $0.key == key }
             if let text { extensionStatuses.append(ExtensionStatus(key: key, text: text)) }
+        case let .contextUsage(usage):
+            recordContextUsage(usage, of: connectedThread?.threadID, provider: connectedModel?.provider)
+        case let .contextCompaction(afterTokens):
+            recordContextCompaction(afterTokens: afterTokens, of: connectedThread?.threadID, provider: connectedModel?.provider)
+        case let .contextWindow(model, tokens):
+            recordContextWindow(model: model, tokens: tokens, provider: connectedModel?.provider)
+        case let .subagent(update):
+            if let parent = connectedThread {
+                receiveProviderSubagent(update, parent: parent, provider: connectedModel?.provider, after: messages.last?.id)
+            }
+        case let .subagentMessage(message):
+            if let parent = connectedThread { receiveProviderSubagentMessage(message, parent: parent) }
+        case let .subagentActivity(nativeID, text):
+            if let parent = connectedThread { receiveProviderSubagentActivity(nativeID: nativeID, text: text, parent: parent) }
         case let .agentQuestion(request):
             guard phase == .running, request.scope.turnID == activeTurnID,
                   request.scope.threadID == conversation?.id,
@@ -5532,17 +6042,28 @@ final class WorkspaceModel: ObservableObject {
                 self.error = error.localizedDescription
                 queueDelivery.paused = true
             }
-        case .commitMessage, .reviewGuide, .agentStatus, .statusDone:
+        case .resumeCompactionDismissed:
+            dismissResumeCompaction(for: connectedModel?.provider)
+        case .commitMessage, .reviewGuide, .pullRequestContent, .agentStatus, .statusDone:
             break
         case let .forked(threadID, error):
             finishFork(threadID, failure: error)
-        case let .finished(turnID, history, error, handled):
+        case let .finished(turnID, history, reportedError, handled):
             guard activeTurnID == turnID else { return }
-            let wasStopping = phase == .stopping || phase == .stopTimedOut
+            // The turn a Disconnect agent session ended: interrupted, or failed as T3 Code fails it.
+            let disconnect = agentSessionDisconnect?.turnID == turnID ? agentSessionDisconnect : nil
+            if let disconnect {
+                endAgentSessionDisconnect()
+                queueDelivery.paused = disconnect.queuePaused
+            }
+            let error = disconnect.map { $0.interrupts ? reportedError : reportedError ?? Self.disconnectedTurnFailure }
+                ?? reportedError
+            let wasStopping = phase == .stopping || phase == .stopTimedOut || disconnect?.interrupts == true
             reconcileDelegationDelivery(history, thread: connectedThread)
             cancelDelegationCalls(for: connectedThread?.threadID)
             if let connectedThread {
-                finishAutomationTurn(connectedThread, turnID: turnID, failure: error, completed: phase == .running)
+                finishAutomationTurn(connectedThread, turnID: turnID, failure: error,
+                                     completed: phase == .running && !wasStopping)
             }
             cancelPullRequestCalls(for: connectedThread?.threadID)
             cancelAutomationCalls(for: connectedThread?.threadID)
@@ -5572,9 +6093,14 @@ final class WorkspaceModel: ObservableObject {
                 finishLocalDelegation(thread: thread, runID: turnID, error: error, history: history,
                                       cancelled: wasStopping)
             }
-            if !workspaceViewed, let thread = connectedThread {
+            let silent = connectedThread.map { silentCompactionThreads.remove($0.threadID) != nil } ?? false
+            if !workspaceViewed, let thread = connectedThread, !silent || error != nil {
                 let failed = error != nil || automationState(thread)?.thread.automationRun?.stage == .failed
                 recordUnseenTurnEnd(thread, failed: failed)
+            }
+            if let thread = connectedThread {
+                armIdleCompaction(thread, history: history, completed: error == nil && !wasStopping,
+                                  provider: connectedModel?.provider)
             }
             if error != nil { wakeForRuntimeRequest() }
             reconcileComposerSubmission(in: history, ended: true, handled: handled && error == nil)
@@ -5585,11 +6111,14 @@ final class WorkspaceModel: ObservableObject {
             }
             if queueDelivery.paused { queueDelivery.skipAfterTurn = nil }
             releaseUnsentModel(in: history)
-            // Reopen the same history on the new model before the next queued turn.
-            if connectedModel != (try? effectiveModel.validated()) {
+            // Reopen the same history on the new model before the next queued turn, or on a new process after
+            // Disconnect agent session.
+            if disconnect != nil || connectedModel != (try? effectiveModel.validated()) {
                 connect(keepingThread: true, reopeningForSettings: true)
             } else {
                 drainQueue()
+                // A scheduled run that waited for this turn goes next, once the user's own queue has gone.
+                if let connectedThread, phase == .ready { _ = deliverSelectedAutomation(connectedThread, worker: worker) }
                 drainDelegationDelivery(connectedThread)
                 if error == nil { drainPullRequestWakes(connectedThread) }
             }
@@ -5605,6 +6134,8 @@ extension WorkspaceModel {
     var canStartSideChat: Bool {
         guard !gitMutationInProgress, !preparingWorktree, let parent = conversation, !parent.archived,
               parent.importedPiSessionID == nil,
+              // A provider's own subagent has no agent history of its own to start one from.
+              parent.providerSubagent?.nativeID == nil,
               parent.worktreeLaunch == nil, !parent.workingLocation.needsWorktree,
               // A side chat starts from the parent's history once its worker has reported it.
               !showsTranscriptSnapshot else { return false }
@@ -5658,7 +6189,7 @@ extension WorkspaceModel {
             }
             openSideChat(scope, sendDraft: sends, emptySlash: fromSlash && !sends ? draft : nil)
         } catch {
-            self.error = error.localizedDescription
+            toasts.add(.warning, title: String(localized: "Side chat not started"), description: ToastCenter.describe(error))
         }
     }
 
@@ -5709,14 +6240,15 @@ extension WorkspaceModel {
             )
             // A side chat on Codex, Claude or GitHub Copilot runs on that agent's program, with the parent's
             // conversation as text: their sessions can't be copied up to a message as Pi's can.
-            let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", cwd)
-                : try makeProcess(store.config, cwd)
+            let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", cwd, child.id)
+                : try makeProcess(store.config, cwd, child.id)
             session.process = worker
             session.error = nil
             session.phase = .connecting
             worker.onEvent = { [weak self, weak session, weak worker] event in
                 guard let self, let session, let worker, session.process === worker else { return }
-                self.receiveSideChat(event, session: session, worker: worker, account: config.account)
+                self.receiveSideChat(event, session: session, worker: worker, account: config.account,
+                                     provider: config.provider)
             }
             worker.onClose = { [weak self, weak session, weak worker] in
                 guard let self, let session, let worker, session.process === worker else { return }
@@ -5727,8 +6259,8 @@ extension WorkspaceModel {
                                              requireHistory: child.hasStarted, sideChatSource: source,
                                              readableThreads: readableThreads(excluding: child.id),
                                              launchArgs: config.provider.isAgent ? nil : try launchArguments(for: config),
-                                             runtime: config.provider.isAgent
-                                                ? workspace.preferences(for: config.provider).agentRuntime : nil))
+                                             runtime: agentRuntime(for: config.provider),
+                                             contextWindows: reportedContextWindows[config.provider]))
         } catch {
             sideChatFailed(session, error.localizedDescription)
         }
@@ -5938,8 +6470,7 @@ extension WorkspaceModel {
             if files.fileExists(atPath: staging.path) { try files.removeItem(at: staging) }
             sideChatSessions.removeValue(forKey: scope)
         } catch {
-            session.error = String(localized: "Could not delete the side chat. \(error.localizedDescription)")
-            if sideChat(scope) == nil { self.error = session.error }
+            toasts.error(String(localized: "Could not delete the side chat"), error)
         }
     }
 
@@ -6020,7 +6551,8 @@ extension WorkspaceModel {
         }
     }
 
-    private func receiveSideChat(_ event: PiEvent, session: SideChatSession, worker: any PiConnection, account: String) {
+    private func receiveSideChat(_ event: PiEvent, session: SideChatSession, worker: any PiConnection, account: String,
+                                 provider: Provider) {
         let scope = session.scope
         switch event {
         case let .credential(id, read):
@@ -6066,6 +6598,8 @@ extension WorkspaceModel {
             session.phase = .ready
             finishSideChatSubmission(session, successful: error == nil)
             if session.releaseWhenIdle { releaseSideChat(session) }
+        case let .contextWindow(model, tokens):
+            recordContextWindow(model: model, tokens: tokens, provider: provider)
         case let .fatal(error):
             sideChatFailed(session, error)
         default:
@@ -6244,6 +6778,7 @@ extension WorkspaceModel {
         if let turn = parkedTurns[threadID], turn.approval?.requestID == id.uuidString {
             turn.approval = nil
             backgroundTurns[threadID] = turn.status
+            syncThreadPanel(threadID)
         }
         continuation.resume(returning: false)
     }
@@ -6283,6 +6818,7 @@ extension WorkspaceModel {
                 appToolApprovals[id] = continuation
                 turn.approval = approval
                 backgroundTurns[key.threadID] = turn.status
+                syncThreadPanel(key.threadID)
                 wakeThread(key)
             } else {
                 continuation.resume(returning: false)
@@ -7135,7 +7671,8 @@ extension WorkspaceModel {
             if state.thread.historyModel != turn.model {
                 try savePullRequestThread(turn.thread) { $0.historyModel = turn.model }
             }
-            try turn.worker.send(SendPrompt(turnID: turn.turnID, text: wake.prompt, queuedID: wake.id))
+            try sendPrompt(SendPrompt(turnID: turn.turnID, text: wake.prompt, queuedID: wake.id),
+                           to: turn.worker, in: turn.thread)
             turn.phase = .running
             turn.messages = history
             turn.supportsImages = supportsImages
@@ -7169,6 +7706,30 @@ extension WorkspaceModel {
             return .waiting
         }
         return task.status
+    }
+
+    /// What a working subagent is doing now: its current activity, else the reply it is writing.
+    func delegationProgress(_ task: DelegatedTask) -> String? {
+        guard !task.status.isTerminal, let child = task.childThreadID else { return nil }
+        let current: (activity: String, partial: String)?
+        if connectedThread?.threadID == child, phase.isRunning {
+            current = (activity, partial)
+        } else {
+            current = parkedTurns[child].map { ($0.activity, $0.partial) }
+        }
+        guard let current else { return nil }
+        return [current.activity, current.partial].first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// The name of a linked environment from linked-environments.json, or nil when it is not linked here.
+    func linkedEnvironmentLabel(_ environmentID: String) -> String? {
+        (try? remoteDelegationClient?.environments())?.first { $0.environmentId == environmentID }?.label
+    }
+
+    /// Where the thread a linked environment delegated this one from opens, or nil when it was deleted there.
+    func delegationParentLink(_ origin: Conversation.DelegatedFrom) async throws -> URL? {
+        guard let remoteDelegationClient else { throw WorkspaceError("Linked environments are unavailable.") }
+        return try await remoteDelegationClient.threadLink(environmentId: origin.environmentID, threadId: origin.threadID)
     }
 
     private func delegationTask(_ id: UUID) -> DelegatedTask? {
@@ -7508,7 +8069,9 @@ extension WorkspaceModel {
                 options: args.target?.options ?? (inheritsProvider && model == parentModel.model ? delegationOptions(parentModel) : nil),
                 task: args.task, title: title, role: args.role?.rawValue, isolation: isolation,
                 runtimeMode: requestedPermission.delegationMode, interactionMode: interactionMode,
-                inheritsRuntimeMode: args.runtimeMode == nil || args.runtimeMode == "inherit")
+                inheritsRuntimeMode: args.runtimeMode == nil || args.runtimeMode == "inherit",
+                driverKind: args.target?.driverKind,
+                delegatedFrom: .init(threadId: parent.threadID.uuidString, title: current.thread.displayTitle))
             var task = DelegatedTask(id: id, projectID: parent.projectID, parentThreadID: parent.threadID,
                 parentTurnID: turnID, childThreadID: nil, clientRequestID: clientRequestID, title: title,
                 role: args.role?.rawValue, model: parentModel, permission: requestedPermission, isolation: isolation,
@@ -7619,7 +8182,8 @@ extension WorkspaceModel {
         }
     }
 
-    private func registerDelegation(_ task: DelegatedTask, location: ThreadLocation = .project) throws {
+    private func registerDelegation(_ task: DelegatedTask, location: ThreadLocation = .project,
+                                    delegatedFrom: Conversation.DelegatedFrom? = nil) throws {
         var updated = workspace
         if let child = task.childThreadID {
             guard let project = updated.projects.firstIndex(where: { $0.id == task.projectID && $0.detached != true }) else {
@@ -7628,7 +8192,8 @@ extension WorkspaceModel {
             updated.projects[project].conversations.append(Conversation(id: child, title: task.title, lastActiveAt: now(),
                 location: task.isolation == .worktree ? .newWorktree(branch: delegationBranch(task.id), base: "HEAD") : location,
                 isDraft: false, modelSelection: task.model, historyModel: task.model,
-                delegatedPermission: task.permission, delegatedInteractionMode: task.interactionMode))
+                delegatedPermission: task.permission, delegatedInteractionMode: task.interactionMode,
+                delegatedFrom: delegatedFrom))
             if updated.threadLinkID == nil { updated.threadLinkID = UUID() }
         }
         updated.delegatedTasks = (updated.delegatedTasks ?? []) + [task]
@@ -7654,16 +8219,22 @@ extension WorkspaceModel {
                 if let pinned = task.pinnedCheckout { checkout = pinned }
                 else {
                     guard let head = try await git.headObjectID() else { throw WorkspaceError("The parent checkout has no commit.") }
+                    // T3 Code starts the child from the parent's branch while that branch is at the parent's commit,
+                    // so the branch is recorded as the child's base and its pull request targets it.
+                    var base = head
+                    if let branch = try await git.currentBranch(), try await git.commit(of: "refs/heads/" + branch) == head {
+                        base = "refs/heads/" + branch
+                    }
                     try Task.checkCancellation()
                     guard delegationTask(id)?.status == .queued else { return }
                     let path = try store.worktree(project: task.projectID, conversation: threadID, directory: workspace.worktreesDirectory)
                     checkout = try await git.pinWorktree(at: path.path, branch: delegationBranch(id),
-                                                         base: head, owner: id)
+                                                         base: base, owner: id)
                     try Task.checkCancellation()
                     guard delegationTask(id)?.status == .queued else { return }
                     try updateDelegation(id) { $0.pinnedCheckout = checkout }
                 }
-                let path = try await git.createWorktree(checkout)
+                let path = try await git.createWorktreeRecordingBase(checkout)
                 try Task.checkCancellation()
                 try savePullRequestThread(key) { $0.location = .worktree(path: path, base: checkout.head) }
             }
@@ -7756,7 +8327,8 @@ extension WorkspaceModel {
                 try resumeAutomationAfterChildren(turn.thread, turnID: turn.turnID)
                 prompt = task.completionPrompt(link: delegationLink(task))
             }
-            try turn.worker.send(SendPrompt(turnID: turn.turnID, text: prompt, queuedID: task.id))
+            try sendPrompt(SendPrompt(turnID: turn.turnID, text: prompt, queuedID: task.id),
+                           to: turn.worker, in: turn.thread)
             turn.phase = .running
             turn.messages = history
             turn.supportsImages = supportsImages
@@ -7847,9 +8419,10 @@ extension WorkspaceModel {
         }
     }
 
+    /// The stop button of a delegated subagent; a failure shows T3 Code's toast.
     func cancelDelegation(_ id: UUID) {
         do { try requestDelegationCancellation(id, reason: nil) }
-        catch { self.error = error.localizedDescription }
+        catch { toasts.add(.error, title: String(localized: "Could not stop subagent")) }
     }
 
     private func requestDelegationCancellation(_ id: UUID, reason: String?) throws {
@@ -7881,6 +8454,7 @@ extension WorkspaceModel {
             turn.approval = nil
             turn.question = nil
             backgroundTurns[child] = turn.status
+            syncThreadPanel(child)
             do { try turn.worker.send(CancelPrompt(turnID: turn.turnID)) }
             catch { endParkedTurn(child, error: nil); return }
         } else {
@@ -8052,7 +8626,9 @@ extension WorkspaceModel {
             task.interactionMode = request.interactionMode
             task.initialPrompt = delegationPrompt(request.task, role: request.role)
             task.remoteSource = sourceEnvironmentID
-            try registerDelegation(task)
+            try registerDelegation(task, delegatedFrom: request.delegatedFrom.map {
+                .init(environmentID: sourceEnvironmentID, threadID: $0.threadId, title: String($0.title.prefix(200)))
+            })
             launchLocalDelegation(task.id)
             return try linkedDelegationStatus(request.address, sourceEnvironmentID: sourceEnvironmentID)
         } catch {
@@ -8067,6 +8643,8 @@ extension WorkspaceModel {
         var result = delegationSnapshot(task)
         result.child = .init(environmentId: address.environmentId, threadId: child.uuidString,
                              label: task.title, link: delegationLink(task))
+        // As orchestrator_capabilities names this app's drivers.
+        result.driverKind = task.model.provider.isAgent ? task.model.provider.rawValue : "pi"
         return result
     }
 
@@ -8104,18 +8682,53 @@ extension WorkspaceModel {
         drainAutomationRuns()
     }
 
+    /// The tasks whose runs post into a thread: the thread details' Automations rows.
+    func automationTasks(boundTo threadID: UUID) -> [AutomationTask] {
+        automationTasks.filter { $0.boundThreadID == threadID }
+    }
+
+    /// The Automations row's switch: pause or resume a task.
+    func setAutomationEnabled(_ id: UUID, enabled: Bool) throws {
+        guard var task = automationTasks.first(where: { $0.id == id }), task.enabled != enabled else { return }
+        task.enabled = enabled
+        try saveAutomation(task)
+    }
+
+    /// Starts a run: in a new thread, or queued in the thread the task is bound to. A task bound to no thread yet
+    /// starts one with its first run and posts there from then on.
     private func enqueueTimedAutomation(at index: Int, manual: Bool) throws {
         let task = automationTasks[index]
         var updated = workspace
-        guard let project = updated.projects.firstIndex(where: { $0.id == task.projectID && $0.detached != true }) else {
-            throw WorkspaceError("The scheduled task’s project is unavailable.")
-        }
         let date = now()
-        let thread = updated.addAutomationRun(for: task, projectIndex: project, at: date)
-        updated.automationTasks?[index].lastThreadID = thread
         if !manual, let scheduled = task.nextRunAt {
             updated.automationTasks?[index].nextRunAt = task.trigger.nextRun(after: date, since: scheduled)
         }
+        if let bound = task.boundThreadID {
+            let queued: Bool
+            do {
+                queued = try updated.queueBoundAutomationRun(for: task, in: bound)
+            } catch {
+                guard !manual else { throw error }
+                // The occurrence is spent; the task shows that it failed and tries again at its next run.
+                updated.automationTasks?[index].lastRunStatus = .failed
+                try persist(updated, navigation: .replace)
+                throw error
+            }
+            if !queued {
+                if manual { throw WorkspaceError("The previous run in this thread hasn’t finished yet.") }
+                try persist(updated, navigation: .replace)
+                return
+            }
+            updated.automationTasks?[index].lastThreadID = bound
+        } else {
+            guard let project = updated.projects.firstIndex(where: { $0.id == task.projectID && $0.detached != true }) else {
+                throw WorkspaceError("The scheduled task’s project is unavailable.")
+            }
+            let thread = updated.addAutomationRun(for: task, projectIndex: project, at: date)
+            updated.automationTasks?[index].lastThreadID = thread
+            if task.destination != .newThread { updated.automationTasks?[index].threadID = thread }
+        }
+        updated.automationTasks?[index].lastRunStatus = .running
         try persist(updated, navigation: .replace)
     }
 
@@ -8193,6 +8806,7 @@ extension WorkspaceModel {
         }
         if cursor != task.cursor {
             updated.automationTasks?[taskIndex].cursor = cursor
+            if lastThread != task.lastThreadID { updated.automationTasks?[taskIndex].lastRunStatus = .running }
             updated.automationTasks?[taskIndex].lastThreadID = lastThread
             try persist(updated, navigation: .replace)
         }
@@ -8215,6 +8829,7 @@ extension WorkspaceModel {
                 run.conclude(turnID: turnID, failure: String(localized: "The app closed before this run finished."))
                 updated.projects[project].conversations[thread].automationRun = run
                 updated.projects[project].conversations[thread].unseenTurnEnd = .failed
+                updated.recordAutomationStatus(of: run, in: updated.projects[project].conversations[thread].id)
                 changed = true
             }
         }
@@ -8224,7 +8839,10 @@ extension WorkspaceModel {
         }
     }
 
-    private func storeAutomationRun(_ run: AutomationRun, in key: ThreadKey, model: ModelSettings? = nil) throws {
+    /// Saves a run's progress, and with it its task's status. `claimed` marks the moment its prompt goes out, which
+    /// moves the thread up the sidebar as a sent message does.
+    private func storeAutomationRun(_ run: AutomationRun, in key: ThreadKey, model: ModelSettings? = nil,
+                                    claimed: Bool = false) throws {
         var updated = workspace
         guard let project = updated.projects.firstIndex(where: { $0.id == key.projectID }),
               let thread = updated.projects[project].conversations.firstIndex(where: { $0.id == key.threadID }) else {
@@ -8232,7 +8850,9 @@ extension WorkspaceModel {
         }
         updated.projects[project].conversations[thread].automationRun = run
         if let model { updated.projects[project].conversations[thread].historyModel = model }
+        if claimed { updated.projects[project].conversations[thread].recordAutomationPrompt(at: now()) }
         if run.stage == .failed { updated.projects[project].conversations[thread].unseenTurnEnd = .failed }
+        updated.recordAutomationStatus(of: run, in: key.threadID)
         try persist(updated, navigation: .replace)
     }
 
@@ -8264,6 +8884,8 @@ extension WorkspaceModel {
     }
 
     private func startBackgroundTurn(_ key: ThreadKey, command: OpenConversation, store: WorkspaceStore) throws {
+        // Only a compaction before the cache expires runs without showing as work.
+        if !idleCompactionStarts.contains(key.threadID) { silentCompactionThreads.remove(key.threadID) }
         let worker = try conversationWorker(store, command: command)
         let turn = ParkedTurn(thread: key, worker: worker, model: command.config, permission: command.toolPermission, turnID: UUID(),
                               phase: .connecting, messages: [], partial: "", activity: "", approval: nil,
@@ -8273,21 +8895,25 @@ extension WorkspaceModel {
         catch { endParkedTurn(key.threadID, error: error.localizedDescription) }
     }
 
-    private func claimAutomation(_ key: ThreadKey, turnID: UUID, model: ModelSettings?) throws -> String? {
+    private func claimAutomation(_ key: ThreadKey, turnID: UUID, model: ModelSettings?)
+        throws -> (delivery: AutomationRun.Delivery, taskID: UUID)? {
         guard let state = automationState(key), var run = state.thread.automationRun,
-              let prompt = run.claim(turnID: turnID) else { return nil }
-        try storeAutomationRun(run, in: key, model: model)
-        return prompt
+              let delivery = run.claim(turnID: turnID) else { return nil }
+        try storeAutomationRun(run, in: key, model: model, claimed: true)
+        return (delivery, run.taskID)
     }
 
     private func deliverParkedAutomation(_ turn: ParkedTurn, history: [ChatMessage], supportsImages: Bool) {
         guard turn.phase == .connecting else { return }
         do {
-            guard let prompt = try claimAutomation(turn.thread, turnID: turn.turnID, model: turn.model) else {
+            guard let claimed = try claimAutomation(turn.thread, turnID: turn.turnID, model: turn.model) else {
                 endParkedTurn(turn.thread.threadID, error: nil)
                 return
             }
-            try turn.worker.send(SendPrompt(turnID: turn.turnID, text: prompt))
+            try sendPrompt(SendPrompt(turnID: turn.turnID, text: claimed.delivery.text,
+                                      freshContext: claimed.delivery.freshContext ? true : nil,
+                                      automationTaskID: claimed.taskID),
+                           to: turn.worker, in: turn.thread)
             turn.phase = .running
             turn.messages = history
             turn.supportsImages = supportsImages
@@ -8297,13 +8923,17 @@ extension WorkspaceModel {
         }
     }
 
+    /// Starts the open thread's queued run once the thread is idle. In a thread the task is bound to, messages the
+    /// user queued go first, as a run that T3 Code queues in the thread waits behind them.
     private func deliverSelectedAutomation(_ key: ThreadKey, worker: any PiConnection) -> Bool {
         guard phase == .ready, !operationsInProgress, queueEdit == nil,
-              automationState(key)?.thread.automationRun?.stage.isQueued == true else { return false }
+              let run = automationState(key)?.thread.automationRun, run.stage.isQueued,
+              run.bound != true || queuedMessages.isEmpty || queueDelivery.paused else { return false }
         do {
             let turnID = UUID()
-            guard let prompt = try claimAutomation(key, turnID: turnID, model: connectedModel) else { return false }
-            try beginTurn(prompt, using: worker, watchWake: true, turnID: turnID)
+            guard let claimed = try claimAutomation(key, turnID: turnID, model: connectedModel) else { return false }
+            try beginTurn(claimed.delivery.text, using: worker, watchWake: true, turnID: turnID,
+                          freshContext: claimed.delivery.freshContext, automationTaskID: claimed.taskID)
         } catch {
             failAutomation(key, message: error.localizedDescription)
         }
@@ -8405,7 +9035,7 @@ extension WorkspaceModel {
         async throws -> [String: Any] {
         guard let source = projects.first(where: { $0.id == key.projectID }),
               let thread = source.conversations.first(where: { $0.id == key.threadID && !$0.archived }),
-              thread.automationRun == nil, thread.delegatedPermission == nil else { throw WorkspaceError("Scheduled task tools are unavailable in this thread.") }
+              thread.allowsAutomationTools else { throw WorkspaceError("Scheduled task tools are unavailable in this thread.") }
         let input = try request.arguments()
         guard let target = projects.first(where: { $0.id == (input.projectId ?? source.id) }) else {
             throw WorkspaceError("Choose a registered project.")
@@ -8421,10 +9051,13 @@ extension WorkspaceModel {
                   let trigger = try input.schedule?.trigger() ?? existing?.trigger else {
                 throw WorkspaceError("Provide a prompt and schedule for a new task, or choose an existing task.")
             }
+            let destination = try input.destination(existing: existing, callerThread: key.threadID,
+                                                    callerProject: source.id, targetProject: target.id)
             let draft = AutomationTask(id: existing?.id ?? UUID(), projectID: target.id,
                                        title: input.title ?? existing?.title ?? "", prompt: prompt,
                                        fixPrompt: input.fixPrompt ?? existing?.fixPrompt,
-                                       trigger: trigger, enabled: input.enabled ?? existing?.enabled ?? true)
+                                       trigger: trigger, enabled: input.enabled ?? existing?.enabled ?? true,
+                                       threadMode: destination.mode, threadID: destination.threadID)
             let validated = try draft.configured(replacing: existing, at: now())
             let preview = try JSONSerialization.data(withJSONObject: automationToolFields(validated),
                                                      options: [.prettyPrinted, .sortedKeys])
@@ -8451,6 +9084,11 @@ extension WorkspaceModel {
               automationTasks.first(where: { $0.id == task.id }) == previous else {
             throw WorkspaceError("The scheduled task changed. Review it and try again.")
         }
+        // A thread chosen now must be one the task can post into; one bound earlier may since have been archived.
+        if let bound = task.boundThreadID, bound != previous?.boundThreadID,
+           !workspace.automationThreadChoices(in: task.projectID).contains(where: { $0.id == bound }) {
+            throw WorkspaceError("Choose a thread in the task’s project that isn’t archived.")
+        }
         var updated = workspace
         var tasks = automationTasks
         if let index = tasks.firstIndex(where: { $0.id == task.id }) { tasks[index] = task }
@@ -8473,22 +9111,663 @@ extension WorkspaceModel {
     }
 
     private func automationToolFields(_ task: AutomationTask) -> [String: Any] {
-        let stage = projects.first { $0.id == task.projectID }?.conversations.first { $0.id == task.lastThreadID }?
-            .automationRun?.stage
-        let status: String
-        switch stage {
-        case .none: status = "never"
-        case .finished, .declined: status = "succeeded"
-        case .failed: status = "failed"
-        case .waitingForApproval: status = "waitingForApproval"
-        default: status = "running"
-        }
+        let waiting = workspace.latestAutomationRun(of: task)?.stage == .waitingForApproval
         return [
             "scheduledTaskId": task.id.uuidString, "projectId": task.projectID.uuidString,
             "prompt": task.prompt, "title": task.title, "enabled": task.enabled, "schedule": task.trigger.toolFields,
             "fixPrompt": task.fixPrompt as Any? ?? NSNull(),
+            "boundThreadId": task.boundThreadID?.uuidString as Any? ?? NSNull(),
+            "freshSession": task.destination == .freshSession,
             "nextRunAt": task.nextRunAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull(),
-            "lastThreadId": task.lastThreadID?.uuidString as Any? ?? NSNull(), "lastRunStatus": status
+            "lastThreadId": task.lastThreadID?.uuidString as Any? ?? NSNull(),
+            "lastRunStatus": waiting ? "waitingForApproval" : workspace.automationRunStatus(of: task).rawValue
         ]
+    }
+}
+
+// MARK: - Threads in the side panel
+
+extension WorkspaceModel {
+    /// A thread a right panel tab shows, with its project, while it exists.
+    func panelThread(_ id: UUID) -> (project: Project, thread: Conversation)? {
+        for project in threadProjects {
+            if let thread = project.conversations.first(where: { $0.id == id }) { return (project, thread) }
+        }
+        return nil
+    }
+
+    /// The thread whose agent started this one: the parent of an app-owned subagent or of a provider's own.
+    func subagentParent(of threadID: UUID) -> (threadID: UUID, projectID: UUID)? {
+        if let parent = delegationParent(of: threadID) { return parent }
+        guard let (project, thread) = panelThread(threadID), let parent = thread.providerSubagent?.parentThreadID else {
+            return nil
+        }
+        return (parent, project.id)
+    }
+
+    func threadPanelSession(_ threadID: UUID) -> ThreadPanelSession? {
+        threadPanelSessions[threadID]
+    }
+
+    /// Opens the thread for its panel tab, reading what it last showed when no turn of it runs.
+    func loadThreadPanel(_ threadID: UUID) {
+        guard panelThread(threadID) != nil else { return }
+        if threadPanelSessions[threadID] == nil { threadPanelSessions[threadID] = ThreadPanelSession(threadID: threadID) }
+        syncThreadPanel(threadID, reload: true)
+    }
+
+    /// The panel tab closed. A turn running in the thread carries on in the background.
+    func releaseThreadPanel(_ threadID: UUID) {
+        threadPanelSessions[threadID] = nil
+    }
+
+    /// What a panel shows for the thread: its background turn, the main view's connection when it holds the thread,
+    /// else its saved transcript (or `history`, the transcript a turn just finished with).
+    private func syncThreadPanel(_ threadID: UUID, reload: Bool = false, history: [ChatMessage]? = nil) {
+        guard let session = threadPanelSessions[threadID] else { return }
+        if let (project, thread) = panelThread(threadID), thread.providerSubagent?.nativeID != nil {
+            let working = workingSubagentThreads.contains(threadID)
+            session.apply(.init(phase: working ? .running : .ready,
+                                messages: providerSubagentTranscript(threadID, projectID: project.id),
+                                activity: working ? subagentActivity[threadID] ?? "" : ""))
+            return
+        }
+        if let turn = parkedTurns[threadID] {
+            session.apply(.init(phase: turn.phase, messages: turn.messages, partial: turn.partial, activity: turn.activity,
+                                approval: turn.approval, question: turn.question, error: turn.error))
+        } else if process != nil, connectedThread?.threadID == threadID {
+            session.apply(.init(phase: phase, messages: messages, partial: partial, activity: activity,
+                                approval: pendingToolApproval, question: pendingAgentQuestion, error: error))
+        } else {
+            var shown = history ?? session.messages
+            if history == nil, reload || shown.isEmpty, let store, let (project, _) = panelThread(threadID) {
+                shown = TranscriptSnapshot.load(threadID: threadID,
+                                                from: store.history(project: project.id, conversation: threadID)) ?? shown
+            }
+            session.apply(.init(phase: threadPanelPrompts[threadID] == nil ? .ready : .connecting, messages: shown,
+                                error: parkedErrors[threadID]))
+        }
+    }
+
+    /// The panel's composer edits the thread's own unsent message, as its main view composer would.
+    func canEditThreadPanel(_ threadID: UUID) -> Bool {
+        guard conversation?.id != threadID, let (project, thread) = panelThread(threadID), thread.providerSubagent == nil,
+              thread.composerSubmission == nil else { return false }
+        return pullRequestThread(.init(projectID: project.id, threadID: threadID)) != nil
+    }
+
+    /// Sends while nothing runs or waits to run in the thread: no turn, no queued message, no delegated task at work.
+    func canSendThreadPanel(_ threadID: UUID) -> Bool {
+        guard canEditThreadPanel(threadID), let session = threadPanelSessions[threadID], session.phase == .ready,
+              let (_, thread) = panelThread(threadID), parkedTurns[threadID] == nil,
+              connectedThread?.threadID != threadID, threadPanelPrompts[threadID] == nil,
+              !isPendingDelegationThread(threadID), (thread.queuedMessages ?? []).isEmpty else { return false }
+        return !(thread.composerText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func editThreadPanelDraft(_ text: String, in threadID: UUID) {
+        guard canEditThreadPanel(threadID), let (project, thread) = panelThread(threadID),
+              (thread.composerText ?? "") != text,
+              let p = workspace.projects.firstIndex(where: { $0.id == project.id }),
+              let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == threadID }) else { return }
+        var text = text
+        if !text.isEmpty {
+            let settings = modelSettings(for: thread, in: project)
+            let leaked = String(localized: "Enter your API key in Settings › Providers.")
+            if let key = try? readCredential(((try? settings.validated()) ?? settings).account), !key.isEmpty,
+               text.contains(key) {
+                parkedErrors[threadID] = leaked
+                text = ""
+                syncThreadPanel(threadID)
+            } else if parkedErrors[threadID] == leaked {
+                parkedErrors[threadID] = nil
+                syncThreadPanel(threadID)
+            }
+        }
+        let blank = { (value: String?) in (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        // The field already shows what was typed; the views hear of it when Send turns on or off.
+        if blank(text) != blank(thread.composerText) { objectWillChange.send() }
+        _workspace.quiet.projects[p].conversations[t].composerText = text.isEmpty ? nil : text
+        scheduleComposerSave()
+    }
+
+    /// Sends the panel composer's message in a background turn of the thread, as the main view would once opened.
+    func sendThreadPanel(_ threadID: UUID) {
+        guard canSendThreadPanel(threadID), let store, let (project, thread) = panelThread(threadID) else { return }
+        let key = ThreadKey(projectID: project.id, threadID: threadID)
+        let text = (thread.composerText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        parkedErrors[threadID] = nil
+        do {
+            let settings = try modelSettings(for: thread, in: project).validated()
+            if settings.provider.isAgent {
+                if let reason = agentUnavailableReason(settings.provider) { throw WorkspaceError(reason) }
+            } else if let secret = try readCredential(settings.account) {
+                if !secret.isEmpty, text.contains(secret) {
+                    throw WorkspaceError("Enter your API key in Settings › Providers.")
+                }
+            } else if settings.provider.piProviderID == nil || !hasCredential(for: settings) {
+                throw WorkspaceError(settings.provider.missingCredentialMessage)
+            }
+            let command = try openCommand(project: project, thread: thread, store: store)
+            threadPanelPrompts[threadID] = text
+            try savePullRequestThread(key) {
+                $0.composerText = nil
+                $0.lastActiveAt = now()
+                if $0.threadShelf == .settled { $0.shelf = .active }
+            }
+            try startBackgroundTurn(key, command: command, store: store)
+        } catch {
+            restoreThreadPanelPrompt(threadID)
+            parkedErrors[threadID] = error.localizedDescription
+        }
+        syncThreadPanel(threadID)
+    }
+
+    private func deliverParkedPanelPrompt(_ turn: ParkedTurn, history: [ChatMessage], supportsImages: Bool) {
+        let id = turn.thread.threadID
+        guard turn.phase == .connecting, let text = threadPanelPrompts.removeValue(forKey: id) else { return }
+        do {
+            guard let state = pullRequestThread(turn.thread),
+                  (try? modelSettings(for: state.thread, in: state.project).validated()) == turn.model else {
+                throw WorkspaceError("Reconnect this thread to its selected model before sending.")
+            }
+            if state.thread.historyModel != turn.model {
+                try savePullRequestThread(turn.thread) { $0.historyModel = turn.model }
+            }
+            let mentioned = threadContexts(in: text)
+            try sendPrompt(SendPrompt(turnID: turn.turnID, text: text,
+                                      threadContexts: mentioned.isEmpty ? nil : mentioned),
+                           to: turn.worker, in: turn.thread)
+            turn.phase = .running
+            turn.messages = history
+            turn.supportsImages = supportsImages
+            turnStartTimes[id] = now()
+            backgroundTurns[id] = turn.status
+        } catch {
+            restoreThreadPanelPrompt(id, text)
+            endParkedTurn(id, error: error.localizedDescription)
+        }
+    }
+
+    /// Puts a message the panel could not send back in the thread's composer, ahead of anything typed since.
+    private func restoreThreadPanelPrompt(_ threadID: UUID, _ text: String? = nil) {
+        guard let text = text ?? threadPanelPrompts.removeValue(forKey: threadID),
+              let p = workspace.projects.firstIndex(where: { project in project.conversations.contains { $0.id == threadID } }),
+              let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == threadID }) else { return }
+        let current = workspace.projects[p].conversations[t].composerText ?? ""
+        _ = save(navigation: .replace) {
+            $0.projects[p].conversations[t].composerText = current.isEmpty ? text : text + "\n\n" + current
+        }
+    }
+
+    /// Stops the thread's turn: a delegated task's through cancelling the task, any other's by cancelling the turn.
+    func stopThreadPanel(_ threadID: UUID) {
+        if let task = workspace.delegatedTasks?.first(where: {
+            $0.childThreadID == threadID && $0.remoteRequest == nil && !$0.status.isTerminal
+        }) {
+            cancelDelegation(task.id)
+            return
+        }
+        guard let turn = parkedTurns[threadID] else { return }
+        if turn.phase == .connecting {
+            endParkedTurn(threadID, error: nil)
+            return
+        }
+        guard turn.phase.canStop else { return }
+        cancelDelegationCalls(for: threadID)
+        cancelPullRequestCalls(for: threadID)
+        cancelAutomationCalls(for: threadID)
+        if let approval = turn.approval, let continuation = appToolApprovals.removeValue(forKey: approval.requestID) {
+            continuation.resume(returning: false)
+        }
+        turn.phase = .stopping
+        turn.approval = nil
+        turn.question = nil
+        backgroundTurns[threadID] = turn.status
+        syncThreadPanel(threadID)
+        do { try turn.worker.send(CancelPrompt(turnID: turn.turnID)) }
+        catch { endParkedTurn(threadID, error: nil); return }
+        let worker = turn.worker
+        Task { [weak self, weak worker] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard let self, let worker, let parked = self.parkedTurns[threadID], parked.worker === worker,
+                  parked.phase == .stopping else { return }
+            self.endParkedTurn(threadID, error: nil)
+        }
+    }
+
+    /// Answers the tool approval a background turn shown in the panel waits on.
+    func respondThreadPanel(_ approval: ToolApproval, decision: ToolApprovalDecision) {
+        let threadID = approval.threadID
+        guard let turn = parkedTurns[threadID], turn.phase == .running, turn.approval?.requestID == approval.requestID,
+              approval.turnID == turn.turnID else { return }
+        turn.approval = nil
+        if decision == .decline { turn.activity = "" }
+        backgroundTurns[threadID] = turn.status
+        defer { syncThreadPanel(threadID) }
+        if let continuation = appToolApprovals.removeValue(forKey: approval.requestID) {
+            continuation.resume(returning: decision == .approve)
+            return
+        }
+        do {
+            try turn.worker.send(ToolApprovalResult(approval, decision: decision))
+        } catch {
+            endParkedTurn(threadID, error: String(localized: "The Pi helper disconnected while sending the tool decision."))
+        }
+    }
+
+    /// Answers the question a background turn shown in the panel waits on.
+    func answerThreadPanelQuestion(_ scope: AgentQuestionScope, decision: AgentQuestionReply.Decision) {
+        let threadID = scope.threadID
+        guard let turn = parkedTurns[threadID], turn.phase == .running, let pending = turn.question,
+              pending.request.scope == scope, scope.turnID == turn.turnID, !pending.submitting else { return }
+        defer { syncThreadPanel(threadID) }
+        if case .answer(let answers) = decision, let account = turn.model?.account {
+            let texts = answers.compactMap { answer -> String? in
+                if case .text(let text) = answer.value { return text }
+                return nil
+            }
+            do {
+                if let key = try readCredential(account), !key.isEmpty, texts.contains(where: { $0.contains(key) }) {
+                    turn.question?.error = String(localized: "Remove the API key from your answer.")
+                    return
+                }
+            } catch {
+                turn.question?.error = error.localizedDescription
+                return
+            }
+        }
+        turn.question?.error = nil
+        turn.question?.submitting = true
+        do {
+            try turn.worker.send(AgentQuestionReply(scope: scope, decision: decision))
+        } catch {
+            endParkedTurn(threadID,
+                          error: String(localized: "The Pi helper disconnected while sending the question response."))
+        }
+    }
+}
+
+// MARK: - The agents' own subagents
+
+extension WorkspaceModel {
+    /// The child threads of a thread's own subagents (provider-subagents.mjs), in the order they started.
+    func providerSubagents(of threadID: UUID) -> [Conversation] {
+        let children: [Conversation] = threadProjects.flatMap(\.conversations).filter { thread in
+            guard let record = thread.providerSubagent else { return false }
+            return record.parentThreadID == threadID && record.nativeID != nil
+        }
+        return children.sorted { first, second in
+            let a: Date = first.providerSubagent?.startedAt ?? .distantPast
+            let b: Date = second.providerSubagent?.startedAt ?? .distantPast
+            return a < b
+        }
+    }
+
+    /// How many subagents the open thread's running turn waits on: those it started that are still at work, the app's
+    /// delegated tasks and the agent's own (T3 Code's "Waiting on a subagent" in place of the working label).
+    func subagentsAwaited(in threadID: UUID) -> Int {
+        guard conversation?.id == threadID, phase.isRunning,
+              let turn = messages.last(where: { $0.role == .user })?.id else { return 0 }
+        let natives = providerSubagents(of: threadID).filter {
+            $0.providerSubagent?.parentMessageID == turn && $0.providerSubagent?.isWorking == true
+        }
+        let delegated = delegatedTasks(for: threadID).filter { $0.parentMessageID == turn && !delegationStatus($0).isTerminal }
+        return natives.count + delegated.count
+    }
+
+    /// The agent's own subagents still at work after the open thread's turn ended, such as Claude's background
+    /// agents: the composer says they run.
+    func backgroundSubagents(of threadID: UUID) -> [Conversation] {
+        guard conversation?.id == threadID, !phase.isRunning else { return [] }
+        return providerSubagents(of: threadID).filter { $0.providerSubagent?.isWorking == true }
+    }
+
+    /// A provider subagent's latest line of progress while it works, else the one it last saved.
+    func providerSubagentProgress(_ thread: Conversation) -> String? {
+        liveSubagentProgress[thread.id] ?? thread.providerSubagent?.progress
+    }
+
+    /// Whether the agent that runs the subagent can stop it now: Claude Code's stop_task, while its parent's agent
+    /// runs here.
+    func canStopProviderSubagent(_ childID: UUID) -> Bool {
+        stoppableSubagents.contains(childID) && subagentParentWorker(childID) != nil
+    }
+
+    /// T3 Code's Stop on a provider subagent: its parent's agent stops that one task, which then reports itself
+    /// stopped.
+    func stopProviderSubagent(_ childID: UUID) {
+        guard canStopProviderSubagent(childID), let worker = subagentParentWorker(childID),
+              let nativeID = panelThread(childID)?.thread.providerSubagent?.nativeID else { return }
+        stoppableSubagents.remove(childID)
+        do { try worker.send(StopSubagent(nativeId: nativeID)) } catch {
+            stoppableSubagents.insert(childID)
+            toasts.add(.error, title: String(localized: "Could not stop subagent"))
+        }
+    }
+
+    private func subagentParentWorker(_ childID: UUID) -> (any PiConnection)? {
+        guard let parent = panelThread(childID)?.thread.providerSubagent?.parentThreadID else { return nil }
+        if let process, connectedThread?.threadID == parent { return process }
+        return parkedTurns[parent]?.worker
+    }
+
+    /// The child thread of the parent's subagent `nativeID`, with its project.
+    private func providerSubagentChild(_ nativeID: String, parent: ThreadKey) -> (p: Int, t: Int)? {
+        guard let p = workspace.projects.firstIndex(where: { $0.id == parent.projectID }),
+              let t = workspace.projects[p].conversations.firstIndex(where: {
+                  $0.providerSubagent?.parentThreadID == parent.threadID && $0.providerSubagent?.nativeID == nativeID
+              }) else { return nil }
+        return (p, t)
+    }
+
+    /// A subagent's report: its first one makes its child thread in the parent's project and checkout, titled as T3
+    /// Code titles it; later ones keep its state. `after` is the parent's last message, which its timeline row follows.
+    private func receiveProviderSubagent(_ update: ProviderSubagentUpdate, parent: ThreadKey, provider: Provider?,
+                                         after parentMessageID: String?) {
+        if let (p, t) = providerSubagentChild(update.nativeID, parent: parent) {
+            let child = workspace.projects[p].conversations[t]
+            guard var record = child.providerSubagent else { return }
+            let saved = record
+            record.status = update.status
+            record.model = update.model ?? record.model
+            record.effort = update.effort ?? record.effort
+            record.prompt = update.prompt ?? record.prompt
+            record.result = update.result
+            record.startedAt = update.startedAt ?? record.startedAt
+            record.completedAt = update.completedAt
+            let live = liveSubagentProgress[child.id]
+            trackProviderSubagent(child.id, update)
+            // Progress alone stays live; it is saved with the next change of state.
+            var compared = record
+            compared.progress = saved.progress
+            if compared != saved {
+                record.progress = update.progress ?? live ?? saved.progress
+                _ = save(navigation: .replace) { $0.projects[p].conversations[t].providerSubagent = record }
+            }
+            syncThreadPanel(child.id)
+            return
+        }
+        guard update.status.isWorking, let p = workspace.projects.firstIndex(where: { $0.id == parent.projectID }),
+              let parentThread = workspace.projects[p].conversations.first(where: { $0.id == parent.threadID })
+        else { return }
+        let project = workspace.projects[p]
+        let ordinal = project.conversations.filter {
+            $0.providerSubagent?.parentThreadID == parent.threadID && $0.providerSubagent?.nativeID != nil
+        }.count + 1
+        var child = Conversation(id: UUID(), title: Conversation.ProviderSubagent.threadTitle(
+            title: update.title, prompt: update.prompt, parentTitle: parentThread.displayTitle, ordinal: ordinal), isDraft: false)
+        child.location = parentThread.location
+        child.lastActiveAt = now()
+        // The parent's model stands in until the provider reports the subagent's; its effort does not carry over.
+        var selection = modelSettings(for: parentThread, in: project)
+        selection.thinkingLevel = nil
+        child.modelSelection = selection
+        child.providerSubagent = .init(parentThreadID: parent.threadID, model: update.model, effort: update.effort,
+                                       nativeID: update.nativeID, provider: provider, prompt: update.prompt,
+                                       status: update.status, progress: update.progress, result: update.result,
+                                       startedAt: update.startedAt ?? now(), completedAt: update.completedAt,
+                                       parentMessageID: parentMessageID)
+        trackProviderSubagent(child.id, update)
+        _ = save(navigation: .replace) { workspace in
+            guard let index = workspace.projects.firstIndex(where: { $0.id == parent.projectID }) else { return }
+            workspace.projects[index].conversations.append(child)
+        }
+    }
+
+    private func trackProviderSubagent(_ childID: UUID, _ update: ProviderSubagentUpdate) {
+        if update.status.isWorking {
+            workingSubagentThreads.insert(childID)
+            if liveSubagentProgress[childID] != update.progress { liveSubagentProgress[childID] = update.progress }
+        } else {
+            workingSubagentThreads.remove(childID)
+            subagentActivity[childID] = nil
+            if liveSubagentProgress[childID] != nil { liveSubagentProgress[childID] = nil }
+        }
+        if update.stoppable != stoppableSubagents.contains(childID) {
+            if update.stoppable { stoppableSubagents.insert(childID) } else { stoppableSubagents.remove(childID) }
+        }
+    }
+
+    /// A message of the subagent's own conversation, kept as its thread's transcript.
+    private func receiveProviderSubagentMessage(_ message: ProviderSubagentMessage, parent: ThreadKey) {
+        guard let (p, t) = providerSubagentChild(message.nativeID, parent: parent) else { return }
+        let projectID = workspace.projects[p].id
+        let childID = workspace.projects[p].conversations[t].id
+        var transcript = providerSubagentTranscript(childID, projectID: projectID)
+        let entry = ChatMessage(id: message.id, role: message.role, text: message.text)
+        if let index = transcript.firstIndex(where: { $0.id == message.id }) {
+            guard transcript[index] != entry else { return }
+            transcript[index] = entry
+        } else {
+            transcript.append(entry)
+        }
+        subagentTranscripts[childID] = transcript
+        if let store {
+            let folder = store.history(project: projectID, conversation: childID)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                     attributes: [.posixPermissions: 0o700])
+            TranscriptSnapshot.save(transcript, threadID: childID, in: folder)
+        }
+        if conversation?.id == childID { messages = transcript }
+        syncThreadPanel(childID)
+    }
+
+    private func receiveProviderSubagentActivity(nativeID: String, text: String, parent: ThreadKey) {
+        guard let (p, t) = providerSubagentChild(nativeID, parent: parent) else { return }
+        let childID = workspace.projects[p].conversations[t].id
+        guard workingSubagentThreads.contains(childID) else { return }
+        subagentActivity[childID] = text
+        syncThreadPanel(childID)
+    }
+
+    /// The subagent's conversation: what arrived while the app runs, else its saved transcript.
+    private func providerSubagentTranscript(_ childID: UUID, projectID: UUID) -> [ChatMessage] {
+        if let transcript = subagentTranscripts[childID] { return transcript }
+        guard let store else { return [] }
+        let saved = TranscriptSnapshot.load(threadID: childID, from: store.history(project: projectID, conversation: childID)) ?? []
+        subagentTranscripts[childID] = saved
+        return saved
+    }
+
+    /// The parent's agent is gone, and its subagents with it: those still at work are interrupted.
+    private func settleProviderSubagents(of parentID: UUID) {
+        let children = providerSubagents(of: parentID)
+        for child in children {
+            stoppableSubagents.remove(child.id)
+            subagentActivity[child.id] = nil
+        }
+        let working = Set(children.filter { $0.providerSubagent?.isWorking == true }.map(\.id))
+        guard !working.isEmpty else { return }
+        let ended = now()
+        let progress = liveSubagentProgress
+        _ = save(navigation: .replace) { workspace in
+            for p in workspace.projects.indices {
+                for t in workspace.projects[p].conversations.indices
+                where working.contains(workspace.projects[p].conversations[t].id) {
+                    let id = workspace.projects[p].conversations[t].id
+                    workspace.projects[p].conversations[t].providerSubagent?.status = .interrupted
+                    workspace.projects[p].conversations[t].providerSubagent?.completedAt = ended
+                    if let line = progress[id] { workspace.projects[p].conversations[t].providerSubagent?.progress = line }
+                }
+            }
+        }
+        for id in working {
+            workingSubagentThreads.remove(id)
+            liveSubagentProgress[id] = nil
+            syncThreadPanel(id)
+        }
+    }
+}
+
+// MARK: - Compact idle threads
+
+extension WorkspaceModel {
+    /// Settings → Providers → Advanced → Compact idle threads. Nil, like When you return, is the default.
+    func setIdleCompaction(_ mode: IdleCompactionMode?) {
+        var updated = workspace
+        updated.idleCompaction = mode == .standard ? nil : mode
+        guard updated.idleCompaction != workspace.idleCompaction else { return }
+        do { try persist(updated) } catch { self.error = error.localizedDescription }
+    }
+
+    /// Whether the user chose Don't ask again at the instance's resume prompt (T3 Code's resume-compaction-dismissed).
+    func resumeCompactionDismissed(for provider: Provider) -> Bool {
+        workspace.dismissedResumeCompaction?.contains(provider.rawValue) == true
+    }
+
+    private func dismissResumeCompaction(for provider: Provider?) {
+        guard let provider, !resumeCompactionDismissed(for: provider) else { return }
+        var updated = workspace
+        updated.dismissedResumeCompaction = (updated.dismissedResumeCompaction ?? []) + [provider.rawValue]
+        try? persist(updated, navigation: .replace)
+    }
+
+    /// The sidebar's status of a thread's running turn: an idle compaction runs without one (T3 Code's silent run),
+    /// unless it waits on the user.
+    func sidebarTurnStatus(of threadID: UUID, automationApproval: Bool = false) -> BackgroundTurnStatus? {
+        let status = turnStatus(of: threadID, automationApproval: automationApproval)
+        return status == .working && silentCompactionThreads.contains(threadID) ? nil : status
+    }
+
+    // MARK: When you return
+
+    /// The tokens the open thread's next message compacts first (T3 Code's resumeCompactionTokens), or nil: a Claude
+    /// thread that holds at least 200,000 tokens and sat idle past its prompt cache, while nothing runs or waits in it,
+    /// no `/clear` is armed, its instance does not compact Never and the user did not choose Don't ask again.
+    func compactBeforeSendTokens(at date: Date) -> Int? {
+        guard let thread = conversation, !thread.archived, thread.isDraft != true, phase == .ready,
+              !operationsInProgress, canUseQueue, queueEdit == nil, pendingToolApproval == nil,
+              pendingAgentQuestion == nil, connectedModel?.provider == .claude,
+              (try? effectiveModel.validated())?.provider == .claude, !freshSessionThreads.contains(thread.id),
+              !resumeCompactionDismissed(for: .claude) else { return nil }
+        return IdleCompaction.returnTokens(record: threadContextRecords[thread.id],
+                                           mode: workspace.idleCompactionMode(for: .claude), now: date)
+    }
+
+    /// Whether the open thread's next message keeps its full history (the composer's Keep).
+    var keepsFullHistory: Bool { conversation.map { keepFullHistoryThreads.contains($0.id) } ?? false }
+
+    func toggleKeepFullHistory() {
+        guard let id = conversation?.id else { return }
+        if keepFullHistoryThreads.remove(id) == nil { keepFullHistoryThreads.insert(id) }
+    }
+
+    /// Whether sending `text` now compacts first: T3 Code's compactBeforeSend, unless the message is a `/compact` of
+    /// its own.
+    func compactsBeforeSending(_ text: String, at date: Date) -> Bool {
+        compactBeforeSendTokens(at: date) != nil && !keepsFullHistory && !IdleCompaction.startsWithCommand(text)
+    }
+
+    /// Compact and send: the message waits in the queue while `/compact` runs as its own turn, then goes out. It
+    /// counts as sent now, as T3 Code's queued message does, so the thread moves up the sidebar.
+    private func compactBeforeSending(_ text: String, attachments: [ComposerAttachment]?, in thread: Conversation,
+                                      using process: any PiConnection) throws {
+        try preparePrompt(in: thread)
+        let resumes = queuedMessages.isEmpty
+        try saveThread(thread.id) {
+            $0.queuedMessages = ($0.queuedMessages ?? []) + [QueuedMessage(text: text, attachments: attachments)]
+            $0.recordPrompt(text)
+        }
+        fileMentionDrag = nil
+        if resumes { queueDelivery.paused = false }
+        try beginTurn(IdleCompaction.command, using: process, idleCompaction: .onReturn)
+    }
+
+    // MARK: Before the cache expires
+
+    private func cancelIdleCompaction(_ threadID: UUID) {
+        idleCompactionTimers.removeValue(forKey: threadID)?.cancel()
+    }
+
+    /// After a turn ends, waits until shortly before the prompt cache of the thread's last Claude request expires and
+    /// compacts the thread then, when its instance compacts Before the cache expires (T3 Code's
+    /// IdleCompactionService). A turn that failed, stopped or was itself a `/compact` waits for none.
+    private func armIdleCompaction(_ key: ThreadKey, history: [ChatMessage], completed: Bool, provider: Provider?) {
+        cancelIdleCompaction(key.threadID)
+        guard completed, provider == .claude, workspace.idleCompactionMode(for: .claude) == .beforeCacheExpires,
+              let prompt = history.last(where: { $0.role == .user }),
+              !IdleCompaction.isCommand(prompt.text, attachments: prompt.attachments?.count ?? 0) else { return }
+        idleCompactionTimers[key.threadID] = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let window = self.idleCompactionWindow(key) else { break }
+                let wait = window.start.timeIntervalSince(self.now())
+                if wait > 0 {
+                    do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                    continue
+                }
+                self.idleCompactionTimers[key.threadID] = nil
+                self.dispatchIdleCompaction(key)
+                return
+            }
+            if !Task.isCancelled { self?.idleCompactionTimers[key.threadID] = nil }
+        }
+    }
+
+    /// When the thread compacts before its cache expires, checked again each time the timer wakes: the mode may have
+    /// changed, the thread may be archived, settled or snoozed, and work may have started or be waiting in it.
+    private func idleCompactionWindow(_ key: ThreadKey) -> DateInterval? {
+        guard workspace.idleCompactionMode(for: .claude) == .beforeCacheExpires,
+              workspace.preferences(for: .claude).isEnabled,
+              let project = workspace.projects.first(where: { $0.id == key.projectID && $0.detached != true }),
+              let thread = project.conversations.first(where: { $0.id == key.threadID }), thread.isDraft != true
+        else { return nil }
+        let id = thread.id
+        let open = openThreadKey == key
+        let running = turnStatus(of: id) != nil || parkedTurns[id] != nil || idleCompactionStarts.contains(id) ||
+            (open && phase != .ready) || (open && operationsInProgress)
+        let state = IdleCompaction.ThreadState(
+            archived: thread.archived,
+            settled: thread.threadShelf == .settled,
+            snoozed: thread.snoozedUntil.map { $0 > now() } ?? false,
+            child: thread.providerSubagent != nil || subagentParent(of: id) != nil,
+            busy: running || threadPanelPrompts[id] != nil || !(thread.queuedMessages ?? []).isEmpty ||
+                !(thread.pullRequestWakes ?? []).isEmpty || thread.automationRun?.stage.isQueued == true ||
+                thread.automationRun?.stage.turnID != nil || pendingDelegationDelivery(key) != nil ||
+                thread.worktreeLaunch != nil || thread.composerSubmission != nil || (open && queueEdit != nil),
+            waitingOnUser: (open && (pendingToolApproval != nil || pendingAgentQuestion != nil)) ||
+                thread.automationRun?.stage == .waitingForApproval,
+            pendingMergeBack: thread.contextTransfers?.contains { $0.status == .pending } == true,
+            backgroundWork: providerSubagents(of: id).contains { $0.providerSubagent?.isWorking == true },
+            onClaude: (try? modelSettings(for: thread, in: project).validated())?.provider == .claude)
+        return IdleCompaction.cacheExpiryWindow(record: threadContextRecords[id], state: state, now: now())
+    }
+
+    /// Sends the `/compact` as a turn of its own (T3 Code's server-sent idle compaction): in the open thread on its
+    /// worker, else on a background worker opened for it.
+    private func dispatchIdleCompaction(_ key: ThreadKey) {
+        guard idleCompactionWindow(key) != nil, let store,
+              let project = workspace.projects.first(where: { $0.id == key.projectID }),
+              let thread = project.conversations.first(where: { $0.id == key.threadID }) else { return }
+        if key == openThreadKey {
+            guard connectedThread == key, let process, canStartQueuedMessage, queuedMessages.isEmpty,
+                  connectedModel?.provider == .claude, connectedModel == (try? effectiveModel.validated()) else { return }
+            try? beginTurn(IdleCompaction.command, using: process, idleCompaction: .beforeCacheExpires)
+            return
+        }
+        guard connectedThread != key else { return }
+        idleCompactionStarts.insert(key.threadID)
+        silentCompactionThreads.insert(key.threadID)
+        do {
+            try startBackgroundTurn(key, command: openCommand(project: project, thread: thread, store: store), store: store)
+        } catch {
+            idleCompactionStarts.remove(key.threadID)
+            silentCompactionThreads.remove(key.threadID)
+        }
+    }
+
+    private func deliverParkedIdleCompaction(_ turn: ParkedTurn, history: [ChatMessage], supportsImages: Bool) {
+        guard turn.phase == .connecting else { return }
+        do {
+            try sendPrompt(SendPrompt(turnID: turn.turnID, text: IdleCompaction.command,
+                                      idleCompaction: .beforeCacheExpires),
+                           to: turn.worker, in: turn.thread)
+            turn.phase = .running
+            turn.messages = history
+            turn.supportsImages = supportsImages
+            turnStartTimes[turn.thread.threadID] = now()
+        } catch {
+            endParkedTurn(turn.thread.threadID, error: error.localizedDescription)
+        }
     }
 }
