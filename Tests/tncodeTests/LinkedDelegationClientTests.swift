@@ -189,7 +189,8 @@ final class LinkedDelegationClientTests: XCTestCase {
         model.remoteDelegationClient = host.client()
         host.peer.runStatus = "completed"
         let args: [String: Any] = ["task": "Review the checkout", "isolation": "worktree",
-            "target": ["environmentId": "build-box", "providerInstanceId": "codex-box", "model": "model-box"]]
+            "target": ["environmentId": "build-box", "providerInstanceId": "codex-box", "driverKind": "codex",
+                       "model": "model-box"]]
         let call = try worker.invoke(.delegate, args, turn: prompt)
         let deadline = ContinuousClock.now + .seconds(5)
         while model.delegatedTasks(for: app.parentID).first?.status != .completed && ContinuousClock.now < deadline {
@@ -199,12 +200,32 @@ final class LinkedDelegationClientTests: XCTestCase {
         let task = try XCTUnwrap(model.delegatedTasks(for: app.parentID).first)
         XCTAssertEqual(task.status, .completed, task.summary ?? "")
         XCTAssertEqual(task.remoteRequest?.repository, "wim/app")
+        XCTAssertEqual(task.remoteRequest?.driverKind, "codex")
+        XCTAssertEqual(task.remoteRequest?.delegatedFrom, .init(threadId: app.parentID.uuidString, title: "Parent"))
         XCTAssertEqual(host.peer.lastLaunch?["projectId"] as? String, "repo-box")
         XCTAssertEqual(host.peer.numberOfChildren, 1)
         worker.finish(prompt)
         let delivery = try XCTUnwrap(worker.prompts.last)
         XCTAssertEqual(delivery.queuedID, task.id)
         XCTAssertTrue(delivery.text.contains("The original run's complete reply."))
+    }
+
+    @MainActor
+    func testThreadLinkOpensAThreadThatExistsAndReportsADeletedOne() async throws {
+        let fixture = try Fixture()
+        let started = try await fixture.client().start(fixture.request())
+        let threadId = try XCTUnwrap(started.child?.threadId)
+        let link = try await fixture.client().threadLink(environmentId: "build-box", threadId: threadId)
+        XCTAssertEqual(link?.host, fixture.host)
+        XCTAssertEqual(link?.path, "/threads/build-box/\(threadId)")
+        let deleted = try await fixture.client().threadLink(environmentId: "build-box", threadId: "deleted-thread")
+        XCTAssertNil(deleted)
+        do {
+            _ = try await fixture.client().threadLink(environmentId: "elsewhere", threadId: threadId)
+            XCTFail("An environment missing from linked-environments.json cannot open threads")
+        } catch {
+            XCTAssertEqual(error as? LinkedDelegationError, .environmentNotConfigured)
+        }
     }
 
     @MainActor

@@ -192,6 +192,216 @@ final class AgentProviderTests: XCTestCase {
         XCTAssertEqual(sent?["options"] as? [String: String], ["serviceTier": "priority", "cyberAccessProgram": "daybreakBlue"])
     }
 
+    func testDisconnectAgentSessionEndsTheProcessAndReopensTheThreadOnItsSession() throws {
+        let fixture = try AgentFixture(model: #"{"provider": "codex", "model": "gpt-6.2-sol"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        XCTAssertFalse(model.hasLiveAgentSession)
+        model.connect()
+        let first = fixture.worker
+        XCTAssertTrue(model.hasLiveAgentSession)
+        XCTAssertFalse(model.canDisconnectAgentSession, "Not while the thread opens.")
+        first.emit(.ready([]))
+        XCTAssertTrue(model.canDisconnectAgentSession)
+        let threadID = try XCTUnwrap(model.conversation?.id)
+        let starts = fixture.started.count
+
+        model.disconnectAgentSession()
+        XCTAssertTrue(first.closed, "The agent's process ends.")
+        XCTAssertEqual(fixture.started.count, starts + 1)
+        let second = fixture.worker
+        XCTAssertFalse(second === first)
+        let reopened = try XCTUnwrap(second.commands.compactMap { $0 as? OpenConversation }.last)
+        XCTAssertEqual(reopened.threadID, threadID.uuidString, "The same thread opens again on its saved session.")
+        XCTAssertEqual(model.conversation?.id, threadID)
+        XCTAssertTrue(model.isReopeningForSettings, "The thread keeps its controls while the new process starts.")
+        XCTAssertTrue(model.hasLiveAgentSession)
+        XCTAssertFalse(model.canDisconnectAgentSession, "Disabled while the disconnect is under way.")
+        XCTAssertNil(model.error)
+        second.emit(.ready([]))
+        XCTAssertTrue(model.canDisconnectAgentSession)
+
+        model.shutdown()
+        XCTAssertFalse(model.hasLiveAgentSession)
+        model.disconnectAgentSession()
+        model.disconnectAgentSession()
+        XCTAssertEqual(model.toasts.toasts.map(\.title), [String(localized: "Could not disconnect agent session")],
+                       "A second try replaces the first failure's toast.")
+        XCTAssertEqual(model.toasts.toasts.first?.kind, .error)
+        XCTAssertNil(model.error)
+        XCTAssertEqual(fixture.started.count, starts + 1, "Nothing to disconnect starts nothing.")
+        _ = model.terminate()
+    }
+
+    /// T3 Code closes Claude's session under a running turn: the turn fails with the reply it had so far, the queue
+    /// holds, and the thread opens again on its saved session in a new process.
+    func testDisconnectDuringATurnFailsTheTurnKeepsItsReplyAndHoldsTheQueue() throws {
+        let fixture = try AgentFixture(model: #"{"provider": "claude", "model": "claude-next-1"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        model.connect()
+        let first = fixture.worker
+        first.emit(.ready([]))
+        let prompt = try startTurn("Explain the change", in: model, worker: first)
+        first.emit(.partial("Half of the"))
+        model.draft = "Then fix it"
+        model.queueDraft()
+        XCTAssertEqual(model.queuedMessages.map(\.text), ["Then fix it"])
+        XCTAssertFalse(model.queuePaused)
+        XCTAssertTrue(model.canDisconnectAgentSession, "T3 Code offers it while a turn runs.")
+        let starts = fixture.started.count
+
+        model.disconnectAgentSession()
+        XCTAssertEqual(first.commands.compactMap { $0 as? CancelPrompt }.map(\.turnID), [prompt.turnID],
+                       "The turn ends before the process does.")
+        XCTAssertFalse(first.closed)
+        XCTAssertTrue(model.isDisconnectingAgentSession)
+        XCTAssertFalse(model.canDisconnectAgentSession, "Held while the disconnect is under way.")
+        XCTAssertEqual(model.phase, .running)
+        XCTAssertEqual(fixture.started.count, starts)
+
+        let user = ChatMessage(id: prompt.turnID.uuidString, role: .user, text: "Explain the change")
+        let reply = ChatMessage(id: "reply", role: .assistant, text: "Half of the", incompleteReply: .interrupted)
+        first.emit(.finished(turnID: prompt.turnID, [user, reply], error: nil))
+        XCTAssertTrue(first.closed, "The agent's process ends with the turn.")
+        XCTAssertEqual(fixture.started.count, starts + 1)
+        let second = fixture.worker
+        XCTAssertFalse(second === first)
+        let reopened = try XCTUnwrap(second.commands.compactMap { $0 as? OpenConversation }.last)
+        XCTAssertEqual(reopened.threadID, model.conversation?.id.uuidString)
+        XCTAssertEqual(model.messages.map(\.text), ["Explain the change", "Half of the"], "The reply so far stays.")
+        XCTAssertEqual(model.error, String(localized: "The provider event stream closed unexpectedly. Retry the turn; if it keeps failing, check the provider and server logs."))
+        XCTAssertTrue(model.queuePaused, "A failed turn holds the queue, as in T3 Code.")
+        XCTAssertFalse(model.isDisconnectingAgentSession)
+
+        second.emit(.ready([user, reply]))
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertTrue(second.commands.compactMap { $0 as? SendPrompt }.isEmpty, "The held queue waits.")
+        XCTAssertEqual(model.queuedMessages.map(\.text), ["Then fix it"])
+        XCTAssertTrue(model.canDisconnectAgentSession)
+        XCTAssertTrue(model.toasts.toasts.isEmpty)
+        // The next message resumes the conversation in the new process.
+        model.resumeQueuedMessages()
+        XCTAssertEqual(second.commands.compactMap { $0 as? SendPrompt }.map(\.text), ["Then fix it"])
+        _ = model.terminate()
+    }
+
+    /// Codex shares one app-server between threads in T3 Code, so the disconnect interrupts its turn, as Stop does,
+    /// and the queue goes on in the new process.
+    func testDisconnectDuringACodexTurnInterruptsItAndTheQueueGoesOn() throws {
+        let fixture = try AgentFixture(model: #"{"provider": "codex", "model": "gpt-6.2-sol"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        model.connect()
+        let first = fixture.worker
+        first.emit(.ready([]))
+        let prompt = try startTurn("Explain the change", in: model, worker: first)
+        model.draft = "Then fix it"
+        model.queueDraft()
+
+        model.disconnectAgentSession()
+        let user = ChatMessage(id: prompt.turnID.uuidString, role: .user, text: "Explain the change")
+        let reply = ChatMessage(id: "reply", role: .assistant, text: "Half of the", incompleteReply: .interrupted)
+        first.emit(.finished(turnID: prompt.turnID, [user, reply], error: nil))
+        XCTAssertTrue(first.closed)
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.queuePaused)
+        let second = fixture.worker
+        second.emit(.ready([user, reply]))
+        XCTAssertEqual(second.commands.compactMap { $0 as? SendPrompt }.map(\.text), ["Then fix it"])
+        _ = model.terminate()
+    }
+
+    /// After Stop timed out, the process that did not end its turn closes at once, and the turn keeps Stop's ending.
+    func testDisconnectAfterAStopTimedOutClosesTheProcessAtOnce() throws {
+        let fixture = try AgentFixture(model: #"{"provider": "claude", "model": "claude-next-1"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        model.connect()
+        let first = fixture.worker
+        first.emit(.ready([]))
+        let prompt = try startTurn("Explain the change", in: model, worker: first)
+        // Stop already timed out: the disconnect does not wait again.
+        model.cancel()
+        model.stopAcknowledgementExpired(turnID: prompt.turnID, threadID: model.conversation?.id, from: first)
+        XCTAssertEqual(model.phase, .stopTimedOut)
+        XCTAssertTrue(model.canDisconnectAgentSession)
+        model.disconnectAgentSession()
+        XCTAssertTrue(first.closed)
+        XCTAssertFalse(fixture.worker === first)
+        XCTAssertNil(model.error, "A stopped turn keeps Stop's ending.")
+        XCTAssertTrue(model.isReopeningForSettings)
+        _ = model.terminate()
+    }
+
+    private func startTurn(_ text: String, in model: WorkspaceModel, worker: AgentWorker) throws -> SendPrompt {
+        model.draft = text
+        model.send()
+        let prompt = try XCTUnwrap(worker.commands.compactMap { $0 as? SendPrompt }.last)
+        worker.emit(.history([ChatMessage(id: prompt.turnID.uuidString, role: .user, text: text)]))
+        XCTAssertEqual(model.phase, .running)
+        return prompt
+    }
+
+    /// T3 Code keeps a thread's token usage and compactions with the thread, so its context window reads the same
+    /// after the thread or the app opens again; the windows Claude reports reach the threads opened after.
+    func testContextWindowIsKeptPerThreadAndReadAgainAfterRelaunch() throws {
+        let fixture = try AgentFixture(model: #"{"provider": "claude", "model": "claude-next-1"}"#,
+                                       providers: #"{"claude": {"autoCompactWindow": "300000"}}"#)
+        defer { fixture.cleanUp() }
+        let reading = ThreadContextUsage(usedTokens: 180_000, maxTokens: 400_000, autoCompactThreshold: 267_000)
+        let compacted = ThreadContextUsage(usedTokens: 30_000, maxTokens: 400_000)
+        let threadID: UUID
+        do {
+            let model = fixture.open()
+            model.connect()
+            let opened = try XCTUnwrap(fixture.worker.commands.compactMap { $0 as? OpenConversation }.last)
+            XCTAssertEqual(opened.runtime?.autoCompactWindow, "300000", "Claude's Auto-compact after goes to the worker.")
+            XCTAssertNil(opened.contextWindows)
+            fixture.worker.emit(.ready([]))
+            let thread = try XCTUnwrap(model.conversation)
+            threadID = thread.id
+            XCTAssertNil(model.contextUsage(of: thread, provider: .claude))
+
+            fixture.worker.emit(.contextUsage(reading))
+            XCTAssertEqual(model.contextUsage(of: thread, provider: .claude), reading)
+            XCTAssertNil(model.contextUsage(of: thread, provider: .codex), "A reading from another provider does not show.")
+            fixture.worker.emit(.contextCompaction(afterTokens: 30_000))
+            XCTAssertEqual(model.contextUsage(of: thread, provider: .claude), compacted,
+                           "A newer compaction shows what it left, against the reading's window and without a threshold.")
+
+            // A window Claude reported goes to the threads opened after it, for the rest of the app's run.
+            fixture.worker.emit(.contextWindow(model: "claude-next-1", tokens: 400_000))
+            model.shutdown()
+            model.connect()
+            let reopened = try XCTUnwrap(fixture.worker.commands.compactMap { $0 as? OpenConversation }.last)
+            XCTAssertEqual(reopened.contextWindows, ["claude-next-1": 400_000])
+            XCTAssertTrue(model.terminate())
+        }
+
+        do {
+            let relaunched = fixture.open()
+            let saved = try XCTUnwrap(relaunched.conversation)
+            XCTAssertEqual(saved.id, threadID)
+            XCTAssertEqual(relaunched.contextUsage(of: saved, provider: .claude), compacted)
+            relaunched.connect()
+            let opened = try XCTUnwrap(fixture.worker.commands.compactMap { $0 as? OpenConversation }.last)
+            XCTAssertNil(opened.contextWindows, "Reported windows last as long as the app runs.")
+            fixture.worker.emit(.ready([]))
+            fixture.worker.emit(.contextUsage(reading))
+            XCTAssertEqual(relaunched.contextUsage(of: saved, provider: .claude), reading, "A newer reading wins.")
+            fixture.worker.emit(.contextCompaction(afterTokens: nil))
+            XCTAssertNil(relaunched.contextUsage(of: saved, provider: .claude),
+                         "A compaction that left no count leaves the context unknown.")
+            fixture.worker.emit(.contextUsage(reading))
+            fixture.worker.emit(.contextUsage(nil))
+            XCTAssertNil(relaunched.contextUsage(of: saved, provider: .claude), "A fresh session starts with no reading.")
+            XCTAssertNil(relaunched.threadContextRecords[saved.id])
+            XCTAssertTrue(relaunched.terminate())
+        }
+        XCTAssertNil(fixture.open().threadContextRecords[threadID])
+    }
+
     func testSidebarSearchFindsMessagesInAnAgentThreadsOwnHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

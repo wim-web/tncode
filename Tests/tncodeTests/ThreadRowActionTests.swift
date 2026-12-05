@@ -908,16 +908,22 @@ final class ThreadRowActionTests: XCTestCase {
         try Data().write(to: backup.appendingPathComponent("obstruction"))
         try await host.chooseArchive(for: linkedID)
         try await host.respondToArchive("Linked thread", button: "Confirm")
-        _ = try await host.waitFor("archive failure") { host.element("archive-thread-error") }
+        let failure = try await host.waitFor("archive failure toast") {
+            model.toasts.toasts.first { $0.title == String(localized: "Failed to archive thread") }
+        }
+        XCTAssertEqual(failure.kind, .error)
+        XCTAssertNotNil(failure.description)
         XCTAssertEqual(try Data(contentsOf: index), before)
         XCTAssertEqual(isArchived(linkedID), false)
         XCTAssertEqual(isArchived(scratchID), false)
         expectEdit()
 
         try FileManager.default.removeItem(at: backup)
-        try await host.press("retry-archive-thread")
+        model.toasts.close(failure.id)
+        try await host.chooseArchive(for: linkedID)
+        try await host.respondToArchive("Linked thread", button: "Confirm")
         _ = try await host.waitFor("idle row archived") { isArchived(linkedID) == true ? true : nil }
-        XCTAssertNil(host.element("archive-thread-error"))
+        XCTAssertTrue(model.toasts.toasts.isEmpty)
         XCTAssertEqual(isArchived(scratchID), false)
         expectEdit()
         try model.updateArchiveConfirmation(false)
@@ -942,13 +948,16 @@ final class ThreadRowActionTests: XCTestCase {
         try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)
         try await host.chooseArchive(for: fixture.scratchThread.id)
         try await host.respondToArchive("Scratch thread", button: "Confirm")
-        _ = try await host.waitFor("scratch archive failure") { host.element("archive-thread-error") }
+        _ = try await host.waitFor("scratch archive failure toast") {
+            model.toasts.toasts.first { $0.title == String(localized: "Failed to archive thread") }
+        }
         XCTAssertEqual(model.conversation?.id, fixture.scratchThread.id)
         XCTAssertEqual(model.draft, "Original scratch follow-up")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: scratchParent.path).sorted(), before)
 
         try FileManager.default.removeItem(at: backup)
-        try await host.press("retry-archive-thread")
+        try await host.chooseArchive(for: fixture.scratchThread.id)
+        try await host.respondToArchive("Scratch thread", button: "Confirm")
         _ = try await host.waitFor("new scratch draft after retry") { model.conversation?.isDraft == true ? true : nil }
         XCTAssertEqual(model.project?.isScratch, true)
         XCTAssertEqual(model.draft, "")

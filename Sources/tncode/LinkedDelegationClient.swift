@@ -49,6 +49,25 @@ final class LinkedDelegationClient: RemoteDelegationClient {
         try configuredEnvironments().map { .init(environmentId: $0.environmentId, label: $0.label) }
     }
 
+    func threadLink(environmentId: String, threadId: String) async throws -> URL? {
+        let (environment, credential) = try target(environmentId)
+        let connection = try await http.connect(environment: environment, credential: credential,
+                                                mode: environment.maximumRuntimeMode, interaction: .default)
+        defer { Task { await http.close(connection) } }
+        do {
+            let read: ThreadPresence = try await http.call("t3_thread_read", ReadQuery(threadId: threadId), on: connection)
+            guard read.thread.threadId == threadId else { throw LinkedDelegationError.unexpectedResponse }
+        } catch LinkedDelegationError.threadNotFound {
+            return nil
+        }
+        return Self.threadURL(environment, threadId: threadId)
+    }
+
+    private static func threadURL(_ environment: LinkedEnvironmentConfiguration, threadId: String) -> URL {
+        environment.originURL.appending(component: "threads").appending(component: environment.environmentId)
+            .appending(component: threadId)
+    }
+
     func start(_ request: RemoteDelegationStart) async throws -> RemoteDelegationSnapshot {
         do {
             return try await launch(request)
@@ -181,8 +200,7 @@ final class LinkedDelegationClient: RemoteDelegationClient {
             run = try await followedRun(current, launchRunId: launchRunId, recent: refreshed.recentRuns, on: connection)
         }
         var snapshot = RemoteDelegationSnapshot(taskId: current.address.taskId, status: run.status.taskStatus)
-        let link = environment.originURL.appending(component: "threads")
-            .appending(component: environment.environmentId).appending(component: current.threadId)
+        let link = Self.threadURL(environment, threadId: current.threadId)
         snapshot.child = .init(environmentId: environment.environmentId, threadId: current.threadId,
                                label: environment.label, link: link.absoluteString)
         snapshot.runId = run.runId
@@ -415,6 +433,11 @@ final class LinkedDelegationClient: RemoteDelegationClient {
         var itemId: String?
         var textOffset: Int?
         var maxCharsPerItem = 1
+    }
+
+    private struct ThreadPresence: Decodable {
+        struct Thread: Decodable { let threadId: String }
+        let thread: Thread
     }
 
     private struct ThreadRead: Decodable {

@@ -77,9 +77,21 @@ struct ProviderPreferences: Codable, Equatable {
     /// (CODEX_HOME or CLAUDE_CONFIG_DIR). Its Launch arguments are `launchArgs`.
     var binaryPath: String?
     var homePath: String?
+    /// Claude's "Auto-compact after": the window Claude Code compacts at, 100,000 to 1,000,000 tokens, as T3 Code's
+    /// Claude `autoCompactWindow` setting. Unset leaves the choice to Claude.
+    var autoCompactWindow: String?
+    /// Claude's "Compact idle threads", as T3 Code's Claude `idleCompaction` setting. Unset is Use default, the mode in
+    /// Settings › Providers › Advanced.
+    var idleCompaction: IdleCompactionMode?
 
     var isEnabled: Bool { enabled ?? true }
     var hidden: Set<String> { Set(hiddenModels ?? []) }
+
+    /// T3 Code's CLAUDE_AUTO_COMPACT_WINDOW_PATTERN: empty, or a whole number from 100,000 to 1,000,000.
+    static func isAutoCompactWindow(_ text: String) -> Bool {
+        let digits = text.unicodeScalars.allSatisfy { ("0"..."9").contains($0) }
+        return text.isEmpty || text == "1000000" || (digits && text.count == 6 && !text.hasPrefix("0"))
+    }
 
     /// Values a reset returns to: everything except the switch.
     var withoutCustomizations: ProviderPreferences { ProviderPreferences(enabled: enabled) }
@@ -103,6 +115,7 @@ struct ProviderPreferences: Codable, Equatable {
         next.launchArgs = text(launchArgs)
         next.binaryPath = text(binaryPath)
         next.homePath = text(homePath)
+        next.autoCompactWindow = text(autoCompactWindow)
         return next
     }
 }
@@ -123,10 +136,16 @@ struct AgentRuntime: Encodable, Equatable {
     var binaryPath: String?
     var launchArgs: String?
     var home: String?
+    /// Claude's Auto-compact after.
+    var autoCompactWindow: String? = nil
+    /// Claude's Compact idle threads, resolved against the default, which answers Claude Code's resume prompt.
+    var idleCompaction: String? = nil
 }
 
 extension ProviderPreferences {
-    var agentRuntime: AgentRuntime { AgentRuntime(binaryPath: binaryPath, launchArgs: launchArgs, home: homePath) }
+    var agentRuntime: AgentRuntime {
+        AgentRuntime(binaryPath: binaryPath, launchArgs: launchArgs, home: homePath, autoCompactWindow: autoCompactWindow)
+    }
 }
 
 /// What agent-status.mjs found for an agent's program: T3 Code's provider status check.

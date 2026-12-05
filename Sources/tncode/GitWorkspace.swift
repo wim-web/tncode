@@ -95,6 +95,9 @@ struct GitWorkspace: Sendable {
         let branch: String
         let head: String
         let owner: UUID
+        /// The ref the branch starts from, recorded as its base once the branch exists (T3 Code's `baseRefName`).
+        /// Checkouts saved before tncode recorded bases have none.
+        var base: String? = nil
 
         fileprivate var lockReason: String { "tncode preparing " + owner.uuidString }
         fileprivate var receipt: Data { Data((owner.uuidString + "\n" + head + "\n").utf8) }
@@ -279,7 +282,8 @@ struct GitWorkspace: Sendable {
             startRef = remoteRef
         }
         let commit = try await revParse(["--verify", "--end-of-options", startRef + "^{commit}"], in: root)
-        let checkout = PendingCheckout(path: target, branch: branch, head: commit, owner: owner)
+        // A base fetched from its remote is recorded as that remote-tracking ref, as T3 Code records it.
+        let checkout = PendingCheckout(path: target, branch: branch, head: commit, owner: owner, base: startRef)
         if try await branchExists(checkout) {
             guard legacy, try await worktrees().contains(where: { $0.path == target && $0.branch == branch }) else {
                 throw WorkspaceError.branchExists(branch)
@@ -403,6 +407,8 @@ struct GitWorkspace: Sendable {
               try await !worktrees().contains(where: { $0.branch == checkout.branch }) else { return }
         try Task.checkCancellation()
         _ = try await run(["update-ref", "-d", checkout.branchRef, checkout.head])
+        // As `git branch -D` would, so a later branch of the same name does not inherit this one's recorded base.
+        _ = try? await run(["config", "--remove-section", "--", "branch." + checkout.branch], acceptedStatuses: [0, 128])
     }
 
     private static func isCanonicalWorktree(_ target: String) -> Bool {
@@ -626,7 +632,8 @@ struct GitWorkspace: Sendable {
         return (selected, commitPaths, excluded)
     }
 
-    func commit(message: String, paths: Set<String>, generatedFrom context: CommitContext? = nil) async throws {
+    func commit(message: String, paths: Set<String>, generatedFrom context: CommitContext? = nil,
+                onOutput: (@Sendable (String) -> Void)? = nil) async throws {
         guard !paths.isEmpty else { throw WorkspaceError.emptySelection }
         let root = try await repositoryRoot()
         let indexPath = try await revParse(["--path-format=absolute", "--git-path", "index"], in: root)
@@ -670,7 +677,8 @@ struct GitWorkspace: Sendable {
             _ = try await run(["reset", "--quiet", treeID] + pathspecArguments, in: root, index: temporaryIndex)
             let commitIndex = scratch.appendingPathComponent("commit-index")
             try manager.copyItem(at: temporaryIndex, to: commitIndex)
-            try await commitGenerated(arguments, context: context, tree: treeID, index: commitIndex, installIndex: temporaryIndex)
+            try await commitGenerated(arguments, context: context, tree: treeID, index: commitIndex, installIndex: temporaryIndex,
+                                      onOutput: onOutput)
         } else {
             let excludedStaged = Set(selection.excluded.filter(\.isStaged).flatMap(\.commitPaths))
             if !excludedStaged.isEmpty {
@@ -683,7 +691,7 @@ struct GitWorkspace: Sendable {
                 _ = try await run(["add", "--intent-to-add"] + pathspecArguments, in: root, index: temporaryIndex)
             }
             try Self.writePathspec(selection.paths.sorted(), to: pathspec)
-            _ = try await run(arguments, in: root, index: temporaryIndex)
+            _ = try await run(arguments, in: root, index: temporaryIndex, onOutput: onOutput)
         }
 
         guard rename(temporaryIndex.path, indexPath) == 0 else {
@@ -692,7 +700,7 @@ struct GitWorkspace: Sendable {
     }
 
     private func commitGenerated(_ arguments: [String], context: CommitContext, tree: String, index: URL,
-                                 installIndex: URL) async throws {
+                                 installIndex: URL, onOutput: (@Sendable (String) -> Void)? = nil) async throws {
         let root = context.checkout.root
         let original = try await revParse(["--path-format=absolute", "--git-path", "hooks"], in: root)
         let hooks = index.deletingLastPathComponent().appendingPathComponent("hooks")
@@ -746,10 +754,10 @@ struct GitWorkspace: Sendable {
         ]
         try await verifyCheckoutRevision(context.checkout)
         _ = try await run(["-c", "core.hooksPath=" + hooks.path] + arguments, in: root, index: index,
-                          environment: environment)
+                          environment: environment, onOutput: onOutput)
     }
 
-    private func changes(in directory: String? = nil) async throws -> [GitFileChange] {
+    func changes(in directory: String? = nil) async throws -> [GitFileChange] {
         let status = try await run([
             "status", "--porcelain=v1", "-z", "--untracked-files=all", "--renames", "--ignore-submodules=none"
         ], in: directory)
@@ -832,7 +840,8 @@ struct GitWorkspace: Sendable {
         outputLimit: Int? = nil,
         acceptedStatuses: [Int32] = [0],
         cancellable: Bool = false,
-        timeout: DispatchTimeInterval? = nil
+        timeout: DispatchTimeInterval? = nil,
+        onOutput: (@Sendable (String) -> Void)? = nil
     ) async throws -> WorkspaceCommand.Capture {
         let directory = directory ?? path
         guard !directory.isEmpty else {
@@ -846,7 +855,7 @@ struct GitWorkspace: Sendable {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["--no-pager", "--literal-pathspecs", "-C", directory] + arguments
 
-        let networkOperation = ["fetch", "push"].contains(arguments[0])
+        let networkOperation = ["fetch", "push", "pull"].contains(arguments[0])
         var environment = await LoginShellEnvironment.commandEnvironment()
         if arguments[0] == "init" {
             environment = environment.filter { !$0.key.hasPrefix("GIT_") }
@@ -873,7 +882,8 @@ struct GitWorkspace: Sendable {
 
         let result = try await WorkspaceCommand.capture(process, outputLimit: outputLimit,
                                                         timeout: networkOperation ? .seconds(300) : timeout,
-                                                        cancelOnTaskCancellation: networkOperation || cancellable)
+                                                        cancelOnTaskCancellation: networkOperation || cancellable,
+                                                        onOutput: onOutput)
         if !result.exitedNormally || !acceptedStatuses.contains(result.status) {
             throw WorkspaceError.commandFailed(command: arguments[0], status: result.status, message: result.errorMessage)
         }
@@ -898,9 +908,11 @@ enum WorkspaceCommand {
         }
     }
 
+    /// `onOutput` receives the text of standard output and standard error as it arrives, for progress lines.
     static func capture(
         _ process: Process, outputLimit: Int?, timeout: DispatchTimeInterval? = nil,
-        cancelOnTaskCancellation: Bool = false, cancelSignal: Int32 = SIGKILL, keepOutputTail: Bool = false
+        cancelOnTaskCancellation: Bool = false, cancelSignal: Int32 = SIGKILL, keepOutputTail: Bool = false,
+        onOutput: (@Sendable (String) -> Void)? = nil
     ) async throws -> Capture {
         let output = Pipe()
         let errorOutput = Pipe()
@@ -913,8 +925,10 @@ enum WorkspaceCommand {
             defer { cancellation?.finish() }
             async let termination = launch(process, output: output, errorOutput: errorOutput,
                                            timeout: timeout, cancellation: cancellation)
-            async let stdout = read(output.fileHandleForReading, limit: outputLimit, keepTail: keepOutputTail)
-            async let stderr = read(errorOutput.fileHandleForReading, limit: 16 * 1024)
+            async let stdout = read(output.fileHandleForReading, limit: outputLimit, keepTail: keepOutputTail,
+                                    onChunk: onOutput)
+            async let stderr = read(errorOutput.fileHandleForReading, limit: 16 * 1024, keepTail: onOutput != nil,
+                                    onChunk: onOutput)
             let (exit, outputCapture, errorCapture) = try await (termination, stdout, stderr)
             if cancellation != nil { try Task.checkCancellation() }
             return Capture(status: exit.status, exitedNormally: exit.exitedNormally,
@@ -993,7 +1007,8 @@ enum WorkspaceCommand {
         let exitedNormally: Bool
     }
 
-    private static func read(_ handle: FileHandle, limit: Int?, keepTail: Bool = false) async throws -> Output {
+    private static func read(_ handle: FileHandle, limit: Int?, keepTail: Bool = false,
+                             onChunk: (@Sendable (String) -> Void)? = nil) async throws -> Output {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 defer { try? handle.close() }
@@ -1001,6 +1016,7 @@ enum WorkspaceCommand {
                     var bytes = Data()
                     var truncated = false
                     while let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+                        onChunk?(String(decoding: chunk, as: UTF8.self))
                         if let limit, bytes.count + chunk.count > limit {
                             truncated = true
                             if keepTail {

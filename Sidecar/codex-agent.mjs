@@ -2,7 +2,9 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { AgentError, agentEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
+import { tokenCount } from "./context-usage.mjs";
 import { JsonRpcProcess } from "./json-rpc.mjs";
+import { createCodexSubagents } from "./provider-subagents.mjs";
 import { mentionRange, skillMentionPattern } from "./skill-mentions.mjs";
 
 // Codex through `codex app-server`, as T3 Code's CodexAdapterV2 runs it: one app-server per tncode thread, the
@@ -555,6 +557,22 @@ function mcpEntry(mcp) {
   }];
 }
 
+/**
+ * How full Codex's context is, from thread/tokenUsage/updated as T3 Code reads it: the last model call's total tokens
+ * (its whole input and output) against the model's context window, when Codex reports one.
+ */
+export function codexContextUsage(tokenUsage) {
+  if (!object(tokenUsage) || !object(tokenUsage.last)) return undefined;
+  const { last } = tokenUsage;
+  const input = tokenCount(last.inputTokens);
+  const output = tokenCount(last.outputTokens);
+  const usedTokens = tokenCount(last.totalTokens) ??
+    (input === undefined && output === undefined ? undefined : (input ?? 0) + (output ?? 0));
+  if (usedTokens === undefined) return undefined;
+  const maxTokens = tokenCount(tokenUsage.modelContextWindow);
+  return { usedTokens, ...(maxTokens > 0 && { maxTokens }) };
+}
+
 /** Opens a tncode thread on Codex. A saved thread resumes now; a new one starts with its first turn. */
 export async function open(options) {
   const { cwd, model, effort, modelOptions, permission, interactionMode, mcp, runtime, host } = options;
@@ -578,6 +596,8 @@ export async function open(options) {
   };
 
   const running = () => active && !active.ended ? active : undefined;
+  // Codex's own subagents (spawnAgent), each a child thread in tncode, as T3 Code's CodexAdapterV2 tracks them.
+  const subagents = createCodexSubagents(host, { activityLabel: (item) => activityLabel(item, cwd) });
 
   function finish(run, error) {
     if (run.ended) return;
@@ -654,10 +674,18 @@ export async function open(options) {
 
   function onNotification(method, params) {
     if (closed) return;
+    // T3 Code reads the thread's token usage as its running turn's, and drops what comes for no running turn.
+    if (method === "thread/tokenUsage/updated") {
+      const usage = runFor(params) ? codexContextUsage(params.tokenUsage) : undefined;
+      if (usage) host.contextUsage?.(usage);
+      return;
+    }
     // A subagent's file change is approved here too, so its diff is kept for the card.
     if ((method === "item/started" || method === "item/completed") && params?.item?.type === "fileChange") {
       running()?.items.set(params.item.id, params.item);
     }
+    // A subagent's own thread goes to its child thread, never into the parent's reply.
+    if (subagents.notification(method, params, threadId)) return;
     const run = runFor(params);
     if (!run) return;
     switch (method) {
@@ -669,6 +697,8 @@ export async function open(options) {
       case "item/started":
       case "item/completed":
         trackItem(run, params.item, method === "item/completed");
+        // A finished compaction: Codex does not count what it left, so the context is unknown until the next usage.
+        if (method === "item/completed" && params.item?.type === "contextCompaction") host.contextCompaction?.();
         return;
       case "error":
         // Codex retries dropped streams itself and reports each attempt here.
@@ -748,6 +778,8 @@ export async function open(options) {
 
   function onClose(error) {
     if (active) finish(active, error?.message || "Codex app-server disconnected.");
+    // The subagents end with Codex's app-server.
+    subagents.settleWorking(closed ? "cancelled" : "failed");
   }
 
   async function interrupt(run) {
@@ -789,6 +821,10 @@ export async function open(options) {
     }
 
     const threadConfig = Object.fromEntries(typeof mcp?.url === "string" && mcp.url ? [mcpEntry(mcp)] : []);
+    // Commands keep the thread tncode started this helper for even under a shell_environment_policy that drops
+    // inherited variables, as T3 Code sets it, so Thread details' Servers can find what they start.
+    const appThread = (runtime?.env ?? process.env).T3CODE_THREAD_ID;
+    if (typeof appThread === "string" && appThread) threadConfig["shell_environment_policy.set.T3CODE_THREAD_ID"] = appThread;
     // Live web search, unless the user's Codex config chose a mode or an administrator rules live search out.
     const allowedSearch = requirements?.requirements?.allowedWebSearchModes;
     if (userConfig && requirements && userConfig.web_search == null &&
@@ -892,6 +928,14 @@ export async function open(options) {
       } catch {
         return false;
       }
+    },
+
+    // A fresh session (/clear, and scheduled tasks that run in one): the next turn starts a new Codex thread, which
+    // saveSession then names, instead of continuing this one.
+    async freshSession() {
+      if (running() || closed) return;
+      threadId = undefined;
+      host.contextUsage?.(undefined);
     },
 
     async close() {

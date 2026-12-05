@@ -25,7 +25,6 @@ struct ArchivedThreadsSettingsView: View {
     let projectID: UUID?
     @Binding var checkout: String?
     let settingsFocus: FocusState<SettingsFocus?>.Binding
-    @State private var failure: (projectID: UUID, threadID: UUID, message: String)?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
 
@@ -128,7 +127,6 @@ struct ArchivedThreadsSettingsView: View {
 
     private func archivedRow(_ row: SidebarThread) -> some View {
         let path = row.thread.workingLocation.directory(in: row.project)
-        let message = failure.flatMap { $0.projectID == row.project.id && $0.threadID == row.id ? $0.message : nil }
         let enabled = model.canChangeArchive(for: row.id)
         return SettingsRow(row.thread.title, description: path) {
             Button { unarchive(row) } label: {
@@ -140,11 +138,6 @@ struct ArchivedThreadsSettingsView: View {
             .accessibilityHint(path)
             .accessibilityIdentifier("archive-unarchive-\(row.id)")
             .disabled(!enabled)
-        } detail: {
-            if let message {
-                SettingsMessage(String(localized: "Failed to unarchive thread. \(message)"))
-                    .accessibilityIdentifier("archive-error-\(row.id)")
-            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("archive-row-\(row.id)")
@@ -157,9 +150,8 @@ struct ArchivedThreadsSettingsView: View {
     private func unarchive(_ row: SidebarThread) {
         do {
             try model.archiveConversation(row.id, in: row.project.id, archived: false)
-            failure = nil
         } catch {
-            failure = (row.project.id, row.id, error.localizedDescription)
+            model.toasts.error(String(localized: "Failed to unarchive thread"), error)
         }
     }
 }

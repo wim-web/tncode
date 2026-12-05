@@ -67,6 +67,54 @@ final class ConversationForkTests: XCTestCase {
                        cutoff.id)
     }
 
+    /// T3 Code's fork reads its parent's token usage from the fork point until it has its own, while it runs on the
+    /// parent's provider.
+    @MainActor
+    func testForkReadsItsParentsContextWindowUntilItHasItsOwn() async throws {
+        let fixture = try ForkFixture()
+        defer { fixture.cleanUp() }
+        let workspace = fixture.open()
+        let parentWorker = fixture.worker
+        let project = try XCTUnwrap(workspace.project)
+        let parent = try XCTUnwrap(workspace.conversation)
+        let provider = workspace.modelSettings(for: parent, in: project).provider
+        let reading = ThreadContextUsage(usedTokens: 84_213, maxTokens: 200_000)
+        parentWorker.onEvent?(.contextUsage(reading))
+
+        let latest = try XCTUnwrap(fixture.history.last)
+        workspace.forkResponse(latest.id)
+        let command = try XCTUnwrap(parentWorker.forks.last)
+        try fixture.writeHistory(command.threadID)
+        parentWorker.onEvent?(.forked(threadID: command.threadID, error: nil))
+        let childWorker = fixture.worker
+        childWorker.onEvent?(.ready(fixture.history))
+        let child = try XCTUnwrap(workspace.conversation)
+        XCTAssertEqual(child.id, command.threadID)
+        XCTAssertEqual(child.forkOrigin?.sourceContext?.provider, provider)
+        XCTAssertEqual(child.forkOrigin?.sourceContext?.reading?.usage, reading)
+        XCTAssertEqual(workspace.contextUsage(of: child, provider: provider), reading)
+        let other: Provider = provider == .claude ? .codex : .claude
+        XCTAssertNil(workspace.contextUsage(of: child, provider: other), "On another provider the parent's does not count.")
+        let own = ThreadContextUsage(usedTokens: 90_000, maxTokens: 200_000)
+        childWorker.onEvent?(.contextUsage(own))
+        XCTAssertEqual(workspace.contextUsage(of: child, provider: provider), own)
+
+        // A fork from an earlier reply has no reading of its parent at that point.
+        workspace.forkResponse(fixture.history[3].id)
+        let earlier = try XCTUnwrap(childWorker.forks.last)
+        try fixture.writeHistory(earlier.threadID)
+        childWorker.onEvent?(.forked(threadID: earlier.threadID, error: nil))
+        fixture.worker.onEvent?(.ready(Array(fixture.history.prefix(4))))
+        let grandchild = try XCTUnwrap(workspace.conversation)
+        XCTAssertEqual(grandchild.id, earlier.threadID)
+        XCTAssertNil(grandchild.forkOrigin?.sourceContext)
+        XCTAssertNil(workspace.contextUsage(of: grandchild, provider: provider))
+        workspace.shutdown()
+
+        let saved = try fixture.savedWorkspace().activeProject?.conversations.first { $0.id == command.threadID }
+        XCTAssertEqual(saved?.forkOrigin?.sourceContext?.reading?.usage, reading, "The fork keeps it across relaunches.")
+    }
+
     @MainActor
     func testFailedPublicationAndInterruptedForkRemoveOnlyThePreparedHistory() async throws {
         let fixture = try ForkFixture()

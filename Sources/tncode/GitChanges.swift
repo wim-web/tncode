@@ -140,7 +140,7 @@ extension GitWorkspace {
         return checkout
     }
 
-    private func automaticComparisonRef(branch: String?, refs: [GitBranchRef], remotes: [String],
+    func automaticComparisonRef(branch: String?, refs: [GitBranchRef], remotes: [String],
                                         root: String) async throws -> String? {
         guard let branch else { return nil }
         func ref(_ id: String) -> GitBranchRef? {

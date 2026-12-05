@@ -48,6 +48,36 @@ struct AutomationToolInput: Decodable {
     let fixPrompt: String?
     let enabled: Bool?
     let schedule: AutomationToolSchedule?
+    let bindToCurrentThread: Bool?
+    let freshSession: Bool?
+
+    /// T3 Code's scheduleTask and updateScheduledTask destination rules. A new task posts into the calling thread
+    /// unless told otherwise or scheduled for another project; an update keeps the binding it is not asked to change.
+    func destination(existing: AutomationTask?, callerThread: UUID, callerProject: UUID, targetProject: UUID) throws
+        -> (mode: AutomationThreadMode, threadID: UUID?) {
+        guard let existing else {
+            let bind = bindToCurrentThread ?? (callerProject == targetProject)
+            if bind && callerProject != targetProject {
+                throw WorkspaceError("bindToCurrentThread binds to this thread, which belongs to a different project.")
+            }
+            return (freshSession == true ? .freshSession : bind ? .continue : .newThread, bind ? callerThread : nil)
+        }
+        if bindToCurrentThread == true && callerProject != existing.projectID {
+            throw WorkspaceError("bindToCurrentThread binds to this thread, which belongs to a different project.")
+        }
+        if bindToCurrentThread == false && freshSession == true && existing.boundThreadID != nil {
+            throw WorkspaceError("To move this task to a new thread with fresh sessions, first unbind it with bindToCurrentThread: false, then set freshSession: true in a second call.")
+        }
+        let threadID = bindToCurrentThread.map { $0 ? callerThread : nil } ?? existing.boundThreadID
+        if freshSession == nil && bindToCurrentThread == nil { return (existing.destination, threadID) }
+        if freshSession ?? (bindToCurrentThread != false && existing.destination == .freshSession) {
+            return (.freshSession, threadID)
+        }
+        if threadID == nil && (bindToCurrentThread == false || existing.destination == .newThread) {
+            return (.newThread, nil)
+        }
+        return (.continue, threadID)
+    }
 }
 
 struct AutomationToolSchedule: Decodable {

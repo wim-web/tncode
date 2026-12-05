@@ -5,7 +5,9 @@ import { createInterface } from "node:readline";
 import { createAgentQuestions } from "./agent-questions.mjs";
 import { hasOtherAgentProjectSkills, withOtherAgentSkills } from "./agent-skills.mjs";
 import { commitPrompt, formatCommitMessage } from "./commit-message.mjs";
+import { createContextUsageReporter, piCompaction, piContextUsage, piLiveContextUsage } from "./context-usage.mjs";
 import { reviewGuidePrompt, reviewGuideReply } from "./review-guide.mjs";
+import { formatPullRequestContent, pullRequestContentPrompt } from "./pull-request-content.mjs";
 import { createExtensionUI } from "./extension-ui.mjs";
 import { applyExtensionFlags, piLaunchOptions } from "./launch-args.mjs";
 import { connectMcpTools } from "./mcp-bridge.mjs";
@@ -14,7 +16,9 @@ import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
-import { createThreadReader, freshContextPrevious, freshContextType, threadContextNote } from "./thread-reader.mjs";
+import {
+  createThreadReader, freshContextPrevious, freshContextType, promptHandoff, threadContextNote, withInlineContext,
+} from "./thread-reader.mjs";
 import { createTncodeExtension, parseCompactCommand, sessionCommands } from "./tncode-extension.mjs";
 import { fileChangeTools, installToolApproval, toolPermissions } from "./tool-approval.mjs";
 import { createWorkerOutput } from "./worker-output.mjs";
@@ -60,6 +64,10 @@ function offeredThinkingLevels(model) {
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const { emit, close: closeOutput } = createWorkerOutput(write);
+const contextReporter = createContextUsageReporter(emit);
+// The count of the current turn's last compaction, which stands for Pi's own reading when it has none (T3 Code's
+// latestCompactionAfterTokens).
+let turnCompactionTokens;
 const pendingCredentials = new Map();
 const redacted = "[API key removed]";
 const savedLoginProviders = new Map([
@@ -208,6 +216,7 @@ function startFreshContext() {
   manager.resetLeaf();
   manager.appendCustomEntry(freshContextType, { previousLeaf });
   session.agent.state.messages = manager.buildSessionContext().messages;
+  contextReporter.usage(undefined);
 }
 
 function readSentAttachment({ type, requestID, messageID, attachmentID }) {
@@ -228,13 +237,14 @@ function history() {
     if (entry.type !== "message") return [];
     const { role } = entry.message;
     if (role !== "user" && role !== "assistant") return [];
-    const { workspaceInput, workspaceQueuedID, workspaceSubmissionID } = entry.message;
+    const { workspaceInput, workspaceQueuedID, workspaceSubmissionID, workspaceAutomationTaskID } = entry.message;
     const attachments = workspaceInput?.attachments;
     const text = redact(workspaceInput?.text ?? messageText(entry.message));
     const forkStatus = forkReplyStatus(entry);
     const images = sentImageBlocks(entry.message);
     return text || attachments?.length ? [{
       id: entry.id, role, text, queuedID: workspaceQueuedID, submissionID: workspaceSubmissionID,
+      automationTaskID: workspaceAutomationTaskID,
       attachments: attachments?.map(({ id, name, mimeType, textData }) => ({
         id, name, mimeType, hasImage: images.has(id),
         hasText: mimeType === "text/plain" ? Boolean(sentTextFile({ mimeType, textData })) : undefined,
@@ -519,12 +529,16 @@ function configuredModel(runtime, config) {
 async function generateTextResponse(command) {
   const { config, patch, style } = command;
   const guide = command.type === "generateReviewGuide";
+  const pullRequest = command.type === "generatePullRequestContent";
   textRequest = new AbortController();
   const runtime = await modelRuntime(config);
   const model = configuredModel(runtime, config);
   if (!await prepareCredential()) throw new Error(savedLogin ? savedLoginError : "Save an API key for this model in Settings.");
-  const prompt = guide ? reviewGuidePrompt(command) : commitPrompt(command);
-  if (guide) {
+  const prompt = guide ? reviewGuidePrompt(command) : pullRequest ? pullRequestContentPrompt(command) : commitPrompt(command);
+  if (pullRequest) {
+    if (redact(prompt.content) !== prompt.content) throw new Error(savedLogin
+      ? "The pull request changes contain a saved Pi login token." : "The pull request changes contain the configured API key.");
+  } else if (guide) {
     if (redact(command.context) !== command.context || redact(prompt.systemPrompt) !== prompt.systemPrompt) {
       throw new Error("The review guide input contains a configured credential.");
     }
@@ -542,14 +556,20 @@ async function generateTextResponse(command) {
   }, {
     apiKey: credential,
     reasoning: config.thinkingLevel ?? (guide ? "medium" : defaultCommitThinkingLevel),
-    maxTokens: guide ? Math.min(8_192, model.maxTokens) : 512,
-    signal: AbortSignal.any([textRequest.signal, AbortSignal.timeout(guide ? 180_000 : 60_000)]),
+    maxTokens: guide ? Math.min(8_192, model.maxTokens) : pullRequest ? Math.min(4_096, model.maxTokens) : 512,
+    signal: AbortSignal.any([textRequest.signal, AbortSignal.timeout(guide || pullRequest ? 180_000 : 60_000)]),
   });
   if (guide) {
     if (reply.stopReason !== "stop") {
       throw new Error(reply.errorMessage || "Review guide generation did not finish. Try again.");
     }
     emit({ type: "reviewGuide", text: reviewGuideReply(messageText(reply)) });
+    return;
+  }
+  if (pullRequest) {
+    if (reply.stopReason === "aborted") throw new Error("Pull request description generation was interrupted or timed out.");
+    if (reply.stopReason !== "stop") throw new Error(reply.errorMessage || "Pull request description generation did not finish. Try again.");
+    emit({ type: "pullRequestContent", ...formatPullRequestContent(messageText(reply)) });
     return;
   }
   if (reply.stopReason === "aborted") throw new Error("Commit message generation was interrupted or timed out.");
@@ -649,6 +669,7 @@ async function open(command) {
       if (receipt) {
         safeMessage.workspaceQueuedID = receipt.queuedID;
         safeMessage.workspaceSubmissionID = receipt.submissionID;
+        if (receipt.automationTaskID) safeMessage.workspaceAutomationTaskID = receipt.automationTaskID;
         safeMessage.workspaceInput = redactValue(receipt.input);
         if (active?.receipt === receipt) active.receipt = undefined;
       }
@@ -739,9 +760,27 @@ async function open(command) {
       emit({ type: "partial", text: redact(messageText(event.message)) });
     }
     if (event.type === "message_end") setImmediate(() => emit({ type: "history", messages: history() }));
+    // T3 Code's Pi context window: the streamed reply's usage as it grows, and each finished compaction with the count
+    // it left. The reading at the end of a turn follows in prompt().
+    const live = piLiveContextUsage(event, session);
+    if (live) contextReporter.usage(live);
+    const compaction = piCompaction(event);
+    if (compaction) {
+      turnCompactionTokens = compaction.afterTokens;
+      contextReporter.compaction(compaction.afterTokens);
+    }
     if (event.type === "tool_execution_start") emit({ type: "activity", text: event.toolName });
   });
   emit({ type: "ready", messages: history(), supportsImages: supportsImages(), commands: sessionCommands(session) });
+  // The session as it opens, such as a fork's copy of its parent up to the fork point. An empty one has no reading.
+  const opened = piContextUsage(session, { minimum: 1 });
+  if (opened) contextReporter.usage(opened);
+}
+
+/** Pi's reading when a turn ends, as T3 Code's Pi adapter reads get_session_stats then. */
+function reportTurnContextUsage() {
+  const usage = session && piContextUsage(session, { fallbackUsedTokens: turnCompactionTokens });
+  if (usage) contextReporter.usage(usage);
 }
 
 // The user's Pi folder, where Pi keeps its extensions, skills, prompt templates, settings and folder trust.
@@ -814,8 +853,11 @@ async function prompt(command) {
   const { turnID, text, queuedID, skipCompaction, submissionID, attachments, sideChatContext } = command;
   if (!session || active || !validID(turnID) || (queuedID !== undefined && !validID(queuedID)) ||
       (submissionID !== undefined && !validID(submissionID))) return;
+  // The scheduled task that sent the message stays on it, for the transcript's Open automation link.
+  const automationTaskID = validID(command.automationTaskID) ? command.automationTaskID : undefined;
   const run = { id: turnID, mode: "waiting", cancelled: false, started: false };
   active = run;
+  turnCompactionTokens = undefined;
   let error;
   let handled = false;
   const restoreCompaction = skipCompaction === true && session.autoCompactionEnabled;
@@ -836,6 +878,7 @@ async function prompt(command) {
       if (!run.cancelled) error = redact(compactError?.message ?? "") || "Pi could not compact the conversation.";
     } finally {
       active = undefined;
+      reportTurnContextUsage();
       emit({ type: "finished", turnID, messages: history(), error, handled });
       credential = undefined;
     }
@@ -862,6 +905,13 @@ async function prompt(command) {
         prepared.prompt = redact(sideChatContext) + "\n\n" + prepared.prompt;
         prepared.input ??= { text: redact(text) };
       }
+      // A fork merged back into this thread: its conversation leads the prompt, and the transcript keeps the text.
+      const handoff = promptHandoff(command.contextHandoff);
+      if (handoff) {
+        threadReader?.remember(handoff.threads);
+        prepared.prompt = withInlineContext(redact(handoff.context), prepared.prompt);
+        prepared.input ??= { text: redact(text) };
+      }
       // Threads mentioned with `@` go along as T3 Code's thread context: a note the agent follows with tncode's read_thread.
       const threads = Array.isArray(command.threadContexts) ? command.threadContexts.slice(0, 20) : [];
       if (threadReader && threads.length) {
@@ -876,7 +926,7 @@ async function prompt(command) {
       if (command.freshContext === true) startFreshContext();
       // Pi may expand the text (skills, prompt templates); the transcript shows what the user wrote.
       prepared.input ??= { text: redact(text) };
-      run.receipt = { queuedID, submissionID, input: prepared.input };
+      run.receipt = { queuedID, submissionID, automationTaskID, input: prepared.input };
       if (restoreCompaction) session.setAutoCompactionEnabled(false);
       await session.prompt(prepared.prompt, {
         images: prepared.images,
@@ -903,6 +953,7 @@ async function prompt(command) {
     automations?.cancelAll();
     approvals?.cancel();
     extensionUI?.cancel();
+    reportTurnContextUsage();
     emit({ type: "finished", turnID, messages: history(), error, handled });
     credential = undefined;
   }
@@ -992,7 +1043,8 @@ input.on("line", (line) => {
       if (command.error) pending.reject(new Error("Keychain is unavailable"));
       else pending.resolve(command.key ?? command.exists);
     }
-  } else if (["open", "generateCommitMessage", "generateReviewGuide"].includes(command.type) && !initializing) {
+  } else if (["open", "generateCommitMessage", "generateReviewGuide", "generatePullRequestContent"].includes(command.type)
+             && !initializing) {
     initializing = true;
     const run = command.type === "open" ? open : generateTextResponse;
     void run(command).catch((error) => {

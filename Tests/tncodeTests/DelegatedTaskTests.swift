@@ -229,6 +229,25 @@ final class DelegatedTaskTests: XCTestCase {
         XCTAssertEqual(status.summary, "Linked environment result")
     }
 
+    func testLinkedInboundStartKeepsTheThreadItWasDelegatedFrom() async throws {
+        let fixture = try Fixture(permission: .supervised)
+        defer { fixture.close() }
+        let model = fixture.open()
+        var request = RemoteDelegationStart(address: .init(environmentId: "peer", taskId: UUID()),
+            projectId: fixture.projectID.uuidString, repository: nil, providerInstanceId: "codex", model: "fixture",
+            options: nil, task: "Do the check", title: "Check", role: nil, isolation: .shared, runtimeMode: .auto,
+            interactionMode: .default)
+        request.delegatedFrom = .init(threadId: "parent-thread", title: "Plan the release")
+        let started = try await model.startLinkedDelegation(request, sourceEnvironmentID: "source")
+        XCTAssertEqual(started.driverKind, "codex", "The peer reports the child's driver for its logo.")
+        let childID = try XCTUnwrap(started.child.flatMap { UUID(uuidString: $0.threadId) })
+        let child = try XCTUnwrap(model.projects.flatMap(\.conversations).first { $0.id == childID })
+        XCTAssertEqual(child.delegatedFrom, .init(environmentID: "source", threadID: "parent-thread",
+                                                  title: "Plan the release"),
+                       "The environment comes from the authenticated link, not from the request.")
+        XCTAssertNil(model.projects.flatMap(\.conversations).first { $0.id == fixture.parentID }?.delegatedFrom)
+    }
+
     private func until(_ condition: @escaping () -> Bool, file: StaticString = #filePath,
                        line: UInt = #line) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
@@ -317,6 +336,7 @@ final class DelegationWorker: PiConnection {
     var open: OpenConversation? { commands.compactMap { $0 as? OpenConversation }.first }
     var prompts: [SendPrompt] { commands.compactMap { $0 as? SendPrompt } }
     var cancels: [CancelPrompt] { commands.compactMap { $0 as? CancelPrompt } }
+    var subagentStops: [String] { commands.compactMap { ($0 as? StopSubagent)?.nativeId } }
 
     func send(_ command: any Encodable) throws { commands.append(command) }
     func close() { onEvent = nil; onClose = nil }

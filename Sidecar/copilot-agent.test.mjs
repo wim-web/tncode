@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { open, permissionDisposition, readLimits, signInMessage, status } from "./copilot-agent.mjs";
+import { copilotContextUsage, open, permissionDisposition, readLimits, signInMessage, status } from "./copilot-agent.mjs";
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
@@ -117,7 +117,8 @@ test("a new thread starts a Copilot session with tncode's MCP server, its model 
   // A subagent's text is not part of the reply, and nothing Copilot said before the turn is either.
   assert.equal(reply.text, "Hello [gpt-5.3-codex high images=image/png]");
   assert.deepEqual(reply.texts, ["Hel", "Hello", "Hello [gpt-5.3-codex high images=image/png]"]);
-  assert.deepEqual(reply.activities, ["Read README.md", "ls -la"]);
+  // A subagent's tool call belongs to its own thread, not the parent's activity.
+  assert.deepEqual(reply.activities, ["Read README.md"]);
   assert.deepEqual(fake.params("session/prompt"), [{
     sessionId: "fake-session-1",
     prompt: [{ type: "text", text: "hello there" }, { type: "image", data: png, mimeType: "image/png" }],
@@ -165,6 +166,22 @@ test("an existing thread loads its Copilot session without its replay, and a fai
   assert.equal(failing.params("session/new").length, 1);
   assert.deepEqual(other.seen.saved, ["fake-session-1"]);
   assert.deepEqual(other.seen.notices.map(([level]) => level), ["warning"]);
+});
+
+test("a fresh session restarts Copilot on a new session for the next turn", async (t) => {
+  const fake = fakeCopilot(t);
+  const { seen, host } = fakeHost();
+  const readings = [];
+  host.contextUsage = (usage) => readings.push(usage);
+  const agent = await openCopilot(t, fake, { session: "saved-1", host });
+  assert.equal((await turn(agent, "say hi")).text, "ok");
+  await agent.freshSession();
+  assert.equal(readings.at(-1), undefined);
+  assert.equal((await turn(agent, "say hi")).text, "ok");
+  assert.equal(fake.params("session/load").length, 1);
+  assert.equal(fake.params("session/new").length, 1);
+  assert.deepEqual(seen.saved, ["fake-session-1"]);
+  assert.deepEqual(fake.params("session/prompt").map(({ sessionId }) => sessionId), ["saved-1", "fake-session-1"]);
 });
 
 test("images go only to a Copilot that takes them", async (t) => {
@@ -260,6 +277,25 @@ test("a turn ends at Copilot's idle while session/prompt stays open (github/copi
   assert.deepEqual([early.text, early.error], ["done early", undefined]);
   const next = await turn(agent, "say more");
   assert.deepEqual([next.text, next.error], ["ok", undefined]);
+});
+
+test("the context window comes from ACP's usage_update: the tokens used and the window when Copilot gives one", async (t) => {
+  const fake = fakeCopilot(t);
+  const { host } = fakeHost();
+  const usages = [];
+  host.contextUsage = (value) => usages.push(value);
+  const agent = await openCopilot(t, fake, { host });
+  assert.equal((await turn(agent, "usage")).text, "counted");
+  assert.deepEqual(usages, [{ usedTokens: 84_213, maxTokens: 200_000 }, { usedTokens: 90_000 }]);
+  assert.equal(copilotContextUsage({ sessionUpdate: "usage_update", size: 100 }), undefined);
+
+  // A /compact that completes stands in for the usage until Copilot reports it again, as in T3 Code's ACP adapter;
+  // only the bare command counts.
+  usages.length = 0;
+  host.contextCompaction = (afterTokens) => usages.push({ compacted: afterTokens });
+  await turn(agent, " /compact ");
+  await turn(agent, "/compact keep the plan");
+  assert.deepEqual(usages, [{ compacted: undefined }]);
 });
 
 test("a lost Copilot session says so and restarts Copilot on the next turn", async (t) => {

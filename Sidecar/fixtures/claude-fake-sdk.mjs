@@ -12,6 +12,7 @@ export function fakeClaudeSdk({ init = {}, settings = {}, usage, onPrompt } = {}
       prompts: [],
       mcp: undefined,
       interrupts: 0,
+      stoppedTasks: [],
       closed: false,
       emit(...messages) {
         outbox.push(...messages);
@@ -61,6 +62,7 @@ export function fakeClaudeSdk({ init = {}, settings = {}, usage, onPrompt } = {}
         return { added: Object.keys(servers), removed: [], errors: {} };
       },
       interrupt: async () => { record.interrupts += 1; },
+      stopTask: async (taskId) => { record.stoppedTasks.push(taskId); },
       close: () => {
         record.closed = true;
         record.end();

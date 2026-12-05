@@ -6,6 +6,8 @@ import SwiftUI
 /// cloned with `ghq get`, a typed folder path, and Browse for a folder outside ghq.
 struct AddProjectView: View {
     let request: ProjectPickerRequest
+    /// Where a failed add or clone shows, as T3 Code's toasts.
+    let toasts: ToastCenter
     /// ghq's repositories, or nil when ghq is not installed.
     let loadCatalog: () async throws -> GhqCatalog?
     /// Whether a folder, with symbolic links resolved, already belongs to a project.
@@ -48,7 +50,6 @@ struct AddProjectView: View {
     @State private var submission: Task<Void, Never>?
     @State private var cloning: GhqRemote?
     @State private var stopping = false
-    @State private var error: String?
     @State private var browsing = false
     @FocusState private var searchFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -121,16 +122,6 @@ struct AddProjectView: View {
                 groupView(group, selected: selected)
             }
             .padding([.horizontal, .bottom], 8)
-            if let error {
-                Text(verbatim: error)
-                    .t3Font(size: 12)
-                    .foregroundStyle(palette.destructiveForeground)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
-                    .accessibilityIdentifier("add-project-error")
-            }
             footer(selected: rows.first { $0.id == selected }, navigable: rows.count > 1)
         }
         .accessibilityElement(children: .contain)
@@ -148,10 +139,7 @@ struct AddProjectView: View {
                 if !Task.isCancelled { catalog = .failed(error.localizedDescription) }
             }
         }
-        .onChange(of: query) { _, _ in
-            highlighted = nil
-            error = nil
-        }
+        .onChange(of: query) { _, _ in highlighted = nil }
         .onChange(of: browsing) { _, browsing in
             if !browsing { searchFocused = true }
         }
@@ -162,7 +150,9 @@ struct AddProjectView: View {
             switch result {
             case .success(let url): submit(.localFolder(url))
             case .failure(let failure):
-                if (failure as? CocoaError)?.code != .userCancelled { error = failure.localizedDescription }
+                if (failure as? CocoaError)?.code != .userCancelled {
+                    toasts.error(String(localized: "Failed to add project"), failure)
+                }
             }
         }
         .fileDialogDefaultDirectory(request.browseDirectory)
@@ -416,7 +406,6 @@ struct AddProjectView: View {
 
     private func submit(_ source: ProjectSource, cloning remote: GhqRemote? = nil) {
         guard submission == nil else { return }
-        error = nil
         cloning = remote
         submission = Task {
             defer {
@@ -432,7 +421,8 @@ struct AddProjectView: View {
                 // Escape stops a clone and leaves the URL to try again; a draft that moved on closes the dialog.
                 if !stopping { close() }
             } catch {
-                self.error = error.localizedDescription
+                toasts.error(remote == nil ? String(localized: "Failed to add project") : String(localized: "Clone failed"),
+                             error)
             }
         }
     }

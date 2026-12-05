@@ -114,7 +114,11 @@ final class PullRequestActivitySession: ObservableObject {
         }
     }
 
-    func perform(_ operation: @escaping () async throws -> Void, onSuccess: @escaping () -> Void) {
+    /// Runs a write. When the host refuses it, T3 Code's toast `failure` says so if the window's toasts are given;
+    /// tncode's own checks (a changed head, an empty review, a comment posted before a state change failed) and
+    /// a missing toast center keep the message under the composer.
+    func perform(_ operation: @escaping () async throws -> Void, failure: PullRequestWriteFailure? = nil,
+                 toasts: ToastCenter? = nil, onSuccess: @escaping () -> Void) {
         guard !busy else { return }
         busy = true
         error = nil
@@ -124,10 +128,42 @@ final class PullRequestActivitySession: ObservableObject {
                 try await operation()
                 onSuccess()
             } catch {
-                self.error = error.localizedDescription
+                let checked = (error as? GitHubPullRequestActivityError).map { $0 != .rejected } ?? false
+                if let failure, let toasts, !checked {
+                    toasts.add(.error, title: failure.title, description: failure.description)
+                } else {
+                    self.error = error.localizedDescription
+                }
             }
             invalidateRead()
             didWrite()
+        }
+    }
+}
+
+/// T3 Code's toast for a pull request write the host refused.
+struct PullRequestWriteFailure: Equatable {
+    let title: String
+    var description: String?
+
+    static var review: Self {
+        Self(title: String(localized: "The review could not be submitted"),
+             description: String(localized: "The host refused the review. Your draft is still here to try again."))
+    }
+
+    static var comment: Self { Self(title: String(localized: "Could not post the comment")) }
+
+    init(title: String, description: String? = nil) {
+        self.title = title
+        self.description = description
+    }
+
+    init(_ change: GitHubPullRequestActivityChange) {
+        switch change {
+        case .comment, .reply: self = .comment
+        case .edit: self.init(title: String(localized: "Could not save the comment"))
+        case .setResolved: self.init(title: String(localized: "The conversation could not be updated"))
+        case .setReaction: self.init(title: String(localized: "The reaction could not be saved"))
         }
     }
 }
@@ -142,6 +178,7 @@ struct PullRequestReviewComposer: View {
     let dismiss: () -> Void
     let refresh: () -> Void
     @State private var verdict = GitHubPullRequestReviewVerdict.comment
+    @Environment(\.toasts) private var toasts
 
     private var hasStaleComments: Bool { draft.comments.contains { $0.headOID != details.headOID } }
 
@@ -210,9 +247,9 @@ struct PullRequestReviewComposer: View {
         let body = draft.body
         let comments = draft.comments
         let verdict = verdict
-        session.perform {
+        session.perform({
             try await reader.submitPullRequestReview(verdict, body: body, comments: comments, details: details, expected: target)
-        } onSuccess: {
+        }, failure: .review, toasts: toasts) {
             if draft.body == body { draft.body = "" }
             draft.comments.removeAll { comments.contains($0) }
             dismiss()

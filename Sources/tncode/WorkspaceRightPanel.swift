@@ -13,6 +13,8 @@ extension EnvironmentValues {
 
 enum WorkspacePanelTab: Hashable, Identifiable {
     case browser, files, changes, linkedItems, pullRequest(GitHubPullRequestReference), terminal(Int), sideChat(UUID)
+    /// Another thread's conversation beside this one: a subagent's, opened from Lineage or the transcript.
+    case thread(UUID)
 
     var id: String {
         switch self {
@@ -23,6 +25,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .pullRequest(let reference): "pr-\(reference.repository.slug)-\(reference.number)"
         case .terminal(let number): "terminal-\(number)"
         case .sideChat(let id): "side-chat-\(id)"
+        case .thread(let id): "thread-\(id)"
         }
     }
 
@@ -35,6 +38,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .pullRequest(let reference): "#\(reference.number) · \(reference.repository.slug)"
         case .terminal(let number): String(localized: "Terminal \(number)")
         case .sideChat: String(localized: "Side chat")
+        case .thread: String(localized: "Thread")
         }
     }
 
@@ -48,6 +52,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .pullRequest: .gitPullRequestArrow
         case .terminal: .squareTerminal
         case .sideChat: .messagesSquare
+        case .thread: .bot
         }
     }
 
@@ -61,6 +66,7 @@ enum WorkspacePanelTab: Hashable, Identifiable {
         case .pullRequest: "arrow.triangle.branch"
         case .terminal: "terminal"
         case .sideChat: "bubble.left.and.bubble.right"
+        case .thread: "person.crop.circle"
         }
     }
 }
@@ -263,6 +269,25 @@ struct WorkspaceTerminalGroupView: View {
     }
 }
 
+/// The state a thread tab's icon marks with a 6pt dot at its top right (RightPanelTabs.tsx ThreadSurfaceIcon): a
+/// muted dot while the thread works, an info dot while it waits on the user.
+enum PanelTabStatus: Equatable {
+    case running, needsApproval, needsInput
+
+    init?(_ status: WorkspaceModel.BackgroundTurnStatus?) {
+        switch status {
+        case .working?: self = .running
+        case .pendingApproval?: self = .needsApproval
+        case .awaitingInput?: self = .needsInput
+        case nil: return nil
+        }
+    }
+
+    func color(_ palette: T3Palette) -> Color {
+        self == .running ? palette.mutedForeground : palette.info
+    }
+}
+
 enum WorkspacePanelTabMetrics {
     /// `--workspace-topbar-height`.
     static let barHeight: CGFloat = 52
@@ -278,6 +303,9 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
     let close: ([WorkspacePanelTab]) -> Void
     let move: (WorkspacePanelTab, WorkspacePanelTab) -> Void
     let titleForTab: (WorkspacePanelTab) -> String
+    let statusForTab: (WorkspacePanelTab) -> PanelTabStatus?
+    /// Opens a thread tab's conversation in the main view (the tab menu's Open in main view).
+    let openInMainView: ((WorkspacePanelTab) -> Void)?
     let addButton: () -> AddButton
     let trailing: () -> Trailing
     @State private var tabFrames: [WorkspacePanelTab: CGRect] = [:]
@@ -292,6 +320,8 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
          close: @escaping ([WorkspacePanelTab]) -> Void,
          move: @escaping (WorkspacePanelTab, WorkspacePanelTab) -> Void,
          titleForTab: @escaping (WorkspacePanelTab) -> String = { $0.title },
+         statusForTab: @escaping (WorkspacePanelTab) -> PanelTabStatus? = { _ in nil },
+         openInMainView: ((WorkspacePanelTab) -> Void)? = nil,
          @ViewBuilder addButton: @escaping () -> AddButton,
          @ViewBuilder trailing: @escaping () -> Trailing) {
         self.panel = panel
@@ -299,6 +329,8 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
         self.close = close
         self.move = move
         self.titleForTab = titleForTab
+        self.statusForTab = statusForTab
+        self.openInMainView = openInMainView
         self.addButton = addButton
         self.trailing = trailing
     }
@@ -348,7 +380,7 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
             GeometryReader { geometry in
                 Color.clear.preference(key: TabViewportWidth.self, value: geometry.size.width)
             }
-            PanelTabMiddleClick { point in
+            MiddleClickArea { point in
                 guard let tab = panel.tabs.first(where: { tabFrames[$0]?.contains(point) == true }) else {
                     return false
                 }
@@ -426,7 +458,7 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
         let title = panel.terminals[tab].map { WorkspacePanelTab.terminal($0.selectedPane).title } ?? titleForTab(tab)
         let index = panel.tabs.firstIndex(of: tab) ?? 0
         let toRight = Array(panel.tabs.dropFirst(index + 1))
-        return PanelTabChip(title: title, glyph: tab.glyph, active: active, id: tab.id,
+        return PanelTabChip(title: title, glyph: tab.glyph, status: statusForTab(tab), active: active, id: tab.id,
                             select: { select(tab) }, close: { close([tab]) })
         .background {
             GeometryReader { geometry in
@@ -439,6 +471,10 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
                 .onEnded { reorder(tab, toward: $0.location) }
         )
         .contextMenu {
+            if case .thread = tab, let openInMainView {
+                Button("Open in main view") { openInMainView(tab) }
+                    .accessibilityIdentifier("right-panel-tab-open-in-main-view")
+            }
             Button("Close") { close([tab]) }
                 .accessibilityIdentifier("right-panel-tab-close")
             Button("Close others") { close(panel.tabs.filter { $0 != tab }) }
@@ -496,8 +532,10 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
     }
 }
 
-private struct PanelTabMiddleClick: NSViewRepresentable {
-    let closeTabAt: (CGPoint) -> Bool
+/// Hears a middle click inside the view it backs, which SwiftUI's buttons ignore. `handle` gets the point in the
+/// view's flipped coordinates and returns whether it used the click.
+struct MiddleClickArea: NSViewRepresentable {
+    let handle: (CGPoint) -> Bool
 
     final class Anchor: NSView {
         override var isFlipped: Bool { true }
@@ -505,7 +543,7 @@ private struct PanelTabMiddleClick: NSViewRepresentable {
 
     final class Coordinator {
         var monitor: Any?
-        var closeTabAt: ((CGPoint) -> Bool)?
+        var handle: ((CGPoint) -> Bool)?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -516,19 +554,38 @@ private struct PanelTabMiddleClick: NSViewRepresentable {
         coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .otherMouseUp) {
             [weak anchor, weak coordinator] event in
             guard event.buttonNumber == 2, let anchor, let window = anchor.window, event.window === window,
-                  window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
+                  window.attachedSheet == nil, NSApp.modalWindow == nil, !anchor.isHiddenOrHasHiddenAncestor
+            else { return event }
             let point = anchor.convert(event.locationInWindow, from: nil)
-            return anchor.bounds.contains(point) && coordinator?.closeTabAt?(point) == true ? nil : event
+            // The visible part only: a row scrolled out of a clipping list keeps its frame under other views.
+            return anchor.visibleRect.contains(point) && coordinator?.handle?(point) == true ? nil : event
         }
         return anchor
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        context.coordinator.closeTabAt = context.environment.isEnabled ? closeTabAt : nil
+        context.coordinator.handle = context.environment.isEnabled ? handle : nil
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+    }
+}
+
+extension View {
+    /// Runs `action` for a middle click on the view, as a browser opens a link elsewhere. Nil leaves middle clicks
+    /// alone.
+    @ViewBuilder
+    func onMiddleClick(perform action: (() -> Void)?) -> some View {
+        if let action {
+            background(MiddleClickArea { _ in
+                action()
+                return true
+            }
+            .accessibilityHidden(true))
+        } else {
+            self
+        }
     }
 }
 
@@ -548,6 +605,7 @@ func panelIcon(_ title: String, icon: String, id: String, action: @escaping () -
 private struct PanelTabChip: View {
     let title: String
     let glyph: LucideGlyph
+    let status: PanelTabStatus?
     let active: Bool
     let id: String
     let select: () -> Void
@@ -563,6 +621,15 @@ private struct PanelTabChip: View {
             Button(action: close) {
                 LucideIcon(hovering ? .x : glyph, size: 12)
                     .frame(width: 16, height: 16)
+                    .overlay(alignment: .topTrailing) {
+                        if let status, !hovering {
+                            Circle()
+                                .fill(status.color(palette))
+                                .frame(width: 6, height: 6)
+                                .offset(x: 2, y: -2)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .background(hoveringClose ? palette.muted : .clear, in: RoundedRectangle(cornerRadius: 4))
                     .contentShape(Rectangle())
             }

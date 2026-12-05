@@ -45,6 +45,16 @@ struct RemoteDelegationStart: Codable, Equatable {
     let runtimeMode: DelegationRuntimeMode
     let interactionMode: DelegationInteractionMode
     var inheritsRuntimeMode: Bool? = nil
+    /// The child's driver as orchestrator_capabilities named it, such as `codex` or `claudeAgent`.
+    var driverKind: String? = nil
+    /// The thread that delegated the task. Older peers leave it out.
+    var delegatedFrom: RemoteDelegationParent? = nil
+}
+
+/// T3 Code's `delegatedFrom`, without the environment: the receiving peer takes that from the authenticated link.
+struct RemoteDelegationParent: Codable, Equatable, Sendable {
+    let threadId: String
+    let title: String
 }
 
 struct RemoteDelegationChild: Codable, Equatable, Sendable {
@@ -65,6 +75,8 @@ struct RemoteDelegationSnapshot: Codable, Equatable, Sendable {
     var summary: String?
     var hasPendingQuestion = false
     var pendingApproval: DelegationPendingApproval?
+    /// The child's driver, for its provider logo. Older peers and T3 Code's thread reads leave it out.
+    var driverKind: String?
 }
 
 struct DelegationPendingApproval: Codable, Equatable, Sendable {
@@ -113,6 +125,8 @@ protocol RemoteDelegationClient {
     func status(_ address: RemoteDelegationAddress) async throws -> RemoteDelegationSnapshot
     func cancel(_ address: RemoteDelegationAddress, reason: String?) async throws -> RemoteDelegationSnapshot
     func capabilities(environmentId: String, search: String?) async throws -> DelegationCapabilities
+    /// Where a thread on a linked environment opens, or nil once it was deleted there.
+    func threadLink(environmentId: String, threadId: String) async throws -> URL?
 }
 
 extension RemoteDelegationClient {
@@ -120,5 +134,9 @@ extension RemoteDelegationClient {
 
     func capabilities(environmentId: String, search: String?) async throws -> DelegationCapabilities {
         throw RemoteDelegationRejected(message: "The linked environment does not publish delegation capabilities.")
+    }
+
+    func threadLink(environmentId: String, threadId: String) async throws -> URL? {
+        throw RemoteDelegationRejected(message: "The linked environment does not open its threads here.")
     }
 }

@@ -233,7 +233,7 @@ async function exportFile(sample, control, cancel = false) {
   assert.equal(proof, "Verified Save panel destination: " + destination);
   record(proof);
   await until(() => !has("save-panel"), "the system Save panel to close");
-  assert(!has("attachment-save-error"));
+  assert(!has("toast"));
   if (cancel) {
     assert.deepEqual(readdirSync(directory), [marker]);
     record("Cancel closed the real Save panel without creating a file.");

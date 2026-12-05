@@ -35,6 +35,7 @@ struct WorkspaceView: View {
     @AppStorage(SidebarPreference.folderRowsMultiline) private var folderRowsMultiline = false
     @AppStorage(ComposerSendShortcut.key) private var sendShortcut = ComposerSendShortcut.initial
     @AppStorage(ComposerFollowUp.key) private var followUpBehavior = ComposerFollowUp.initial
+    @AppStorage(SideThreadOpenTarget.key) private var sideThreadOpenTarget = SideThreadOpenTarget.initial
     @AppStorage(TerminalPreference.confirmClose) private var confirmTerminalClose = TerminalPreference.defaultConfirmClose
     @State private var sidebarWidth = WorkspaceLayout.defaultSidebarWidth
     @GestureState private var sidebarDrag: CGFloat = 0
@@ -51,6 +52,8 @@ struct WorkspaceView: View {
     @AppStorage(ThreadDetailsItems.storageKey) private var hiddenDetailsItems = ""
     @AppStorage(ExternalEditor.storageKey) private var preferredEditor = ""
     @State private var detailsMenu: DetailsMenu?
+    /// A click on the delegated-from row is checking that the parent thread still exists.
+    @State private var openingDelegationParent = false
     @State private var detailsExpanded: Set<String> = []
     @State private var detailsListLimits: [String: Int] = [:]
     @State private var detailsHeights = DetailsHeights()
@@ -95,8 +98,6 @@ struct WorkspaceView: View {
     @FocusState private var inlineRenameFocused: Bool
     @State private var title = ""
     @State private var archiveConfirmation: ArchiveRequest?
-    @State private var archiveFailure: ArchiveFailure?
-    @State private var notice: Notice?
     @State private var checkoutBranches: [String: String] = [:]
     @State private var copyTask: Task<Void, Never>?
     @State private var composerOverlayHeight: CGFloat = 0
@@ -119,6 +120,9 @@ struct WorkspaceView: View {
     @State private var targetingProjectDrop = false
     @State private var targetingAttachmentRow: UUID?
     @StateObject private var sidebarThreadDrag = SidebarThreadDrag()
+    /// Thread details' Git actions: each folder's status, running action and dialogs.
+    @StateObject private var gitActions = GitActionsStore()
+    @StateObject private var threadServers = ThreadServersStore()
     @State private var targetingComposerDrop = false
     @State private var imagePreview: ChatImagePreview?
     @State private var filePreview: ChatAttachment.Opener?
@@ -210,12 +214,6 @@ struct WorkspaceView: View {
         }
     }
 
-    private struct Notice {
-        let id: UUID
-        let message: String
-        let accessibilityID: String
-    }
-
     private struct SnoozeRequest: Identifiable {
         let target: ThreadSnoozeTarget
         let fromSidebar: Bool
@@ -226,11 +224,6 @@ struct WorkspaceView: View {
         let projectID: UUID
         let threadID: UUID
         let title: String
-    }
-
-    private struct ArchiveFailure {
-        let request: ArchiveRequest
-        let message: String
     }
 
     private struct DetailsChanges: Equatable {
@@ -388,7 +381,7 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("add-project-backdrop")
 
                 AddProjectView(
-                    request: request, loadCatalog: model.ghqCatalog,
+                    request: request, toasts: model.toasts, loadCatalog: model.ghqCatalog,
                     isRegistered: { path in model.projects.contains { $0.path == path } },
                     open: { source in
                         try await model.openProject(source, request: request)
@@ -539,10 +532,7 @@ struct WorkspaceView: View {
                 let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
                 if command == .threadCopyReference, utilityPage == nil, acceptsWorkspaceKeys(in: window),
                    let project = model.project, let thread = model.conversation, thread.isDraft != true {
-                    if !event.isARepeat {
-                        do { try model.copyThreadReference(thread.id, in: project.id, to: workspacePasteboard) }
-                        catch { model.error = error.localizedDescription }
-                    }
+                    if !event.isARepeat { copyThreadReference(thread.id, in: project.id) }
                     return true
                 }
                 if command == .rightPanelClose, (utilityPage == nil || showsPanelOnUtilityPage),
@@ -635,26 +625,6 @@ struct WorkspaceView: View {
             model.refreshSnoozes()
         }
         .background(WorkspaceViewingProbe { model.setWorkspaceViewed($0) })
-        .overlay(alignment: .topTrailing) {
-            VStack(alignment: .trailing) {
-                if let archiveFailure {
-                    archiveFailureNotice(archiveFailure)
-                }
-                if let notice {
-                    Text(notice.message)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
-                        .padding(10)
-                        .allowsHitTesting(false)
-                        .accessibilityIdentifier(notice.accessibilityID)
-                        .task(id: notice.id) {
-                            try? await Task.sleep(for: .seconds(3))
-                            if !Task.isCancelled { self.notice = nil }
-                        }
-                }
-            }
-        }
         .onChange(of: model.threadFindScope) { _, scope in
             findSelection = nil
             if model.threadFind?.thread != scope { model.threadFind = nil }
@@ -740,6 +710,16 @@ struct WorkspaceView: View {
                     try await applyWorkspaceChange(.init(scope: scope, choice: choice))
                 }
             }
+        }
+        .t3Dialog(item: $gitActions.commitDialog) { request in
+            GitCommitDialog(store: gitActions, model: model, request: request,
+                            status: gitActions.reads[request.context.directory]?.status)
+        }
+        .t3Dialog(item: $gitActions.confirmation, width: 576, dismissesOnBackdrop: false) { request in
+            GitDefaultBranchDialog(store: gitActions, model: model, request: request)
+        }
+        .t3Dialog(item: $gitActions.publishDialog, dismissesOnBackdrop: false) { request in
+            GitPublishDialog(store: gitActions, model: model, request: request)
         }
         .t3Dialog(item: $customSnooze, width: CustomSnoozeView.width, onDismiss: {
             guard openOptionsAfterSnooze else { return }
@@ -1192,7 +1172,7 @@ struct WorkspaceView: View {
             focusedComposer = model.conversation?.id
             return true
         } catch {
-            model.error = error.localizedDescription
+            model.toasts.error(String(localized: "Failed to add project"), error)
             return false
         }
     }
@@ -1494,7 +1474,7 @@ struct WorkspaceView: View {
     /// resolveSidebarFolderDot: the most urgent state among a closed folder's threads.
     private func folderDot(_ hidden: [SidebarThread]) -> Color? {
         let states = hidden.map {
-            SidebarRowState(turn: model.turnStatus(of: $0.id, automationApproval: $0.thread.automationRun?.stage == .waitingForApproval), result: $0.thread.unseenTurnEnd,
+            SidebarRowState(turn: model.sidebarTurnStatus(of: $0.id, automationApproval: $0.thread.automationRun?.stage == .waitingForApproval), result: $0.thread.unseenTurnEnd,
                             worktreeLaunch: $0.thread.worktreeLaunch, woke: false)
         }
         if states.contains(where: { $0.status == .input || $0.status == .approval }) { return palette.warning }
@@ -1608,7 +1588,7 @@ struct WorkspaceView: View {
         let rename = inlineRename.flatMap { !$0.inHeader && $0.threadID == link.id ? $0 : nil }
         let row = SidebarRowContext(
             threadID: link.id, projectID: project.id, variant: variant, selected: selected,
-            state: SidebarRowState(turn: model.turnStatus(of: link.id, automationApproval: thread.automationRun?.stage == .waitingForApproval), result: thread.unseenTurnEnd,
+            state: SidebarRowState(turn: model.sidebarTurnStatus(of: link.id, automationApproval: thread.automationRun?.stage == .waitingForApproval), result: thread.unseenTurnEnd,
                                    worktreeLaunch: thread.worktreeLaunch, woke: wokeAt != nil),
             wokeAt: wokeAt, workingSince: model.workingSince(link.id), unsent: !selected && thread.hasUnsentMessage,
             isDraft: thread.isDraft == true, pinned: thread.threadShelf == .pinned, title: thread.displayTitle,
@@ -1683,11 +1663,7 @@ struct WorkspaceView: View {
     @ViewBuilder
     private func projectFolderActions(_ project: Project) -> some View {
         if !project.isScratch {
-            Button("Copy path") {
-                copyTask?.cancel()
-                do { try model.copyProjectPath(project.id, to: workspacePasteboard) }
-                catch { model.error = error.localizedDescription }
-            }
+            Button("Copy path") { copyProjectPath(project.id) }
             .accessibilityIdentifier("project-copy-path")
         }
         Button(project.pinned == true ? "Unpin project" : "Pin project") {
@@ -1707,9 +1683,7 @@ struct WorkspaceView: View {
         }]
         if !project.isScratch {
             items.append(.item("Copy path", icon: .lucide(.copy), identifier: "project-copy-path") {
-                copyTask?.cancel()
-                do { try model.copyProjectPath(project.id, to: workspacePasteboard) }
-                catch { model.error = error.localizedDescription }
+                copyProjectPath(project.id)
             })
         }
         items.append(.item(project.pinned == true ? "Unpin project" : "Pin project",
@@ -1775,15 +1749,34 @@ struct WorkspaceView: View {
         return CopyBranchReadRequest(paths: paths, revision: model.repositoryRevision)
     }
 
+    /// The thread menu's Copy items, with T3 Code's failure toasts.
     private func copy(_ field: ThreadCopyTarget.Field, from target: ThreadCopyTarget) {
         copyTask?.cancel()
         copyTask = Task {
             do {
                 try await target.copy(field, to: workspacePasteboard)
             } catch {
-                if !Task.isCancelled { model.error = error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                let title = switch field {
+                case .path: String(localized: "Failed to copy path")
+                case .branch: String(localized: "Failed to copy branch")
+                case .id: String(localized: "Failed to copy thread ID")
+                }
+                model.toasts.error(title, error)
             }
         }
+    }
+
+    private func copyThreadReference(_ threadID: UUID, in projectID: UUID) {
+        copyTask?.cancel()
+        do { try model.copyThreadReference(threadID, in: projectID, to: workspacePasteboard) }
+        catch { model.toasts.error(String(localized: "Failed to copy thread"), error) }
+    }
+
+    private func copyProjectPath(_ projectID: UUID) {
+        copyTask?.cancel()
+        do { try model.copyProjectPath(projectID, to: workspacePasteboard) }
+        catch { model.toasts.error(String(localized: "Failed to copy path"), error) }
     }
 
     private func threadCopyMenu(_ thread: Conversation, project: Project) -> some View {
@@ -1802,11 +1795,7 @@ struct WorkspaceView: View {
             }
             if !target.isDraft {
                 if thread.isDraft != true {
-                    Button("Thread") {
-                        copyTask?.cancel()
-                        do { try model.copyThreadReference(thread.id, in: project.id, to: workspacePasteboard) }
-                        catch { model.error = error.localizedDescription }
-                    }
+                    Button("Thread") { copyThreadReference(thread.id, in: project.id) }
                     .accessibilityIdentifier("thread-copy-reference")
                 }
                 Button("Thread ID") { copy(.id, from: target) }
@@ -1820,7 +1809,7 @@ struct WorkspaceView: View {
     private func turnIntoProject(_ thread: Conversation, project: Project) -> some View {
         Button("Turn into project") {
             if model.convertScratchThread(thread.id, in: project.id) {
-                notice = Notice(id: project.id, message: String(localized: "Project created"), accessibilityID: "project-created")
+                model.toasts.add(.success, title: String(localized: "Project created"), description: thread.title)
             }
         }
         .accessibilityIdentifier("turn-into-project")
@@ -1883,11 +1872,10 @@ struct WorkspaceView: View {
     }
 
     private func archive(_ request: ArchiveRequest) {
-        archiveFailure = nil
         do {
             try model.archiveConversation(request.threadID, in: request.projectID, archived: true)
         } catch {
-            archiveFailure = ArchiveFailure(request: request, message: error.localizedDescription)
+            model.toasts.error(String(localized: "Failed to archive thread"), error)
         }
     }
 
@@ -1895,28 +1883,8 @@ struct WorkspaceView: View {
         do {
             try model.archiveConversation(threadID, in: projectID, archived: false)
         } catch {
-            model.error = error.localizedDescription
+            model.toasts.error(String(localized: "Failed to unarchive thread"), error)
         }
-    }
-
-    private func archiveFailureNotice(_ failure: ArchiveFailure) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Failed to archive thread \"\(failure.request.title)\"")
-                .t3Font(.callout, weight: .semibold)
-                .accessibilityIdentifier("archive-thread-error")
-            Text(failure.message).t3Font(.caption)
-            HStack {
-                Button("Retry") { archive(failure.request) }
-                    .disabled(!model.canChangeArchive(for: failure.request.threadID))
-                    .accessibilityIdentifier("retry-archive-thread")
-                Button("Dismiss") { archiveFailure = nil }
-                    .accessibilityIdentifier("dismiss-archive-thread-error")
-            }
-        }
-        .frame(maxWidth: 340, alignment: .leading)
-        .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-        .padding(10)
     }
 
     @ViewBuilder
@@ -2223,8 +2191,25 @@ struct WorkspaceView: View {
             }, move: { tab, target in
                 rightPanels[thread.id]?.move(tab, to: target)
             }, titleForTab: { tab in
-                guard case .sideChat(let id) = tab else { return tab.title }
-                return thread.sideChats?.first { $0.id == id }?.title ?? tab.title
+                switch tab {
+                case .sideChat(let id): return thread.sideChats?.first { $0.id == id }?.title ?? tab.title
+                case .thread(let id):
+                    return model.panelThread(id).map { ThreadLineage.subagentTitle($0.thread.displayTitle) } ?? tab.title
+                default: return tab.title
+                }
+            }, statusForTab: { tab in
+                switch tab {
+                case .sideChat(let id):
+                    let session = model.sideChatSession(.init(projectID: project.id, parentID: thread.id, id: id))
+                    if session?.approval != nil { return .needsApproval }
+                    if session?.question != nil { return .needsInput }
+                    return session?.phase.isRunning == true ? .running : nil
+                case .thread(let id): return PanelTabStatus(model.sidebarTurnStatus(of: id))
+                default: return nil
+                }
+            }, openInMainView: { tab in
+                guard case .thread(let id) = tab, let target = model.panelThread(id) else { return }
+                model.selectConversation(id, in: target.project.id)
             }, addButton: {
                 addPanelSurfaceButton(thread)
             }, trailing: {
@@ -2269,6 +2254,8 @@ struct WorkspaceView: View {
                 }
             case .sideChat(let id):
                 sideChatPanel(.init(projectID: project.id, parentID: thread.id, id: id), parent: thread)
+            case .thread(let id):
+                threadPanel(id, in: thread)
             case nil:
                 panelLauncher(thread)
             }
@@ -2323,6 +2310,44 @@ struct WorkspaceView: View {
             .id(scope.id)
         } else {
             SideChatMissingPane(close: { closeRightPanelTabs([.sideChat(scope.id)], in: scope.parentID) })
+        }
+    }
+
+    /// A thread in a right panel tab: its conversation, or a note once it no longer exists.
+    @ViewBuilder
+    private func threadPanel(_ id: UUID, in host: Conversation) -> some View {
+        if let (project, child) = model.panelThread(id) {
+            Group {
+                if let session = model.threadPanelSession(id) {
+                    let parent = model.subagentParent(of: id).flatMap { parent -> ThreadPanelPane.Parent? in
+                        guard let found = model.panelThread(parent.threadID) else { return nil }
+                        return .init(title: found.thread.displayTitle) {
+                            model.selectConversation(parent.threadID, in: found.project.id)
+                        }
+                    }
+                    ThreadPanelPane(model: model, session: session, thread: child, project: project, parent: parent,
+                                    pasteboard: workspacePasteboard, focus: $focusedComposer) {
+                        model.selectConversation(id, in: project.id)
+                    }
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .task(id: "\(host.id)-\(id)") { model.loadThreadPanel(id) }
+            .id(id)
+        } else {
+            ThreadPanelMissingPane()
+        }
+    }
+
+    /// Opens a subagent's thread where Settings › Chat says, or in the other place for a ⌘-click or a middle click.
+    /// The thread the main view shows stays there.
+    private func openSideThread(_ id: UUID, in projectID: UUID, from host: UUID, flipped: Bool) {
+        let target = SideThreadOpenTarget.resolve(sideThreadOpenTarget, flipped: flipped,
+                                                  targetIsCurrent: model.conversation?.id == id)
+        switch target {
+        case .panel: rightPanels[host, default: .init()].show(.thread(id))
+        case .main: model.selectConversation(id, in: projectID)
         }
     }
 
@@ -2830,7 +2855,7 @@ struct WorkspaceView: View {
             .padding(.trailing, presentation == .inline ? 0 : 4)
     }
 
-    private enum DetailsMenu { case workspace, editor, items }
+    private enum DetailsMenu { case workspace, editor, items, lineageActions }
     private enum DetailsDensity: Hashable { case full, compact, essential }
 
     /// ThreadDetailsCard's measured heights for one thread and set of items. Lists that scroll on their own
@@ -2844,14 +2869,6 @@ struct WorkspaceView: View {
             guard let height = content[density] else { return 0 }
             return height - (lists[density]?.values.reduce(0, +) ?? 0)
         }
-    }
-
-    /// A parent or fork in the Lineage section.
-    private struct DetailsRelation: Identifiable {
-        let id: UUID
-        let glyph: LucideGlyph
-        let title: String
-        let status: ThreadRelationshipIcon.Status
     }
 
     /// threadDetailsCardLayout.ts: full while everything fits, then compact, then essential.
@@ -2872,7 +2889,8 @@ struct WorkspaceView: View {
     }
 
     /// ThreadDetailsPanel: Run context and Open in, then the branch, its pull requests and issues and Changes,
-    /// then Lineage and Side chats. The card drops rows as it gets shorter, and scrolls once nothing more can go.
+    /// then Lineage and Side chats, then Usage limits and the context window. The card drops rows as it gets shorter,
+    /// and scrolls once nothing more can go.
     private func inspector(_ project: Project, _ thread: Conversation, width: CGFloat, maxHeight: CGFloat) -> some View {
         let items = ThreadDetailsItems(stored: hiddenDetailsItems)
         let key = "\(thread.id):\(items.stored)"
@@ -2908,6 +2926,21 @@ struct WorkspaceView: View {
                                         revision: model.repositoryRevision)) {
             await loadDetailsChanges(WorkspaceFilesLocation(thread: thread, project: project))
         }
+        // The Git actions read their folder when it shows and again after each turn and checkout change.
+        .task(id: GitActionsReadRequest(directory: items.shows(.gitActions)
+                                            ? detailsGitActionsContext(project, thread)?.directory : nil,
+                                        revision: model.repositoryRevision)) {
+            if items.shows(.gitActions), let directory = detailsGitActionsContext(project, thread)?.directory {
+                gitActions.refresh(directory)
+            }
+        }
+        // The Usage limits rows read the thread's provider when they appear and after each reply.
+        .task(id: items.shows(.usage) ? model.modelSettings(for: thread, in: project).provider : nil) {
+            if items.shows(.usage) { model.refreshProviderLimits(automatic: true) }
+        }
+        .onChange(of: model.phase.isRunning) { _, running in
+            if !running, items.shows(.usage) { model.refreshProviderLimits(automatic: true) }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Thread details")
         .accessibilityIdentifier("workspace-details")
@@ -2934,10 +2967,24 @@ struct WorkspaceView: View {
         // Without a branch row, linked pull requests still need somewhere to show.
         let showPullRequests = !isRepo && items.shows(.branch) && !thread.pullRequestLinks.isEmpty
         let showChanges = isRepo && items.shows(.changes) && changes != nil && !quietChanges
-        let showLineage = density == .full && !drafting && items.shows(.lineage) && !lineage.isEmpty
+        let git = detailsGitActions(project, thread, items: items, density: density, drafting: drafting, changes: changes)
+        let liveSession = model.hasLiveAgentSession && model.conversation?.id == thread.id
+        let showLineage = density == .full && !drafting && items.shows(.lineage) &&
+            lineage.renders(liveSession: liveSession, sideChats: sideChats.count)
         let showSideChats = density == .full && !drafting && items.shows(.sideChats) && !sideChats.isEmpty
+        // ThreadServersSection: full density only, never for a draft, and only once the thread has a server.
+        let watchesServers = density == .full && !drafting && items.shows(.servers)
+        let servers = watchesServers ? threadServers.servers[thread.id] ?? [] : []
+        let showServers = !servers.isEmpty
+        let automations = density == .full && !drafting && items.shows(.automations)
+            ? model.automationTasks(boundTo: thread.id) : []
+        let showAutomations = !automations.isEmpty
+        let limitsProvider = model.modelSettings(for: thread, in: project).provider
+        let showUsage = items.shows(.usage) &&
+            (limitsProvider.isAgent ? model.hasAgentLimits(limitsProvider) : limitsProvider.limitsSource != nil)
+        let contextUsage = items.shows(.context) ? model.contextUsage(of: thread, provider: limitsProvider) : nil
         let workspace = showEnvironment || showOpenIn
-        let versionControl = showBranch || showPullRequests || showChanges
+        let versionControl = showBranch || showPullRequests || showChanges || git.shown
         VStack(alignment: .leading, spacing: 0) {
             if workspace {
                 detailsSection(separated: false) {
@@ -2954,6 +3001,10 @@ struct WorkspaceView: View {
                         detailsPullRequests(thread, key: key, density: density)
                     }
                     if showBranch { detailsIssues(thread) }
+                    if git.shown, let context = git.context {
+                        ThreadGitActionsControl(store: gitActions, model: model, context: context, status: git.status,
+                                                statusError: git.error)
+                    }
                     if showChanges, let changes {
                         Button { rightPanels[thread.id, default: .init()].show(.changes) } label: {
                             DetailsChangesRow(baseLabel: changes.base.map { String(localized: "vs \($0)") }
@@ -2965,35 +3016,77 @@ struct WorkspaceView: View {
                     }
                 }
             }
-            if showLineage {
+            if showServers {
                 detailsSection(separated: workspace || versionControl) {
-                    ThreadDetailsHeading(title: String(localized: "Lineage"))
-                    detailsRelationList(lineage, key: "\(thread.id):lineage", measure: key, density: density) { relation in
-                        model.openForkLink(relation.id)
+                    ThreadServersSection(servers: servers, stopping: threadServers.stopping) { server, external in
+                        openThreadServer(server, thread: thread.id, external: external)
+                    } stop: { server in
+                        stopThreadServer(server)
                     }
-                    .accessibilityIdentifier("details-lineage")
+                    .id(thread.id)
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text("Servers"))
+                .accessibilityIdentifier("details-servers")
+            }
+            if showAutomations {
+                detailsSection(separated: workspace || versionControl || showServers) {
+                    detailsAutomations(automations, key: key, density: density)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text("Automations"))
+                .accessibilityIdentifier("details-automations")
+            }
+            if showLineage {
+                detailsSection(separated: workspace || versionControl || showServers || showAutomations) {
+                    detailsLineage(lineage, project: project, thread: thread, key: key, density: density,
+                                   liveSession: liveSession)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text("Lineage"))
+                .accessibilityIdentifier("details-lineage")
             }
             if showSideChats {
                 let running = sideChats.filter {
                     model.sideChatSession(.init(projectID: project.id, parentID: thread.id, id: $0.id))?.phase.isRunning == true
                 }.count
-                detailsSection(separated: workspace || versionControl || showLineage) {
+                detailsSection(separated: workspace || versionControl || showServers || showAutomations || showLineage) {
                     ThreadDetailsHeading(title: running > 0 ? String(localized: "Side chats · \(running) running")
                                                             : String(localized: "Side chats"))
-                    let relations = sideChats.map { chat in
+                    let rows = sideChats.map { chat in
                         let scope = SideChatScope(projectID: project.id, parentID: thread.id, id: chat.id)
-                        return DetailsRelation(id: chat.id, glyph: .messagesSquare, title: chat.title,
-                                               status: model.sideChatSession(scope)?.phase.isRunning == true ? .running : .done)
+                        return ThreadLineage.Row(id: chat.id.uuidString, kind: .sideChat, title: chat.title,
+                                                 status: model.sideChatSession(scope)?.phase.isRunning == true ? .running : .done,
+                                                 threadID: chat.id)
                     }
-                    detailsRelationList(relations, key: "\(thread.id):side-chats", measure: key, density: density,
-                                        identifier: { "open-side-chat-\($0.id)" },
-                                        label: { String(localized: "Open side chat: \($0.title)") }) { relation in
-                        model.openSideChat(.init(projectID: project.id, parentID: thread.id, id: relation.id))
+                    detailsRowList(rows, key: "\(thread.id):side-chats", measure: key, density: density) { row in
+                        ThreadLineageRowView(row: row, mark: .glyph(.messagesSquare), hint: String(localized: "Open side chat")) {
+                            if let id = row.threadID {
+                                model.openSideChat(.init(projectID: project.id, parentID: thread.id, id: id))
+                            }
+                        }
+                        .accessibilityLabel(Text("Open side chat: \(row.title)"))
+                        .accessibilityIdentifier("open-side-chat-\(row.id)")
                     }
                 }
             }
-            if !(workspace || versionControl || showLineage || showSideChats) {
+            if showUsage {
+                DetailsUsageLimits(store: model.providerLimits, provider: limitsProvider,
+                                   separated: workspace || versionControl || showServers || showAutomations ||
+                                       showLineage || showSideChats) {
+                    UsageSettingsView.showLimitsNext()
+                    model.openSettings(.usage)
+                }
+                .accessibilityIdentifier("details-usage")
+            }
+            if let contextUsage {
+                DetailsContextWindow(usage: contextUsage,
+                                     separated: workspace || versionControl || showServers || showAutomations ||
+                                         showLineage || showSideChats || showUsage)
+                    .accessibilityIdentifier("details-context")
+            }
+            if !(workspace || versionControl || showServers || showAutomations || showLineage || showSideChats ||
+                 showUsage || contextUsage != nil) {
                 // Shown only when every item is hidden, so an emptied card can be filled again.
                 Button { detailsMenu = .items } label: {
                     HStack(spacing: 10) {
@@ -3009,10 +3102,74 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("details-choose-items")
             }
         }
+        // The servers are scanned only while a card that can show them is up.
+        .task(id: watchesServers ? thread.id : nil) {
+            if watchesServers { await threadServers.watch(thread.id) }
+        }
+    }
+
+    /// A server row's click: the browser panel, or the user's browser for ⌘-click and middle click.
+    private func openThreadServer(_ server: ThreadLocalServer, thread: UUID, external: Bool) {
+        if external {
+            if !NSWorkspace.shared.open(server.url) {
+                model.toasts.add(.error, title: String(localized: "Unable to open in browser"),
+                                 description: String(localized: "An error occurred."))
+            }
+        } else {
+            openInBrowserPanel(server.url, thread: thread)
+        }
+    }
+
+    private func stopThreadServer(_ server: ThreadLocalServer) {
+        Task {
+            do {
+                try await threadServers.stop(server)
+            } catch {
+                model.toasts.error(String(localized: "Could not stop server"), error)
+            }
+        }
     }
 
     private func detailsMenuBinding(_ menu: DetailsMenu) -> Binding<Bool> {
         Binding(get: { detailsMenu == menu }, set: { if !$0, detailsMenu == menu { detailsMenu = nil } })
+    }
+
+    /// ThreadAutomationsSection: the scheduled tasks that post into this thread, under a heading whose settings
+    /// button opens Settings › Scheduled tasks, in a list that scrolls past 216pt.
+    @ViewBuilder
+    private func detailsAutomations(_ tasks: [AutomationTask], key: String, density: DetailsDensity) -> some View {
+        ThreadDetailsHeading(title: String(localized: "Automations"), actions: AnyView(
+            Button { model.openSettings(.automation) } label: { LucideIcon(.settings2, size: 14) }
+                .buttonStyle(T3IconButtonStyle(size: 24))
+                .help(Text("Manage scheduled tasks"))
+                .accessibilityLabel(Text("Manage scheduled tasks"))
+                .accessibilityIdentifier("details-manage-automations")
+        ))
+        DetailsCardHeight(maxHeight: 216) {
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(tasks) { task in
+                        ThreadAutomationRow(
+                            task: task, status: model.workspace.automationRunStatus(of: task),
+                            edit: { model.openSettings(.automation, automationTaskID: task.id) },
+                            run: task.trigger.isGitHub ? nil : {
+                                do { try model.runAutomationNow(task.id) } catch {
+                                    model.toasts.error(String(localized: "Could not run automation"), error)
+                                }
+                            },
+                            setEnabled: { enabled in
+                                do { try model.setAutomationEnabled(task.id, enabled: enabled) } catch {
+                                    model.toasts.error(String(localized: "Could not update automation"), error)
+                                }
+                            })
+                    }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            recordDetailsHeight(height, key: key, density: density, list: "automations")
+        }
     }
 
     /// BranchToolbar's RunContextSelector in the panel: this Mac's name between its icon and the workspace icon.
@@ -3257,45 +3414,336 @@ struct WorkspaceView: View {
         }
     }
 
-    /// The thread this one was forked from, then the threads forked from it.
-    private func detailsLineage(_ project: Project, _ thread: Conversation) -> [DetailsRelation] {
-        func status(_ conversation: Conversation) -> ThreadRelationshipIcon.Status {
-            if model.turnStatus(of: conversation.id, automationApproval: conversation.automationRun?.stage == .waitingForApproval) != nil { return .running }
-            return conversation.isDraft == true ? .other : .done
+    /// ThreadRelationshipsPanel's input: the thread this one came from, its forks, and its subagents.
+    private func detailsLineage(_ project: Project, _ thread: Conversation) -> ThreadLineage {
+        ThreadLineage(thread: thread, project: project, projects: model.projects,
+                      parentAgent: model.subagentParent(of: thread.id),
+                      subagents: model.delegatedTasks(for: thread.id),
+                      threadStatus: { conversation in
+                          if model.sidebarTurnStatus(of: conversation.id,
+                                              automationApproval: conversation.automationRun?.stage == .waitingForApproval) != nil {
+                              return .running
+                          }
+                          return conversation.isDraft == true ? .idle : .done
+                      },
+                      taskStatus: model.delegationStatus,
+                      environmentLabel: model.linkedEnvironmentLabel)
+    }
+
+    /// ThreadRelationshipsPanel's Lineage section: the heading with how many subagents are running and, with a live
+    /// agent session, the More thread actions menu; the thread a linked environment delegated this one from; the
+    /// parent and forks; the subagents at work; then Previous agents, closed until opened.
+    @ViewBuilder
+    private func detailsLineage(_ lineage: ThreadLineage, project: Project, thread: Conversation, key: String,
+                                density: DetailsDensity, liveSession: Bool) -> some View {
+        if lineage.showsHeading(liveSession: liveSession) {
+            ThreadDetailsHeading(title: lineage.runningCount > 0
+                                 ? String(localized: "Lineage · \(lineage.runningCount) running")
+                                 : String(localized: "Lineage"),
+                                 actions: liveSession ? AnyView(detailsLineageActions) : nil)
         }
-        var relations: [DetailsRelation] = []
-        if let origin = thread.forkOrigin, let parent = project.conversations.first(where: { $0.id == origin.threadID }) {
-            relations.append(DetailsRelation(id: parent.id, glyph: .cornerLeftUp, title: parent.displayTitle,
-                                             status: status(parent)))
+        if let origin = lineage.delegatedFrom {
+            detailsDelegatedFromRow(origin, thread: thread)
         }
-        relations += project.conversations.filter { $0.forkOrigin?.threadID == thread.id }.map {
-            DetailsRelation(id: $0.id, glyph: .gitFork, title: $0.displayTitle, status: status($0))
+        if !lineage.related.isEmpty {
+            detailsRowList(lineage.related, key: "\(thread.id):lineage", measure: key, density: density) { row in
+                if row.kind == .parent {
+                    detailsMergeBackRow(row)
+                } else {
+                    detailsLineageRow(row, project: project, thread: thread)
+                }
+            }
         }
-        return relations
+        if !lineage.active.isEmpty {
+            detailsRowList(lineage.active, key: "\(thread.id):active-agents", measure: key, density: density) { row in
+                detailsLineageRow(row, project: project, thread: thread)
+            }
+        }
+        if !lineage.previous.isEmpty {
+            let expandedKey = "\(thread.id):previous-agents"
+            let expanded = detailsExpanded.contains(expandedKey)
+            ThreadLineageGroupHeader(label: String(localized: "Previous agents"), count: lineage.previous.count,
+                                     failed: lineage.previous.filter { $0.status == .failed }.count,
+                                     expanded: expanded) {
+                if expanded {
+                    detailsExpanded.remove(expandedKey)
+                    recordDetailsHeight(0, key: key, density: density, list: expandedKey)
+                } else {
+                    detailsExpanded.insert(expandedKey)
+                }
+            }
+            .accessibilityIdentifier("details-previous-agents")
+            if expanded {
+                detailsRowList(lineage.previous, key: expandedKey, measure: key, density: density) { row in
+                    detailsLineageRow(row, project: project, thread: thread)
+                }
+            }
+        }
+    }
+
+    /// The Lineage heading's More thread actions: a 24pt ghost button with a 14pt ellipsis that opens a menu, at
+    /// least 240pt wide and aligned to its end, with Disconnect agent session.
+    private var detailsLineageActions: some View {
+        Button { detailsMenu = .lineageActions } label: {
+            LucideIcon(.ellipsis, size: 14)
+        }
+        .buttonStyle(T3IconButtonStyle(size: 24))
+        .disabled(model.isReopeningForSettings || model.isDisconnectingAgentSession)
+        .accessibilityLabel(Text("More thread actions"))
+        .accessibilityIdentifier("details-lineage-actions")
+        .t3Popup(isPresented: detailsMenuBinding(.lineageActions), placement: T3PopupPlacement(align: .end)) {
+            T3Menu(items: [
+                .item("Disconnect agent session", icon: .view(AnyView(LucideIcon(.unplug, size: 14))),
+                      disabled: !model.canDisconnectAgentSession, identifier: "details-disconnect-agent-session") {
+                    model.disconnectAgentSession()
+                }
+            ], minWidth: 240, dismiss: { detailsMenu = nil })
+        }
+    }
+
+    /// The thread on a linked environment whose agent delegated this one. It opens there once the link confirms
+    /// the thread still exists; without the environment linked here it only says where it came from.
+    private func detailsDelegatedFromRow(_ row: ThreadLineage.Row, thread: Conversation) -> some View {
+        let label = row.environmentLabel
+        let hint = label.map { String(localized: "Open parent agent on \($0)") }
+            ?? String(localized: "Delegated from a linked environment. Connect to it to open the parent thread.")
+        return ThreadLineageRowView(row: row, mark: .glyph(.cornerLeftUp), hint: hint, canOpen: label != nil) {
+            guard let origin = thread.delegatedFrom, !openingDelegationParent else { return }
+            openingDelegationParent = true
+            Task {
+                defer { openingDelegationParent = false }
+                let link: URL?
+                do { link = try await model.delegationParentLink(origin) } catch {
+                    if model.conversation?.id == thread.id {
+                        model.toasts.add(.error, title: String(localized: "Could not open the parent thread"))
+                    }
+                    return
+                }
+                guard model.conversation?.id == thread.id else { return }
+                if let link { NSWorkspace.shared.open(link) }
+                else { model.toasts.add(.info, title: String(localized: "The parent thread was deleted")) }
+            }
+        }
+        .accessibilityLabel(Text(verbatim: row.title))
+        .accessibilityIdentifier("details-delegated-from")
+    }
+
+    /// A fork's parent row, split as T3 Code splits its merge target: the row opens the parent in the main view,
+    /// and the button beside it merges this conversation back into the parent and opens it.
+    private func detailsMergeBackRow(_ row: ThreadLineage.Row) -> some View {
+        let finished = model.mergeBackSource != nil
+        return ThreadLineageMergeRow(
+            row: row, hint: String(localized: "Open parent thread in this chat"),
+            canOpen: row.threadID.map(model.canOpenForkLink) ?? false, canMerge: finished,
+            mergeLabel: String(localized: "Merge back to \(row.title)"),
+            mergeHint: finished ? String(localized: "Merge this conversation back into \(row.title)")
+                : String(localized: "Complete a run in this fork before merging it back"),
+            open: { if let id = row.threadID { model.openForkLink(id) } },
+            merge: model.mergeBack
+        )
+        .accessibilityIdentifier("details-relation-\(row.id)")
+    }
+
+    private func detailsLineageRow(_ row: ThreadLineage.Row, project: Project, thread: Conversation) -> some View {
+        let task = row.task
+        let remoteProvider = task.flatMap {
+            ThreadLineage.remoteProvider(driverKind: $0.remoteSnapshot?.driverKind ?? $0.remoteRequest?.driverKind,
+                                         providerInstanceId: $0.remoteSnapshot?.providerInstanceId
+                                             ?? $0.remoteRequest?.providerInstanceId)
+        }
+        let native = row.native
+        let mark: ThreadRelationshipIcon.Mark = switch row.kind {
+        case .subagent: task.map { .provider($0.model.provider) } ?? native?.provider.map { .provider($0) } ?? .glyph(.bot)
+        case .remoteSubagent: remoteProvider.map { .provider($0) } ?? .glyph(.bot)
+        case .fork: .glyph(.gitFork)
+        default: .glyph(.cornerLeftUp)
+        }
+        let hint: String = switch row.kind {
+        case .parent: String(localized: "Open parent thread in this chat")
+        case .parentAgent: String(localized: "Open parent agent in this chat")
+        case .fork: String(localized: "Open fork in this chat")
+        case .sideChat: String(localized: "Open side chat")
+        // A remote child opens in its environment's own app, in the browser.
+        case .remoteSubagent, .delegatedFrom:
+            row.environmentLabel.map { String(localized: "Open on \($0)") } ?? row.status.label
+        case .subagent:
+            [task.map(delegatedModelLabel) ?? row.threadID.flatMap(nativeSubagentModelLabel), row.status.label]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
+        let remoteURL = task?.remoteSnapshot?.child?.link.flatMap(ThreadLineage.remoteURL)
+        let canOpen = switch row.kind {
+        case .parent, .fork: row.threadID.map(model.canOpenForkLink) ?? false
+        case .remoteSubagent: remoteURL != nil
+        default: row.threadID != nil
+        }
+        let stoppable = row.kind == .subagent && (task.map {
+            $0.startedAt != nil && !$0.status.isTerminal && $0.cancelRequestedAt == nil
+        } ?? (native?.isWorking == true && row.threadID.map(model.canStopProviderSubagent) == true))
+        let card: (() -> AnyView)? = row.kind != .subagent ? nil : task.map { task in
+            { AnyView(subagentHoverCard(row, task: task, project: project, thread: thread)) }
+        } ?? row.threadID.map { id in
+            { AnyView(nativeSubagentHoverCard(id, title: row.title, status: row.status, project: project, thread: thread)) }
+        }
+        // A subagent opens where Settings › Chat says; its parent and forks always open in the main view.
+        let openSubagent: ((Bool) -> Void)? = row.kind == .subagent && canOpen ? row.threadID.flatMap { id in
+            row.projectID.map { projectID in
+                { flipped in openSideThread(id, in: projectID, from: thread.id, flipped: flipped) }
+            }
+        } : nil
+        return ThreadLineageRowView(row: row, mark: mark, hint: hint, canOpen: canOpen, open: {
+            switch row.kind {
+            case .parent, .fork:
+                if let id = row.threadID { model.openForkLink(id) }
+            case .remoteSubagent:
+                if let remoteURL { NSWorkspace.shared.open(remoteURL) }
+            case .subagent:
+                openSubagent?(SideThreadOpenTarget.flips(NSApp.currentEvent))
+            default:
+                if let id = row.threadID, let projectID = row.projectID { model.selectConversation(id, in: projectID) }
+            }
+        }, stop: stoppable ? {
+            if let task { model.cancelDelegation(task.id) } else if let id = row.threadID { model.stopProviderSubagent(id) }
+        } : nil, hoverCard: card)
+        .onMiddleClick(perform: openSubagent.map { open in { open(true) } })
+        .accessibilityLabel(Text(verbatim: row.title))
+        .accessibilityIdentifier("details-relation-\(row.id)")
+    }
+
+    /// SubagentHoverCard for a subagent running here: its model and effort, status and run time, the checkout it
+    /// works in when that is not the parent's, and its latest output.
+    private func subagentHoverCard(_ row: ThreadLineage.Row, task: DelegatedTask, project: Project,
+                                   thread: Conversation) -> SubagentHoverCard {
+        let childProject = model.projects.first { $0.id == (row.projectID ?? task.projectID) }
+        let child = row.threadID.flatMap { id in childProject?.conversations.first { $0.id == id } }
+        let location = child?.workingLocation
+        var branch = task.pinnedCheckout?.branch
+        if case .newWorktree(let pending, _) = location { branch = branch ?? pending }
+        var inWorktree = false
+        if case .worktree = location { inWorktree = true }
+        let workspace = ThreadLineage.workspaceRows(
+            parentProjectID: project.id, parentDirectory: thread.workingLocation.directory(in: project),
+            childProject: childProject,
+            childDirectory: childProject.flatMap { project in location.map { $0.directory(in: project) } },
+            childBranch: branch, childInWorktree: inWorktree)
+        let settled = row.status.isSettled
+        return SubagentHoverCard(title: row.title, provider: task.model.provider, model: model.modelName(task.model),
+                                 effort: task.model.thinkingLevel?.label,
+                                 status: SubagentCardStatus(model.delegationStatus(task)),
+                                 elapsed: { ThreadLineage.elapsed(task, status: row.status, now: $0) },
+                                 workspace: workspace,
+                                 snippet: { [model] in
+                                     ThreadLineage.snippet(settled: settled, result: task.summary,
+                                                           progress: model.delegationProgress(task))
+                                 })
+    }
+
+    /// The rows of T3 Code's subagent timeline group, in the order the subagents started: the app's delegated tasks
+    /// and the agent's own subagents. A click opens each where Settings › Chat says, or a remote one in its app.
+    private func subagentTimelineItems(delegated: [DelegatedTask], natives: [Conversation], project: Project,
+                                       thread: Conversation) -> [SubagentTimelineItem] {
+        var items: [(started: Date, item: SubagentTimelineItem)] = []
+        for task in delegated {
+            let status = model.delegationStatus(task)
+            let remote = task.remoteRequest != nil
+            let found = task.childThreadID.flatMap(model.panelThread)
+            let title = ThreadLineage.subagentTitle(found?.thread.displayTitle ?? task.title)
+            let remoteURL = task.remoteSnapshot?.child?.link.flatMap(ThreadLineage.remoteURL)
+            var open: ((Bool) -> Void)?
+            if let found {
+                open = { flipped in openSideThread(found.thread.id, in: found.project.id, from: thread.id, flipped: flipped) }
+            } else if let remoteURL {
+                open = { _ in NSWorkspace.shared.open(remoteURL) }
+            }
+            let provider = remote ? ThreadLineage.remoteProvider(
+                driverKind: task.remoteSnapshot?.driverKind ?? task.remoteRequest?.driverKind,
+                providerInstanceId: task.remoteSnapshot?.providerInstanceId ?? task.remoteRequest?.providerInstanceId)
+                : task.model.provider
+            let row = ThreadLineage.Row(id: task.id.uuidString, kind: .subagent, title: title,
+                                        status: ThreadLineageStatus(status), threadID: found?.thread.id,
+                                        projectID: found?.project.id, task: task)
+            items.append((task.createdAt, SubagentTimelineItem(
+                id: task.id.uuidString, title: title, provider: provider, status: SubagentCardStatus(status),
+                progress: model.delegationProgress(task), result: task.summary, startedAt: task.startedAt,
+                completedAt: task.completedAt, environmentLabel: remote ? task.remoteSnapshot?.child?.label : nil,
+                open: open,
+                hoverCard: remote ? nil : { AnyView(subagentHoverCard(row, task: task, project: project, thread: thread)) })))
+        }
+        for child in natives {
+            guard let record = child.providerSubagent else { continue }
+            let status = record.status ?? .interrupted
+            let title = ThreadLineage.subagentTitle(child.displayTitle)
+            items.append((record.startedAt ?? .distantPast, SubagentTimelineItem(
+                id: child.id.uuidString, title: title, provider: record.provider, status: SubagentCardStatus(status),
+                progress: model.providerSubagentProgress(child), result: record.result, startedAt: record.startedAt,
+                completedAt: record.completedAt,
+                open: { flipped in openSideThread(child.id, in: project.id, from: thread.id, flipped: flipped) },
+                hoverCard: {
+                    AnyView(nativeSubagentHoverCard(child.id, title: title, status: ThreadLineageStatus(status),
+                                                    project: project, thread: thread))
+                })))
+        }
+        return items.sorted { $0.started < $1.started }.map(\.item)
+    }
+
+    /// SubagentHoverCard for one of the agent's own subagents: the model and effort it reported (else the parent's
+    /// model), its status and run time, the checkout it works in when that is not the parent's, and its latest
+    /// output.
+    private func nativeSubagentHoverCard(_ childID: UUID, title: String, status: ThreadLineageStatus, project: Project,
+                                         thread: Conversation) -> SubagentHoverCard {
+        let found = model.panelThread(childID)
+        let record = found?.thread.providerSubagent
+        let childProject = found?.project
+        let location = found?.thread.workingLocation
+        var branch: String?
+        if case .newWorktree(let pending, _) = location { branch = pending }
+        var inWorktree = false
+        if case .worktree = location { inWorktree = true }
+        let workspace = ThreadLineage.workspaceRows(
+            parentProjectID: project.id, parentDirectory: thread.workingLocation.directory(in: project),
+            childProject: childProject,
+            childDirectory: childProject.flatMap { project in location.map { $0.directory(in: project) } },
+            childBranch: branch, childInWorktree: inWorktree)
+        return SubagentHoverCard(title: title, provider: record?.provider, model: nativeSubagentModelLabel(childID),
+                                 effort: record?.effortLabel,
+                                 status: SubagentCardStatus(record?.status ?? .interrupted),
+                                 elapsed: { ThreadLineage.elapsed(startedAt: record?.startedAt, completedAt: record?.completedAt,
+                                                                  settled: status.isSettled, now: $0) },
+                                 workspace: workspace,
+                                 snippet: { [model] in
+                                     let current = model.panelThread(childID)?.thread
+                                     return ThreadLineage.snippet(settled: status.isSettled,
+                                                                  result: current?.providerSubagent?.result,
+                                                                  progress: current.flatMap(model.providerSubagentProgress))
+                                 })
+    }
+
+    /// The model a provider subagent reported, by its name in the catalog, else the parent's model it started on.
+    private func nativeSubagentModelLabel(_ childID: UUID) -> String? {
+        guard let (project, child) = model.panelThread(childID), let record = child.providerSubagent else { return nil }
+        let settings = model.modelSettings(for: child, in: project)
+        guard let reported = record.model, !reported.isEmpty else { return model.modelName(settings) }
+        var named = settings
+        named.model = reported
+        return model.modelName(named)
+    }
+
+    private func delegatedModelLabel(_ task: DelegatedTask) -> String {
+        task.remoteSnapshot?.executedModel ?? task.remoteSnapshot?.model ?? task.remoteRequest?.model ?? task.model.displayModel
     }
 
     /// ThreadLineageGroup and ThreadLineageRowList: six rows, then Show N more in pages of twelve, in a list that
     /// scrolls past 216pt.
-    private func detailsRelationList(_ relations: [DetailsRelation], key listKey: String, measure key: String,
-                                     density: DetailsDensity, identifier: ((DetailsRelation) -> String)? = nil,
-                                     label: ((DetailsRelation) -> String)? = nil,
-                                     open: @escaping (DetailsRelation) -> Void) -> some View {
+    private func detailsRowList<Row: Identifiable, Content: View>(
+        _ rows: [Row], key listKey: String, measure key: String, density: DetailsDensity,
+        @ViewBuilder row: @escaping (Row) -> Content
+    ) -> some View {
         let limit = detailsListLimits[listKey] ?? 6
-        let hidden = max(0, relations.count - limit)
+        let hidden = max(0, rows.count - limit)
         return VStack(alignment: .leading, spacing: 0) {
             DetailsCardHeight(maxHeight: 216) {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(relations.prefix(limit)) { relation in
-                            Button { open(relation) } label: {
-                                ThreadRelationshipRow(glyph: relation.glyph, title: relation.title, status: relation.status)
-                            }
-                            .buttonStyle(ThreadDetailsRowStyle())
-                            .disabled(relation.glyph != .messagesSquare && !model.canOpenForkLink(relation.id))
-                            .help(relation.title)
-                            .accessibilityLabel(Text(verbatim: label?(relation) ?? relation.title))
-                            .accessibilityIdentifier(identifier?(relation) ?? "details-relation-\(relation.id)")
-                        }
+                        ForEach(rows.prefix(limit)) { item in row(item) }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
@@ -3311,6 +3759,48 @@ struct WorkspaceView: View {
 
     private struct DetailsChangesRequest: Equatable {
         let location: WorkspaceFilesLocation?
+        let revision: Int
+    }
+
+    private struct DetailsGitActions {
+        var context: GitActionsContext?
+        var status: GitActionsStatus?
+        var error: String?
+        var shown = false
+    }
+
+    /// The folder Thread details' Git actions run in: the thread's worktree or project folder, once it exists,
+    /// in a project that is not a scratch one.
+    private func detailsGitActionsContext(_ project: Project, _ thread: Conversation) -> GitActionsContext? {
+        guard !project.isScratch, let location = WorkspaceFilesLocation(thread: thread, project: project) else { return nil }
+        return GitActionsContext(projectID: project.id, threadID: thread.id, directory: location.directory,
+                                 name: project.displayTitle)
+    }
+
+    /// GitActionsControl's visibility: "Initialize Git" in a folder that is not a repository; otherwise the split
+    /// control, which hides at compact and essential density unless an action is running or just succeeded, and
+    /// stays quiet in a draft or a thread without turns until there is something to do.
+    private func detailsGitActions(_ project: Project, _ thread: Conversation, items: ThreadDetailsItems,
+                                   density: DetailsDensity, drafting: Bool, changes: DetailsChanges?) -> DetailsGitActions {
+        guard items.shows(.gitActions), let context = detailsGitActionsContext(project, thread) else { return .init() }
+        let directory = context.directory
+        let read = gitActions.reads[directory]
+        var status = read?.status
+        if let branch = status?.refName, model.conversation?.id == thread.id {
+            status?.hasOpenPullRequest = model.hasOpenPullRequest(branch: branch)
+        }
+        if status?.isRepo == false { return .init(context: context, status: status, error: read?.error, shown: true) }
+        let running = gitActions.runs[directory] != nil
+        let succeeded = gitActions.successes[directory] != nil
+        let quick = GitQuickAction.resolve(status, busy: gitActions.isBusy(directory))
+        let quiet = (drafting || model.messages.isEmpty) && !running && read?.error == nil && quick.disabled &&
+            (changes?.insertions ?? 0) == 0 && (changes?.deletions ?? 0) == 0
+        let hidden = quiet || (density != .full && !running && !succeeded)
+        return .init(context: context, status: status, error: read?.error, shown: !hidden)
+    }
+
+    private struct GitActionsReadRequest: Equatable {
+        let directory: String?
         let revision: Int
     }
 
@@ -3586,6 +4076,12 @@ struct WorkspaceView: View {
 
     private func closeRightPanelTabs(_ tabs: [WorkspacePanelTab], in thread: UUID) {
         guard !tabs.isEmpty else { return }
+        for case .thread(let id) in tabs {
+            if !rightPanels.contains(where: { $0.key != thread && $0.value.tabs.contains(.thread(id)) }) {
+                model.releaseThreadPanel(id)
+            }
+            if focusedComposer == id { focusedComposer = thread }
+        }
         for case .sideChat(let id) in tabs {
             if let project = model.projects.first(where: { $0.conversations.contains { $0.id == thread } }) {
                 model.closeSideChat(.init(projectID: project.id, parentID: thread, id: id))
@@ -3629,8 +4125,12 @@ struct WorkspaceView: View {
             guard model.conversation?.workingLocation.needsWorktree == false, acceptsWorkspaceKeys(in: window),
                   !documentHasFocus(in: window),
                   (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
-            if case .sideChat(let sideChat) = rightPanels[thread]?.visibleTab,
-               (window.firstResponder as? ComposerTextField.Editor)?.owner?.composerTarget?.threadID == sideChat {
+            let panelComposer: UUID? = switch rightPanels[thread]?.visibleTab {
+            case .sideChat(let id)?, .thread(let id)?: id
+            default: nil
+            }
+            if let panelComposer,
+               (window.firstResponder as? ComposerTextField.Editor)?.owner?.composerTarget?.threadID == panelComposer {
                 return false
             }
             toggleChanges(in: thread)
@@ -3701,7 +4201,7 @@ struct WorkspaceView: View {
                             .foregroundStyle(palette.mutedForeground)
                             .padding(.bottom, 16)
                     }
-                    if let parent = model.delegationParent(of: thread.id) {
+                    if let parent = model.subagentParent(of: thread.id) {
                         Button {
                             model.selectConversation(parent.threadID, in: parent.projectID)
                         } label: {
@@ -3712,72 +4212,57 @@ struct WorkspaceView: View {
                         .padding(.bottom, 12)
                     }
                     let tasks = model.delegatedTasks(for: thread.id)
+                    let nativeSubagents = model.providerSubagents(of: thread.id)
                     let messages = model.messages
                     let notices = model.threadNotices[thread.id] ?? []
                     let agentProvider = model.effectiveModel.provider.isAgent
+                    let runningPrompt: Int = model.phase.isRunning ? (messages.lastIndex { $0.role == .user } ?? -1) : -1
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                        let isMatch = message.id == target?.messageID
-                        let endsTurn = index == messages.count - 1 ? !model.isStreamingReply
+                        let isMatch: Bool = message.id == target?.messageID
+                        let endsTurn: Bool = index == messages.count - 1 ? !model.isStreamingReply
                             : messages[index + 1].role == .user
-                        let source = thread.forkOrigin.flatMap { origin in
+                        let source: TranscriptRowInputs.ForkLink? = thread.forkOrigin.flatMap { origin in
                             origin.messageID == message.id
                                 ? TranscriptRowInputs.ForkLink(threadID: origin.threadID, title: "",
                                                                canOpen: model.canOpenForkLink(origin.threadID))
                                 : nil
                         }
+                        let compacting: Bool = index == runningPrompt
+                        let forkLinks: [TranscriptRowInputs.ForkLink] = (forks[message.id] ?? []).map {
+                            .init(threadID: $0.id, title: $0.title, canOpen: model.canOpenForkLink($0.id))
+                        }
+                        let selection: ThreadFindSession.Selection? = isMatch ? target : nil
+                        let canFork: Bool = message.role == .assistant && endsTurn && model.canForkResponse(message)
                         let inputs = TranscriptRowInputs(
-                            message: message, index: index, endsTurn: endsTurn, selection: isMatch ? target : nil,
+                            message: message, index: index, endsTurn: endsTurn, selection: selection,
                             progressExpanded: expandedProgress.contains(message.id), laneWidth: layout.composerWidth,
                             threadID: thread.id, threadArchived: thread.archived, source: source,
-                            forks: (forks[message.id] ?? []).map {
-                                .init(threadID: $0.id, title: $0.title, canOpen: model.canOpenForkLink($0.id))
-                            },
-                            canFork: message.role == .assistant && endsTurn && model.canForkResponse(message),
+                            forks: forkLinks, canFork: canFork,
                             agentProvider: agentProvider, colorScheme: colorScheme, themes: t3Themes, typography: typography)
+                            .compacting(compacting)
                         // Reads only `row`: a row whose inputs did not change is not built again.
                         TranscriptMessageRow(inputs: inputs) { row in
-                            let message = row.message
-                            let isMatch = row.selection != nil
-                            VStack(alignment: .leading, spacing: 0) {
-                                messageRow(message.text, role: message.role, attachments: message.attachments ?? [],
-                                           attachmentOwner: .sent(thread: row.threadID, message: message.id),
-                                           selection: row.selection, laneWidth: row.laneWidth,
-                                           meta: message.role == .assistant && row.endsTurn
-                                               ? .init(message: message, threadArchived: row.threadArchived,
-                                                       canFork: row.canFork, agentProvider: row.agentProvider)
-                                               : nil)
-                                    .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: row.index))
-                                    .modifier(TranscriptProgressDisclosure(id: message.isProgress == true && !isMatch ? message.id : nil,
-                                                                           expanded: $expandedProgress))
-                                    .accessibilityElement(children: .contain)
-                                    .accessibilityIdentifier("transcript-message-\(message.id)")
-                                    .accessibilityAddTraits(isMatch ? .isSelected : [])
-                                if let source = row.source {
-                                    forkHistoryLink("Open source conversation", threadID: source.threadID, source: true,
-                                                    canOpen: source.canOpen)
-                                        .padding(.bottom, 8)
-                                }
-                                ForEach(row.forks, id: \.threadID) { child in
-                                    forkHistoryLink("Open fork", threadID: child.threadID, source: false, canOpen: child.canOpen)
-                                        .help(child.title)
-                                        .padding(.bottom, 8)
-                                }
-                            }
-                            .padding(.bottom, message.role == .user || row.endsTurn ? 16 : 8)
+                            transcriptRowContent(row)
                         }
                         .equatable()
                         .id(TranscriptAnchor.message(message.id))
                         let delegated = tasks.filter { $0.parentMessageID == message.id }
-                        if !delegated.isEmpty {
-                            DelegatedTaskActivityView(model: model, tasks: delegated)
+                        let natives = nativeSubagents.filter { $0.providerSubagent?.parentMessageID == message.id }
+                        if !delegated.isEmpty || !natives.isEmpty {
+                            SubagentTimelineView(items: subagentTimelineItems(delegated: delegated, natives: natives,
+                                                                              project: project, thread: thread))
                         }
                         ForEach(notices.filter { $0.afterMessageID == message.id }) { notice in
                             noticeRow(notice.notice)
                         }
                     }
                     let unanchoredTasks = tasks.filter { task in !messages.contains { $0.id == task.parentMessageID } }
-                    if !unanchoredTasks.isEmpty {
-                        DelegatedTaskActivityView(model: model, tasks: unanchoredTasks)
+                    let unanchoredNatives = nativeSubagents.filter { child in
+                        !messages.contains { $0.id == child.providerSubagent?.parentMessageID }
+                    }
+                    if !unanchoredTasks.isEmpty || !unanchoredNatives.isEmpty {
+                        SubagentTimelineView(items: subagentTimelineItems(delegated: unanchoredTasks, natives: unanchoredNatives,
+                                                                          project: project, thread: thread))
                     }
                     ForEach(notices.filter { notice in
                         !messages.contains { $0.id == notice.afterMessageID }
@@ -4103,7 +4588,8 @@ struct WorkspaceView: View {
             fileSaveRequest = nil
             if !request.fromPreview { focusedFileDownload = request.opener }
             if let error {
-                notice = Notice(id: UUID(), message: error, accessibilityID: "attachment-save-error")
+                model.toasts.add(.error, title: String(localized: "Could not download \(request.content.name)"),
+                                 description: error)
             }
         })
     }
@@ -4127,6 +4613,7 @@ struct WorkspaceView: View {
     /// WorkingTimelineRow: "Working for 12s" (or "Compacting for …") over a hairline, without a spinner.
     private var workingRow: some View {
         let since = model.conversation.flatMap { model.workingSince($0.id) }
+        let awaited = model.conversation.map { model.subagentsAwaited(in: $0.id) } ?? 0
         return TranscriptStreamReader(stream: model.stream) { stream in
             // Read here, in the reader's body, so a new activity updates the row.
             let activity = stream.activity
@@ -4143,8 +4630,19 @@ struct WorkspaceView: View {
                         }
                     }
                     .fixedSize()
-                    if !activity.isEmpty && model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
-                        Text(verbatim: activity).foregroundStyle(palette.mutedForeground.opacity(0.7)).lineLimit(1)
+                    if model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
+                        // T3 Code says what the turn waits on while its subagents work.
+                        Group {
+                            if awaited == 1 {
+                                Text("Waiting on a subagent")
+                            } else if awaited > 1 {
+                                Text("Waiting on \(awaited) subagents")
+                            } else if !activity.isEmpty {
+                                Text(verbatim: activity)
+                            }
+                        }
+                        .foregroundStyle(palette.mutedForeground.opacity(0.7))
+                        .lineLimit(1)
                     }
                 }
                 .t3Font(size: 14)
@@ -4174,7 +4672,7 @@ struct WorkspaceView: View {
     private func messageRow(_ source: String, role: ChatMessage.Role, attachments: [SentAttachment] = [],
                             attachmentOwner: ChatAttachment.Owner? = nil,
                             selection: ThreadFindSession.Selection? = nil, laneWidth: CGFloat = 736,
-                            meta: MessageMeta? = nil) -> some View {
+                            automationTaskID: UUID? = nil, meta: MessageMeta? = nil) -> some View {
         let text = TranscriptText.displaySource(source, role: role, forMarkdown: true)
         let images = role == .user ? attachments.filter { $0.hasImage == true } : []
         let files = attachments.filter { role != .user || $0.hasImage != true }
@@ -4236,8 +4734,14 @@ struct WorkspaceView: View {
                         }
                     }
                 } actions: {
-                    HStack(spacing: 2) {
-                        CopyMessageButton(text: text, pasteboard: workspacePasteboard)
+                    HStack(spacing: 8) {
+                        if let automationTaskID {
+                            OpenAutomationLink { model.openSettings(.automation, automationTaskID: automationTaskID) }
+                                .accessibilityIdentifier("open-automation-\(automationTaskID)")
+                        }
+                        HStack(spacing: 2) {
+                            CopyMessageButton(text: text, pasteboard: workspacePasteboard)
+                        }
                     }
                     .padding(.trailing, 4)
                     .frame(height: 24)
@@ -4304,6 +4808,12 @@ struct WorkspaceView: View {
     /// the fresh session `/clear` armed.
     @ViewBuilder
     private func composerBanners(_ thread: Conversation) -> some View {
+        let background = model.backgroundSubagents(of: thread.id)
+        if !background.isEmpty {
+            ComposerBanner(icon: .glyph(.bot), title: Self.backgroundSubagentsTitle(background))
+                .padding(.horizontal, ComposerShoulder.inset)
+                .accessibilityIdentifier("composer-background-subagents")
+        }
         if !model.extensionStatuses.isEmpty {
             ComposerBanner(icon: .text("▸"),
                            title: "Pi · " + model.extensionStatuses.map(\.text).joined(separator: " · "))
@@ -4320,7 +4830,61 @@ struct WorkspaceView: View {
         }
     }
 
+    /// T3 Code's background work banner for subagents: "Running · {title}" for one, "Running {n} subagents" for more.
+    static func backgroundSubagentsTitle(_ subagents: [Conversation]) -> String {
+        guard subagents.count == 1, let only = subagents.first else {
+            return String(localized: "Running \(subagents.count) subagents")
+        }
+        let label = ThreadLineage.subagentTitle(only.displayTitle).trimmingCharacters(in: .whitespaces)
+        return label.isEmpty ? String(localized: "Running a subagent") : String(localized: "Running · \(label)")
+    }
+
     /// A line Pi added to the turn, as T3 Code's work log shows a system notice.
+    /// A transcript message's row from its inputs alone: the message, or the compaction a `/compact` message stands for,
+    /// then the compactions its turn finished, then the links to the fork's source and the forks made from it.
+    @ViewBuilder
+    private func transcriptRowContent(_ row: TranscriptRowInputs) -> some View {
+        let message = row.message
+        let isMatch = row.selection != nil
+        VStack(alignment: .leading, spacing: 0) {
+            // T3 Code shows a `/compact` message as its compaction, and a turn's compactions
+            // after its message.
+            if !TranscriptCompactionRow.replacesMessage(message) {
+                messageRow(message.text, role: message.role, attachments: message.attachments ?? [],
+                           attachmentOwner: .sent(thread: row.threadID, message: message.id),
+                           selection: row.selection, laneWidth: row.laneWidth,
+                           automationTaskID: message.role == .user ? message.automationTaskID : nil,
+                           meta: message.role == .assistant && row.endsTurn
+                               ? .init(message: message, threadArchived: row.threadArchived,
+                                       canFork: row.canFork, agentProvider: row.agentProvider)
+                               : nil)
+                    .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: row.index))
+                    .modifier(TranscriptProgressDisclosure(id: message.isProgress == true && !isMatch ? message.id : nil,
+                                                           expanded: $expandedProgress))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("transcript-message-\(message.id)")
+                    .accessibilityAddTraits(isMatch ? .isSelected : [])
+            }
+            let compactions = TranscriptCompactionRow.lines(for: message, active: row.compacting)
+            ForEach(Array(compactions.enumerated()), id: \.offset) { offset, line in
+                TranscriptCompactionRow(text: line)
+                    .padding(.top, offset == 0 && !TranscriptCompactionRow.replacesMessage(message) ? 8 : 0)
+                    .accessibilityIdentifier("transcript-compaction-\(message.id)-\(offset)")
+            }
+            if let source = row.source {
+                forkHistoryLink("Open source conversation", threadID: source.threadID, source: true,
+                                canOpen: source.canOpen)
+                    .padding(.bottom, 8)
+            }
+            ForEach(row.forks, id: \.threadID) { child in
+                forkHistoryLink("Open fork", threadID: child.threadID, source: false, canOpen: child.canOpen)
+                    .help(child.title)
+                    .padding(.bottom, 8)
+            }
+        }
+        .padding(.bottom, message.role == .user || row.endsTurn ? 16 : 8)
+    }
+
     private func noticeRow(_ notice: PiNotice) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Group {
@@ -4380,7 +4944,7 @@ struct WorkspaceView: View {
     /// The context strip under the composer belongs to a new thread, as in T3 Code; a started thread keeps only
     /// the composer.
     private func composer(_ project: Project, _ thread: Conversation, width: CGFloat, drafting: Bool = false) -> some View {
-        let canCompose = !thread.archived && thread.importedPiSessionID == nil &&
+        let canCompose = !thread.archived && thread.importedPiSessionID == nil && thread.providerSubagent?.nativeID == nil &&
             (thread.worktreeLaunch == nil || model.phase.isRunning)
         let question = model.pendingAgentQuestion
         return VStack(alignment: .leading, spacing: 0) {
@@ -4412,6 +4976,20 @@ struct WorkspaceView: View {
                         restoreThread(thread.id, in: project.id)
                     }
                     .accessibilityIdentifier("restore-open-thread")
+                } else if let native = thread.providerSubagent, native.nativeID != nil {
+                    // T3 Code's SubagentComposerStatusBar: the parent's agent drives this thread.
+                    let settings = model.modelSettings(for: thread, in: project)
+                    let parent = model.subagentParent(of: thread.id)
+                    ThreadPanelReadOnlyBar(provider: native.provider ?? settings.provider,
+                                           model: {
+                                               var named = settings
+                                               if let reported = native.model, !reported.isEmpty { named.model = reported }
+                                               return model.modelName(named)
+                                           }(),
+                                           effort: native.effortLabel,
+                                           openParent: parent.map { parent in
+                                               { model.selectConversation(parent.threadID, in: parent.projectID) }
+                                           })
                 } else if canCompose {
                     if let approval = model.pendingToolApproval, let directory = model.workingDirectory {
                         ToolApprovalCard(approval: approval, directory: directory) {
@@ -4467,7 +5045,7 @@ struct WorkspaceView: View {
                                     }
                             }
                             composerBanners(thread)
-                            inputCard(threadID: thread.id)
+                            inputCard(threadID: thread.id, width: width)
                                 .overlay(alignment: .top) {
                                     // An open `@` or `/` menu hides the stash menu, as in T3 Code.
                                     ComposerTopMenu(menu: composerMenu, maxHeight: composerMenuMaxHeight) {
@@ -4666,7 +5244,7 @@ struct WorkspaceView: View {
         focusedComposer = threadID
     }
 
-    private func inputCard(threadID: UUID) -> some View {
+    private func inputCard(threadID: UUID, width: CGFloat) -> some View {
         let target = model.attachmentTarget(for: threadID)
         func ownsComposer() -> Bool {
             model.conversation?.id == threadID && model.attachmentTarget(for: threadID) == target
@@ -4708,9 +5286,8 @@ struct WorkspaceView: View {
             }, commandMenu: composerMenu, commandMenuContext: composerMenuContext()) { text, inlineLength in
                 model.foldPastedText(text, inlineLength: inlineLength, in: target) { attachment in
                     let size = ByteCountFormatter.string(fromByteCount: Int64(text.utf8.count), countStyle: .binary)
-                    notice = Notice(id: attachment.id,
-                                    message: String(localized: "Large paste attached as \(attachment.name) (\(size)). Use ⌘⇧V to keep a paste inline."),
-                                    accessibilityID: "large-paste-attached")
+                    model.toasts.add(.info, title: String(localized: "Large paste attached as \(attachment.name)"),
+                                     description: String(localized: "\(size) · Use \("⌘⇧V") to keep a large paste inline."))
                 }
             }
                 .id(target)
@@ -4732,7 +5309,7 @@ struct WorkspaceView: View {
             // T3 keeps the model name on one line and truncates it rather than stacking the controls.
             HStack(spacing: 8) {
                 composerModelButton
-                composerActions.fixedSize()
+                composerActions(width: width).fixedSize()
             }
         }
         .id(target)
@@ -4776,7 +5353,8 @@ struct WorkspaceView: View {
         let started = model.messages.contains { $0.role == .user }
         let worktreePending = thread.worktreeLaunch != nil || thread.workingLocation.needsWorktree || model.preparingWorktree
         return .init(location: WorkspaceFilesLocation(thread: thread, project: project),
-                     sideChat: .init(available: started && !thread.archived && thread.importedPiSessionID == nil,
+                     sideChat: .init(available: started && !thread.archived && thread.importedPiSessionID == nil
+                                         && thread.providerSubagent?.nativeID == nil,
                                      disabledReason: worktreePending
                                          ? String(localized: "Available once the thread's worktree is set up.") : nil),
                      canChooseModel: model.canChooseComposerModel,
@@ -4904,8 +5482,9 @@ struct WorkspaceView: View {
     }
 
     /// ComposerPrimaryActions: one 32pt round button. While a turn runs it steers or queues the typed message
-    /// (⌘ swaps the two), and Stop replaces it when nothing is typed. A paused queue offers Resume thread.
-    private var composerActions: some View {
+    /// (⌘ swaps the two), and Stop replaces it when nothing is typed. A paused queue offers Resume thread. In a Claude
+    /// thread that sat idle past its prompt cache, Compact before sending sits beside Send.
+    private func composerActions(width: CGFloat) -> some View {
         HStack(spacing: 6) {
             if model.editingQueuedMessageID != nil {
                 Button(action: model.updateQueuedMessage) {
@@ -4946,14 +5525,22 @@ struct WorkspaceView: View {
                     .accessibilityLabel("Resume thread")
                     .accessibilityIdentifier("resume-queue")
                 } else {
-                    Button(action: model.send) {
-                        T3SendGlyph()
+                    // T3 Code reads the idle time once a minute.
+                    TimelineView(.everyMinute) { context in
+                        let tokens = model.compactBeforeSendTokens(at: context.date)
+                        let compacts = tokens != nil && !model.keepsFullHistory
+                        HStack(spacing: 8) {
+                            if let tokens { compactBeforeSendToggle(tokens: tokens, showsLabel: width > 480) }
+                            Button(action: model.send) {
+                                T3SendGlyph()
+                            }
+                            .buttonStyle(T3SendButtonStyle())
+                            .help(compacts ? Text("Compact and send") : Text("Submit message"))
+                            .accessibilityLabel(compacts ? Text("Compact and send") : Text("Submit message"))
+                            .accessibilityIdentifier("send-message")
+                            .disabled(!model.canSend)
+                        }
                     }
-                    .buttonStyle(T3SendButtonStyle())
-                    .help("Submit message")
-                    .accessibilityLabel("Submit message")
-                    .accessibilityIdentifier("send-message")
-                    .disabled(!model.canSend)
                 }
             }
             if model.phase.isRunning && (!isFollowingUp || !composerHasDraft || !model.phase.canStop) {
@@ -4969,6 +5556,28 @@ struct WorkspaceView: View {
         }
         .t3Font(size: 12)
         .background { CommandKeyMonitor(held: $commandHeld).frame(width: 0, height: 0).accessibilityHidden(true) }
+    }
+
+    /// T3 Code's compact toggle beside Send: pressed, the next message compacts the thread's history first; Keep sends
+    /// it with the full history. The word drops on a composer 480pt or narrower.
+    private func compactBeforeSendToggle(tokens: Int, showsLabel: Bool) -> some View {
+        let keep = model.keepsFullHistory
+        let count = ThreadContextUsage.compact(tokens)
+        return Button(action: model.toggleKeepFullHistory) {
+            HStack(spacing: 6) {
+                LucideIcon(.minimize2, size: 16).foregroundStyle(palette.mutedForeground)
+                if showsLabel { keep ? Text("Keep") : Text("Compact") }
+                Text(verbatim: count).foregroundStyle(palette.mutedForeground)
+            }
+            .t3Font(size: 14, weight: .medium)
+            .monospacedDigit()
+        }
+        .buttonStyle(T3ChipButtonStyle(foreground: palette.foreground.opacity(0.8), active: !keep))
+        .help((keep ? Text("Next send keeps all \(count) tokens.") : Text("Next send compacts \(count) tokens first."))
+              + Text(verbatim: "\n") + (keep ? Text("Click to compact first") : Text("Click to keep full history")))
+        .accessibilityLabel(Text("Compact \(count) tokens of history before sending"))
+        .accessibilityAddTraits(keep ? [] : .isSelected)
+        .accessibilityIdentifier("compact-before-send")
     }
 
     private func newThread(inCurrentProject: Bool) {
@@ -5215,7 +5824,7 @@ struct WorkspaceView: View {
                 fileLineReveal = destination.line.map { WorkspaceFileLineReveal(target: target, line: $0) }
                 rightPanels[target.location.threadID, default: .init()].show(.files)
             } catch {
-                model.error = error.localizedDescription
+                model.toasts.error(String(localized: "Unable to open file"), error)
             }
         case .newThread(let id):
             startThread(in: id)
@@ -5285,7 +5894,8 @@ struct WorkspaceView: View {
 
     private func copyBranch(_ branch: String) {
         if !BranchPickerView.copyBranch(branch, to: workspacePasteboard) {
-            model.error = String(localized: "Could not copy the branch name.")
+            model.toasts.add(.error, title: String(localized: "Failed to copy branch name"),
+                             description: String(localized: "Failed to copy branch name to the clipboard."))
         }
     }
 
@@ -5376,8 +5986,7 @@ struct WorkspaceView: View {
         inlineRename = nil
         let updated = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !updated.isEmpty else {
-            notice = Notice(id: UUID(), message: String(localized: "Thread title cannot be empty"),
-                            accessibilityID: "thread-title-empty")
+            model.toasts.add(.warning, title: String(localized: "Thread title cannot be empty"))
             return
         }
         guard updated != rename.original else { return }

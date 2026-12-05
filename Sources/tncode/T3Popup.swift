@@ -119,6 +119,8 @@ struct T3PopupEntry: Identifiable {
     let placement: T3PopupPlacement
     /// A click outside closes the popup without reaching what is under it.
     let hasBackdrop: Bool
+    /// False for a hover card: it takes no clicks, and Escape and the window's keys pass it by.
+    var takesInput = true
     let dismiss: () -> Void
     let content: AnyView
 }
@@ -171,6 +173,42 @@ extension View {
 
     /// The floating surface of T3 Code's popups: glass fill, hairline border, radius 8 and the dropdown shadow.
     func t3PopupSurface(radius: CGFloat = 8) -> some View { modifier(T3PopupSurface(radius: radius)) }
+
+    /// T3 Code's hover cards (a glass Tooltip or a PreviewCard): `content` shows beside this view once the pointer
+    /// has rested on it for `delay`, and goes when the pointer leaves. The card takes no clicks or keys and draws
+    /// its own surface. Without a `t3PopupHost()` above, nothing shows.
+    func t3HoverCard<Card: View>(placement: T3PopupPlacement, delay: Duration = .milliseconds(200),
+                                 @ViewBuilder content: @escaping () -> Card) -> some View {
+        modifier(T3HoverCardModifier(placement: placement, delay: delay, card: content))
+    }
+}
+
+private struct T3HoverCardModifier<Card: View>: ViewModifier {
+    let placement: T3PopupPlacement
+    let delay: Duration
+    let card: () -> Card
+    @State private var hovering = false
+    @State private var shown = false
+    @Namespace private var id
+    @Environment(\.t3PopupHosted) private var hosted
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { inside in
+                hovering = inside
+                if !inside { shown = false }
+            }
+            .task(id: hovering) {
+                guard hovering else { return }
+                try? await Task.sleep(for: delay)
+                if !Task.isCancelled, hovering { shown = true }
+            }
+            .transformAnchorPreference(key: T3PopupKey.self, value: .bounds) { entries, anchor in
+                guard hosted, shown else { return }
+                entries.append(T3PopupEntry(id: id, anchor: anchor, placement: placement, hasBackdrop: false,
+                                            takesInput: false, dismiss: { shown = false }, content: AnyView(card())))
+            }
+    }
 }
 
 private struct T3PopupHost: ViewModifier {
@@ -230,10 +268,13 @@ private struct T3PopupLayers: View {
                             .frame(minWidth: entry.placement.matchesAnchorWidth
                                    ? anchor.width + entry.placement.extraMinWidth : nil, alignment: .leading)
                     }
+                    .allowsHitTesting(entry.takesInput)
                     .background {
-                        T3PopupMarker(depth: depth + 1, escape: entry.dismiss)
-                            .frame(width: 0, height: 0)
-                            .accessibilityHidden(true)
+                        if entry.takesInput {
+                            T3PopupMarker(depth: depth + 1, escape: entry.dismiss)
+                                .frame(width: 0, height: 0)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
             }
@@ -351,7 +392,7 @@ struct T3PopupSurface: ViewModifier {
 }
 
 /// Everything within 120pt around a rounded card, without the card itself (for an even-odd fill).
-private struct T3PopupShadowMask: Shape {
+struct T3PopupShadowMask: Shape {
     let radius: CGFloat
 
     func path(in rect: CGRect) -> Path {
@@ -403,6 +444,8 @@ struct T3MenuItem {
     /// The menu stays open after the row is chosen (`closeOnClick={false}`).
     var keepsOpen = false
     var identifier: String?
+    /// Tooltip of the row, shown as given; a disabled row can say why it is disabled.
+    var help: String?
     var action: () -> Void = {}
 
     static let separator = T3MenuItem(role: .separator)
@@ -544,6 +587,7 @@ struct T3Menu: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(item.isDisabled)
+                    .help(item.help ?? "")
                     .onHover { inside in
                         if inside { highlighted = item.isDisabled ? nil : index } else if highlighted == index { highlighted = nil }
                     }

@@ -117,6 +117,14 @@ final class TerminalSessionView: LocalProcessTerminalView {
         }
     }
 
+    /// Each running terminal's shell and its thread, so Thread details' Servers can attribute what it starts.
+    static func runningShells() -> [ThreadServerDiscovery.TerminalShell] {
+        sessions.allObjects.compactMap { view in
+            guard let thread = view.threadID, view.process.running, view.process.shellPid > 0 else { return nil }
+            return ThreadServerDiscovery.TerminalShell(threadID: thread, pid: view.process.shellPid)
+        }
+    }
+
     static func shellHasChildren(_ shell: pid_t) -> Bool {
         guard shell > 0 else { return false }
         var child: pid_t = 0
@@ -248,7 +256,9 @@ final class TerminalSessionView: LocalProcessTerminalView {
             "PATH=\(environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")",
             "LANG=\(environment["LANG"] ?? "en_US.UTF-8")",
             "TERM=xterm-256color",
-            "COLORTERM=truecolor"
+            "COLORTERM=truecolor",
+            // As T3 Code's terminals: a server started here stays the thread's after the terminal closes.
+            "\(ThreadServerDiscovery.threadVariable)=\(location.thread.uuidString)"
         ], currentDirectory: directory)
     }
 

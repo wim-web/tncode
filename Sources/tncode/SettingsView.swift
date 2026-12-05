@@ -13,6 +13,7 @@ struct SettingsView: View {
     @AppStorage(SidebarPreference.folderRowsMultiline) private var folderRowsMultiline = false
     @AppStorage(ComposerSendShortcut.key) private var sendShortcut = ComposerSendShortcut.initial
     @AppStorage(ComposerFollowUp.key) private var followUpBehavior = ComposerFollowUp.initial
+    @AppStorage(SideThreadOpenTarget.key) private var sideThreadOpenTarget = SideThreadOpenTarget.initial
     @AppStorage(TerminalPreference.confirmClose) private var confirmTerminalClose = TerminalPreference.defaultConfirmClose
     @AppStorage(DiffPreferences.ignoreWhitespace) private var ignoreWhitespace = DiffPreferences.defaultIgnoreWhitespace
     @AppStorage(DiffPreferences.pullRequestLinksOpenInApp) private var pullRequestLinksOpenInApp = true
@@ -312,7 +313,8 @@ struct SettingsView: View {
             ThreadsSettingsView(model: model, request: request, settingsFocus: $focus)
                 .id(request.projectID)
         case .automation:
-            AutomationSettingsView(model: model, preferredProject: request.projectID)
+            AutomationSettingsView(model: model, preferredProject: request.projectID,
+                                   editing: request.destination.automationTaskID)
         case .appearance:
             AppearanceSettingsView(settings: appearance, settingsFocus: $focus, limits: model.providerLimits,
                                    refreshLimits: { model.refreshProviderLimits(automatic: true) })
@@ -329,6 +331,7 @@ struct SettingsView: View {
             }
         case .model:
             ProviderSettingsView(model: model, settingsFocus: $focus, initial: initialProvider)
+            ProviderAdvancedSettingsView(model: model, settingsFocus: $focus)
         case .sourceControl:
             CommitWritingSettingsView(model: model, settingsFocus: $focus)
             PullRequestGuideSettingsView(model: model, settingsFocus: $focus)
@@ -440,6 +443,9 @@ struct SettingsView: View {
             .init(name: String(localized: "Follow-up behavior"),
                   isChanged: followUpBehavior != .initial,
                   reset: { followUpBehavior = .initial }),
+            .init(name: String(localized: "Open subagents and side chats in"),
+                  isChanged: sideThreadOpenTarget != .initial,
+                  reset: { sideThreadOpenTarget = .initial }),
             .init(name: String(localized: "Terminal close confirmation"),
                   isChanged: confirmTerminalClose != TerminalPreference.defaultConfirmClose,
                   reset: { confirmTerminalClose = TerminalPreference.defaultConfirmClose }),
@@ -496,6 +502,19 @@ struct SettingsView: View {
                     T3Select("Follow-up behavior", selection: $followUpBehavior,
                              options: ComposerFollowUp.allCases.map { ($0, $0.title) }, width: nil)
                         .settingsTarget(.followUpBehavior, focus: $focus)
+                }
+            }
+            SettingsSection("Subagents and side chats") {
+                SettingsRow("Open subagents and side chats in",
+                            description: sideThreadOpenTarget.description,
+                            reset: sideThreadOpenTarget == .initial ? nil :
+                                SettingsResetButton("Reset where subagents and side chats open to default",
+                                                    id: "reset-side-thread-open-target") {
+                                    sideThreadOpenTarget = .initial
+                                }) {
+                    T3Select("Open subagents and side chats in", selection: $sideThreadOpenTarget,
+                             options: SideThreadOpenTarget.allCases.map { ($0, $0.title) }, width: nil)
+                        .settingsTarget(.sideThreadOpenTarget, focus: $focus)
                 }
             }
         }

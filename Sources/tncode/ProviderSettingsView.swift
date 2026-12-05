@@ -408,8 +408,32 @@ private struct ProviderInstanceEditor: View {
     }
 }
 
+/// Settings → Providers → Advanced, below the providers card as in T3 Code's providers page: the Compact idle threads
+/// default each Claude instance can override. It saves on choice, and the reset returns it to When you return.
+struct ProviderAdvancedSettingsView: View {
+    @ObservedObject var model: WorkspaceModel
+    var settingsFocus: FocusState<SettingsFocus?>.Binding
+
+    var body: some View {
+        let mode = model.workspace.idleCompaction ?? .standard
+        SettingsSection("Advanced") {
+            SettingsRow("Compact idle threads",
+                        description: String(localized: "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this."),
+                        reset: mode == .standard ? nil
+                            : SettingsResetButton("Reset compact idle threads to default", id: "reset-compact-idle-threads") {
+                                model.setIdleCompaction(nil)
+                            }) {
+                T3Select("Compact idle threads", selection: Binding(get: { mode }, set: { model.setIdleCompaction($0) }),
+                         options: IdleCompactionMode.allCases.map { ($0, $0.label) }, width: 224)
+                    .settingsTarget(.compactIdleThreads, focus: settingsFocus)
+            }
+        }
+    }
+}
+
 /// Runtime of an agent's own program, as T3 Code's provider settings form: Binary path, its home folder (Codex
-/// and Claude) and Launch arguments. Changes apply to threads opened afterwards and to the next status check.
+/// and Claude), Claude's Auto-compact after and Compact idle threads, and Launch arguments. Changes apply to threads
+/// opened afterwards and to the next status check.
 private struct AgentRuntimeSection: View {
     let provider: Provider
     let preferences: ProviderPreferences
@@ -458,6 +482,30 @@ private struct AgentRuntimeSection: View {
                         update { $0.homePath = value }
                     }
                     .accessibilityIdentifier("provider-home-path")
+                }
+            }
+            if provider == .claude {
+                SettingsDivider()
+                // A value outside 100,000 to 1,000,000 is not saved, as T3 Code's schema refuses it.
+                SettingsRow("Auto-compact after",
+                            description: String(localized: "Compact after 100,000 to 1,000,000 tokens. Leave empty to use Claude's default.")) {
+                    SettingsDraftField("Auto-compact after", value: preferences.autoCompactWindow ?? "",
+                                       placeholder: String(localized: "e.g. 300000"), width: 224) { value in
+                        let window = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if ProviderPreferences.isAutoCompactWindow(window) { update { $0.autoCompactWindow = window } }
+                    }
+                    .accessibilityIdentifier("provider-auto-compact-window")
+                }
+                SettingsDivider()
+                SettingsRow("Compact idle threads",
+                            description: String(localized: "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.")) {
+                    T3Select("Compact idle threads",
+                             selection: Binding(get: { preferences.idleCompaction },
+                                                set: { mode in update { $0.idleCompaction = mode } }),
+                             options: [(IdleCompactionMode?.none, "Use default")]
+                                + IdleCompactionMode.allCases.map { (IdleCompactionMode?.some($0), $0.label) },
+                             width: 224)
+                        .accessibilityIdentifier("provider-idle-compaction")
                 }
             }
             SettingsDivider()

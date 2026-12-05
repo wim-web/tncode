@@ -314,7 +314,10 @@ struct BranchPickerView: View {
     }
 
     private func copy(_ branch: String) {
-        if !Self.copyBranch(branch, to: pasteboard) { failure = String(localized: "Could not copy the branch name.") }
+        if !Self.copyBranch(branch, to: pasteboard) {
+            model.toasts.add(.error, title: String(localized: "Failed to copy branch name"),
+                             description: String(localized: "Failed to copy branch name to the clipboard."))
+        }
     }
 
     private func select(_ item: Item) {
@@ -334,12 +337,11 @@ struct BranchPickerView: View {
                 try await model.changeThreadBranch(choice, in: scope)
                 finish()
             } catch {
-                let title: String
-                switch choice {
-                case .existing: title = String(localized: "Failed to switch ref.")
-                case .create: title = String(localized: "Failed to create and switch ref.")
+                let title = switch choice {
+                case .existing: String(localized: "Failed to switch ref.")
+                case .create: String(localized: "Failed to create and switch ref.")
                 }
-                failure = "\(title) \(error.localizedDescription)"
+                model.toasts.error(title, error)
                 await loadBranches()
             }
         }

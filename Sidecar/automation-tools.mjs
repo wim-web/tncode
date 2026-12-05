@@ -20,11 +20,18 @@ const schedule = {
     label: { type: "string", maxLength: 100 },
   },
 };
+// T3 Code's OrchestratorMcpScheduleTaskInput descriptions for where runs post.
+const destination = {
+  bindToCurrentThread: { type: "boolean",
+    description: "Post here, else new thread per run. Unset: true in own project, else false; updates keep it." },
+  freshSession: { type: "boolean",
+    description: "Runs share one thread but each starts a fresh session. Unbound: the first run makes the thread." },
+};
 const definitions = [
   ["schedule_task",
-    "Schedule future work in a new thread. For creation, give a prompt and a schedule. For an existing scheduledTaskId, send only changed fields. enabled=false pauses. A GitHub trigger can filter by label. An optional fixPrompt runs in the same thread only after the user approves it. This tool asks the user to approve the configuration and never runs the supplied prompt now.",
+    "Schedule future work. For creation, give a prompt and a schedule. For an existing scheduledTaskId, send only changed fields. enabled=false pauses. Runs post into this thread unless bindToCurrentThread is false or the task is for another project; then each run starts a new thread. A GitHub trigger can filter by label and always starts a new thread for each item. An optional fixPrompt runs in the same thread only after the user approves it. This tool asks the user to approve the configuration and never runs the supplied prompt now.",
     false, { ...target, title: { ...string, maxLength: 200 }, prompt: string, fixPrompt: string,
-      enabled: { type: "boolean" }, schedule }],
+      enabled: { type: "boolean" }, schedule, ...destination }],
   ["list_scheduled_tasks", "List scheduled tasks in this thread's project. Optional projectId chooses another registered project.",
     true, target],
   ["delete_scheduled_task", "Delete a scheduled task by scheduledTaskId. This tool asks the user to approve the deletion.",

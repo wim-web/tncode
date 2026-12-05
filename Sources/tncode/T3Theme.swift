@@ -738,6 +738,9 @@ extension T3Palette {
     var destructiveForeground: Color {
         isDefaultTheme ? (isDark ? Color(hex: 0xFF6467) : Color(hex: 0xC10007)) : destructive
     }
+    /// `--warning` (`bg-warning`), amber-500 in both appearances; a theme keeps its warning text color, the one
+    /// warning color its palette carries here.
+    var warningFill: Color { isDefaultTheme ? Color(hex: 0xFE9A00) : warning }
     var segmentedSelected: Color { isDark ? foreground.opacity(0.08) : canvas }
     var backdrop: Color { canvas.opacity(isDark ? 0.64 : 0.6) }
     var kbdFill: Color { foreground.opacity(0.07) }

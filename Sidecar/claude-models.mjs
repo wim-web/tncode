@@ -6,23 +6,28 @@ const claudeEfforts = ["low", "medium", "high", "xhigh", "max"];
 // T3 Code's Claude model profiles (model-manifest.json, providers.claudeAgent.profiles). Ultracode leaves the efforts
 // for a switch of its own, as T3's withUltracodeToggle splits it. Ultrathink is left out of the efforts, as T3's picker
 // leaves it out: typing "ultrathink" in a message asks for it, and Claude Code reads that itself. `effortMap` is what
-// Claude Code is sent for an effort the model lists; `contextWindow` is the default of the 200k/1M choice.
+// Claude Code is sent for an effort the model lists; `contextWindow` is the default of the 200k/1M choice. `window`
+// is the model's context window in tokens (the adapter's fixedContextWindowTokens), and `windows` the window each
+// 200k/1M choice gives (contextWindowTokens).
 const fullEfforts = claudeEfforts;
 const noXhigh = ["low", "medium", "high", "max"];
+const choiceWindows = { "200k": 200_000, "1m": 1_000_000 };
 const profiles = {
-  "fable-5-2": { efforts: fullEfforts, defaultEffort: "medium", ultracode: true, fastMode: true },
-  "fable-5": { efforts: fullEfforts, defaultEffort: "medium", ultracode: true },
-  "opus-5-5": { efforts: fullEfforts, defaultEffort: "medium", ultracode: true, fastMode: true },
-  "opus-5": { efforts: fullEfforts, defaultEffort: "high", ultracode: true, fastMode: true },
-  "opus-4-8": { efforts: fullEfforts, defaultEffort: "high", ultracode: true, fastMode: true },
-  "opus-4-7": { efforts: fullEfforts, defaultEffort: "xhigh", fastMode: true, effortMap: { xhigh: "max" } },
-  "opus-4-6": { efforts: noXhigh, defaultEffort: "high", fastMode: true, contextWindow: "1m" },
-  "opus-4-5": { efforts: noXhigh, defaultEffort: "high", fastMode: true },
-  "sonnet-5": { efforts: fullEfforts, defaultEffort: "high" },
-  "sonnet-5-5": { efforts: fullEfforts, defaultEffort: "high", ultracode: true },
-  "sonnet-4-6": { efforts: noXhigh, defaultEffort: "high", contextWindow: "200k", effortMap: { max: "high" } },
-  "haiku-5-5": { efforts: fullEfforts, defaultEffort: "medium", ultracode: true },
-  "haiku-4-5": { thinking: true },
+  "fable-5-2": { efforts: fullEfforts, defaultEffort: "medium", ultracode: true, fastMode: true, window: 1_000_000 },
+  "fable-5": { efforts: fullEfforts, defaultEffort: "medium", ultracode: true, window: 1_000_000 },
+  "opus-5-5": { efforts: fullEfforts, defaultEffort: "medium", ultracode: true, fastMode: true, window: 1_000_000 },
+  "opus-5": { efforts: fullEfforts, defaultEffort: "high", ultracode: true, fastMode: true, window: 1_000_000 },
+  "opus-4-8": { efforts: fullEfforts, defaultEffort: "high", ultracode: true, fastMode: true, window: 1_000_000 },
+  "opus-4-7": { efforts: fullEfforts, defaultEffort: "xhigh", fastMode: true, effortMap: { xhigh: "max" },
+    window: 1_000_000 },
+  "opus-4-6": { efforts: noXhigh, defaultEffort: "high", fastMode: true, contextWindow: "1m", windows: choiceWindows },
+  "opus-4-5": { efforts: noXhigh, defaultEffort: "high", fastMode: true, window: 200_000 },
+  "sonnet-5": { efforts: fullEfforts, defaultEffort: "high", window: 1_000_000 },
+  "sonnet-5-5": { efforts: fullEfforts, defaultEffort: "high", ultracode: true, window: 1_000_000 },
+  "sonnet-4-6": { efforts: noXhigh, defaultEffort: "high", contextWindow: "200k", effortMap: { max: "high" },
+    windows: choiceWindows },
+  "haiku-5-5": { efforts: fullEfforts, defaultEffort: "medium", ultracode: true, window: 1_000_000 },
+  "haiku-4-5": { thinking: true, window: 200_000 },
 };
 
 // T3 Code's Claude models (model-manifest.json, providers.claudeAgent.models) in its order, with the Claude Code
@@ -68,6 +73,37 @@ function catalogEntry(model) {
   return catalog.find(({ id }) => id === key) ?? catalog.find(({ aliases }) => aliases.includes(key));
 }
 
+/** The value chosen for one of a profile's options, when it is one the option offers. */
+function chosenOption(profile, modelOptions, id) {
+  const option = profileOptions(profile).find((candidate) => candidate.id === id);
+  const value = modelOptions?.[id];
+  if (option?.type === "boolean") return typeof value === "boolean" ? value : undefined;
+  return option?.options.some((candidate) => candidate.id === value) ? value : undefined;
+}
+
+/** The 200k/1M choice a selection runs with: the one chosen, else the profile's default. */
+function chosenContextWindow(profile, modelOptions) {
+  return profile.contextWindow && (chosenOption(profile, modelOptions, "contextWindow") ?? profile.contextWindow);
+}
+
+/**
+ * The model's context window in tokens from T3 Code's catalog (resolveClaudeCatalogContextWindowTokens): its fixed
+ * window, or the window of the 200k/1M choice the selection runs with. Undefined for a model outside the catalog.
+ */
+export function claudeCatalogContextWindow({ model, modelOptions = {} }) {
+  const entry = catalogEntry(model);
+  if (!entry) return undefined;
+  const { profile } = entry;
+  if (profile.window) return profile.window;
+  const choice = chosenContextWindow(profile, modelOptions);
+  return choice ? profile.windows?.[choice] : undefined;
+}
+
+/** A model's catalog id for an alias such as "sonnet" (T3 Code's resolveClaudeModelSlug), or the model as given. */
+export function claudeModelID(model) {
+  return catalogEntry(typeof model === "string" ? model.replace(/\[[^\]]*\]$/, "") : undefined)?.id ?? model;
+}
+
 /**
  * What Claude Code is sent for a model, its effort and the options chosen for it, as T3 Code's
  * compileClaudeModelSelection works it out: the model id (with `[1m]` for the 1M context window), the effort Claude
@@ -78,18 +114,12 @@ export function compileClaudeSelection({ model, effort, modelOptions = {} }) {
   const entry = catalogEntry(model);
   if (!entry) return { model, ...(claudeEfforts.includes(effort) && { effort }), settings: {} };
   const { profile } = entry;
-  const options = profileOptions(profile);
-  const chosen = (id) => {
-    const option = options.find((candidate) => candidate.id === id);
-    const value = modelOptions?.[id];
-    if (option?.type === "boolean") return typeof value === "boolean" ? value : undefined;
-    return option?.options.some((candidate) => candidate.id === value) ? value : undefined;
-  };
+  const chosen = (id) => chosenOption(profile, modelOptions, id);
   const picked = profile.efforts?.includes(effort) ? effort : profile.defaultEffort;
   const sent = picked && profile.effortMap && Object.hasOwn(profile.effortMap, picked) ? profile.effortMap[picked] : picked;
   const thinking = chosen("thinking");
   const ultracode = chosen("ultracode");
-  const contextWindow = profile.contextWindow && (chosen("contextWindow") ?? profile.contextWindow);
+  const contextWindow = chosenContextWindow(profile, modelOptions);
   return {
     model: entry.id + (contextWindow === "1m" ? "[1m]" : ""),
     ...(sent && { effort: sent }),

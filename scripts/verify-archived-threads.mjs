@@ -153,7 +153,7 @@ export async function verifyArchivedThreads(driver, { root, app, git, launch, qu
   mkdirSync(previous);
   try {
     dismiss(unarchive(second));
-    await until(() => visible("archive-error-" + second) && allRows(), "unarchive save error with all rows still listed");
+    await until(() => visible("toast-title") && allRows(), "unarchive failure toast with all rows still listed");
     assert.deepEqual(readFileSync(indexPath), before);
     checkHistory();
     await closeSettings();

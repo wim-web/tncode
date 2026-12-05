@@ -3,10 +3,11 @@ import SwiftUI
 struct AutomationSettingsView: View {
     @ObservedObject var model: WorkspaceModel
     let preferredProject: UUID?
+    /// A task to open in the editor as the page appears: the thread details' pencil and Open automation.
+    var editing: UUID?
     @Environment(\.closeSettings) private var closeSettings
     @State private var editor: AutomationTask?
     @State private var deleteTarget: AutomationTask?
-    @State private var error: String?
 
     var body: some View {
         SettingsSection("Scheduled tasks", plain: true) {
@@ -22,10 +23,12 @@ struct AutomationSettingsView: View {
                 SettingsMessage(String(localized: "Tasks run while tncode is open."), isError: false)
                     .padding(.horizontal, 16)
             }
-            if let error { SettingsMessage(error).padding(.horizontal, 16) }
         } trailing: {
             Button("New task", systemImage: "plus") { newTask() }
                 .disabled(model.projects.isEmpty)
+        }
+        .task(id: editing) {
+            if let editing, let task = model.automationTasks.first(where: { $0.id == editing }) { editor = task }
         }
         .sheet(item: $editor) { task in
             AutomationEditor(model: model, task: task, isNew: !model.automationTasks.contains { $0.id == task.id })
@@ -73,7 +76,7 @@ struct AutomationSettingsView: View {
                                 timing(task)].joined(separator: " · "))
                     .t3Font(.caption)
                     .foregroundStyle(.secondary)
-                if let run = project?.conversations.first(where: { $0.id == task.lastThreadID })?.automationRun {
+                if let run = model.workspace.latestAutomationRun(of: task) {
                     Text(verbatim: run.statusTitle).t3Font(.caption).foregroundStyle(.secondary)
                     if let failure = run.failure { SettingsMessage(failure) }
                 }
@@ -99,12 +102,12 @@ struct AutomationSettingsView: View {
                                 trigger: .fixedTime(hour: 9, minute: 0, weekdays: [], timeZone: TimeZone.current.identifier))
     }
 
+    /// A task's switch, Run now or Delete; a failure shows T3 Code's toast.
     private func perform(_ action: () throws -> Void) {
         do {
             try action()
-            error = nil
         } catch {
-            self.error = error.localizedDescription
+            model.toasts.error(String(localized: "Could not update scheduled task"), error)
         }
     }
 }
@@ -123,6 +126,7 @@ private struct AutomationEditor: View {
             case .pullRequest: AutomationGitHubKind.pullRequest.title
             }
         }
+        var isGitHub: Bool { self == .issue || self == .pullRequest }
     }
 
     @ObservedObject var model: WorkspaceModel
@@ -174,6 +178,10 @@ private struct AutomationEditor: View {
                 VStack(alignment: .leading, spacing: 12) {
                     TextField("Task name", text: $task.title)
                         .textFieldStyle(T3TextFieldStyle())
+                    if !kind.isGitHub {
+                        AutomationDestinationField(threads: model.workspace.automationThreadChoices(in: task.projectID),
+                                                   mode: destinationMode, bound: boundThread, choose: bind)
+                    }
                     LabeledContent("Project") {
                         T3Select("Project", selection: $task.projectID, options: projectOptions, verbatim: true)
                     }
@@ -200,6 +208,41 @@ private struct AutomationEditor: View {
         .t3Font(.callout)
         .padding(20)
         .frame(width: 540, height: 600)
+        .t3PopupHost()
+        .onChange(of: task.projectID) { _, project in
+            // A thread from another project no longer fits (T3 Code's project change unbinds it).
+            if let bound = task.threadID,
+               !model.workspace.automationThreadChoices(in: project).contains(where: { $0.id == bound }) {
+                task.threadID = nil
+            }
+        }
+    }
+
+    private var boundThread: Conversation? {
+        task.boundThreadID.flatMap { model.workspace.threadIndex(of: $0) }
+            .map { model.workspace.projects[$0.project].conversations[$0.thread] }
+    }
+
+    /// The Destination select. A new thread each run lets go of the bound thread.
+    private var destinationMode: Binding<AutomationThreadMode> {
+        Binding(get: { task.destination }, set: { mode in
+            if mode == .newThread { task.threadID = nil }
+            task.threadMode = mode == .newThread ? nil : mode
+        })
+    }
+
+    /// The destination combobox: a thread binds the task there, in that thread's project; New thread each run unbinds.
+    private func bind(_ thread: Conversation?) {
+        guard let thread else {
+            task.threadID = nil
+            task.threadMode = nil
+            return
+        }
+        if let project = model.projects.first(where: { $0.conversations.contains { $0.id == thread.id } }) {
+            task.projectID = project.id
+        }
+        task.threadID = thread.id
+        if task.destination == .newThread { task.threadMode = .continue }
     }
 
     private var projectOptions: [(UUID, String)] {

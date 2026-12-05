@@ -23,10 +23,20 @@ struct TranscriptRowInputs: Equatable {
     let forks: [ForkLink]
     let canFork: Bool
     let agentProvider: Bool
+    /// The message's turn is still running, so a compaction it started reads as compacting.
+    private(set) var compacting = false
     /// The palette and type scale the workspace view reads from its environment and passes into the row.
     let colorScheme: ColorScheme
     let themes: T3ThemeChoice
     let typography: T3Typography
+}
+
+extension TranscriptRowInputs {
+    func compacting(_ value: Bool) -> TranscriptRowInputs {
+        var inputs = self
+        inputs.compacting = value
+        return inputs
+    }
 }
 
 /// Builds its content from `inputs` and builds it again only when they change. The content reads nothing else from

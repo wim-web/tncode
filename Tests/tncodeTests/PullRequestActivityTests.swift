@@ -122,6 +122,30 @@ final class PullRequestActivityTests: XCTestCase {
         XCTAssertTrue(rows[0].contains("recent"))
     }
 
+    func testAHostRefusalShowsT3CodesToastWhileOwnChecksStayInline() async throws {
+        let session = PullRequestActivitySession()
+        let toasts = ToastCenter(schedulesWakeups: false)
+        session.perform({ throw WorkspaceError("Bad gateway") }, failure: .review, toasts: toasts, onSuccess: {})
+        try await waitUntil { !session.busy }
+        XCTAssertEqual(toasts.toasts.map(\.title), [String(localized: "The review could not be submitted")])
+        XCTAssertEqual(toasts.toasts.first?.description,
+                       String(localized: "The host refused the review. Your draft is still here to try again."))
+        XCTAssertNil(session.error)
+
+        session.perform({ throw GitHubPullRequestActivityError.headChanged }, failure: .review, toasts: toasts,
+                        onSuccess: {})
+        try await waitUntil { !session.busy }
+        XCTAssertEqual(session.error, GitHubPullRequestActivityError.headChanged.localizedDescription)
+        XCTAssertEqual(toasts.toasts.count, 1)
+
+        session.perform({ throw GitHubPullRequestActivityError.rejected },
+                        failure: PullRequestWriteFailure(.setResolved(threadID: "t", resolved: true)), toasts: toasts,
+                        onSuccess: {})
+        try await waitUntil { !session.busy }
+        XCTAssertEqual(toasts.toasts.first?.title, String(localized: "The conversation could not be updated"))
+        XCTAssertNil(session.error)
+    }
+
     func testRetriesIncompleteActivityAndInvalidatesAfterSameHeadWrite() async throws {
         let fixture = try Fixture()
         let session = PullRequestActivitySession()
