@@ -466,7 +466,7 @@ final class WorkspaceModel: ObservableObject {
             }
         }
         guard attachments.count <= ComposerAttachment.maxCount,
-              attachments.reduce(0, { $0 + ($1.payload?.data.count ?? 0) }) <= ComposerAttachment.maxBytes else {
+              attachments.reduce(0, { $0 + ($1.payload?.data.count ?? 0) }) <= ComposerAttachment.maxTotalBytes else {
             error = String(localized: "This prompt is still in the stash. Remove some composer attachments and try again.")
             return false
         }
@@ -540,7 +540,7 @@ final class WorkspaceModel: ObservableObject {
             let attachments = composerAttachments
             guard bytes >= ComposerAttachmentInput.pastedTextThreshold, bytes <= ComposerAttachment.maxTextBytes,
                   attachments.count < ComposerAttachment.maxCount, !text.utf8.contains(0),
-                  attachments.reduce(bytes, { $0 + ($1.payload?.data.count ?? 0) }) <= ComposerAttachment.maxBytes else {
+                  attachments.reduce(bytes, { $0 + ($1.payload?.data.count ?? 0) }) <= ComposerAttachment.maxTotalBytes else {
                 return false
             }
         }
@@ -625,7 +625,7 @@ final class WorkspaceModel: ObservableObject {
                                            alongside attachments: [ComposerAttachment]) throws {
         guard let payload else { return }
         let total = attachments.reduce(payload.data.count) { $0 + ($1.payload?.data.count ?? 0) }
-        guard total <= ComposerAttachment.maxBytes else { throw WorkspaceError("Attachments must total 4 MB or less.") }
+        guard total <= ComposerAttachment.maxTotalBytes else { throw WorkspaceError("Attachments must total 20 MB or less.") }
         if let key, !key.isEmpty, !payload.isImage, String(decoding: payload.data, as: UTF8.self).contains(key) {
             throw WorkspaceError("Enter your API key in Settings › Providers.")
         }

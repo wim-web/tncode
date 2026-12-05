@@ -71,6 +71,7 @@ struct ChatAttachmentPreviewButton<Label: View>: View {
         Button { open(opener) } label: { label() }
             .focusable()
             .focused(focus, equals: opener)
+            .focusVisibleRing()
             .help("Preview \(name)")
             .accessibilityLabel("Preview \(name)")
             .accessibilityIdentifier(identifier)
@@ -152,6 +153,7 @@ struct ChatImagePreviewDialog: View {
                     .buttonStyle(MediaCloseStyle())
                     .focusable()
                     .focused($closeFocused)
+                    .focusVisibleRing()
                     .accessibilityLabel("Close image preview")
                     .accessibilityIdentifier("close-image-preview")
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -277,6 +279,7 @@ private struct ChatImagePreviewContent<Caption: View>: View {
                             state = gesture.magnification
                         }.onEnded { updateZoom(zoom * $0.magnification, raster: raster) })
                         .focusable()
+                        .focusVisibleRing()
                         .onKeyPress(keys: [.return, .space]) { _ in
                             updateZoom(zoom > 1 ? 1 : 2, raster: raster)
                             return .handled

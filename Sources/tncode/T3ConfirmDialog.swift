@@ -80,6 +80,7 @@ struct T3ConfirmDialogCard: View {
                     .buttonStyle(T3DialogButtonStyle(kind: destructive ? .destructive : .primary))
                     .focusable()
                     .focused($confirmFocused)
+                    .focusVisibleRing()
                     .accessibilityIdentifier("confirm-\(name)")
             }
         }

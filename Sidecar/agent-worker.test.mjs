@@ -181,6 +181,24 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
   assert.equal((await other.next((event) => event.type === "fatal")).error, "This conversation was made with another agent.");
 });
 
+test("a message takes up to 100 attachments, as in T3 Code", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID().toUpperCase()));
+  await worker.next((event) => event.type === "ready");
+  const images = (count) => Array.from({ length: count }, (_, index) =>
+    ({ id: randomUUID().toUpperCase(), name: `shot-${index}.png`, payload: { mimeType: "image/png", data: png } }));
+
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "too many", attachments: images(101) });
+  assert.equal((await worker.next((event) => event.type === "finished")).error, "Enter a message or attach up to 100 files.");
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "all of them", attachments: images(100) });
+  const finished = await worker.next((event) => event.type === "finished");
+  assert.equal(finished.error, undefined);
+  assert.match(finished.messages.at(-1).text, /\| images=100 \|/);
+  assert.equal(finished.messages.at(-2).attachments.length, 100);
+});
+
 test("an agent reads an attached Pi thread with read_thread", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));

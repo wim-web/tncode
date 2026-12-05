@@ -122,6 +122,9 @@ struct WorkspaceView: View {
     @State private var targetingComposerDrop = false
     @State private var imagePreview: ChatImagePreview?
     @State private var filePreview: ChatAttachment.Opener?
+    /// Whether focus showed its ring when a preview opened; closing returns focus to the opener the same way, as
+    /// T3 Code's media dialog does, so a click-opened image is not left outlined.
+    @State private var previewOpenerFocusVisible = false
     @State private var expandedProgress: Set<String> = []
     @State private var fileSaveRequest: FileSaveRequest?
     @FocusState private var focusedAttachmentOpener: ChatAttachment.Opener?
@@ -2803,6 +2806,7 @@ struct WorkspaceView: View {
         .accessibilityHint(Text("Choose a project"))
         .focusable()
         .focused($focusedDraftProject, equals: thread.id)
+        .focusVisibleRing()
         .accessibilityIdentifier("draft-project-trigger")
         .task(id: focusScratchHeadline) {
             guard let request = focusScratchHeadline, project.isScratch, request.threadID == thread.id else { return }
@@ -3964,6 +3968,7 @@ struct WorkspaceView: View {
     private func openImagePreview(_ opener: ChatAttachment.Opener) {
         let selection = ChatImagePreview(opener)
         guard selection.index(in: previewImages(for: opener.owner)) != nil else { return }
+        previewOpenerFocusVisible = FocusVisibility.shared.fromKeyboard
         imagePreview = selection
     }
 
@@ -3982,6 +3987,7 @@ struct WorkspaceView: View {
             guard imagePreview == nil, previewImages(for: selection.opener.owner).contains(where: {
                 $0.id == selection.opener.attachmentID
             }) else { return }
+            FocusVisibility.shared.fromKeyboard = previewOpenerFocusVisible
             focusedAttachmentOpener = selection.opener
         }
     }
@@ -4006,6 +4012,7 @@ struct WorkspaceView: View {
 
     private func openFilePreview(_ opener: ChatAttachment.Opener) {
         guard filePreviewContent(for: opener) != nil else { return }
+        previewOpenerFocusVisible = FocusVisibility.shared.fromKeyboard
         filePreview = opener
     }
 
@@ -4016,6 +4023,7 @@ struct WorkspaceView: View {
         Task { @MainActor in
             guard filePreview == nil, revision == model.threadSelectionRevision,
                   filePreviewContent(for: opener) != nil else { return }
+            FocusVisibility.shared.fromKeyboard = previewOpenerFocusVisible
             focusedAttachmentOpener = opener
         }
     }
@@ -4065,6 +4073,7 @@ struct WorkspaceView: View {
                 }
                 .focusable()
                 .focused($focusedFileDownload, equals: opener)
+                .focusVisibleRing()
                 .help("Download \(file.name)")
                 .accessibilityLabel("Download \(file.name)")
                 .accessibilityIdentifier("download-sent-attachment-\(file.id)")
