@@ -17,6 +17,38 @@ final class ComposerAttachmentTests: XCTestCase {
         XCTAssertEqual(raster.pixelsHigh, 2_100)
     }
 
+    func testAMessageTakesAHundredAttachmentsUpToTheTotalSize() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let thread = Conversation(id: UUID(), title: "Limits")
+        let project = Project(id: UUID(), path: root.path, title: "Limits", conversations: [thread],
+                              selectedConversation: thread.id)
+        try WorkspaceStore(root: root).save(Workspace(projects: [project], selectedProject: project.id, welcomeCompleted: true))
+        let model = WorkspaceModel(root: root, keychainService: UUID().uuidString, readCredential: { _ in nil }) { _, _ in
+            throw WorkspaceError("No Pi process in this test.")
+        }
+        let target = model.attachmentTarget(for: thread.id)
+
+        XCTAssertEqual(ComposerAttachment.maxCount, 100)
+        let notes = (0..<ComposerAttachment.maxCount).map { ComposerAttachmentInput.pastedText("Note \($0)") }
+        XCTAssertTrue(model.attach(notes, to: target))
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.composerAttachments.count, 100)
+        XCTAssertFalse(model.attach([.pastedText("One more")], to: target))
+        XCTAssertEqual(model.error, String(localized: "Attach up to \(100) files per message."))
+        for attachment in model.composerAttachments { model.removeAttachment(attachment.id, in: target) }
+
+        // Kept as it is: under the per-image budget and 2000pt, so each copy adds exactly its own bytes.
+        let image = try makeAttachmentImage(width: 900, height: 900, type: .png, noisy: true)
+        XCTAssertLessThan(image.count, ComposerAttachment.maxFileBytes)
+        let fit = ComposerAttachment.maxTotalBytes / image.count
+        XCTAssertGreaterThan(fit, 4)
+        XCTAssertTrue(model.attach(Array(repeating: .image(image, .png), count: fit + 1), to: target))
+        XCTAssertEqual(model.composerAttachments.count, fit)
+        XCTAssertEqual(model.composerAttachments.last?.payload?.data, image)
+        XCTAssertEqual(model.error, String(localized: "Attachments must total 20 MB or less."))
+    }
+
     func testFilePreviewSizeReadsLikeT3() {
         XCTAssertEqual(ChatFilePreview.sizeLabel(1), String(localized: "\(1) KB"))
         XCTAssertEqual(ChatFilePreview.sizeLabel(1_025), String(localized: "\(2) KB"))
@@ -305,7 +337,7 @@ final class ComposerAttachmentTests: XCTestCase {
 
         let largeText = "\u{FEFF}" + String(repeating: "  日本語 👩🏽‍💻 e\u{301}\r\n", count: 1300)
         let largeImage = try makeAttachmentImage(width: 2200, height: 1600, type: .png, noisy: true)
-        XCTAssertGreaterThan(largeImage.count, ComposerAttachment.maxBytes)
+        XCTAssertGreaterThan(largeImage.count, ComposerAttachment.maxFileBytes)
         let target = model.attachmentTarget(for: threadID)
         var sentImageID: UUID?
         for run in 1...2 {

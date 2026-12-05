@@ -141,8 +141,12 @@ struct ComposerAttachment: Codable, Equatable, Identifiable {
         }
     }
 
-    static let maxCount = 10
-    static let maxBytes = 4 * 1024 * 1024
+    /// T3 Code's limit per message (`getProviderAttachmentLimitError`).
+    static let maxCount = 100
+    static let maxFileBytes = 4 * 1024 * 1024
+    /// Base64 makes these 26.7 MB, under Anthropic's 32 MB request limit with room for the conversation. Drafts are
+    /// rewritten into workspace.json as they change, so T3 Code's 80 MiB would stall typing for most of a second.
+    static let maxTotalBytes = 20 * 1024 * 1024
     static let maxTextBytes = 64 * 1024
     static let imageTypes: [UTType: String] = [.png: "image/png", .jpeg: "image/jpeg"]
     fileprivate static let maxImageSourceBytes = 50 * 1024 * 1024
@@ -190,7 +194,7 @@ struct ComposerAttachment: Codable, Equatable, Identifiable {
 
     static func payload(for data: Data) throws -> Payload {
         guard !data.isEmpty else { throw WorkspaceError("The file is empty.") }
-        guard data.count <= maxBytes else { throw WorkspaceError("Files must be 4 MB or smaller.") }
+        guard data.count <= maxFileBytes else { throw WorkspaceError("Files must be 4 MB or smaller.") }
         if let source = imageSource(for: data), let type = CGImageSourceGetType(source) {
             guard let mimeType = imageTypes[UTType(type as String) ?? .image] else {
                 throw WorkspaceError("Choose a PNG or JPEG image.")

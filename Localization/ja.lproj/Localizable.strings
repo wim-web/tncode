@@ -1567,7 +1567,7 @@
 "Enter your API key in Settings › Providers." = "設定のプロバイダーで API キーを入力してください。";
 "Some pasted files or images could not be read." = "貼り付けたファイルまたは画像の一部を読み取れませんでした。";
 "The attachment target is no longer editable." = "添付先は編集できなくなりました。";
-"Attachments must total 4 MB or less." = "添付ファイルの合計は 4 MB 以下にしてください。";
+"Attachments must total 20 MB or less." = "添付ファイルの合計は 20 MB 以下にしてください。";
 "This settings link is invalid." = "この設定のリンクは無効です。";
 "The linked project is unavailable in this workspace." = "リンクされたプロジェクトはこのワークスペースで利用できません。";
 "Finish the current operation and open Model Settings again." = "現在の操作を完了してから、もう一度モデル設定を開いてください。";
