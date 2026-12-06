@@ -83,8 +83,9 @@ struct SettingsView: View {
                 ScrollViewReader { reader in
                     Group {
                         if page == .about {
-                            AboutView(showingLicenses: showingLicenses, settingsFocus: $focus,
-                                      openWelcome: openWelcome, welcomeEnabled: model.canOpenWelcome)
+                            AboutView(showingLicenses: showingLicenses, updater: model.appUpdater,
+                                      settingsFocus: $focus, openWelcome: openWelcome,
+                                      welcomeEnabled: model.canOpenWelcome)
                         } else if page == .usage {
                             UsageSettingsView(root: model.root, projects: model.workspace.projects,
                                               limits: model.providerLimits, limitsProviders: model.limitsProviders,

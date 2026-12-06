@@ -75,7 +75,9 @@ struct TncodeApp: App {
             }
         }
         LoginShellEnvironment.preload()
-        let model = WorkspaceModel(root: root, keychainService: keychainService)
+        // A verification run with its own workspace never updates the app it runs from.
+        let model = WorkspaceModel(root: root, keychainService: keychainService,
+                                   appBuild: override == nil ? AppBuild.current() : nil)
         model.remoteDelegationClient = LinkedDelegationClient(root: root)
         _model = StateObject(wrappedValue: model)
         let appearanceDefaults = override == nil ? .standard : UserDefaults(suiteName: "dev.tncode.appearance.\(scope)")
@@ -140,6 +142,8 @@ struct TncodeApp: App {
                     showWelcomeAfterSettings = true
                     model.settingsRequest = nil
                 })
+                // Over Settings too: the About page asks from there.
+                .modifier(AppUpdateInstallDialog(updater: model.appUpdater, origin: .workspace))
                 // Over the workspace, Settings and popups, as T3 Code's toast viewport is.
                 .overlay {
                     ToastViewport(center: model.toasts, threadID: model.conversation?.id, pasteboard: workspacePasteboard)
@@ -181,7 +185,7 @@ struct TncodeApp: App {
         }
 
         Window("About \(AboutInfo().name)", id: AboutView.windowID) {
-            AboutWindow()
+            AboutWindow(updater: model.appUpdater)
                 .environment(\.t3Themes, appearance.themes)
                 .t3Typography(appearance.typography)
         }
@@ -235,12 +239,15 @@ final class WorkspaceApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // SwiftUI can present the window before routing the URL that launched it.
         finishedLaunching = true
+        model?.appUpdater.start()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
         guard model.savePendingEditsForQuit() else {
             model.showingQuitSaveFailure = true
+            // A restart to update stops here; the next plain quit must not install.
+            model.appUpdater.cancelPendingInstall()
             return .terminateCancel
         }
         guard let clone = model.cancelProjectCloneForQuit() else { return .terminateNow }
@@ -253,6 +260,8 @@ final class WorkspaceApplicationDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         model?.terminate()
+        // Last, once the workers are stopped: the helper waits for this process to exit before it swaps the app.
+        model?.appUpdater.launchPendingInstall()
     }
 }
 

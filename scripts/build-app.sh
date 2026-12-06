@@ -46,6 +46,15 @@ else
   edition_keys=
 fi
 
+# The app names itself after its commit: the commit's day and short hash, such as 2026.12.07-7b22839. The release
+# workflow tags each GitHub release the same way, so a release build can tell when a newer one is out.
+if commit=$(git rev-parse --verify --quiet HEAD); then
+  commit_time=$(git show -s --format=%ct HEAD)
+  version="$(git show -s --format=%cd --date=format:%Y.%m.%d HEAD)-${commit:0:7}"
+else
+  commit= commit_time=0 version=1.0
+fi
+
 # A running app starts its thread workers from its own bundle, so replacing it under them would mix versions.
 refuse_running() {
   if pgrep -f -- "^$1/Contents/MacOS/tncode( |\$)" >/dev/null; then
@@ -119,8 +128,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <string>en</string>
     <string>ja</string>
   </array>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$commit_time</string>
+  <key>TNCodeCommit</key><string>$commit</string>
+  <key>TNCodeCommitTime</key><integer>$commit_time</integer>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

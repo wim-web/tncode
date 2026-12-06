@@ -5,6 +5,7 @@ struct AboutView: View {
     static let windowID = "about"
 
     @Binding var showingLicenses: Bool
+    @ObservedObject var updater: AppUpdater
     var settingsFocus: FocusState<SettingsFocus?>.Binding? = nil
     var openWelcome: (() -> Void)? = nil
     var welcomeEnabled = false
@@ -82,23 +83,33 @@ struct AboutView: View {
         }
     }
 
-    /// "Version" with the version as a muted code label that copies it, as in T3 Code's AboutVersionTitle.
+    /// "Version" with the version as a muted code label that copies it, as in T3 Code's AboutVersionTitle, and
+    /// the update button: Check for Updates, then Download and Install.
     @ViewBuilder
     private var versionRow: some View {
         let palette = T3Palette(colorScheme, t3Themes)
-        let row = VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Version")
-                    .t3Font(size: 14, weight: .medium)
-                    .foregroundStyle(palette.foreground)
-                AboutVersionLabel(version: info.version ?? String(localized: "Unavailable"))
+        let update = AboutUpdatePresentation(state: updater.state)
+        let row = HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Version")
+                        .t3Font(size: 14, weight: .medium)
+                        .foregroundStyle(palette.foreground)
+                    AboutVersionLabel(version: info.version ?? String(localized: "Unavailable"))
+                }
+                .frame(minHeight: 20)
+                Text(verbatim: update.description)
+                    .t3Font(size: 12)
+                    .foregroundStyle(palette.mutedForeground)
+                    .accessibilityIdentifier("about-update-description")
             }
-            .frame(minHeight: 20)
-            Text("Current version of the application.")
-                .t3Font(size: 12)
-                .foregroundStyle(palette.mutedForeground)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(update.buttonTitle, action: runUpdateAction)
+                .buttonStyle(T3SmallButtonStyle())
+                .disabled(update.disabled)
+                .modifier(AppUpdateHelp(text: update.tooltip))
+                .accessibilityIdentifier("about-update")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         if let settingsFocus {
@@ -109,6 +120,17 @@ struct AboutView: View {
                 .settingsTarget(.appVersion, focus: settingsFocus)
         } else {
             row
+        }
+    }
+}
+
+extension AboutView {
+    /// Settings downloads without a toast, as T3 Code's About section does; the sidebar announces its downloads.
+    private func runUpdateAction() {
+        switch updater.state.action {
+        case .download: Task { await updater.download(notify: false) }
+        case .install: updater.requestInstall(from: settingsFocus == nil ? .aboutWindow : .workspace)
+        case .none: Task { await updater.check(manual: true) }
         }
     }
 }
@@ -304,10 +326,12 @@ private struct LicenseRow: View {
 }
 
 struct AboutWindow: View {
+    let updater: AppUpdater
     @State private var showingLicenses = false
 
     var body: some View {
-        AboutView(showingLicenses: $showingLicenses)
+        AboutView(showingLicenses: $showingLicenses, updater: updater)
+            .modifier(AppUpdateInstallDialog(updater: updater, origin: .aboutWindow))
             .frame(minWidth: 660, minHeight: 420)
             .onDisappear { showingLicenses = false }
     }

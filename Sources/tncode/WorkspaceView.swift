@@ -1005,7 +1005,8 @@ struct WorkspaceView: View {
         }
     }
 
-    /// T3 Code's SidebarChromeFooter: Settings, Pull requests, Issues and Usage, or Back while a utility page is open.
+    /// T3 Code's SidebarChromeFooter: Settings, Pull requests, Issues and Usage, or Back while a utility page is open,
+    /// then the update button at the end.
     private var sidebarFooter: some View {
         HStack(spacing: 4) {
             if utilityPage != nil {
@@ -1039,6 +1040,7 @@ struct WorkspaceView: View {
                 Spacer(minLength: 0)
             }
             if model.snoozeUndoCount > 0 { snoozeUndoNotice }
+            SidebarUpdateButton(updater: model.appUpdater)
         }
         .padding(.horizontal, 8)
         .padding(.top, 4)

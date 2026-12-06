@@ -23,6 +23,10 @@ To keep a build for comparison, pass its destination directory to `./scripts/bui
 
 Open `tncode://settings/open-source-licenses` to go directly to the notices. `tncode://settings/about#app-version` and the **Version** Settings search result show the packaged version.
 
+### Update the app
+
+Each push to `main` that passes verification is built by GitHub Actions and published as a [release](https://github.com/wim-web/tncode/releases). A release build names itself after its commit, such as `2026.12.07-7b22839` (the commit's day and short hash), and so does its release. The app checks for newer releases 15 seconds after launch and every four hours. The round button at the end of the sidebar footer checks on demand; when an update is out it fills, shows the commits since your build on hover, and downloads the update on click. Once downloaded, click it again and confirm to quit, swap the app in place, and reopen it. Running tasks stop at the restart. **Settings → About → Version** does the same with **Check for Updates**, **Download**, and **Install**. A build made with `./scripts/build-app.sh` from a branch updates too, to releases published after its commit. Dev builds don't update themselves.
+
 ## Start a conversation
 
 1. A new workspace starts on ChatGPT. If Pi on this Mac is already signed in to ChatGPT, select **Start** in Welcome. Otherwise, select **Sign in…** and sign in with your ChatGPT account under **Settings → Providers → ChatGPT → Setup**. To use Claude, GitHub Copilot, an API key, or a local model instead, set it up under **Settings → Providers** and choose its model under **Settings → Threads → New threads → Model**.

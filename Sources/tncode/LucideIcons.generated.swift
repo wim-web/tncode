@@ -36,6 +36,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case cornerLeftUp = "corner-left-up"
     case cornerUpRight = "corner-up-right"
     case database = "database"
+    case download = "download"
     case earth = "earth"
     case ellipsis = "ellipsis"
     case ellipsisVertical = "ellipsis-vertical"
@@ -103,6 +104,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case plus = "plus"
     case refreshCw = "refresh-cw"
     case rotateCcw = "rotate-ccw"
+    case rotateCw = "rotate-cw"
     case search = "search"
     case server = "server"
     case settings = "settings"
@@ -162,6 +164,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .cornerLeftUp: [.path("M14 9 9 4 4 9"), .path("M20 20h-7a4 4 0 0 1-4-4V4")]
         case .cornerUpRight: [.path("m15 14 5-5-5-5"), .path("M4 20v-7a4 4 0 0 1 4-4h12")]
         case .database: [.ellipse(cx: 12, cy: 5, rx: 9, ry: 3), .path("M3 5V19A9 3 0 0 0 21 19V5"), .path("M3 12A9 3 0 0 0 21 12")]
+        case .download: [.path("M12 15V3"), .path("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"), .path("m7 10 5 5 5-5")]
         case .earth: [.path("M21.54 15H17a2 2 0 0 0-2 2v4.54"), .path("M7 3.34V5a3 3 0 0 0 3 3a2 2 0 0 1 2 2c0 1.1.9 2 2 2a2 2 0 0 0 2-2c0-1.1.9-2 2-2h3.17"), .path("M11 21.95V18a2 2 0 0 0-2-2a2 2 0 0 1-2-2v-1a2 2 0 0 0-2-2H2.05"), .circle(cx: 12, cy: 12, r: 10)]
         case .ellipsis: [.circle(cx: 12, cy: 12, r: 1), .circle(cx: 19, cy: 12, r: 1), .circle(cx: 5, cy: 12, r: 1)]
         case .ellipsisVertical: [.circle(cx: 12, cy: 12, r: 1), .circle(cx: 12, cy: 5, r: 1), .circle(cx: 12, cy: 19, r: 1)]
@@ -229,6 +232,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .plus: [.path("M5 12h14"), .path("M12 5v14")]
         case .refreshCw: [.path("M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"), .path("M21 3v5h-5"), .path("M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"), .path("M8 16H3v5")]
         case .rotateCcw: [.path("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"), .path("M3 3v5h5")]
+        case .rotateCw: [.path("M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"), .path("M21 3v5h-5")]
         case .search: [.path("m21 21-4.34-4.34"), .circle(cx: 11, cy: 11, r: 8)]
         case .server: [.rect(x: 2, y: 2, width: 20, height: 8, rx: 2, ry: 2), .rect(x: 2, y: 14, width: 20, height: 8, rx: 2, ry: 2), .line(x1: 6, y1: 6, x2: 6.01, y2: 6), .line(x1: 6, y1: 18, x2: 6.01, y2: 18)]
         case .settings: [.path("M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"), .circle(cx: 12, cy: 12, r: 3)]
