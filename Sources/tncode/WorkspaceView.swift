@@ -4199,7 +4199,10 @@ struct WorkspaceView: View {
         }
         return ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // Not lazy: a lazy stack estimates the rows it has not built, and replies whose real height differs
+                // from that estimate can keep it building and dropping rows forever, which hung the app on opening a
+                // thread. Rows are equatable, so a plain stack builds each one once.
+                VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: 24)
                     if selection != nil, target == nil, model.phase != .connecting {
                         Text("The matching message is no longer available.")
@@ -4317,7 +4320,7 @@ struct WorkspaceView: View {
                                                    bottomInset: composerOverlayHeight, pasteboard: workspacePasteboard,
                                                    document: .init(messages: model.messages, partial: stream.partial,
                                                                    expandedProgress: expandedProgress, foundMessageID: target?.messageID))
-                            // The stack's background stays while the streaming row scrolls out of the lazy stack.
+                            // The stack's background stays while the streaming row scrolls out of view.
                             .onChange(of: stream.partial) { _, _ in
                                 if target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
                                     reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
@@ -6306,10 +6309,17 @@ private struct SentImageCollage<Tile: View>: View {
                     }
                 }
             default:
-                LazyVGrid(columns: [GridItem(.fixed(159.5), spacing: 1), GridItem(.fixed(159.5), spacing: 1)], spacing: 1) {
-                    ForEach(images) { tile($0).frame(width: 159.5, height: 96).clipped() }
+                // A plain grid: the transcript builds every row, so nothing in it lays out lazily.
+                Grid(alignment: .topLeading, horizontalSpacing: 1, verticalSpacing: 1) {
+                    ForEach(Array(stride(from: 0, to: images.count, by: 2)), id: \.self) { start in
+                        GridRow {
+                            ForEach(images[start..<min(start + 2, images.count)]) {
+                                tile($0).frame(width: 159.5, height: 96).clipped()
+                            }
+                        }
+                    }
                 }
-                .frame(width: 320)
+                .frame(width: 320, alignment: .leading)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16))

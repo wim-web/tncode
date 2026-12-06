@@ -157,7 +157,9 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // Not lazy, like the main transcript: a lazy stack can keep rebuilding replies whose height differs
+                // from its estimate and hang the app.
+                VStack(alignment: .leading, spacing: 0) {
                     leading
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                         messageRow(message.text, role: message.role, attachments: message.attachments ?? [])
