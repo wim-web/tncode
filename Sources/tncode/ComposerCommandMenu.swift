@@ -22,7 +22,7 @@ struct ComposerTrigger: Equatable {
         let units = Array(text.utf16)
         let cursor = max(0, min(units.count, cursor))
         var start = cursor
-        while start > 0, !isWhitespace(units[start - 1]) { start -= 1 }
+        while start > 0, !isWordBoundary(units[start - 1]) { start -= 1 }
         guard start < cursor else { return nil }
         let range = NSRange(location: start, length: cursor - start)
         let token = String(decoding: units[start..<cursor], as: UTF16.self)
@@ -30,7 +30,7 @@ struct ComposerTrigger: Equatable {
         if units[start] == slash {
             // A second slash or backslash anywhere in the word makes it a path, even after the caret.
             var end = cursor
-            while end < units.count, !isWhitespace(units[end]) { end += 1 }
+            while end < units.count, !isWordBoundary(units[end]) { end += 1 }
             guard !units[(start + 1)..<end].contains(where: { $0 == slash || $0 == backslash }) else { return nil }
             return ComposerTrigger(kind: .slashCommand, query: String(decoding: units[(start + 1)..<cursor], as: UTF16.self),
                                    range: range)
@@ -70,10 +70,10 @@ struct ComposerTrigger: Equatable {
         currencyAmount.firstMatch(in: query, range: NSRange(location: 0, length: (query as NSString).length)) != nil
     }
 
-    /// JavaScript's `\s`, which T3 Code 0.1.13 splits words on, so a full-width space ends one too.
-    private static func isWhitespace(_ unit: UInt16) -> Bool {
+    /// JavaScript whitespace and the field editor's inline thread attachment.
+    private static func isWordBoundary(_ unit: UInt16) -> Bool {
         switch unit {
-        case 0x09...0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
+        case 0x09...0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF, 0xFFFC:
             return true
         default:
             return false
@@ -169,6 +169,23 @@ struct ComposerThreadMention: Equatable {
         let title = title.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
         return "[\(title)](\(link))"
+    }
+
+    struct Link {
+        let range: Range<String.Index>
+        let title: String
+        let destination: URL
+    }
+
+    static func links(in text: String) -> [Link] {
+        guard text.contains("://thread/") else { return [] }
+        let pattern = #/\[((?:\\[\\\[\]]|[^\[\]\\])+)\]\(([A-Za-z][A-Za-z0-9+.\-]*:\/\/thread\/[^\s)]+)\)/#
+        return text.matches(of: pattern).compactMap { match -> Link? in
+            let destination = String(match.output.2)
+            guard ThreadLink(text: destination) != nil, let url = URL(string: destination) else { return nil }
+            let title = match.output.1.replacing(#/\\([\\\[\]])/#) { String($0.output.1) }
+            return Link(range: match.range, title: String(title), destination: url)
+        }
     }
 }
 
@@ -582,16 +599,16 @@ final class ComposerCommandMenu: ObservableObject {
         }
     }
 
-    private func editor() -> NSTextView? {
+    private func editor() -> ComposerTextField.Editor? {
         guard let field, let window = field.window else { return nil }
         if field.currentEditor() == nil { window.makeFirstResponder(field) }
-        return field.currentEditor() as? NSTextView
+        return field.currentEditor() as? ComposerTextField.Editor
     }
 
     /// Replaces the word through the field editor, so Undo restores it. A replacement that ends in a space takes
     /// the space already after the word instead of adding a second one.
     @discardableResult
-    private func replace(_ range: NSRange, with replacement: String, in editor: NSTextView) -> Bool {
+    private func replace(_ range: NSRange, with replacement: String, in editor: ComposerTextField.Editor) -> Bool {
         let string = editor.string as NSString
         guard NSMaxRange(range) <= string.length else { return false }
         var range = range
@@ -599,11 +616,7 @@ final class ComposerCommandMenu: ObservableObject {
            string.character(at: NSMaxRange(range)) == 0x20 {
             range.length += 1
         }
-        guard editor.shouldChangeText(in: range, replacementString: replacement) else { return false }
-        editor.textStorage?.replaceCharacters(in: range, with: replacement)
-        editor.setSelectedRange(NSRange(location: range.location + (replacement as NSString).length, length: 0))
-        editor.didChangeText()
-        return true
+        return editor.replaceCommand(in: range, with: replacement)
     }
 
     private func setTrigger(_ next: ComposerTrigger?) {

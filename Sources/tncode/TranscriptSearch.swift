@@ -130,6 +130,20 @@ enum TranscriptText {
     }
 
     static func rendered(_ text: String, role: ChatMessage.Role) -> AttributedString {
+        if role == .user {
+            let mentions = ComposerThreadMention.links(in: text)
+            guard !mentions.isEmpty else { return AttributedString(text) }
+            var rendered = AttributedString()
+            var start = text.startIndex
+            for mention in mentions {
+                rendered += AttributedString(text[start..<mention.range.lowerBound])
+                var title = AttributedString(mention.title)
+                title.link = mention.destination
+                rendered += title
+                start = mention.range.upperBound
+            }
+            return rendered + AttributedString(text[start...])
+        }
         let source = displaySource(text, role: role, forMarkdown: true)
         if role == .assistant, let markdown = try? AttributedString(
             markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)

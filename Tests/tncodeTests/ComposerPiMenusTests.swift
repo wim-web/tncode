@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import tncode
 
@@ -100,6 +101,46 @@ final class ComposerPiMenusTests: XCTestCase {
                                               url: try XCTUnwrap(URL(string: "https://github.com/o/r/pull/42")),
                                               state: "OPEN", isDraft: false)
         XCTAssertEqual(pullRequest.mention, #"[#42 Use \[brackets\]](https://github.com/o/r/pull/42)"#)
+    }
+
+    func testUserTranscriptShowsThreadTitles() throws {
+        let link = ThreadLink(workspaceID: UUID(), root: FileManager.default.temporaryDirectory,
+                              projectID: UUID(), threadID: UUID())
+        let title = #"確認 [login] \ 🧪"#
+        let mention = ComposerThreadMention.text(title: title, link: link.text)
+        let source = "Compare \(mention)\nwith [readme](https://example.com)"
+        let rendered = TranscriptText.rendered(source, role: .user)
+
+        XCTAssertEqual(String(rendered.characters), "Compare \(title)\nwith [readme](https://example.com)")
+        XCTAssertEqual(rendered.runs.compactMap(\.link).map(\.absoluteString), [link.text])
+    }
+
+    func testComposerEditsThreadMentionsAsOneItemAndRetainsTheirLink() throws {
+        let link = ThreadLink(workspaceID: UUID(), root: FileManager.default.temporaryDirectory,
+                              projectID: UUID(), threadID: UUID())
+        let title = #"確認 [login] \ 🧪"#
+        let mention = ComposerThreadMention.text(title: title, link: link.text)
+        let field = ComposerTextField.Field()
+        field.font = T3Typography().promptNSFont
+        let editor = ComposerTextField.Editor()
+        editor.owner = field
+        editor.string = "See @login"
+        let query = NSRange(location: 4, length: 6)
+
+        XCTAssertTrue(editor.replaceCommand(in: query, with: mention + " "))
+        XCTAssertEqual(editor.string.utf16.count, 6)
+        XCTAssertEqual(editor.draftText, "See \(mention) ")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 6, length: 0))
+
+        let text = editor.attributedString()
+        let attachment = try XCTUnwrap(text.attribute(.attachment, at: 4, effectiveRange: nil) as? NSTextAttachment)
+        XCTAssertEqual((attachment.attachmentCell as? NSCell)?.image?.accessibilityDescription, title)
+        field.attributedStringValue = text
+        XCTAssertEqual(field.draftText, "See \(mention) ")
+
+        editor.setSelectedRange(NSRange(location: 5, length: 0))
+        editor.deleteBackward(nil)
+        XCTAssertEqual(editor.draftText, "See  ")
     }
 
     func testHashMenuReadsPullRequestsAfterAPauseAndExplainsAnEmptyList() async throws {
