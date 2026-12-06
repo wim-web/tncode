@@ -306,18 +306,18 @@
 "Add to favorites" = "お気に入りに追加";
 "Remove from favorites" = "お気に入りから削除";
 "Model picker is disabled" = "モデルの選択は無効になっています";
-"Effort" = "推論レベル";
-"No effort levels" = "推論レベルはありません";
-"Speed" = "速度";
+"Effort" = "Effort";
+"No effort levels" = "No effort levels";
+"Speed" = "Speed";
 "Standard" = "標準";
 "Fast" = "高速";
 "Ultrafast" = "超高速";
-"Fast mode on" = "高速モード オン";
-"Ultrafast mode on" = "超高速モード オン";
+"Fast mode on" = "Fast mode on";
+"Ultrafast mode on" = "Ultrafast mode on";
 "Options" = "オプション";
 
 /* ModelOptions.swift */
-"Fast Mode" = "高速モード";
+"Fast Mode" = "Fast Mode";
 "Ultracode" = "Ultracode";
 "Thinking" = "思考";
 "Cyber Access" = "Cyber Access";
@@ -1390,13 +1390,6 @@
 
 /* Workspace.swift */
 "Local OpenAI-compatible" = "ローカル (OpenAI 互換)";
-"Extra high" = "超高";
-"Maximum" = "最大";
-"Ultra" = "ウルトラ";
-"Minimal" = "最小";
-"Low" = "低";
-"Medium" = "中";
-"High" = "高";
 "Enter a model ID." = "モデル ID を入力してください。";
 "Use a loopback URL such as http://127.0.0.1:11434/v1." = "http://127.0.0.1:11434/v1 のようなループバック URL を使用してください。";
 "Enter a context window between 8,192 and 2,000,000 tokens." = "コンテキストウィンドウは 8,192〜2,000,000 トークンの範囲で入力してください。";
@@ -2167,7 +2160,7 @@
 "Reset default model to default" = "デフォルトのモデルをデフォルトにリセット";
 "Default model" = "デフォルトのモデル";
 "%@ is turned off." = "%@ はオフになっています。";
-"Reasoning effort: %@" = "推論レベル: %@";
+"Reasoning effort: %@" = "Reasoning effort: %@";
 "Permissions" = "権限";
 "Default permissions for new projects. Projects can override them." = "新しいプロジェクトのデフォルトの権限です。プロジェクトごとに上書きできます。";
 "Permissions for new threads in this project." = "このプロジェクトの新しいスレッドの権限です。";

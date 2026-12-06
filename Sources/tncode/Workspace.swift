@@ -72,14 +72,14 @@ struct ModelSettings: Codable, Equatable {
         var id: Self { self }
         var label: String {
             switch self {
-            case .off: String(localized: "Off")
-            case .minimal: String(localized: "Minimal")
-            case .low: String(localized: "Low")
-            case .medium: String(localized: "Medium")
-            case .high: String(localized: "High")
-            case .xhigh: String(localized: "Extra high")
-            case .max: String(localized: "Maximum")
-            case .ultra: String(localized: "Ultra")
+            case .off: "Off"
+            case .minimal: "Minimal"
+            case .low: "Low"
+            case .medium: "Medium"
+            case .high: "High"
+            case .xhigh: "Extra high"
+            case .max: "Maximum"
+            case .ultra: "Ultra"
             }
         }
     }

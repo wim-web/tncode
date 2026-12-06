@@ -161,12 +161,12 @@ struct ModelSpeed: Equatable {
         let tiers: [Tier]
         if option.isSwitch {
             tiers = [
-                Tier(id: "standard", value: .flag(false), label: String(localized: "Standard"), detail: nil, mark: nil),
-                Tier(id: "fast", value: .flag(true), label: String(localized: "Fast"), detail: nil, mark: .fast),
+                Tier(id: "standard", value: .flag(false), label: "Standard", detail: nil, mark: nil),
+                Tier(id: "fast", value: .flag(true), label: "Fast", detail: nil, mark: .fast),
             ]
         } else {
             tiers = (option.descriptor.options ?? []).map { choice in
-                Tier(id: choice.id, value: .choice(choice.id), label: ModelOptions.Option.choiceLabel(choice.label),
+                Tier(id: choice.id, value: .choice(choice.id), label: choice.label,
                      detail: choice.description,
                      mark: choice.label == "Fast" ? .fast : choice.label == "Ultrafast" ? .ultrafast : nil)
             }

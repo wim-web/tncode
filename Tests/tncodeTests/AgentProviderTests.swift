@@ -139,8 +139,7 @@ final class AgentProviderTests: XCTestCase {
         let speed = try XCTUnwrap(codex.speed)
         XCTAssertEqual(speed.optionID, "serviceTier")
         XCTAssertEqual(speed.tiers.map(\.id), ["default", "priority", "ultrafast"])
-        XCTAssertEqual(speed.tiers.map(\.label), [String(localized: "Standard"), String(localized: "Fast"),
-                                                  String(localized: "Ultrafast")])
+        XCTAssertEqual(speed.tiers.map(\.label), ["Standard", "Fast", "Ultrafast"])
         XCTAssertEqual(speed.tiers.map(\.mark), [nil, .fast, .ultrafast])
         XCTAssertEqual(speed.tiers.map(\.detail), [nil, "2x speed, increased usage", nil])
         XCTAssertEqual(speed.selected.id, "default")
@@ -157,6 +156,7 @@ final class AgentProviderTests: XCTestCase {
         // levels, and Thinking takes the effort's place on a model with no effort levels.
         let opus46 = model.modelOptions(for: ModelSettings(provider: .claude, model: "claude-opus-4-6"))
         XCTAssertEqual(opus46.speed?.optionID, "fastMode")
+        XCTAssertEqual(opus46.speed?.tiers.map(\.label), ["Standard", "Fast"])
         XCTAssertEqual(opus46.speed?.tiers.map(\.value), [.flag(false), .flag(true)])
         XCTAssertEqual(opus46.speed?.selected.value, .flag(false))
         XCTAssertEqual(opus46.others.map(\.valueLabel), ["1M"])
