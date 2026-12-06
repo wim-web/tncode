@@ -10,6 +10,8 @@ struct AppearanceSettingsView: View {
     let refreshLimits: () -> Void
     @AppStorage(SidebarLimitsSelection.storageKey) private var sidebarLimits = ""
     @AppStorage(ThreadDetailsItems.storageKey) private var hiddenDetailsItems = ""
+    @AppStorage(SidebarPreference.groupByProject) private var groupByProject = false
+    @AppStorage(SidebarPreference.folderRowsMultiline) private var folderRowsMultiline = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
 
@@ -53,6 +55,8 @@ struct AppearanceSettingsView: View {
                 threadDetailsRow
                 SettingsDivider()
                 sidebarLimitsRow
+                SettingsDivider()
+                groupByProjectRow(palette)
                 SettingsDivider()
                 SettingsAdvancedGroup(targets: [.environmentIdentification]) {
                     environmentIdentificationRow
@@ -106,6 +110,31 @@ struct AppearanceSettingsView: View {
             .accessibilityLabel(Text("Thread details: \(items.shownCount) of \(total) on"))
             .accessibilityIdentifier("thread-details-items")
             .settingsTarget(.threadDetailsItems, focus: settingsFocus)
+        }
+    }
+
+    /// Sidebar project folders, with the two-line rows switch nested under it while it is on.
+    private func groupByProjectRow(_ palette: T3Palette) -> some View {
+        SettingsRow("Group sidebar by project",
+                    description: "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.") {
+            SettingsSwitch("Group sidebar by project", isOn: $groupByProject)
+                .settingsTarget(.groupByProject, focus: settingsFocus)
+        } detail: {
+            if groupByProject {
+                SettingsRow("Two-line folder rows",
+                            description: "Show folder threads on two lines: the title, then the agent.",
+                            nested: true) {
+                    SettingsSwitch("Two-line folder rows", isOn: $folderRowsMultiline)
+                        .settingsTarget(.folderRowsMultiline, focus: settingsFocus)
+                }
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(palette.border.opacity(0.6)).frame(width: 2)
+                }
+                // The detail slot already sits 12 below the row; T3 Code leaves 8.
+                .padding(.top, -4)
+                .padding(.bottom, 8)
+            }
         }
     }
 

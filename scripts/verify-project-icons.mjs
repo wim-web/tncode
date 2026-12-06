@@ -72,8 +72,8 @@ export async function verifyProjectIcons(driver, { root, git, launch, quit, reco
 
   await launch("model-settings", root, undefined, true);
   if (absent(row(first))) {
-    openSettingsLink("tncode://settings/labs#boring-sidebar");
-    await until(() => value("boring-sidebar").includes("value=0"), "Group by Project switch in Labs");
+    openSettingsLink("tncode://settings/appearance#boring-sidebar");
+    await until(() => value("boring-sidebar").includes("value=0"), "Group by Project switch in Appearance");
     press("boring-sidebar");
     await until(() => visible("boring-sidebar-multiline"), "grouping enabled");
     await closeOverview();
