@@ -582,6 +582,9 @@ export async function open(options) {
   const chosenOptions = {};
   const fullAccess = permission === "fullAccess";
   let threadId = typeof options.session === "string" && options.session ? options.session : undefined;
+  // T3 Code's resume fallback: Codex could not resume the saved thread, so the first turn starts a new one, which the
+  // worker gives the thread's history.
+  let lost = false;
   let starting;
   let active;
   let closed = false;
@@ -832,7 +835,16 @@ export async function open(options) {
       threadConfig.web_search = "live";
     }
     threadParams = { cwd, model, config: threadConfig };
-    if (threadId) await resumeThread();
+    if (threadId) {
+      try {
+        await resumeThread();
+      } catch (error) {
+        // As T3 Code does, only a thread another client is writing, or a Codex that did not answer, stops the thread.
+        if (/already has an active writer/i.test(error.message ?? "") || error?.code === "timeout") throw error;
+        threadId = undefined;
+        lost = true;
+      }
+    }
   } catch (error) {
     await rpc.close();
     if (/already has an active writer/i.test(error.message ?? "")) {
@@ -860,12 +872,14 @@ export async function open(options) {
     const response = await rpc.call("thread/start", threadParams, { timeoutMs: requestTimeout });
     if (!text(response?.thread?.id)) throw new AgentError("protocol_error", "Codex did not start the thread.");
     threadId = response.thread.id;
+    lost = false;
     host.saveSession(threadId);
   }
 
   return {
     supportsImages,
     skills,
+    get lostSession() { return lost; },
 
     async turn({ text: prompt, images = [], mentions, onText, onActivity, signal }) {
       if (closed) throw new AgentError("closed", "The Codex connection was closed.");
@@ -935,6 +949,7 @@ export async function open(options) {
     async freshSession() {
       if (running() || closed) return;
       threadId = undefined;
+      lost = false;
       host.contextUsage?.(undefined);
     },
 

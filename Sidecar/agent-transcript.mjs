@@ -8,7 +8,11 @@ import { join } from "node:path";
 //
 // Besides the messages, a `compaction` record notes a compaction the agent finished during a turn (T3 Code's
 // compaction turn item): the turn's user message (`turn`), the tokens before and after when the agent counted them,
-// and how long the thread sat idle when the compaction answered Claude's resume prompt (`idleAge`).
+// and how long the thread sat idle when the compaction answered Claude's resume prompt (`idleAge`). A `handoff`
+// record notes a turn that carried the thread's history into a fresh session of the agent, because the agent no
+// longer held the conversation (T3 Code's "Recovered context" handoff turn item): the turn's user message, the model
+// it went to, and the model of the turn before it when the transcript knows it (`fromModel`). A user message keeps
+// the model it went to (`model`).
 
 export const agentThreadFile = "agent-thread.json";
 export const agentMessagesFile = "messages.ndjson";
@@ -21,6 +25,8 @@ const idleCompactions = ["beforeCacheExpires", "onReturn"];
 const isMessage = (record) => (record?.role === "user" || record?.role === "assistant") && typeof record.id === "string" &&
   typeof record.text === "string";
 const isCompaction = (record) => record?.kind === "compaction" && typeof record.turn === "string" && record.turn !== "";
+const isHandoff = (record) => record?.kind === "handoff" && typeof record.turn === "string" && record.turn !== "" &&
+  agentProviders.includes(record.provider) && typeof record.model === "string" && record.model !== "";
 
 /** The agent and its session for a thread folder, or undefined when the folder has no agent thread. */
 export function readAgentThread(sessionDir) {
@@ -35,7 +41,7 @@ export function readAgentThread(sessionDir) {
   }
 }
 
-/** The saved messages and compactions, oldest first. Lines a crash cut short are skipped. */
+/** The saved messages, compactions and handoffs, oldest first. Lines a crash cut short are skipped. */
 export function readAgentRecords(sessionDir) {
   const path = join(sessionDir, agentMessagesFile);
   if (!existsSync(path)) return [];
@@ -43,7 +49,7 @@ export function readAgentRecords(sessionDir) {
     if (!line.trim()) return [];
     try {
       const record = JSON.parse(line);
-      return isMessage(record) || isCompaction(record) ? [record] : [];
+      return isMessage(record) || isCompaction(record) || isHandoff(record) ? [record] : [];
     } catch {
       return [];
     }
@@ -69,12 +75,20 @@ function sentImage(attachment) {
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : undefined);
 
 /**
- * A thread's history in the form the app shows, like worker.mjs's history(). A user message carries the compactions
- * its turn finished, and a `/compact` T3 Code sent on its own says why (`idleCompaction`).
+ * A thread's history in the form the app shows, like worker.mjs's history(). A user message carries the handoff its
+ * turn started with and the compactions its turn finished, and a `/compact` T3 Code sent on its own says why
+ * (`idleCompaction`).
  */
 export function agentHistory(records) {
   const compactions = new Map();
+  const handoffs = new Map();
   for (const record of records) {
+    if (isHandoff(record)) {
+      const fromModel = typeof record.fromModel === "string" && record.fromModel ? record.fromModel : undefined;
+      handoffs.set(record.turn, [...(handoffs.get(record.turn) ?? []),
+        { provider: record.provider, model: record.model, ...(fromModel && { fromModel }) }]);
+      continue;
+    }
     if (!isCompaction(record)) continue;
     const idleAge = typeof record.idleAge === "string" && record.idleAge ? record.idleAge.slice(0, 40) : undefined;
     const compaction = {
@@ -96,6 +110,7 @@ export function agentHistory(records) {
     canFork: false,
     incompleteReply, ...(isProgress === true && { isProgress }),
     ...(role === "user" && idleCompactions.includes(idleCompaction) && { idleCompaction }),
+    ...(role === "user" && handoffs.has(id) && { handoffs: handoffs.get(id) }),
     ...(role === "user" && compactions.has(id) && { compactions: compactions.get(id) }),
   }));
 }

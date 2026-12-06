@@ -17,6 +17,9 @@ struct ChatMessage: Codable, Equatable, Identifiable {
     var automationTaskID: UUID? = nil
     /// A `/compact` the app sent on its own while the thread sat idle: the transcript shows it as the compaction.
     var idleCompaction: IdleCompactionReason? = nil
+    /// The handoff this message's turn started with, when it carried the thread's history into a fresh session of
+    /// the agent (agent-transcript.mjs).
+    var handoffs: [TranscriptHandoff]? = nil
     /// The compactions the agent finished in this message's turn (agent-transcript.mjs).
     var compactions: [TranscriptCompaction]? = nil
 }

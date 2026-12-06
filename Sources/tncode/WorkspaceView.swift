@@ -4239,12 +4239,15 @@ struct WorkspaceView: View {
                         }
                         let selection: ThreadFindSession.Selection? = isMatch ? target : nil
                         let canFork: Bool = message.role == .assistant && endsTurn && model.canForkResponse(message)
+                        let handoffs: [TranscriptHandoffRow.Content] = (message.handoffs ?? []).map {
+                            TranscriptHandoffRow.Content($0, modelName: model.modelName)
+                        }
                         let inputs = TranscriptRowInputs(
                             message: message, index: index, endsTurn: endsTurn, selection: selection,
                             progressExpanded: expandedProgress.contains(message.id), laneWidth: layout.composerWidth,
                             threadID: thread.id, threadArchived: thread.archived, source: source,
-                            forks: forkLinks, canFork: canFork,
-                            agentProvider: agentProvider, colorScheme: colorScheme, themes: t3Themes, typography: typography)
+                            forks: forkLinks, canFork: canFork, agentProvider: agentProvider, handoffs: handoffs,
+                            colorScheme: colorScheme, themes: t3Themes, typography: typography)
                             .compacting(compacting)
                         // Reads only `row`: a row whose inputs did not change is not built again.
                         TranscriptMessageRow(inputs: inputs) { row in
@@ -4852,7 +4855,8 @@ struct WorkspaceView: View {
 
     /// A line Pi added to the turn, as T3 Code's work log shows a system notice.
     /// A transcript message's row from its inputs alone: the message, or the compaction a `/compact` message stands for,
-    /// then the compactions its turn finished, then the links to the fork's source and the forks made from it.
+    /// then the handoff its turn started with, the compactions its turn finished, and the links to the fork's source
+    /// and the forks made from it.
     @ViewBuilder
     private func transcriptRowContent(_ row: TranscriptRowInputs) -> some View {
         let message = row.message
@@ -4876,10 +4880,17 @@ struct WorkspaceView: View {
                     .accessibilityIdentifier("transcript-message-\(message.id)")
                     .accessibilityAddTraits(isMatch ? .isSelected : [])
             }
+            // T3 Code's handoff turn item sits at the start of the turn, ahead of what the turn did.
+            ForEach(Array(row.handoffs.enumerated()), id: \.offset) { offset, handoff in
+                TranscriptHandoffRow(content: handoff)
+                    .padding(.top, offset == 0 && !TranscriptCompactionRow.replacesMessage(message) ? 8 : 0)
+                    .accessibilityIdentifier("transcript-handoff-\(message.id)-\(offset)")
+            }
             let compactions = TranscriptCompactionRow.lines(for: message, active: row.compacting)
             ForEach(Array(compactions.enumerated()), id: \.offset) { offset, line in
                 TranscriptCompactionRow(text: line)
-                    .padding(.top, offset == 0 && !TranscriptCompactionRow.replacesMessage(message) ? 8 : 0)
+                    .padding(.top, offset == 0 && row.handoffs.isEmpty && !TranscriptCompactionRow.replacesMessage(message)
+                             ? 8 : 0)
                     .accessibilityIdentifier("transcript-compaction-\(message.id)-\(offset)")
             }
             if let source = row.source {

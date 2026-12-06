@@ -21,6 +21,9 @@ export { modelList };
 const notFound = "Claude Agent CLI (`claude`) was not found on PATH.";
 const signedOut = "Claude Code is not authenticated. Run `claude auth login` and try again.";
 const missingConversation = "No conversation found with session ID:";
+// T3 Code's ClaudeConversationNotFoundError.
+const conversationNotFound = "Claude Code could not find this conversation to resume. Send the message again to " +
+  "continue in a new Claude session with this thread's history.";
 const permissionModes = {
   supervised: "default", autoAcceptEdits: "acceptEdits", auto: "auto", fullAccess: "bypassPermissions",
 };
@@ -98,6 +101,9 @@ export async function open(options, overrides = {}) {
   let sessionID = options.session ?? randomUUID();
   // Whether Claude Code may already hold the conversation, so the next query resumes it.
   let resumable = Boolean(options.session);
+  // T3 Code's missingNativeThreads: Claude Code did not have the conversation it was asked to resume, so the next
+  // query starts a new one, which the worker gives the thread's history.
+  let lost = false;
   if (!options.session) host.saveSession(sessionID);
   let setup;
   let policy;
@@ -273,7 +279,9 @@ export async function open(options, overrides = {}) {
     // the instance's Auto-compact after.
     const settings = claudeQuerySettings(launchSettings, selection.settings, runtime.autoCompactWindow);
     const input = inputQueue();
-    const handle = { input, ended: false, answered: false, missing: false, stderr: "", exited: Promise.resolve() };
+    const handle = {
+      input, resumed: resume, ended: false, answered: false, missing: false, stderr: "", exited: Promise.resolve(),
+    };
     const queryOptions = {
       cwd,
       model: selection.model,
@@ -317,7 +325,7 @@ export async function open(options, overrides = {}) {
         handle.answered = true;
         if (message?.type === "system" && message.subtype === "init") handle.mode = message.permissionMode;
         if (message?.type === "result" && message.subtype !== "success" &&
-            message.errors?.some((error) => String(error).startsWith(missingConversation))) handle.missing = true;
+            message.errors?.some((error) => String(error).startsWith(missingConversation))) markMissing(handle);
         trackContext(message);
         // Every subagent frame counts, also those of a background subagent that outlives the turn.
         if (live === handle || current?.live === handle) subagents.receive(message);
@@ -330,10 +338,16 @@ export async function open(options, overrides = {}) {
       handle.input.close();
       // Claude Code's subagents end with its process: stopped by tncode, or lost with it.
       if (handle.answered) subagents.settleWorking(handle.closing ? "cancelled" : "failed");
-      if (handle.stderr.includes(missingConversation)) handle.missing = true;
+      if (handle.stderr.includes(missingConversation)) markMissing(handle);
       if (live === handle) live = undefined;
       if (current?.live === handle && !current.stopping) current.finish({ error: endedError(handle) });
     }
+  }
+
+  /** Claude Code reported that it has no conversation for the session; one it was asked to resume is lost. */
+  function markMissing(handle) {
+    handle.missing = true;
+    if (handle.resumed) lost = true;
   }
 
   // Sends the bearer token over the CLI's stdin once it is up, as T3 Code does, so it stays out of argv and env.
@@ -354,29 +368,29 @@ export async function open(options, overrides = {}) {
 
   async function ensureQuery(signal) {
     await closing;
+    // A query that found its conversation gone ends; the turn goes on in a new one.
+    if (live && !live.ended && live.missing && live.resumed) await closeQuery(live);
     if (live && !live.ended) return live;
     await permissionPolicy();
-    let handle = startQuery({ resume: resumable });
+    // T3 Code's resume fallback: the conversation is gone, so this turn starts a new one under a new session id.
+    if (lost && resumable) {
+      sessionID = randomUUID();
+      resumable = false;
+      host.saveSession(sessionID);
+    }
+    const handle = startQuery({ resume: resumable });
     try {
       await ready(handle, signal);
     } catch (error) {
       await closeQuery(handle);
-      if (!resumable || !handle.missing || signal?.aborted) throw Object.assign(error, { handle });
-      // Claude Code no longer has the conversation, so the thread goes on in a new one.
-      if (options.session) {
-        host.notice("warning", "Claude could not find this thread’s earlier conversation, so it started a new one.");
+      // As T3 Code does, the turn fails and says so; the message sent again continues with the thread's history.
+      if (handle.missing && handle.resumed && !signal?.aborted) {
+        throw Object.assign(new AgentError("conversation_not_found", conversationNotFound), { handle });
       }
-      sessionID = randomUUID();
-      host.saveSession(sessionID);
-      handle = startQuery({ resume: false });
-      try {
-        await ready(handle, signal);
-      } catch (retryError) {
-        await closeQuery(handle);
-        throw Object.assign(retryError, { handle });
-      }
+      throw Object.assign(error, { handle });
     }
     resumable = true;
+    lost = false;
     if (closed) {
       await closeQuery(handle);
       throw new AgentError("aborted", "Stopped.");
@@ -491,7 +505,7 @@ export async function open(options, overrides = {}) {
       host.notice("warning", `Claude API ${name}. Retrying (attempt ${message.attempt} of ${message.max_retries}).`);
     } else if (message.type === "result") {
       if (!echoed.length && message.origin?.kind === "task-notification") return;
-      const error = resultError(message, turn.failureHint);
+      const error = turn.live?.missing && turn.live.resumed ? conversationNotFound : resultError(message, turn.failureHint);
       turn.result = message;
       // Claude answers a steer it has not read yet as its next turn, whose result then ends this one.
       if (!error && turn.steers.size && echoed.length) {
@@ -634,6 +648,8 @@ export async function open(options, overrides = {}) {
   return {
     supportsImages: true,
     skills: skills(),
+    get lostSession() { return lost; },
+    get contextWindow() { return contextWindow(); },
     // Claude Code takes `/compact` as its command: the worker shows the turn as compacting, which also stops a steer.
     compacts: isCompactionCommand,
     turn,
@@ -667,6 +683,7 @@ export async function open(options, overrides = {}) {
       await closing;
       sessionID = randomUUID();
       resumable = false;
+      lost = false;
       host.saveSession(sessionID);
       context.stream = undefined;
       context.compacted = undefined;
@@ -1218,6 +1235,7 @@ function startError(error) {
 }
 
 function endedError(handle) {
+  if (handle.missing && handle.resumed) return conversationNotFound;
   if (!handle.answered) return startError(Object.assign(handle.error ?? {}, { handle }));
   return "Claude Code stopped before the turn finished.";
 }

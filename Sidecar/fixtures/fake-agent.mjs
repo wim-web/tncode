@@ -6,8 +6,20 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
   // The session the next turn runs in; a fresh session replaces it.
   let current = session ?? "fake-session-1";
   let fresh = 0;
+  // A session named "gone" is one the agent could not load, as Codex and Copilot find out when they open. The word
+  // "lose" is a turn that finds its session gone, as Claude Code finds out when the turn starts. Either way the next
+  // turn runs in a new session and answers with the prompt it got.
+  let lost = session === "gone";
+  let recovered = 0;
+  const replaceLost = () => {
+    current = `fake-recovered-${++recovered}`;
+    host.saveSession(current);
+    lost = false;
+  };
   return {
     supportsImages: true,
+    get lostSession() { return lost; },
+    contextWindow: model === "gpt-tiny" ? 30_000 : undefined,
     // A model named gpt-skills lists skills the way the Claude and Codex adapters return them.
     skills: model === "gpt-skills" ? [
       { name: "review", shortDescription: "Review the diff", description: "Reviews every change.", scope: "repo",
@@ -21,6 +33,14 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
     // `/compact` is this agent's compaction command, as it is Claude Code's.
     compacts: (text) => text.trim() === "/compact",
     async turn({ text, images, mentions, onText, onActivity, signal }) {
+      if (lost) {
+        replaceLost();
+        return { text: `prompt=${text}` };
+      }
+      if (text.split(/\s/, 1)[0] === "lose") {
+        lost = true;
+        return { text: "", error: "The session is gone." };
+      }
       if (text.trim() === "/compact") {
         // A model named gpt-slow-compact compacts until the turn stops.
         if (model === "gpt-slow-compact") {
@@ -128,6 +148,7 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
     },
     async freshSession() {
       current = `fake-fresh-${++fresh}`;
+      lost = false;
       host.saveSession(current);
     },
     async close() {},

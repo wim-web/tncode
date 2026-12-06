@@ -69,6 +69,8 @@ const echoWords = (record, message) => {
 };
 
 const turnOf = (session, text, extra = {}) => session.turn({ text, images: [], signal: new AbortController().signal, ...extra });
+const notFound = "Claude Code could not find this conversation to resume. Send the message again to continue in a new " +
+  "Claude session with this thread's history.";
 
 test("each permission mode starts Claude Code with T3 Code's SDK options and tncode's MCP server", async (t) => {
   const modes = [
@@ -410,7 +412,7 @@ test("Claude's subagents become child threads with their own frames, and Stop on
   assert.equal(host.states.at(-1).status, "cancelled", "a subagent ends with the Claude Code that ran it");
 });
 
-test("a new thread names its session and saves it at once; a saved one is resumed, or replaced when Claude lost it", async (t) => {
+test("a new thread names its session and saves it at once; a saved one is resumed, or replaced after the turn that found it lost", async (t) => {
   const sdk = fakeClaudeSdk({ onPrompt: echoWords });
   const { session, host } = await openClaude(t, sdk);
   assert.equal(host.saved.length, 1);
@@ -440,14 +442,39 @@ test("a new thread names its session and saves it at once; a saved one is resume
     },
   });
   const { session: lost, host: lostHost } = await openClaude(t, gone, { session: "11111111-2222-3333-4444-555555555555" });
-  assert.deepEqual(await turnOf(lost, "hello"), { text: "hello" });
-  assert.equal(gone.queries.length, 2);
+  assert.equal(lost.lostSession, false);
+  // As T3 Code does, the turn fails and says so, and the message sent again starts a new conversation, which the
+  // worker gives the thread's history.
+  assert.deepEqual(await turnOf(lost, "hello"), { text: "", error: notFound });
+  assert.equal(lost.lostSession, true);
+  assert.equal(gone.queries.length, 1);
   assert.equal(gone.queries[0].closed, true);
+  assert.deepEqual(lostHost.saved, []);
+  assert.deepEqual(await turnOf(lost, "again"), { text: "again" });
+  assert.equal(lost.lostSession, false);
+  assert.equal(gone.queries.length, 2);
+  assert.equal(gone.queries[1].options.resume, undefined);
   assert.equal(gone.queries[1].options.sessionId, lostHost.saved[0]);
   assert.notEqual(lostHost.saved[0], "11111111-2222-3333-4444-555555555555");
-  assert.deepEqual(lostHost.notices,
-    [["warning", "Claude could not find this thread’s earlier conversation, so it started a new one."]]);
+  assert.deepEqual(lostHost.notices, []);
   await lost.close();
+
+  // Claude Code may also report it once the turn has started.
+  const late = fakeClaudeSdk({
+    onPrompt: (record, message) => {
+      if (!record.options.resume) return echoWords(record, message);
+      record.emit({ type: "result", subtype: "error_during_execution", is_error: true,
+        errors: [`No conversation found with session ID: ${record.options.resume}`] });
+    },
+  });
+  const { session: later, host: laterHost } = await openClaude(t, late, { session: "11111111-2222-3333-4444-555555555555" });
+  assert.deepEqual(await turnOf(later, "hello"), { text: "", error: notFound });
+  assert.equal(later.lostSession, true);
+  assert.deepEqual(await turnOf(later, "again"), { text: "again" });
+  assert.equal(late.queries.length, 2);
+  assert.equal(late.queries[0].closed, true);
+  assert.equal(late.queries[1].options.sessionId, laterHost.saved[0]);
+  await later.close();
 });
 
 test("a fresh session closes the query and starts the next turn in a new Claude conversation", async (t) => {

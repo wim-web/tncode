@@ -23,6 +23,8 @@ struct TranscriptRowInputs: Equatable {
     let forks: [ForkLink]
     let canFork: Bool
     let agentProvider: Bool
+    /// The handoffs the message's turn started with, with the model names resolved.
+    let handoffs: [TranscriptHandoffRow.Content]
     /// The message's turn is still running, so a compaction it started reads as compacting.
     private(set) var compacting = false
     /// The palette and type scale the workspace view reads from its environment and passes into the row.
