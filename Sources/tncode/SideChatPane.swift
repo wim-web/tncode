@@ -205,7 +205,7 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
                     ChatMarkdownView(text: text)
                 } else {
                     let spacing = T3Type.bodyLineSpacing * typography.scale
-                    SelectableTranscriptText(AttributedString(text), color: palette.foreground, spacing: spacing)
+                    SelectableTranscriptText(TranscriptText.rendered(source, role: role), color: palette.foreground, spacing: spacing)
                         .padding(.vertical, spacing / 2)
                         .fixedSize(horizontal: false, vertical: true)
                 }

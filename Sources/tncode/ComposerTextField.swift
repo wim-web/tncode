@@ -36,6 +36,7 @@ struct ComposerTextField: NSViewRepresentable {
     func makeNSView(context: Context) -> Field {
         let field = Field()
         field.cell = Cell(textCell: "")
+        field.allowsEditingTextAttributes = true
         field.delegate = context.coordinator
         field.isEditable = true
         field.isSelectable = true
@@ -53,7 +54,10 @@ struct ComposerTextField: NSViewRepresentable {
         field.setAccessibilityIdentifier(identifier)
         if let commandMenu {
             // A new field is another thread's composer; whatever menu the last one had is not this one's.
-            DispatchQueue.main.async { [text] in commandMenu.reset(text: text) }
+            DispatchQueue.main.async { [weak field] in
+                guard let field, commandMenu.field === field else { return }
+                commandMenu.reset(text: field.stringValue)
+            }
         }
         return field
     }
@@ -71,11 +75,13 @@ struct ComposerTextField: NSViewRepresentable {
         field.commandMenu = commandMenu
         field.pullRequestActions = PullRequestLinkActions(environment: context.environment, pasteboard: pasteboard)
         let palette = T3Palette(context.environment.colorScheme, context.environment.t3Themes)
-        field.pullRequestLinkColor = NSColor(palette.link)
+        let linkColor = NSColor(palette.link)
         if commandMenu?.field !== field { commandMenu?.field = field }
         commandMenu?.context = commandMenuContext
         field.isEnabled = context.environment.isEnabled
         let font = context.environment.t3Typography.promptNSFont
+        let mentionAppearanceChanged = field.font != font || field.pullRequestLinkColor != linkColor
+        field.pullRequestLinkColor = linkColor
         if field.font != font {
             field.font = font
             (field.currentEditor() as? NSTextView)?.font = font
@@ -89,34 +95,43 @@ struct ComposerTextField: NSViewRepresentable {
                 field.needsDisplay = true
             }
         }
-        let editor = field.currentEditor() as? NSTextView
-        if field.stringValue != text, editor?.hasMarkedText() != true {
+        let editor = field.currentEditor() as? Editor
+        let draftChanged = !field.draftText.utf8.elementsEqual(text.utf8)
+        if editor?.hasMarkedText() != true,
+           draftChanged || (mentionAppearanceChanged && field.stringValue.contains("\u{FFFC}")) {
+            let selection = draftChanged ? nil : editor?.selectedRange()
             field.replacingText = true
-            field.stringValue = text
+            if let formatted = field.formatMentions(in: text) {
+                field.attributedStringValue = formatted
+            } else {
+                field.stringValue = text
+            }
+            if let selection { editor?.setSelectedRange(selection) }
             field.replacingText = false
-            if let commandMenu {
+            if draftChanged, let commandMenu {
+                let displayed = editor?.string ?? field.stringValue
                 // The draft changed outside the field (another thread, a restored stash, a send): no word is being typed.
                 if commandMenu.isOpen {
-                    DispatchQueue.main.async { [text] in commandMenu.reset(text: text) }
+                    DispatchQueue.main.async { commandMenu.reset(text: displayed) }
                 } else {
-                    commandMenu.reset(text: text)
+                    commandMenu.reset(text: displayed)
                 }
             }
         }
         if let fileMentionRevision, context.coordinator.fileMentionRevision != fileMentionRevision,
            editor?.hasMarkedText() != true {
             context.coordinator.fileMentionRevision = fileMentionRevision
-            let end = NSRange(location: text.utf16.count, length: 0)
+            let end = NSRange(location: (editor?.string ?? field.stringValue).utf16.count, length: 0)
             if let editor {
                 editor.setSelectedRange(end)
                 editor.scrollRangeToVisible(end)
             } else {
                 field.selectionOnFocus = { [weak field] in
-                    field?.stringValue.utf8.elementsEqual(text.utf8) == true ? end : nil
+                    field?.draftText.utf8.elementsEqual(text.utf8) == true ? end : nil
                 }
             }
         }
-        (editor as? Editor)?.refreshPullRequestLinks()
+        editor?.refreshPullRequestLinks()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView field: Field, context: Context) -> CGSize? {
@@ -145,7 +160,7 @@ struct ComposerTextField: NSViewRepresentable {
                 .merge(with: center.publisher(for: .NSUndoManagerDidRedoChange, object: manager))
                 .sink { [weak self, weak field, weak editor] _ in
                     guard let self, let editor, field?.currentEditor() === editor,
-                          !editor.hasMarkedText(), parent.text != editor.string else { return }
+                          !editor.hasMarkedText(), parent.text != editor.draftText else { return }
                     editor.didChangeText()
                 }
         }
@@ -157,7 +172,7 @@ struct ComposerTextField: NSViewRepresentable {
 
         func controlTextDidChange(_ notification: Notification) {
             if let field = notification.object as? Field {
-                parent.text = field.stringValue
+                parent.text = field.draftText
                 field.invalidateIntrinsicContentSize()
                 if let editor = field.currentEditor() as? NSTextView {
                     field.commandMenu?.update(text: editor.string, selection: editor.selectedRange())
@@ -178,7 +193,7 @@ struct ComposerTextField: NSViewRepresentable {
                   let field = editor.owner, field.currentEditor() === editor,
                   let target = field.composerTarget, model.conversation?.id == target.threadID,
                   target == model.attachmentTarget(for: target.threadID),
-                  editor.string.utf8.elementsEqual(model.draft.utf8) else { return nil }
+                  editor.draftText.utf8.elementsEqual(model.draft.utf8) else { return nil }
             self.field = field
             self.target = target
             revision = model.composerRevision
@@ -191,7 +206,7 @@ struct ComposerTextField: NSViewRepresentable {
                 guard let model, let field, model.composerRevision == revision,
                       model.conversation?.id == target.threadID, field.composerTarget == target,
                       target == model.attachmentTarget(for: target.threadID),
-                      field.stringValue.utf8.elementsEqual(model.draft.utf8),
+                      field.draftText.utf8.elementsEqual(model.draft.utf8),
                       NSMaxRange(range) <= field.stringValue.utf16.count else { return nil }
                 return range
             }
@@ -216,6 +231,18 @@ struct ComposerTextField: NSViewRepresentable {
         private var pendingEnabled: Bool?
 
         override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+        var draftText: String {
+            if let editor = currentEditor() as? Editor { return editor.draftText }
+            let displayed = stringValue
+            guard displayed.contains("\u{FFFC}") else { return displayed }
+            return ComposerMentionText.source(from: attributedStringValue)
+        }
+
+        func formatMentions(in text: String) -> NSAttributedString? {
+            guard let font else { return nil }
+            return ComposerMentionText.formatted(text, font: font, color: pullRequestLinkColor)
+        }
 
         /// SwiftUI disables the composer while a message is in flight, during its view update. Disabling a
         /// field that is being edited ends editing, and the input method's teardown spins the run loop; inside
@@ -306,6 +333,25 @@ struct ComposerTextField: NSViewRepresentable {
         private var pullRequestLinks: [PullRequestChatLink.Match] = []
         private var linkClick: NSClickGestureRecognizer?
         private var linkPress: (PullRequestChatLink, PullRequestChatLink.Destination)?
+
+        var draftText: String {
+            guard string.contains("\u{FFFC}"), let textStorage else { return string }
+            return ComposerMentionText.source(from: textStorage)
+        }
+
+        func replaceCommand(in range: NSRange, with replacement: String) -> Bool {
+            let formatted = owner?.formatMentions(in: replacement)
+            let displayed = formatted?.string ?? replacement
+            guard let textStorage, shouldChangeText(in: range, replacementString: displayed) else { return false }
+            if let formatted {
+                textStorage.replaceCharacters(in: range, with: formatted)
+            } else {
+                textStorage.replaceCharacters(in: range, with: replacement)
+            }
+            setSelectedRange(NSRange(location: range.location + displayed.utf16.count, length: 0))
+            didChangeText()
+            return true
+        }
 
         override var pullRequestActions: PullRequestLinkActions? {
             guard !hasMarkedText(), owner?.currentEditor() === self else { return nil }
@@ -455,11 +501,29 @@ struct ComposerTextField: NSViewRepresentable {
         }
 
         override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
-            AttachmentDropDestination.types + super.readablePasteboardTypes
+            AttachmentDropDestination.types + [.string] + super.readablePasteboardTypes.filter { $0 != .string }
+        }
+
+        override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
+            super.writablePasteboardTypes.filter { $0 == .string }
+        }
+
+        override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+            guard type == .string, let textStorage, string.contains("\u{FFFC}") else {
+                return super.writeSelection(to: pasteboard, type: type)
+            }
+            let text = selectedRanges.map { ComposerMentionText.source(from: textStorage, in: $0.rangeValue) }
+            return pasteboard.setString(text.joined(separator: "\n"), forType: type)
         }
 
         override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-            takeAttachment(from: pasteboard) || super.readSelection(from: pasteboard, type: type)
+            if takeAttachment(from: pasteboard) { return true }
+            if type == .string, let text = pasteboard.string(forType: .string),
+               let formatted = owner?.formatMentions(in: text) {
+                insertText(formatted, replacementRange: selectedRange())
+                return true
+            }
+            return super.readSelection(from: pasteboard, type: type)
         }
 
         private func takeAttachment(from pasteboard: NSPasteboard) -> Bool {
@@ -469,7 +533,10 @@ struct ComposerTextField: NSViewRepresentable {
                 return true
             }
             guard let fold = owner?.foldPastedText, let text = pasteboard.string(forType: .string) else { return false }
-            let inlineLength = string.utf16.count - selectedRange().length + text.utf16.count
+            let selection = selectedRange()
+            let selectedLength = textStorage.map { ComposerMentionText.source(from: $0, in: selection).utf16.count }
+                ?? selection.length
+            let inlineLength = draftText.utf16.count - selectedLength + text.utf16.count
             return fold(text, inlineLength)
         }
 

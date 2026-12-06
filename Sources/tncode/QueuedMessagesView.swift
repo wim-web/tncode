@@ -71,7 +71,7 @@ struct QueuedMessagesView: View {
             }
             if !item.text.isEmpty {
                 // In full, like a sent turn: a queued message is read before it is sent.
-                Text(item.text)
+                Text(TranscriptText.rendered(item.text, role: .user))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("queued-message-\(item.id)")
             }
