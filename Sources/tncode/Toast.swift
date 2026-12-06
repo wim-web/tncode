@@ -5,6 +5,12 @@ enum ToastKind: String {
     case error, success, info, warning, loading
 }
 
+/// A link after a toast's description, such as the "Read more" of T3 Code's update toast.
+struct ToastLink: Equatable {
+    let title: String
+    let url: URL
+}
+
 /// One toast in T3 Code's stacked viewport (Base UI's Toast with T3 Code's `toastManager`).
 struct ToastItem: Identifiable, Equatable {
     let id: UUID
@@ -12,6 +18,7 @@ struct ToastItem: Identifiable, Equatable {
     var kind: ToastKind?
     var title: String
     var description: String?
+    var link: ToastLink?
     /// Seconds before it closes: nil uses the provider's five seconds, 0 keeps it until it is closed. A loading toast
     /// never closes on its own.
     var timeout: TimeInterval?
@@ -64,21 +71,23 @@ final class ToastCenter: ObservableObject {
 
     /// `toastManager.add`. Returns the toast's id, for `update` and `close`.
     @discardableResult
-    func add(_ kind: ToastKind?, title: String, description: String? = nil, timeout: TimeInterval? = nil,
-             threadID: UUID? = nil, hideCopyButton: Bool = false, id: UUID? = nil) -> UUID {
+    func add(_ kind: ToastKind?, title: String, description: String? = nil, link: ToastLink? = nil,
+             timeout: TimeInterval? = nil, threadID: UUID? = nil, hideCopyButton: Bool = false,
+             id: UUID? = nil) -> UUID {
         if let id, let index = toasts.firstIndex(where: { $0.id == id }) {
             var toast = toasts[index]
             toast.kind = kind
             toast.title = title
             toast.description = description
+            toast.link = link
             toast.timeout = timeout
             toast.threadID = threadID
             toast.hideCopyButton = hideCopyButton
             replace(toast, at: index, restart: true)
             return id
         }
-        let toast = ToastItem(id: id ?? UUID(), kind: kind, title: title, description: description, timeout: timeout,
-                              threadID: threadID, hideCopyButton: hideCopyButton)
+        let toast = ToastItem(id: id ?? UUID(), kind: kind, title: title, description: description, link: link,
+                              timeout: timeout, threadID: threadID, hideCopyButton: hideCopyButton)
         toasts.insert(toast, at: 0)
         startCountdown(for: toast)
         scheduleWakeup()

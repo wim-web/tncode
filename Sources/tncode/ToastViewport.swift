@@ -181,10 +181,11 @@ private struct ToastCard: View {
                 }
                 .padding(.trailing, copyable == nil ? 24 : 0)
                 if let description = toast.description {
-                    Text(verbatim: description)
+                    descriptionText(description)
                         .t3Font(size: 14)
                         .lineSpacing(3)
                         .foregroundStyle(palette.mutedForeground)
+                        .tint(palette.mutedForeground)
                         .lineLimit(toast.kind == .error && description.count >= 180 ? 4 : nil)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -199,6 +200,16 @@ private struct ToastCard: View {
         .padding(.leading, 14)
         .padding(.trailing, copyable == nil ? 14 : 24)
         .padding(.vertical, 12)
+    }
+
+    /// The description, then the toast's link (`ml-2 underline decoration-dotted underline-offset-4`, an arrow
+    /// turned up-right), which opens in the browser.
+    private func descriptionText(_ description: String) -> Text {
+        guard let link = toast.link else { return Text(verbatim: description) }
+        var label = AttributedString(link.title + " ↗")
+        label.link = link.url
+        label.underlineStyle = Text.LineStyle(pattern: .dot)
+        return Text(verbatim: description + "  ") + Text(label)
     }
 
     /// Base UI's live region reads each toast as it arrives.

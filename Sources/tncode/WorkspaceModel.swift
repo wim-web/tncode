@@ -766,6 +766,8 @@ final class WorkspaceModel: ObservableObject {
     let piLogins: PiSavedLogins
     /// Subscription limits of the signed-in Pi accounts, for Usage › Limits and the composer's limits panel.
     let providerLimits: ProviderLimitsStore
+    /// The app's own updates from GitHub releases (the sidebar's update button and Settings › About).
+    let appUpdater: AppUpdater
     /// keybindings.json, merged with the default keybindings (Settings › Keybindings).
     let keybindings: KeybindingStore
     private var keybindingChanges: AnyCancellable?
@@ -847,6 +849,7 @@ final class WorkspaceModel: ObservableObject {
          makeProcess: ((URL, String) throws -> any PiConnection)? = nil,
          makeAgentProcess: ((String, String) throws -> any PiConnection)? = nil,
          providerLimits: ProviderLimitsStore? = nil,
+         appBuild: AppBuild? = nil,
          makeGitHubReader: @escaping (String) -> GitHubReader = { GitHubReader(directory: $0) },
          makeGhq: @escaping () async -> GhqClient? = { await GhqClient.standard() }) {
         self.root = root
@@ -857,6 +860,7 @@ final class WorkspaceModel: ObservableObject {
         let logins = PiSavedLogins(directory: piAgentDirectory)
         self.piLogins = logins
         self.providerLimits = providerLimits ?? ProviderLimitsStore(loginDirectory: logins.directory, now: now)
+        appUpdater = AppUpdater(build: appBuild, directory: root.appendingPathComponent("updates", isDirectory: true))
         let readKey = readCredential ?? vault.read
         let keyExists = credentialExists ?? vault.exists
         self.readCredential = { account in
@@ -878,6 +882,7 @@ final class WorkspaceModel: ObservableObject {
         openWorkspace()
         // Shortcut hints across the window follow changed keybindings.
         keybindingChanges = keybindings.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        appUpdater.toasts = toasts
     }
 
     deinit {
