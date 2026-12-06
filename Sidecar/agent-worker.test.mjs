@@ -212,10 +212,9 @@ test("streamed snapshots arrive in order with activity, questions and the interr
   const next = () => worker.next(() => true);
   assert.equal((await next()).type, "history");
   assert.equal((await next()).mode, "steer");
-  assert.deepEqual(await next(), { type: "partial", text: "A" });
+  // T3 Code's paragraph streaming: text with no finished paragraph shows whole before a tool call or a question.
   assert.deepEqual(await next(), { type: "partial", text: "ABC" });
   assert.deepEqual(await next(), { type: "activity", text: "read" });
-  assert.deepEqual(await next(), { type: "partial", text: "D" });
   assert.deepEqual(await next(), { type: "partial", text: "DEF" });
   const question = await next();
   assert.equal(question.type, "agentQuestion");
@@ -224,10 +223,9 @@ test("streamed snapshots arrive in order with activity, questions and the interr
     answers: [{ questionID: "1", kind: "options", selected: [0] }],
   });
   assert.equal((await next()).type, "agentQuestionEnded");
-  assert.deepEqual(await next(), { type: "partial", text: "G" });
+  // Text that stops mid-paragraph shows once it has been idle for 800ms; the stopped turn's history has the rest.
   assert.deepEqual(await next(), { type: "partial", text: "GHI" });
   worker.send({ type: "cancel", turnID });
-  assert.deepEqual(await next(), { type: "partial", text: "GHIJ" });
   assert.equal((await next()).mode, "waiting");
   const finished = await next();
   assert.equal(finished.type, "finished");
@@ -257,9 +255,10 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
     attachments: [{ id: attachmentID, name: "dot.png", payload: { mimeType: "image/png", data: png } }],
   });
   assert.equal((await worker.next((event) => event.type === "activity")).text, "read");
-  assert.equal((await worker.next((event) => event.type === "partial")).text, "Hello");
   const finished = await worker.next((event) => event.type === "finished");
   assert.equal(finished.error, undefined);
+  // The reply, shorter than a paragraph, waits for the turn's history instead of streaming.
+  assert(!worker.events.some((event) => event.type === "partial"));
   assert.deepEqual(finished.messages.map(({ role, text }) => [role, text]), [
     ["user", "hello there"],
     ["assistant", "gpt-test | auto | high | new | images=1 | tncode | loopback | hello there"],

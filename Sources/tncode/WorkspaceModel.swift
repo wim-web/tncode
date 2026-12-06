@@ -3143,6 +3143,7 @@ final class WorkspaceModel: ObservableObject {
     /// Sends a turn's prompt with the merge-back context the turn takes, then marks that merge-back consumed.
     private func sendPrompt(_ prompt: SendPrompt, to worker: any PiConnection, in key: ThreadKey?) throws {
         var prompt = prompt
+        prompt.responseStreaming = workspace.responseStreaming(forProject: key?.projectID ?? project?.id)
         let mergeBack = key.flatMap {
             pendingMergeBack(for: $0, text: prompt.text, freshContext: prompt.freshContext == true)
         }
@@ -3566,6 +3567,26 @@ final class WorkspaceModel: ObservableObject {
         guard workspace.defaultToolPermission != stored else { return }
         var updated = workspace
         updated.defaultToolPermission = stored
+        try persist(updated)
+    }
+
+    /// Settings → Threads → Response streaming for All projects. A turn already running keeps the mode it started with.
+    func updateResponseStreamingMode(_ mode: ResponseStreamingMode) throws {
+        let stored: ResponseStreamingMode? = mode == .initial ? nil : mode
+        guard workspace.responseStreamingMode != stored else { return }
+        var updated = workspace
+        updated.responseStreamingMode = stored
+        try persist(updated)
+    }
+
+    /// One project's Response streaming; nil follows All projects again.
+    func updateResponseStreamingMode(_ mode: ResponseStreamingMode?, forProject id: UUID) throws {
+        guard let index = workspace.projects.firstIndex(where: { $0.id == id && $0.detached != true }) else {
+            throw WorkspaceError("That project is no longer open.")
+        }
+        guard workspace.projects[index].responseStreamingMode != mode else { return }
+        var updated = workspace
+        updated.projects[index].responseStreamingMode = mode
         try persist(updated)
     }
 
@@ -6332,7 +6353,8 @@ extension WorkspaceModel {
                 let mentioned = threadContexts(in: child.prompt)
                 try worker.send(SendPrompt(turnID: id, text: child.prompt, submissionID: id,
                                            attachments: child.attachments, sideChatContext: context,
-                                           threadContexts: mentioned.isEmpty ? nil : mentioned))
+                                           threadContexts: mentioned.isEmpty ? nil : mentioned,
+                                           responseStreaming: workspace.responseStreaming(forProject: scope.projectID)))
             } catch {
                 sideChatFailed(session, String(localized: "Pi is unavailable. Reconnect to this side chat."))
                 return

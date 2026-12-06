@@ -3315,3 +3315,10 @@
 "Click to compact first" = "クリックすると先に圧縮します";
 "Click to keep full history" = "クリックすると完全な履歴を維持します";
 "Compact %@ tokens of history before sending" = "送信前に履歴の %@ トークンを圧縮";
+"Text generation" = "テキスト生成";
+"Response streaming" = "応答のストリーミング";
+"Reset response streaming to default" = "応答のストリーミングをデフォルトにリセット";
+"Wait for the full response" = "応答全体を待つ";
+"Show finished paragraphs" = "完成した段落を表示";
+"Text appears once the agent finishes its turn." = "エージェントがターンを終えた時点でテキストが表示されます。";
+"Each paragraph or code block appears as soon as it is complete." = "段落やコードブロックが完成するたびに表示されます。";

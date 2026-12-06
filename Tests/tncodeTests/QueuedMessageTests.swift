@@ -48,6 +48,35 @@ final class QueuedMessageTests: XCTestCase {
     }
 
     @MainActor
+    func testEachPromptCarriesItsProjectsResponseStreaming() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        let worker = fixture.worker
+        var modes: [ResponseStreamingMode?] = []
+        func turn(_ text: String) throws {
+            let prompt = try worker.start(text, in: model)
+            modes.append(prompt.responseStreaming)
+            worker.finish(prompt)
+        }
+        try turn("Default")
+        try model.updateResponseStreamingMode(.turn)
+        try turn("All projects")
+        try model.updateResponseStreamingMode(.paragraph, forProject: fixture.project)
+        try turn("Project override")
+        try model.updateResponseStreamingMode(nil, forProject: fixture.project)
+        try turn("Follows All projects")
+        XCTAssertEqual(modes, [.paragraph, .turn, .paragraph, .turn])
+
+        let index = fixture.root.appendingPathComponent("workspace.json")
+        let saved = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: index))
+        XCTAssertEqual(saved.responseStreamingMode, .turn)
+        XCTAssertNil(saved.projects.first?.responseStreamingMode)
+        try model.updateResponseStreamingMode(.paragraph)
+        XCTAssertNil(model.workspace.responseStreamingMode, "The default is stored as no setting.")
+    }
+
+    @MainActor
     func testSettingsLinksPreserveTheActiveTurnAndItsQueue() throws {
         let fixture = try QueueFixture()
         defer { fixture.cleanUp() }

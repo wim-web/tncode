@@ -250,6 +250,29 @@ enum ThreadEnvMode: String, Codable, CaseIterable {
     }
 }
 
+/// Settings → Threads → Response streaming (T3 Code's ResponseStreamingMode): how a reply shows while the agent writes
+/// it. Sidecar/assistant-streaming.mjs holds the reply back accordingly.
+enum ResponseStreamingMode: String, Codable, CaseIterable {
+    case turn
+    case paragraph
+
+    static let initial: Self = .paragraph
+
+    var title: String {
+        switch self {
+        case .turn: String(localized: "Wait for the full response")
+        case .paragraph: String(localized: "Show finished paragraphs")
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .turn: String(localized: "Text appears once the agent finishes its turn.")
+        case .paragraph: String(localized: "Each paragraph or code block appears as soon as it is complete.")
+        }
+    }
+}
+
 /// How a new draft in one project starts: Settings → Threads → Workspace, and Start from remote for a worktree.
 struct NewThreadWorkspace: Equatable {
     var mode: ThreadEnvMode
@@ -554,6 +577,8 @@ struct Project: Codable, Identifiable {
     var icon: ProjectIcon?
     /// Settings → Threads → Workspace for this project. Nil follows All projects.
     var threadEnvMode: ThreadEnvMode?
+    /// Settings → Threads → Response streaming for this project. Nil follows All projects.
+    var responseStreamingMode: ResponseStreamingMode?
 
     var isScratch: Bool { kind == .scratch }
     /// Scratch projects store the English placeholder title; show it in the interface language.
@@ -686,6 +711,8 @@ struct Workspace: Codable {
     var newWorktreesStartFromRemote: Bool?
     /// Settings → Threads → Workspace for All projects. Nil starts new threads in the current checkout.
     var defaultThreadEnvMode: ThreadEnvMode?
+    /// Settings → Threads → Response streaming for All projects. Nil shows finished paragraphs.
+    var responseStreamingMode: ResponseStreamingMode?
     var stashedPrompts: [StashedPrompt]?
     var threadLinkID: UUID?
     var snoozedShelfExpanded: Bool?
@@ -715,6 +742,10 @@ struct Workspace: Codable {
         let mode = project.isScratch ? .local : project.threadEnvMode ?? defaultThreadEnvMode ?? .local
         return NewThreadWorkspace(mode: mode, startsFromRemote: startNewWorktreesFromRemote)
     }
+    /// How replies in `projectID`'s threads stream: its own setting, else the one for All projects.
+    func responseStreaming(forProject projectID: UUID?) -> ResponseStreamingMode {
+        projects.first { $0.id == projectID }?.responseStreamingMode ?? responseStreamingMode ?? .initial
+    }
     func preferences(for provider: Provider) -> ProviderPreferences {
         providers?[provider.rawValue] ?? ProviderPreferences()
     }
@@ -742,6 +773,9 @@ struct Workspace: Codable {
         .init(name: { String(localized: "Add project base directory") },
               isChanged: { $0.addProjectBaseDirectory?.isEmpty == false },
               reset: { $0.addProjectBaseDirectory = nil }),
+        .init(name: { String(localized: "Response streaming") },
+              isChanged: { $0.responseStreamingMode != nil },
+              reset: { $0.responseStreamingMode = nil }),
         .init(name: { String(localized: "Archive confirmation") },
               isChanged: { $0.confirmThreadArchive == true },
               reset: { $0.confirmThreadArchive = nil }),

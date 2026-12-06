@@ -63,7 +63,7 @@ function offeredThinkingLevels(model) {
 }
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-const { emit, close: closeOutput } = createWorkerOutput(write);
+const { emit, close: closeOutput, setResponseStreaming } = createWorkerOutput(write);
 const contextReporter = createContextUsageReporter(emit);
 // The count of the current turn's last compaction, which stands for Pi's own reading when it has none (T3 Code's
 // latestCompactionAfterTokens).
@@ -859,6 +859,7 @@ async function prompt(command) {
   const automationTaskID = validID(command.automationTaskID) ? command.automationTaskID : undefined;
   const run = { id: turnID, mode: "waiting", cancelled: false, started: false };
   active = run;
+  setResponseStreaming(command.responseStreaming);
   turnCompactionTokens = undefined;
   let error;
   let handled = false;

@@ -166,6 +166,7 @@ final class AppearanceSettingsTests: XCTestCase {
             ("defaultThreadEnvMode", { $0.defaultThreadEnvMode = .worktree }),
             ("newWorktreesStartFromRemote", { $0.newWorktreesStartFromRemote = false }),
             ("addProjectBaseDirectory", { $0.addProjectBaseDirectory = "/fixture/projects" }),
+            ("responseStreamingMode", { $0.responseStreamingMode = .turn }),
             ("confirmThreadArchive", { $0.confirmThreadArchive = true }),
             ("proactivePanels", { $0.threadPullRequestPreferences = .init(proactivePanels: true) }),
             ("settleOnMerge", { $0.threadPullRequestPreferences = .init(settleOnMerge: true) }),
