@@ -9,8 +9,6 @@ struct SettingsView: View {
     let pasteboard: NSPasteboard
     let openWelcome: () -> Void
     @Environment(\.openWindow) private var openWindow
-    @AppStorage(SidebarPreference.groupByProject) private var groupByProject = false
-    @AppStorage(SidebarPreference.folderRowsMultiline) private var folderRowsMultiline = false
     @AppStorage(ComposerSendShortcut.key) private var sendShortcut = ComposerSendShortcut.initial
     @AppStorage(ComposerFollowUp.key) private var followUpBehavior = ComposerFollowUp.initial
     @AppStorage(SideThreadOpenTarget.key) private var sideThreadOpenTarget = SideThreadOpenTarget.initial
@@ -370,31 +368,6 @@ struct SettingsView: View {
             }
         case .browser:
             BrowserSettingsView(defaults: browserDefaults, draft: $browserDraft, settingsFocus: $focus)
-        case .labs:
-            SettingsSection("Beta") {
-                SettingsRow("Boring sidebar (group by project)",
-                            description: "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.") {
-                    SettingsSwitch("Boring sidebar (group by project)", isOn: $groupByProject)
-                        .settingsTarget(.groupByProject, focus: $focus)
-                } detail: {
-                    // T3 Code nests this under the boring sidebar and shows it only while that is on.
-                    if groupByProject {
-                        SettingsRow("Two-line folder rows",
-                                    description: "Show folder threads on two lines: the title, then the agent.",
-                                    nested: true) {
-                            SettingsSwitch("Two-line folder rows", isOn: $folderRowsMultiline)
-                                .settingsTarget(.folderRowsMultiline, focus: $focus)
-                        }
-                        .padding(.leading, 12)
-                        .overlay(alignment: .leading) {
-                            Rectangle().fill(palette.border.opacity(0.6)).frame(width: 2)
-                        }
-                        // The detail slot already sits 12 below the row; T3 Code leaves 8.
-                        .padding(.top, -4)
-                        .padding(.bottom, 8)
-                    }
-                }
-            }
         case .archived:
             ArchivedThreadsSettingsView(model: model, projectID: request.projectID, checkout: $archiveCheckout,
                                         settingsFocus: $focus)
