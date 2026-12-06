@@ -81,7 +81,7 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 const loadPi = () => import("@earendil-works/pi-coding-agent");
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-const { emit, close: closeOutput } = createWorkerOutput(write);
+const { emit, close: closeOutput, setResponseStreaming } = createWorkerOutput(write, { keepsReplyAcrossHistory: true });
 const contextReporter = createContextUsageReporter(emit);
 // Agents sign in on their own; nothing of the app's needs removing from what they say.
 const redact = (text) => text;
@@ -414,6 +414,7 @@ async function prompt(command) {
   const controller = new AbortController();
   const run = { id: turnID, mode: "waiting", cancelled: false, controller };
   active = run;
+  setResponseStreaming(command.responseStreaming);
   let error;
   let reply = "";
   try {

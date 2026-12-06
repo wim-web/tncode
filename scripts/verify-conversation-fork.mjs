@@ -153,14 +153,17 @@ async function verifyInterruptedForks() {
   for (const [reason, mode] of [["aborted", "hold"], ["error", "network_error"], ["length", "length"]]) {
     replyMode = mode;
     const turnID = prompt(`Question before ${reason}`);
-    const partial = await receive("partial");
+    // T3 Code's paragraph streaming shows the held reply once it has been idle; a reply that ends at once comes only
+    // with the turn's history.
+    const partial = reason === "aborted" ? await receive("partial") : undefined;
     if (reason === "aborted") send({ type: "cancel", turnID });
     const finished = await receive("finished");
     assert.equal(finished.turnID, turnID);
     if (reason === "error") assert(finished.error);
     const origin = finished.messages.at(-1);
     assert.equal(origin.role, "assistant");
-    assert(origin.text && origin.text === partial.text);
+    assert.match(origin.text, /^Reply \d+$/);
+    if (partial) assert.equal(origin.text, partial.text);
     assert.equal(origin.incompleteReply, reason === "length" ? "truncated" : "interrupted");
     assert.equal(origin.canFork, false);
 

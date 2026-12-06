@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Settings → Threads (T3 Code's ThreadsSettingsPanel): New projects, New threads and Snooze.
-/// The scope sentence picks All projects or one project; New threads then edits that project's override.
+/// Settings → Threads (T3 Code's ThreadsSettingsPanel): New projects, New threads, Snooze and Text generation.
+/// The scope sentence picks All projects or one project; New threads and Text generation then edit that project's
+/// override.
 struct ThreadsSettingsView: View {
     @ObservedObject var model: WorkspaceModel
     @ObservedObject var request: SettingsRequest
@@ -42,6 +43,11 @@ struct ThreadsSettingsView: View {
             if project == nil {
                 ThreadPullRequestSettingsView(model: model, settingsFocus: settingsFocus)
                 SnoozeOptionsSettingsView(model: model, settingsFocus: settingsFocus)
+            }
+            // T3 Code's section also has the text generation model and thread title instructions, which tncode does
+            // not have.
+            SettingsSection("Text generation") {
+                ResponseStreamingRow(model: model, project: project, settingsFocus: settingsFocus)
             }
         }
     }
@@ -290,6 +296,49 @@ private struct DefaultPermissionsRow: View {
                 try model.updateToolPermission(permission, forProject: project.id)
             } else {
                 try model.updateDefaultToolPermission(permission)
+            }
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// "Response streaming": how replies show while the agent writes them, for All projects or one project.
+private struct ResponseStreamingRow: View {
+    @ObservedObject var model: WorkspaceModel
+    let project: Project?
+    var settingsFocus: FocusState<SettingsFocus?>.Binding
+    @State private var error: String?
+
+    private var value: ResponseStreamingMode { model.workspace.responseStreaming(forProject: project?.id) }
+    private var canReset: Bool {
+        project.map { $0.responseStreamingMode != nil } ?? (model.workspace.responseStreamingMode != nil)
+    }
+
+    var body: some View {
+        SettingsRow("Response streaming", description: value.summary,
+                    reset: !canReset ? nil :
+                        SettingsResetButton("Reset response streaming to default", id: "reset-response-streaming") {
+                            set(nil)
+                        }) {
+            T3Select("Response streaming", selection: Binding(get: { value }, set: { set($0) }),
+                     options: ResponseStreamingMode.allCases.map { ($0, $0.title) }, width: 224,
+                     optionIdentifier: { "response-streaming-\($0.rawValue)" })
+                .settingsTarget(.responseStreaming, focus: settingsFocus)
+                .accessibilityIdentifier("response-streaming")
+        } detail: {
+            if let error { SettingsMessage(error) }
+        }
+    }
+
+    /// Nil returns a project to All projects, or All projects to Show finished paragraphs.
+    private func set(_ mode: ResponseStreamingMode?) {
+        do {
+            if let project {
+                try model.updateResponseStreamingMode(mode, forProject: project.id)
+            } else {
+                try model.updateResponseStreamingMode(mode ?? .initial)
             }
             error = nil
         } catch {

@@ -91,6 +91,7 @@ enum SettingsAnchor: String {
     case terminalCloseConfirmation = "terminal-close-confirmation"
     case archive
     case snoozeOptions = "snooze-options"
+    case responseStreaming = "response-streaming"
     case proactivePullRequestPanels = "proactive-pull-request-panels"
     case autoSettleOnMerge = "auto-settle-merged-threads"
     case autoSettleInactivity = "auto-settle-inactive-threads"
@@ -400,7 +401,7 @@ struct SettingsSearch {
         .init(page: .model, anchor: .apiKey, title: "API key", keywords: "provider credentials authentication keychain"),
         .init(page: .model, anchor: .compactIdleThreads, title: "Compact idle threads",
               keywords: "claude context compaction idle cache tokens usage summary resume"),
-        .init(page: .threads, title: "Threads", keywords: "new projects new threads snooze"),
+        .init(page: .threads, title: "Threads", keywords: "new projects new threads snooze text generation"),
         .init(page: .threads, anchor: .addProjectStartsIn, title: "Add project starts in",
               keywords: "base directory folder browser path home"),
         .init(page: .threads, anchor: .defaultModel, title: "Default model",
@@ -419,6 +420,8 @@ struct SettingsSearch {
               keywords: "keep open pull request exclude idle inactivity settle"),
         .init(page: .threads, anchor: .snoozeOptions, title: "Snooze options",
               keywords: "snooze presets times later tonight tomorrow next week remind"),
+        .init(page: .threads, anchor: .responseStreaming, title: "Response streaming",
+              keywords: "text generation reply answer stream paragraphs live typing wait full response turn"),
         .init(page: .browser, title: "Browser", keywords: "web preview browsing"),
         .init(page: .browser, anchor: .searchEngine, title: "Search engine",
               keywords: "address bar duckduckgo google bing brave kagi ecosia custom url"),

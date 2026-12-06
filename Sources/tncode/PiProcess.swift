@@ -310,6 +310,8 @@ struct SendPrompt: Encodable {
     /// A fork's merged-back conversation, which this turn reads ahead of the user's text. The transcript keeps only
     /// the text.
     var contextHandoff: PiContextHandoff?
+    /// How the turn's reply streams (Sidecar/worker-output.mjs), read when it starts as T3 Code reads it.
+    var responseStreaming: ResponseStreamingMode?
 }
 
 /// T3 Code's fork_delta_context handoff for one turn: the context block, and the fork that read_thread may open

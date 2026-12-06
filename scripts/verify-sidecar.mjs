@@ -192,12 +192,14 @@ try {
       complete(response);
     }
   });
-  assert.deepEqual(partials, ["First", "First answer."]);
+  // T3 Code's paragraph streaming: text with no finished paragraph shows once it has been idle, and the finished
+  // reply arrives with the history instead of as another partial.
+  assert.deepEqual(partials, ["First"]);
   assert.equal(sent.error, undefined);
   const expected = [["user", "First prompt"], ["assistant", "First answer."]];
   assert.deepEqual(transcript(sent.messages), expected);
   await close(first);
-  console.log("PASS first send emitted two partial updates before completion");
+  console.log("PASS first send showed its idle text before completion and the reply with the history");
   assert.equal(first.contextUsage?.maxTokens, 8192, "Pi reports the model's context window");
   assert(first.contextUsage.usedTokens > 0, "Pi reports the tokens in the context after a reply");
   assert.equal(first.contextUsage.autoCompactThreshold, undefined, "T3 Code reports no auto-compact threshold for Pi");
