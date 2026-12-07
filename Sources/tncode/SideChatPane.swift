@@ -185,7 +185,10 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
                                                partial: partial, expandedProgress: expandedProgress))
                 }
             }
-            .onChange(of: messages.last?.id, initial: true) { _, _ in
+            .onChange(of: threadID, initial: true) { _, _ in
+                reader.scrollTo(bottom)
+            }
+            .onChange(of: messages.last?.id) { _, _ in
                 if !transcriptSelection.holdsScrollPosition { reader.scrollTo(bottom) }
             }
             .onChange(of: partial) { _, _ in

@@ -5,6 +5,60 @@ import XCTest
 
 @MainActor
 final class TranscriptSelectionTests: XCTestCase {
+    func testFollowingNewContentTracksUserScrollsInTheOpenTranscript() throws {
+        _ = NSApplication.shared
+        let owner = TranscriptSelectionController()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        func transcript(thread: UUID, partial: String) -> some View {
+            ScrollView {
+                LazyVStack {
+                    Color.clear.frame(height: 900)
+                }
+                .background {
+                    TranscriptSelectionSurface(owner: owner, thread: thread, bottomInset: 0, pasteboard: board,
+                                               document: .init(messages: [], partial: partial, expandedProgress: []))
+                }
+            }
+        }
+        let thread = UUID()
+        let host = NSHostingView(rootView: transcript(thread: thread, partial: "Hello"))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        host.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(owner.surface?.enclosingScrollView)
+        let document = try XCTUnwrap(scroll.documentView)
+        // A windowless SwiftUI scroll view creates the native views but leaves their frames at zero.
+        scroll.frame = host.bounds
+        document.setFrameSize(NSSize(width: 300, height: 900))
+
+        func userScroll(_ distance: CGFloat) {
+            let bottom = document.bounds.maxY - scroll.contentView.bounds.height
+            let y = document.isFlipped ? bottom - distance : document.bounds.minY + distance
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        }
+        userScroll(80)
+        XCTAssertTrue(owner.holdsScrollPosition)
+        host.rootView = transcript(thread: thread, partial: "Hello world")
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(owner.holdsScrollPosition)
+        userScroll(2)
+        XCTAssertTrue(owner.holdsScrollPosition)
+        userScroll(0)
+        XCTAssertFalse(owner.holdsScrollPosition)
+        userScroll(2)
+        XCTAssertFalse(owner.holdsScrollPosition)
+
+        document.setFrameSize(NSSize(width: 300, height: 1100))
+        XCTAssertGreaterThan(document.bounds.height, 900)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: NSScrollView())
+        XCTAssertFalse(owner.holdsScrollPosition)
+        userScroll(100)
+        host.rootView = transcript(thread: UUID(), partial: "")
+        host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(owner.holdsScrollPosition)
+    }
+
     func testCopiesVisibleRangeInEitherDirectionIncludingOffscreenRows() {
         let messages: [ChatMessage] = [
             .init(id: "q", role: .user, text: "前🇯🇵質問"),
