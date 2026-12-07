@@ -166,16 +166,16 @@ enum PiEvent: Decodable {
         case .modelCatalog:
             let models = try fields.decode([String: [String: String]].self, forKey: .models)
             let levels = try fields.decodeIfPresent([String: [String: [String]]].self, forKey: .thinkingLevels) ?? [:]
-            self = .modelCatalog(Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { provider in
-                models[provider.rawValue].map { (provider, $0) }
-            }), thinkingLevels: Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { provider in
-                levels[provider.rawValue].map { models in
+            self = .modelCatalog(Dictionary(models.compactMap { route, models in
+                Provider(rawValue: route).map { ($0, models) }
+            }) { first, _ in first }, thinkingLevels: Dictionary(levels.compactMap { route, models in
+                Provider(rawValue: route).map { provider in
                     (provider, models.mapValues { levels in
                         levels.compactMap(ModelSettings.ThinkingLevel.init(rawValue:))
                             .filter(ModelSettings.ThinkingLevel.piLevels.contains)
                     })
                 }
-            }))
+            }) { first, _ in first })
         case .ready:
             let capabilities = try decoder.container(keyedBy: Capability.self)
             // A command Pi adds later with a source this app does not know is left out, not the whole list.

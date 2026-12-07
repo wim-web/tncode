@@ -180,8 +180,8 @@ enum ProviderLimitsEvent: Decodable {
 extension Provider {
     /// The provider ID on a limits event from either sidecar.
     var limitsSource: String? {
-        switch self {
-        case .codex, .claude, .copilot: rawValue
+        if isAgent { return rawValue }
+        return switch self {
         case .piCodex, .piAnthropic, .piCopilot: piProviderID
         default: nil
         }
@@ -232,7 +232,7 @@ final class ProviderLimitsStore: ObservableObject {
     }
 
     func refresh(_ piProviders: [Provider], agents: [AgentProbeRequest.Agent] = [], automatic: Bool) {
-        let pi = Provider.piInstances.filter { $0.limitsSource != nil && piProviders.contains($0) }
+        let pi = Provider.legacyPiInstances.filter { $0.limitsSource != nil && piProviders.contains($0) }
         let previous = requested
         requested = [.pi: .pi(pi)]
         for agent in agents { requested[.agent(agent.provider)] = .agent(agent) }

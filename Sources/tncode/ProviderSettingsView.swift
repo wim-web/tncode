@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 /// Settings → Providers, after T3 Code's ProviderSettingsPanel: the instance list beside the selected instance's
@@ -17,7 +18,8 @@ struct ProviderSettingsView: View {
         self.model = model
         self.settingsFocus = settingsFocus
         let current = initial ?? model.effectiveModel.provider
-        _selected = State(initialValue: Provider.instanceOrder.contains(current) ? current : .piCodex)
+        let order = model.instanceOrder
+        _selected = State(initialValue: order.contains(current) ? current : model.piInstances.first ?? order[0])
     }
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
@@ -104,11 +106,12 @@ struct ProviderSettingsView: View {
         }
     }
 
-    /// The agents that run on their own program, then Pi's accounts, each under its heading.
+    /// The agents that run on their own program, then the Pi providers added from Pi's catalog, each under its
+    /// heading. Add provider closes the Pi list, as T3 Code's Add provider follows its instances.
     @ViewBuilder
     private var instanceList: some View {
         let groups: [(title: String, providers: [Provider])] = [
-            (String(localized: "Agents"), Provider.agentInstances), ("Pi", Provider.piInstances),
+            (String(localized: "Agents"), Provider.agentInstances), ("Pi", model.piInstances),
         ]
         let rows = VStack(alignment: .leading, spacing: 0) {
             ForEach(groups, id: \.title) { group in
@@ -126,6 +129,15 @@ struct ProviderSettingsView: View {
                     }
                 }
             }
+            Rectangle().fill(palette.border.opacity(0.5)).frame(height: 1)
+            AddPiProviderRow(model: model) { provider in
+                do {
+                    try model.addPiProvider(provider)
+                    selected = provider
+                } catch {
+                    model.error = error.localizedDescription
+                }
+            }
         }
         if sideBySide {
             ScrollView { rows }.scrollIndicators(.never)
@@ -135,7 +147,9 @@ struct ProviderSettingsView: View {
     }
 
     private var editor: some View {
-        ProviderInstanceEditor(model: model, provider: selected, settingsFocus: settingsFocus)
+        ProviderInstanceEditor(model: model, provider: selected, settingsFocus: settingsFocus) {
+            selected = model.piInstances.first ?? Provider.agentInstances[0]
+        }
             .id(selected)
             .padding(.vertical, 16)
             .environment(\.settingsFlatGroups, true)
@@ -237,6 +251,210 @@ private struct ProviderInstanceListRow: View {
     }
 }
 
+/// The Pi list's last row: opens Pi's catalog to add one of its providers, as T3 Code's Add provider.
+private struct AddPiProviderRow: View {
+    @ObservedObject var model: WorkspaceModel
+    let add: (Provider) -> Void
+    @State private var open = false
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        Button { open = true } label: {
+            HStack(spacing: 12) {
+                LucideIcon(.plus, size: 16)
+                    .frame(width: 20, height: 20)
+                Text("Add provider")
+                    .t3Font(size: 14, weight: .medium)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(palette.foreground.opacity(hovering || open ? 1 : 0.8))
+            .padding(.horizontal, 16)
+            .frame(minHeight: 48)
+            .background(hovering || open ? palette.muted.opacity(0.25) : .clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .t3Popup(isPresented: $open, placement: T3PopupPlacement(side: .bottom, align: .start)) {
+            AddPiProviderMenu(model: model, dismiss: { open = false }) { provider in
+                open = false
+                add(provider)
+            }
+        }
+        .accessibilityIdentifier("add-provider")
+    }
+}
+
+/// Pi's providers to add, searched by name: each sign-in, each API key under its provider's name, and a local
+/// endpoint. A row already in the list says so and selects it.
+private struct AddPiProviderMenu: View {
+    @ObservedObject var model: WorkspaceModel
+    let dismiss: () -> Void
+    let pick: (Provider) -> Void
+    @State private var query = ""
+    @State private var highlighted: Int? = 0
+    @State private var listHeight: CGFloat = 360
+    @FocusState private var searching: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    private struct Item: Identifiable {
+        let provider: Provider
+        let name: String
+        var id: String { provider.rawValue }
+    }
+
+    private var sections: [(title: LocalizedStringKey, items: [Item])] {
+        let addable = model.addablePiInstances
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        // ChatGPT, Claude and GitHub Copilot, and OpenAI and Anthropic's keys, lead as tncode listed them.
+        func ordered(_ items: [Item]) -> [Item] {
+            items.sorted { left, right in
+                let lhs = Provider.legacyPiInstances.firstIndex(of: left.provider) ?? .max
+                let rhs = Provider.legacyPiInstances.firstIndex(of: right.provider) ?? .max
+                return lhs != rhs ? lhs < rhs : left.name.localizedStandardCompare(right.name) == .orderedAscending
+            }.filter { item in
+                needle.isEmpty || item.name.localizedCaseInsensitiveContains(needle)
+                    || (item.provider.piCatalogID ?? "").localizedCaseInsensitiveContains(needle)
+            }
+        }
+        let signIns = ordered(addable.signIns.map { Item(provider: $0, name: $0.label) })
+        let keys = ordered(addable.apiKeys.map { provider in
+            Item(provider: provider, name: provider.piAPIKeyProviderID.flatMap { model.piCatalog.provider($0)?.name } ?? provider.label)
+        })
+        let local = ordered(addable.local.map { Item(provider: $0, name: $0.label) })
+        return [("Sign in", signIns), ("API key", keys), ("Local", local)].filter { !$0.items.isEmpty }
+    }
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let sections = sections
+        let items = sections.flatMap(\.items)
+        let added = Set(model.piInstances)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                LucideIcon(.search, size: 16).foregroundStyle(palette.mutedForeground.opacity(0.55))
+                TextField(text: $query, prompt: Text("Search providers…")) { Text("Search providers…") }
+                    .textFieldStyle(.plain)
+                    .labelsHidden()
+                    .t3Font(size: 14)
+                    .foregroundStyle(palette.foreground)
+                    .focused($searching)
+                    .accessibilityIdentifier("add-provider-search")
+            }
+            .frame(height: 26)
+            .padding(.bottom, 6)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(searching ? palette.ring : palette.border.opacity(0.7)).frame(height: 1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            if items.isEmpty {
+                Text("No providers found.")
+                    .t3Font(size: 14)
+                    .foregroundStyle(palette.mutedForeground)
+                    .frame(maxWidth: .infinity)
+                    .padding(8)
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                                Text(section.title)
+                                    .t3Font(size: 12, weight: .medium)
+                                    .foregroundStyle(palette.mutedForeground)
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, 8)
+                                    .padding(.bottom, 2)
+                                    .accessibilityAddTraits(.isHeader)
+                                ForEach(section.items) { item in
+                                    let index = items.firstIndex { $0.id == item.id } ?? 0
+                                    row(item, index: index, added: added.contains(item.provider), palette: palette)
+                                }
+                            }
+                        }
+                        .padding(4)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = min($0, 360) }
+                    }
+                    .frame(height: listHeight)
+                    .onChange(of: highlighted) { _, index in
+                        if let index, items.indices.contains(index) { reader.scrollTo(items[index].id) }
+                    }
+                }
+            }
+        }
+        .frame(width: 320, alignment: .leading)
+        .t3PopupSurface()
+        .onChange(of: query) { _, _ in highlighted = 0 }
+        .task { searching = true }
+        .background {
+            WindowKeyMonitor(handle: handleKey)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityIdentifier("add-provider-menu")
+    }
+
+    private func row(_ item: Item, index: Int, added: Bool, palette: T3Palette) -> some View {
+        Button { pick(item.provider) } label: {
+            HStack(spacing: 8) {
+                ProviderInstanceIcon(provider: item.provider)
+                Text(verbatim: item.name)
+                    .t3Font(size: 14)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if added {
+                    Text("Added")
+                        .t3Font(size: 12)
+                        .foregroundStyle(palette.mutedForeground.opacity(0.7))
+                }
+            }
+            .foregroundStyle(palette.foreground)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(minHeight: 30)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(highlighted == index ? palette.itemHighlight : .clear, in: RoundedRectangle(cornerRadius: 4))
+            .contentShape(RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { highlighted = index } else if highlighted == index { highlighted = nil }
+        }
+        .accessibilityLabel(Text(verbatim: item.name))
+        .accessibilityValue(added ? Text("Added") : Text(verbatim: ""))
+        .accessibilityIdentifier("add-provider-\(item.provider.rawValue)")
+        .id(item.id)
+    }
+
+    private func handleKey(_ event: NSEvent, in window: NSWindow) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option])
+        guard modifiers.isEmpty else { return false }
+        if (window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return false }
+        let items = sections.flatMap(\.items)
+        switch Int(event.keyCode) {
+        case kVK_DownArrow:
+            guard !items.isEmpty else { return true }
+            highlighted = min((highlighted ?? -1) + 1, items.count - 1)
+        case kVK_UpArrow:
+            guard !items.isEmpty else { return true }
+            highlighted = max((highlighted ?? items.count) - 1, 0)
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            if !event.isARepeat, let highlighted, items.indices.contains(highlighted) { pick(items[highlighted].provider) }
+        case kVK_Tab:
+            dismiss()
+        default:
+            return false
+        }
+        return true
+    }
+}
+
 /// 6pt status dot: success, warning or destructive.
 struct ProviderStatusDot: View {
     let key: ProviderInstanceStatus.Key
@@ -287,6 +505,8 @@ private struct ProviderInstanceEditor: View {
     @ObservedObject var model: WorkspaceModel
     let provider: Provider
     var settingsFocus: FocusState<SettingsFocus?>.Binding
+    /// After Remove provider takes this Pi row out of the list.
+    let removed: () -> Void
     @State private var error: String?
 
     private var preferences: ProviderPreferences { model.workspace.preferences(for: provider) }
@@ -331,6 +551,31 @@ private struct ProviderInstanceEditor: View {
             setup
             runtime
             ProviderModelsSection(model: model, provider: provider, update: update)
+            if !provider.isAgent { removeSection }
+        }
+    }
+
+    /// Takes a Pi row out of the list, with its settings and saved API key. A default model's row stays.
+    private var removeSection: some View {
+        let inUse = model.defaultModelUses(provider)
+        return SettingsSection("Remove") {
+            SettingsRow("Remove provider", description: inUse
+                        ? "A default model uses this provider. Choose another default model first."
+                        : provider.authKind == .apiKey
+                        ? "Removes it from this list and deletes its saved API key. Threads on it keep running."
+                        : "Removes it from this list. Threads on it keep running, and a saved sign-in stays in Pi.") {
+                Button("Remove") {
+                    do {
+                        try model.removePiProvider(provider)
+                        removed()
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+                .buttonStyle(T3SmallButtonStyle(kind: .destructiveOutline))
+                .disabled(inUse)
+                .accessibilityIdentifier("remove-provider")
+            }
         }
     }
 
@@ -343,7 +588,11 @@ private struct ProviderInstanceEditor: View {
             }
         case .apiKey:
             SettingsSection("Setup") {
-                ProviderAPIKeyRow(model: model, provider: provider, settingsFocus: settingsFocus)
+                if provider.asksOnlyForKey {
+                    ProviderAPIKeyRow(model: model, provider: provider, settingsFocus: settingsFocus)
+                } else {
+                    ProviderGuidedKeyRow(model: model, provider: provider, settingsFocus: settingsFocus)
+                }
             }
         case .customEndpoint, .agentCLI:
             // Codex, Claude and GitHub Copilot sign in with their own CLI, as in T3 Code.
@@ -390,7 +639,7 @@ private struct ProviderInstanceEditor: View {
                 launchArgumentsRow
             }
         case .agentCLI:
-            AgentRuntimeSection(provider: provider, preferences: preferences, update: update)
+            AgentRuntimeSection(model: model, provider: provider, preferences: preferences, update: update)
         default:
             SettingsSection("Runtime") {
                 launchArgumentsRow
@@ -438,9 +687,10 @@ struct ProviderAdvancedSettingsView: View {
 }
 
 /// Runtime of an agent's own program, as T3 Code's provider settings form: Binary path, its home folder (Codex
-/// and Claude), Claude's Auto-compact after and Compact idle threads, and Launch arguments. Changes apply to threads
-/// opened afterwards and to the next status check.
+/// and Claude), Claude's Auto-compact after and Compact idle threads, OpenCode's Server URL and Server password, and
+/// Launch arguments (not OpenCode's). Changes apply to threads opened afterwards and to the next status check.
 private struct AgentRuntimeSection: View {
+    @ObservedObject var model: WorkspaceModel
     let provider: Provider
     let preferences: ProviderPreferences
     let update: ((inout ProviderPreferences) -> Void) -> Void
@@ -449,6 +699,7 @@ private struct AgentRuntimeSection: View {
         switch provider {
         case .codex: String(localized: "Path to the Codex binary used by this instance.")
         case .claude: String(localized: "Path to the Claude binary used by this instance.")
+        case .opencode: String(localized: "Path to the OpenCode binary.")
         default: String(localized: "Path to the GitHub Copilot binary used by this instance.")
         }
     }
@@ -465,6 +716,7 @@ private struct AgentRuntimeSection: View {
         switch provider {
         case .codex: "codex"
         case .claude: "claude"
+        case .opencode: "opencode"
         default: "copilot"
         }
     }
@@ -514,13 +766,71 @@ private struct AgentRuntimeSection: View {
                         .accessibilityIdentifier("provider-idle-compaction")
                 }
             }
-            SettingsDivider()
-            SettingsRow("Launch arguments", description: argumentsDescription) {
-                SettingsDraftField("Launch arguments", value: preferences.launchArgs ?? "",
-                                   placeholder: provider == .claude ? String(localized: "e.g. --chrome") : "",
-                                   width: 224) { value in update { $0.launchArgs = value } }
-                    .accessibilityIdentifier("provider-launch-arguments")
+            if provider == .opencode {
+                SettingsDivider()
+                SettingsRow("Server URL", description: String(localized: "Leave blank to let tncode spawn the server when needed.")) {
+                    SettingsDraftField("Server URL", value: preferences.serverUrl ?? "", placeholder: "http://127.0.0.1:4096",
+                                       width: 224) { value in update { $0.serverUrl = value } }
+                        .accessibilityIdentifier("provider-server-url")
+                }
+                SettingsDivider()
+                AgentServerPasswordRow(model: model, provider: provider)
+            } else {
+                SettingsDivider()
+                SettingsRow("Launch arguments", description: argumentsDescription) {
+                    SettingsDraftField("Launch arguments", value: preferences.launchArgs ?? "",
+                                       placeholder: provider == .claude ? String(localized: "e.g. --chrome") : "",
+                                       width: 224) { value in update { $0.launchArgs = value } }
+                        .accessibilityIdentifier("provider-launch-arguments")
+                }
             }
+        }
+    }
+}
+
+/// OpenCode's Server password, as T3 Code's secret setting: kept in the Keychain apart from the workspace, saved on
+/// Return or when focus leaves, and × clears it.
+private struct AgentServerPasswordRow: View {
+    @ObservedObject var model: WorkspaceModel
+    let provider: Provider
+    @State private var error: String?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let saved = model.hasServerPassword(provider)
+        SettingsRow("Server password", description: String(localized: "Stored separately in Keychain.")) {
+            SettingsDraftField("Server password", value: "",
+                               placeholder: saved ? String(localized: "Stored secret, enter a new value to replace")
+                                                  : String(localized: "Optional"),
+                               width: 224, secure: true) { value in
+                attempt { try model.saveServerPassword(provider, value) }
+            }
+            .accessibilityIdentifier("provider-server-password")
+            if saved {
+                Button {
+                    attempt { try model.removeServerPassword(provider) }
+                } label: {
+                    Image(systemName: "xmark").t3Font(size: 12, weight: .medium)
+                }
+                .buttonStyle(T3IconButtonStyle(size: 28, foreground: palette.destructiveForeground,
+                                               hoverFill: palette.destructive.opacity(0.1)))
+                .help(Text("Clear \(String(localized: "Server password"))"))
+                .accessibilityLabel(Text("Clear \(String(localized: "Server password"))"))
+                .accessibilityIdentifier("remove-server-password")
+            }
+        } detail: {
+            if let error { SettingsMessage(error).accessibilityIdentifier("server-password-error") }
+        }
+    }
+
+    private func attempt(_ change: () throws -> Void) {
+        do {
+            try change()
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }
@@ -567,6 +877,7 @@ private struct ProviderAccountRow: View {
     @State private var answer = ""
     @Environment(\.t3Typography) private var typography
 
+    /// Pi lets ChatGPT and Claude choose between the browser and a code; tncode answers that from this select.
     private var supportsCode: Bool { [.piCodex, .piAnthropic].contains(provider) }
     private var signedIn: Bool { model.piLogins.profiles().contains { $0.provider == provider } }
     private var enabled: Bool { model.workspace.preferences(for: provider).isEnabled }
@@ -622,46 +933,13 @@ private struct ProviderAccountRow: View {
                     .textSelection(.enabled)
                     .accessibilityIdentifier("provider-login-device-code")
             }
-            if let prompt = signIn.instructions?.prompt { promptView(prompt) }
+            ProviderLoginSteps(signIn: signIn, answer: $answer)
             if let message = signIn.error {
                 SettingsMessage(message).accessibilityIdentifier("provider-login-error")
             }
         }
         .onDisappear { signIn.cancel() }
         .onChange(of: signIn.instructions?.prompt?.id) { _, _ in answer = "" }
-    }
-
-    @ViewBuilder
-    private func promptView(_ prompt: ProviderLoginPrompt) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(prompt.kind == .manual_code
-                 ? String(localized: "If the final localhost page does not load, paste its full URL here.")
-                 : prompt.message)
-                .t3Font(size: 14)
-            if prompt.kind == .select {
-                HStack(spacing: 6) {
-                    ForEach(prompt.options ?? []) { option in
-                        Button(option.label) { signIn.answer(prompt, with: option.id) }
-                    }
-                }
-            } else {
-                if prompt.kind == .text {
-                    TextField(prompt.placeholder ?? "", text: $answer)
-                        .accessibilityIdentifier("provider-login-input")
-                } else {
-                    SecureField("", text: $answer)
-                        .accessibilityIdentifier("provider-login-input")
-                }
-                Button("Continue") {
-                    let value = answer
-                    answer = ""
-                    signIn.answer(prompt, with: value)
-                }
-                .disabled(prompt.kind != .text && answer.trimmingCharacters(in: .whitespaces).isEmpty)
-                .accessibilityIdentifier("provider-login-answer")
-            }
-        }
-        .padding(.vertical, 8)
     }
 
     private func begin() {
@@ -721,6 +999,122 @@ private struct ProviderAPIKeyRow: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+/// What Pi shows while it signs in or takes an API key: its notes with their links, then its question as a field,
+/// a secret field or a choice.
+private struct ProviderLoginSteps: View {
+    @ObservedObject var signIn: ProviderSignIn
+    @Binding var answer: String
+
+    var body: some View {
+        if let instructions = signIn.instructions {
+            ForEach(Array(instructions.notes.enumerated()), id: \.offset) { _, note in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: note.message).t3Font(size: 14)
+                    ForEach(note.links ?? [], id: \.url) { link in
+                        Link(link.label ?? link.url.absoluteString, destination: link.url).t3Font(size: 12)
+                    }
+                }
+                .accessibilityIdentifier("provider-login-note")
+            }
+            if let prompt = instructions.prompt { promptView(prompt) }
+        }
+    }
+
+    private func promptView(_ prompt: ProviderLoginPrompt) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(prompt.kind == .manual_code
+                 ? String(localized: "If the final localhost page does not load, paste its full URL here.")
+                 : prompt.message)
+                .t3Font(size: 14)
+            if prompt.kind == .select {
+                HStack(spacing: 6) {
+                    ForEach(prompt.options ?? []) { option in
+                        Button(option.label) { signIn.answer(prompt, with: option.id) }
+                    }
+                }
+            } else {
+                if prompt.kind == .text {
+                    TextField(prompt.placeholder ?? "", text: $answer)
+                        .accessibilityIdentifier("provider-login-input")
+                } else {
+                    SecureField("", text: $answer)
+                        .accessibilityIdentifier("provider-login-input")
+                }
+                Button("Continue") {
+                    let value = answer
+                    answer = ""
+                    signIn.answer(prompt, with: value)
+                }
+                .disabled(prompt.kind != .text && answer.trimmingCharacters(in: .whitespaces).isEmpty)
+                .accessibilityIdentifier("provider-login-answer")
+            }
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+/// An API key instance whose Pi entry asks more than a key, such as Amazon Bedrock (bearer token, AWS profile or the
+/// AWS credential chain) or Cloudflare (account and key): Pi's own questions, saved to the Keychain at the end.
+private struct ProviderGuidedKeyRow: View {
+    @ObservedObject var model: WorkspaceModel
+    let provider: Provider
+    var settingsFocus: FocusState<SettingsFocus?>.Binding
+    @StateObject private var signIn = ProviderSignIn()
+    @State private var answer = ""
+    @State private var error: String?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let saved = model.hasProviderKey(provider)
+        SettingsRow("Credentials", description: saved ? "Saved in Keychain. Projects using this provider share it."
+                                                      : "Pi asks what this provider needs, then tncode saves it in Keychain.") {
+            if signIn.instructions != nil {
+                Button("Cancel") { signIn.cancel() }
+                    .buttonStyle(T3SmallButtonStyle(kind: .ghost))
+                    .accessibilityIdentifier("provider-login-cancel")
+            } else {
+                Button(saved ? "Change" : "Set up") { begin() }
+                    .settingsTarget(.apiKey, focus: settingsFocus)
+                    .accessibilityIdentifier("provider-credentials-setup")
+                if saved {
+                    Button {
+                        do {
+                            try model.removeProviderKey(provider)
+                            error = nil
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
+                    } label: {
+                        Image(systemName: "xmark").t3Font(size: 12, weight: .medium)
+                    }
+                    .buttonStyle(T3IconButtonStyle(size: 28, foreground: palette.destructiveForeground,
+                                                   hoverFill: palette.destructive.opacity(0.1)))
+                    .help("Clear credentials")
+                    .accessibilityLabel("Clear credentials")
+                    .accessibilityIdentifier("remove-api-key")
+                }
+            }
+        } detail: {
+            ProviderLoginSteps(signIn: signIn, answer: $answer)
+            if let message = error ?? signIn.error {
+                SettingsMessage(message).accessibilityIdentifier("api-key-error")
+            }
+        }
+        .onDisappear { signIn.cancel() }
+        .onChange(of: signIn.instructions?.prompt?.id) { _, _ in answer = "" }
+    }
+
+    private func begin() {
+        answer = ""
+        error = nil
+        signIn.startAPIKey(provider, logins: model.piLogins) { credential in
+            try model.saveProviderCredential(provider, credential)
         }
     }
 }

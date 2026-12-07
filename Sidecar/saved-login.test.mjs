@@ -187,20 +187,22 @@ for (const { provider, access, model } of otherLoginRoutes) {
   });
 }
 
-test("A legacy worker publishes all four saved-login model catalogs", { timeout: 10_000 }, async (t) => {
+test("An API-key worker publishes only its own route's models", { timeout: 10_000 }, async (t) => {
   const pi = fixture(t);
   const worker = pi.start("open", { provider: "openai", model: "gpt-5-mini" });
   const { models } = await worker.receive("modelCatalog");
-  assert.deepEqual(models["pi:openai"], models.openai);
-  assert.deepEqual(models["pi:anthropic"], models.anthropic);
-  assert.equal(typeof models["pi:openai-codex"][codexModel], "string");
-  for (const route of ["pi:openai", "pi:anthropic", "pi:github-copilot"]) {
-    assert(Object.keys(models[route]).length > 0);
-  }
+  assert.deepEqual(Object.keys(models), ["openai"]);
+  assert.equal(typeof models.openai["gpt-5-mini"], "string");
   await worker.receive("ready");
   await worker.close();
   assert.deepEqual(pi.requestLog(), []);
   assert(!existsSync(pi.authPath));
+
+  // Any Pi provider with an API key opens on its "pi-key:" route.
+  const zen = pi.start("open", { provider: "pi-key:opencode", model: "kimi-k2.7-code" });
+  assert.deepEqual(Object.keys((await zen.receive("modelCatalog")).models), ["pi-key:opencode"]);
+  await zen.receive("ready");
+  await zen.close();
 });
 
 test("Saved-login routes fail closed with a missing profile, wrong account or stored API key", { timeout: 15_000 }, async (t) => {

@@ -2793,6 +2793,13 @@
 "Path to the Codex binary used by this instance." = "このインスタンスで使用する Codex バイナリのパスです。";
 "Path to the Claude binary used by this instance." = "このインスタンスで使用する Claude バイナリのパスです。";
 "Path to the GitHub Copilot binary used by this instance." = "このインスタンスで使用する GitHub Copilot バイナリのパスです。";
+"Path to the OpenCode binary." = "OpenCode バイナリのパスです。";
+"Server URL" = "サーバー URL";
+"Leave blank to let tncode spawn the server when needed." = "空欄にすると、必要なときに tncode がサーバーを起動します。";
+"Server password" = "サーバーのパスワード";
+"Stored separately in Keychain." = "キーチェーンに別に保存します。";
+"Optional" = "任意";
+"Enter the password on a single line." = "パスワードを 1 行で入力してください。";
 "Additional CLI arguments passed to codex app-server on session start." = "セッション開始時に codex app-server に渡す追加の CLI 引数です。";
 "Additional CLI arguments passed to copilot --acp on session start." = "セッション開始時に copilot --acp に渡す追加の CLI 引数です。";
 "Additional CLI arguments passed on session start." = "セッション開始時に渡す追加の CLI 引数です。";
@@ -3388,3 +3395,17 @@
 "1 more change on GitHub" = "GitHub に他 1 件の変更";
 "%lld more changes on GitHub" = "GitHub に他 %lld 件の変更";
 "Unable to load this HTML preview." = "この HTML プレビューを読み込めません。";
+
+/* Settings › Providers: Pi's providers from its catalog */
+"%@ (API key)" = "%@（API キー）";
+"Add provider" = "プロバイダーを追加";
+"Search providers…" = "プロバイダーを検索…";
+"No providers found." = "プロバイダーが見つかりません。";
+"Remove provider" = "プロバイダーを外す";
+"A default model uses this provider. Choose another default model first." = "既定のモデルがこのプロバイダーを使っています。先に既定のモデルを変えてください。";
+"Removes it from this list and deletes its saved API key. Threads on it keep running." = "この一覧から外し、保存した API キーを削除します。このプロバイダーのスレッドはそのまま動きます。";
+"Removes it from this list. Threads on it keep running, and a saved sign-in stays in Pi." = "この一覧から外します。このプロバイダーのスレッドはそのまま動き、保存したサインインは Pi に残ります。";
+"Pi asks what this provider needs, then tncode saves it in Keychain." = "Pi がこのプロバイダーに必要な項目を聞き、tncode がキーチェーンに保存します。";
+"Set up" = "設定する";
+"Change" = "変更";
+"Clear credentials" = "資格情報をクリア";

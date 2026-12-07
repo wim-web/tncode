@@ -22,6 +22,7 @@ import {
 import { createTncodeExtension, parseCompactCommand, sessionCommands } from "./tncode-extension.mjs";
 import { fileChangeTools, installToolApproval, toolPermissions } from "./tool-approval.mjs";
 import { createWorkerOutput } from "./worker-output.mjs";
+import { offeredThinkingLevels } from "./pi-models.mjs";
 const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = process.stderr.write.bind(process.stderr);
 
@@ -44,23 +45,10 @@ const {
   SessionManager,
   SettingsManager,
 } = await import("@earendil-works/pi-coding-agent");
-const { getSupportedThinkingLevels } = await import("@earendil-works/pi-ai");
 // Pi's `DEFAULT_THINKING_LEVEL`, for a thread that has not chosen an effort. Pi moves it to the nearest level the model offers.
 const defaultThinkingLevel = "medium";
 // T3 Code's `DEFAULT_TEXT_GENERATION_REASONING_EFFORT`: commit messages run cheaper than conversations.
 const defaultCommitThinkingLevel = "low";
-
-// The effort levels a model offers. Pi also counts a level it only sends as the next listed one, such as
-// minimal sent as low to ChatGPT models. The pickers leave those out: a thread saved with one shows the next
-// level up, as the app rounds a missing level, and that is the level Pi sends.
-function offeredThinkingLevels(model) {
-  const levels = getSupportedThinkingLevels(model);
-  const sent = (level) => model.thinkingLevelMap?.[level] ?? level;
-  return levels.filter((level, index) => {
-    const next = levels[index + 1];
-    return sent(level) === level || next !== sent(level) || sent(next) !== next;
-  });
-}
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const { emit, close: closeOutput, setResponseStreaming } = createWorkerOutput(write);
@@ -70,12 +58,21 @@ const contextReporter = createContextUsageReporter(emit);
 let turnCompactionTokens;
 const pendingCredentials = new Map();
 const redacted = "[API key removed]";
-const savedLoginProviders = new Map([
-  ["pi:openai", "openai"],
-  ["pi:openai-codex", "openai-codex"],
-  ["pi:anthropic", "anthropic"],
-  ["pi:github-copilot", "github-copilot"],
-]);
+// tncode's routes for Pi: "pi:<id>" is a Pi provider's saved sign-in, "pi-key:<id>" its API key in the Keychain
+// ("openai" and "anthropic" from before every Pi provider could be added), and "local" a loopback endpoint.
+const piProviderID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+function loginProviderFor(route) {
+  const id = typeof route === "string" && route.startsWith("pi:") ? route.slice(3) : undefined;
+  return id && piProviderID.test(id) ? id : undefined;
+}
+function apiKeyProviderFor(route) {
+  if (route === "openai" || route === "anthropic") return route;
+  const id = typeof route === "string" && route.startsWith("pi-key:") ? route.slice(7) : undefined;
+  return id && piProviderID.test(id) ? id : undefined;
+}
+function piProviderFor(route) {
+  return loginProviderFor(route) ?? apiKeyProviderFor(route) ?? route;
+}
 const savedLoginError = "Your saved sign-in is unavailable. Sign in again in Settings › Providers.";
 const oauthSecrets = new Set();
 let nextRequest = 0;
@@ -479,29 +476,44 @@ async function savedLoginStore(provider, profile) {
   };
 }
 
+// The Keychain holds a plain key, or for providers whose Pi entry asks more (Amazon Bedrock, Cloudflare and others)
+// the JSON of Pi's API-key credential: an optional key and the provider's settings.
+function storedCredential(value) {
+  if (typeof value !== "string" || !value) return;
+  if (!value.startsWith("{")) return { key: value };
+  try {
+    const { key, env } = JSON.parse(value);
+    if (key !== undefined && (typeof key !== "string" || !key)) return;
+    if (env !== undefined && (!env || typeof env !== "object" || Array.isArray(env) ||
+        Object.values(env).some((item) => typeof item !== "string"))) return;
+    return { key, env };
+  } catch {}
+}
+
 async function prepareCredential() {
   if (savedLogin) return Boolean(await savedLogin.read(savedLogin.provider));
-  credential = await requestCredential("read");
-  return Boolean(credential);
+  const stored = storedCredential(await requestCredential("read"));
+  credential = stored?.key;
+  return Boolean(stored);
 }
 
 async function modelRuntime(config) {
-  const loginProvider = savedLoginProviders.get(config.provider);
-  if ((!loginProvider && !["local", "openai", "anthropic"].includes(config.provider)) ||
+  const loginProvider = loginProviderFor(config.provider);
+  if ((!loginProvider && !apiKeyProviderFor(config.provider) && config.provider !== "local") ||
       typeof config.model !== "string" || !config.model.trim() ||
       !Number.isInteger(config.contextWindow) || config.contextWindow < 8192) {
     throw new Error("Choose a provider and enter a model ID in Settings.");
   }
   const credentials = {
     async read(provider) {
-      if (provider !== config.provider) return undefined;
-      const key = await requestCredential("read");
-      if (!key) return undefined;
-      credential = key;
-      return { type: "api_key", key };
+      if (provider !== piProviderFor(config.provider)) return undefined;
+      const stored = storedCredential(await requestCredential("read"));
+      if (!stored) return undefined;
+      credential = stored.key;
+      return { type: "api_key", ...stored };
     },
     async list() {
-      return await requestCredential("exists") ? [{ providerId: config.provider, type: "api_key" }] : [];
+      return await requestCredential("exists") ? [{ providerId: piProviderFor(config.provider), type: "api_key" }] : [];
     },
     async modify() { throw new Error("Credential updates belong to the macOS app"); },
     async delete() { throw new Error("Credential removal belongs to the macOS app"); },
@@ -515,7 +527,10 @@ async function modelRuntime(config) {
   });
   if (loginProvider) {
     const provider = runtime.getProvider(loginProvider);
+    if (!provider?.auth?.oauth) throw new Error("This Pi provider has no sign-in.");
     runtime.registerNativeProvider({ ...provider, auth: { oauth: provider.auth.oauth } });
+  } else if (config.provider !== "local" && !runtime.getProvider(piProviderFor(config.provider))?.auth?.apiKey) {
+    throw new Error("This Pi provider has no API key entry.");
   }
   if (config.provider === "local") localModel(runtime, config);
   guardModelStream(runtime);
@@ -523,7 +538,7 @@ async function modelRuntime(config) {
 }
 
 function configuredModel(runtime, config) {
-  const model = runtime.getModel(savedLoginProviders.get(config.provider) ?? config.provider, config.model);
+  const model = runtime.getModel(piProviderFor(config.provider), config.model);
   if (!model) throw new Error("This model is unavailable for the selected provider in the bundled Pi catalog.");
   return model;
 }
@@ -622,7 +637,8 @@ async function open(command) {
   }
 
   const runtime = await modelRuntime(config);
-  const routes = [["openai", "openai"], ["anthropic", "anthropic"], ...savedLoginProviders];
+  // The open thread's route; the app has every Pi provider's models from pi-catalog.mjs.
+  const routes = config.provider === "local" ? [] : [[config.provider, piProviderFor(config.provider)]];
   emit({
     type: "modelCatalog",
     models: Object.fromEntries(routes.map(([route, provider]) => [

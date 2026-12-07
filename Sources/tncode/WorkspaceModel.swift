@@ -291,9 +291,9 @@ final class WorkspaceModel: ObservableObject {
             do {
                 let account = ((try? effectiveModel.validated()) ?? effectiveModel).account
                 if composerCredential?.account != account {
-                    composerCredential = (account, try readCredential(account))
+                    composerCredential = (account, try credentialSecret(account))
                 }
-                if let key = composerCredential?.key, text.contains(key) {
+                if let key = composerCredential?.key, !key.isEmpty, text.contains(key) {
                     error = String(localized: "Enter your API key in Settings › Providers.")
                     guard !preserveDraftOnCredentialMatch else { return false }
                     text = ""
@@ -542,7 +542,7 @@ final class WorkspaceModel: ObservableObject {
         }
         let text = entry.appending(to: draft)
         do {
-            let key = try readCredential(((try? effectiveModel.validated()) ?? effectiveModel).account)
+            let key = try credentialSecret(((try? effectiveModel.validated()) ?? effectiveModel).account)
             if let key, !key.isEmpty {
                 if entry.prompt.contains(key) || entry.attachments.contains(where: { $0.name.contains(key) }) {
                     throw WorkspaceError("Remove the API key before restoring this prompt.")
@@ -628,7 +628,7 @@ final class WorkspaceModel: ObservableObject {
     func attach(_ inputs: [ComposerAttachmentInput], to target: ComposerAttachmentTarget,
                 replacing attachmentID: UUID? = nil) -> Bool {
         editAttachments(in: target) { attachments, settings in
-            let key = try readCredential(((try? settings.validated()) ?? settings).account)
+            let key = try credentialSecret(((try? settings.validated()) ?? settings).account)
             let replacement = attachmentID.flatMap { id in attachments.firstIndex { $0.id == id } }
             guard attachmentID == nil || replacement != nil else { return }
             for input in inputs {
@@ -879,6 +879,10 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var agentStatuses: [Provider: AgentStatus] = [:]
     private var agentStatusCheck: (any PiConnection)?
     private var lastAgentCheckAt: Date?
+    /// The providers the bundled Pi can use (pi-catalog.mjs), for Settings › Providers' Add provider and the pickers.
+    @Published private(set) var piCatalog = PiCatalog.current
+    private let makeCatalogHelper: @MainActor () throws -> PiJSONProcess<PiCatalogEvent>
+    private var piCatalogCheck: PiJSONProcess<PiCatalogEvent>?
 
     init(root: URL, keychainService: String, now: @escaping () -> Date = Date.init,
          piAgentDirectory: URL = PiHistoryDiscovery.localAgentDirectory,
@@ -887,6 +891,7 @@ final class WorkspaceModel: ObservableObject {
          makeProcess: ((URL, String) throws -> any PiConnection)? = nil,
          makeAgentProcess: ((String, String) throws -> any PiConnection)? = nil,
          providerLimits: ProviderLimitsStore? = nil,
+         makeCatalogHelper: (@MainActor () throws -> PiJSONProcess<PiCatalogEvent>)? = nil,
          appBuild: AppBuild? = nil,
          makeGitHubReader: @escaping (String) -> GitHubReader = { GitHubReader(directory: $0) },
          makeGhq: @escaping () async -> GhqClient? = { await GhqClient.standard() }) {
@@ -916,6 +921,11 @@ final class WorkspaceModel: ObservableObject {
             ?? { try PiProcess(agentScript: $0, cwd: $1, thread: $2) }
         self.makeGitHubReader = makeGitHubReader
         self.makeGhq = makeGhq
+        // Pi reads nothing for its catalog; it runs on the workspace's own Pi folder, never the user's.
+        self.makeCatalogHelper = makeCatalogHelper ?? {
+            try PiJSONProcess(config: root.appendingPathComponent("pi-config", isDirectory: true),
+                              cwd: FileManager.default.homeDirectoryForCurrentUser.path, script: "pi-catalog.mjs")
+        }
         keybindings = KeybindingStore(root: root)
         openWorkspace()
         // Shortcut hints across the window follow changed keybindings.
@@ -959,6 +969,9 @@ final class WorkspaceModel: ObservableObject {
             workspace.model = withSavedLogin(workspace.model)
             try? store.recoverHistory(in: workspace)
             self.store = store
+            if let catalog = store.loadPiCatalog() { usePiCatalog(catalog) }
+            listSetUpPiProviders()
+            refreshPiCatalog()
             threadContextRecords = store.loadContextUsage()
             recoverInterruptedAutomations()
             refreshSnoozes()
@@ -992,7 +1005,7 @@ final class WorkspaceModel: ObservableObject {
 
     private var piLimitsProviders: [Provider] {
         let signedIn = Set(piLogins.profiles().map(\.provider))
-        return Provider.piInstances.filter {
+        return Provider.legacyPiInstances.filter {
             $0.limitsSource != nil && signedIn.contains($0) && workspace.preferences(for: $0).isEnabled
         }
     }
@@ -3714,7 +3727,7 @@ final class WorkspaceModel: ObservableObject {
     /// in starred order, then the saved order, then the catalog by ID and custom models last. The model in use
     /// has no say, so picking one in the open picker never reshuffles its rows.
     private func inPickerOrder(_ providers: [ComposerModelProvider]) -> [ComposerModelProvider] {
-        let providerOrder = Provider.allCases
+        let providerOrder = instanceOrder
         return providers.map { entry in
             var entry = entry
             let favorites = favoriteModelIDs(account: entry.account)
@@ -3733,7 +3746,7 @@ final class WorkspaceModel: ObservableObject {
             }
             return entry
         }.sorted { left, right in
-            let lhs = providerOrder.firstIndex(of: left.provider) ?? 0, rhs = providerOrder.firstIndex(of: right.provider) ?? 0
+            let lhs = providerOrder.firstIndex(of: left.provider) ?? .max, rhs = providerOrder.firstIndex(of: right.provider) ?? .max
             return lhs != rhs ? lhs < rhs : left.account.localizedStandardCompare(right.account) == .orderedAscending
         }
     }
@@ -3781,16 +3794,23 @@ final class WorkspaceModel: ObservableObject {
         modelCatalog[settings.provider]?[settings.model] ?? settings.displayModel
     }
 
-    /// Saved Pi sign-ins the pickers offer. ChatGPT has one entry, so Pi's second ChatGPT sign-in is left out.
-    private var offeredPiLogins: [ModelSettings] { piLogins.profiles().filter { !$0.provider.isRetired } }
+    /// Saved Pi sign-ins the pickers offer: those of providers listed in Settings › Providers. ChatGPT has one
+    /// entry, so Pi's second ChatGPT sign-in is left out.
+    private var offeredPiLogins: [ModelSettings] {
+        let listed = Set(piInstances)
+        return piLogins.profiles().filter { !$0.provider.isRetired && listed.contains($0.provider) }
+    }
+
+    /// Pi providers listed in Settings › Providers with a saved API key, on the model Pi starts each on.
+    private var offeredPiKeys: [ModelSettings] {
+        piInstances.filter { $0.authKind == .apiKey && hasProviderKey($0) }
+            .map { ModelSettings(provider: $0, model: $0.defaultModel) }
+    }
 
     /// Models the Default model picker offers: every signed-in account, saved key and custom model.
     func defaultModelOptions(current: ModelSettings) -> [ComposerModelOption] {
-        var profiles = [current] + offeredAgents + offeredPiLogins
-        for provider in [Provider.openai, .anthropic] where hasProviderKey(provider) {
-            profiles.append(ModelSettings(provider: provider, model: provider.defaultModel))
-        }
-        profiles += Provider.instanceOrder.flatMap { provider in
+        var profiles = [current] + offeredAgents + offeredPiLogins + offeredPiKeys
+        profiles += instanceOrder.flatMap { provider in
             (workspace.preferences(for: provider).customModels ?? []).compactMap { instanceModel(provider, id: $0) }
         }
         return composerModelOptions(profiles: profiles, lockedAccount: nil)
@@ -3805,13 +3825,14 @@ final class WorkspaceModel: ObservableObject {
         let previous = workspace.preferences(for: provider)
         var next = previous
         change(&next)
-        next = next.normalized
-        guard next != previous else { return }
+        let stored = next.normalized(enabledByDefault: provider.isEnabledByDefault)
+        guard stored != previous.normalized(enabledByDefault: provider.isEnabledByDefault) else { return }
         var updated = workspace
         var all = updated.providers ?? [:]
-        all[provider.rawValue] = next == ProviderPreferences() ? nil : next
+        all[provider.rawValue] = stored == ProviderPreferences() ? nil : stored
         updated.providers = all.isEmpty ? nil : all
         try persist(updated)
+        next = workspace.preferences(for: provider)
         if next.isEnabled != previous.isEnabled || next.agentRuntime != previous.agentRuntime {
             if provider.isAgent {
                 agentStatuses[provider] = nil
@@ -3831,7 +3852,7 @@ final class WorkspaceModel: ObservableObject {
     /// is ready, else the first one turned on. The saved choice stays, so turning its provider back on restores it.
     func selectableModel(_ choice: ModelSettings) -> ModelSettings {
         guard !workspace.preferences(for: choice.provider).isEnabled else { return choice }
-        let enabled = Provider.instanceOrder.filter { workspace.preferences(for: $0).isEnabled }
+        let enabled = instanceOrder.filter { workspace.preferences(for: $0).isEnabled }
         guard let provider = enabled.first(where: { providerStatus($0).key == .ready }) ?? enabled.first else {
             return choice
         }
@@ -3853,19 +3874,141 @@ final class WorkspaceModel: ObservableObject {
         providersCheckedAt = now()
         objectWillChange.send()
         checkAgents()
+        refreshPiCatalog()
         refreshLimitsIfRequested()
     }
 
-    /// Pi's bundled catalog replaces Pi's own instances and leaves the agents' models as their programs reported.
+    /// The open thread's Pi instance as its worker loaded it, beside the agents' models as their programs reported.
     private func applyPiCatalog(_ catalog: [Provider: [String: String]],
                                 _ levels: [Provider: [String: [ModelSettings.ThinkingLevel]]]) {
-        modelCatalog = modelCatalog.filter { $0.key.isAgent }.merging(catalog.filter { !$0.key.isAgent }) { $1 }
-        modelThinkingLevels = modelThinkingLevels.filter { $0.key.isAgent }
-            .merging(levels.filter { !$0.key.isAgent }) { $1 }
+        modelCatalog.merge(catalog.filter { !$0.key.isAgent }) { $1 }
+        modelThinkingLevels.merge(levels.filter { !$0.key.isAgent }) { $1 }
+    }
+
+    // MARK: Pi's providers
+
+    /// Settings › Providers' Pi rows: the ones added from Pi's catalog, then any a default model still uses.
+    var piInstances: [Provider] {
+        var rows = (workspace.piProviders ?? setUpPiProviders ?? Provider.legacyPiInstances.map(\.rawValue))
+            .compactMap(Provider.init(rawValue:))
+            .filter { !$0.isAgent && !$0.isRetired }
+        for provider in defaultModelProviders where !provider.isAgent && !provider.isRetired && !rows.contains(provider) {
+            rows.append(provider)
+        }
+        return rows
+    }
+
+    /// Every instance in Settings › Providers' order: the agents, then Pi's rows.
+    var instanceOrder: [Provider] { Provider.agentInstances + piInstances }
+
+    /// The instances the default models use: for new threads, each project, commit messages and pull requests.
+    private var defaultModelProviders: [Provider] {
+        ([workspace.model] + workspace.projects.compactMap(\.modelOverride)
+            + [workspace.commitWriting?.writerModel, workspace.pullRequestGuide?.model].compactMap { $0 }).map(\.provider)
+    }
+
+    /// Whether a default model uses the instance, so Settings › Providers keeps its row.
+    func defaultModelUses(_ provider: Provider) -> Bool { defaultModelProviders.contains(provider) }
+
+    /// Pi's instances Add provider offers: each provider's sign-in and API key, and a local endpoint.
+    var addablePiInstances: (signIns: [Provider], apiKeys: [Provider], local: [Provider]) {
+        (piCatalog.signIns, piCatalog.apiKeys, [.local])
+    }
+
+    func addPiProvider(_ provider: Provider) throws {
+        guard !provider.isAgent, !provider.isRetired else { return }
+        let rows = piInstances.map(\.rawValue)
+        guard !rows.contains(provider.rawValue) else { return }
+        var updated = workspace
+        updated.piProviders = rows + [provider.rawValue]
+        try persist(updated)
+    }
+
+    /// Takes the row out of Settings › Providers with its settings and saved API key. A thread on it keeps running;
+    /// a saved Pi sign-in stays in Pi's folder, which Pi itself shares.
+    func removePiProvider(_ provider: Provider) throws {
+        guard !defaultModelUses(provider) else {
+            throw WorkspaceError("A default model uses this provider. Choose another default model first.")
+        }
+        if provider.authKind == .apiKey, hasProviderKey(provider) { try removeProviderKey(provider) }
+        var updated = workspace
+        updated.piProviders = piInstances.map(\.rawValue).filter { $0 != provider.rawValue }
+        updated.providers?[provider.rawValue] = nil
+        if updated.providers?.isEmpty == true { updated.providers = nil }
+        try persist(updated)
+    }
+
+    /// Pi's rows until a row is first added or removed, found at launch by `listSetUpPiProviders`. They stay out of
+    /// the workspace, so opening it writes nothing.
+    private var setUpPiProviders: [String]?
+
+    /// Until a Pi row is added or removed, Settings › Providers lists the rows already set up or in use: a saved
+    /// sign-in, a thread or default on it, or changed settings. The rest wait in Add provider, a saved API key
+    /// included: launch reads nothing from the Keychain.
+    private func listSetUpPiProviders() {
+        guard workspace.piProviders == nil else { return }
+        let signedIn = piLogins.profiles().map(\.provider)
+        var used = Set(defaultModelProviders)
+        for project in workspace.projects {
+            for conversation in project.conversations {
+                if let provider = conversation.modelSelection?.provider { used.insert(provider) }
+                if let provider = conversation.historyModel?.provider { used.insert(provider) }
+            }
+        }
+        let legacy = Provider.legacyPiInstances.filter { provider in
+            signedIn.contains(provider) || used.contains(provider) || workspace.providers?[provider.rawValue] != nil
+        }
+        let others = signedIn.filter { !legacy.contains($0) && !$0.isRetired }
+        setUpPiProviders = (legacy + others).map(\.rawValue)
+    }
+
+    private func usePiCatalog(_ catalog: PiCatalog) {
+        PiCatalog.current = catalog
+        piCatalog = catalog
+        for (provider, entry) in catalog.routes {
+            modelCatalog[provider] = Dictionary(entry.models.map { ($0.id, $0.name) }) { first, _ in first }
+            modelThinkingLevels[provider] = Dictionary(entry.models.map { model in
+                (model.id, (model.levels ?? []).compactMap(ModelSettings.ThinkingLevel.init(rawValue:))
+                    .filter(ModelSettings.ThinkingLevel.piLevels.contains))
+            }) { first, _ in first }
+        }
+    }
+
+    /// Asks the bundled Pi for its providers, and keeps the answer for the next launch.
+    func refreshPiCatalog() {
+        guard piCatalogCheck == nil else { return }
+        let helper: PiJSONProcess<PiCatalogEvent>
+        do {
+            helper = try makeCatalogHelper()
+        } catch {
+            return
+        }
+        piCatalogCheck = helper
+        helper.onClose = { [weak self, weak helper] in
+            guard let self, let helper, piCatalogCheck === helper else { return }
+            piCatalogCheck = nil
+            helper.close()
+        }
+        helper.onEvent = { [weak self, weak helper] event in
+            guard let self, let helper, piCatalogCheck === helper else { return }
+            if let providers = event.providers, !providers.isEmpty {
+                let catalog = PiCatalog(providers: providers)
+                if catalog != piCatalog {
+                    usePiCatalog(catalog)
+                    try? store?.savePiCatalog(catalog)
+                }
+            }
+            helper.onClose?()
+        }
+        do {
+            try helper.send(["type": "catalog"])
+        } catch {
+            helper.onClose?()
+        }
     }
 
     private func agentProbe(_ provider: Provider) -> AgentProbeRequest.Agent {
-        .init(provider, runtime: workspace.preferences(for: provider).agentRuntime)
+        .init(provider, runtime: agentRuntime(for: provider) ?? workspace.preferences(for: provider).agentRuntime)
     }
 
     private var enabledAgentProbes: [AgentProbeRequest.Agent] {
@@ -3967,11 +4110,51 @@ final class WorkspaceModel: ObservableObject {
 
     func hasProviderKey(_ provider: Provider) -> Bool { (try? credentialExists(provider.rawValue)) ?? false }
 
+    /// OpenCode's Server password, in the Keychain beside the workspace's API keys.
+    func hasServerPassword(_ provider: Provider) -> Bool {
+        (try? credentialExists(AgentRuntime.serverPasswordAccount(provider))) ?? false
+    }
+
+    func saveServerPassword(_ provider: Provider, _ password: String) throws {
+        guard provider.isAgent, !password.isEmpty else { return }
+        guard !password.contains(where: \.isNewline) else { throw WorkspaceError("Enter the password on a single line.") }
+        try vault.save(password, account: AgentRuntime.serverPasswordAccount(provider))
+        agentRuntimeChanged(provider)
+    }
+
+    func removeServerPassword(_ provider: Provider) throws {
+        try vault.remove(AgentRuntime.serverPasswordAccount(provider))
+        agentRuntimeChanged(provider)
+    }
+
+    /// A changed runtime applies to threads opened afterwards and to the next status check.
+    private func agentRuntimeChanged(_ provider: Provider) {
+        objectWillChange.send()
+        agentStatuses[provider] = nil
+        if workspace.preferences(for: provider).isEnabled { checkAgents() }
+        refreshLimitsIfRequested()
+    }
+
     func saveProviderKey(_ provider: Provider, key: String) throws {
         guard provider.authKind == .apiKey else { return }
         try vault.save(KeyVault.validatedKey(key), account: provider.rawValue)
         objectWillChange.send()
         if (try? effectiveModel.validated())?.account == provider.rawValue { connect(keepingThread: true) }
+    }
+
+    /// Saves what Pi's own questions returned for a provider whose entry asks more than a key.
+    func saveProviderCredential(_ provider: Provider, _ credential: PiAPIKeyCredential) throws {
+        guard provider.authKind == .apiKey else { return }
+        if let key = credential.key { _ = try KeyVault.validatedKey(key) }
+        try vault.save(credential.stored, account: provider.rawValue)
+        objectWillChange.send()
+        if (try? effectiveModel.validated())?.account == provider.rawValue { connect(keepingThread: true) }
+    }
+
+    /// The secret in a saved credential, which must never reach a prompt or a transcript: the key itself, or the key
+    /// inside a credential Pi's own questions returned.
+    private func credentialSecret(_ account: String) throws -> String? {
+        try readCredential(account).flatMap(PiAPIKeyCredential.secret(in:))
     }
 
     func removeProviderKey(_ provider: Provider) throws {
@@ -4022,7 +4205,7 @@ final class WorkspaceModel: ObservableObject {
     /// Codex, Claude and GitHub Copilot as the pickers offer them: each agent whose program was found, on the
     /// model it reports as its default.
     private var offeredAgents: [ModelSettings] {
-        Provider.allCases.filter(\.isAgent).compactMap { provider in
+        Provider.agentInstances.compactMap { provider in
             guard let status = agentStatuses[provider], status.installed else { return nil }
             let model = status.models.first(where: { $0.isDefault == true })?.id ?? status.models.first?.id
             return ModelSettings(provider: provider, model: model ?? provider.defaultModel)
@@ -4065,11 +4248,11 @@ final class WorkspaceModel: ObservableObject {
 
     func composerModelOptions() -> [ComposerModelOption] {
         // Custom models from Settings → Providers join the picker like reported ones.
-        let custom = Provider.instanceOrder.flatMap { provider in
+        let custom = instanceOrder.flatMap { provider in
             (workspace.preferences(for: provider).customModels ?? []).compactMap { instanceModel(provider, id: $0) }
         }
         return composerModelOptions(profiles: [effectiveModel, inheritedModel, workspace.model] + offeredAgents
-                                        + offeredPiLogins + custom,
+                                        + offeredPiLogins + offeredPiKeys + custom,
                                     lockedAccount: lockedModelAccount)
     }
 
@@ -4654,7 +4837,7 @@ final class WorkspaceModel: ObservableObject {
         try worker.send(GeneratePullRequestGuide(
             config: config, context: context,
             instructions: PullRequestGuideInput.bounded(instructions, bytes: 4_096),
-            runtime: config.provider.isAgent ? workspace.preferences(for: config.provider).agentRuntime : nil
+            runtime: agentRuntime(for: config.provider)
         ))
         for await event in events {
             try Task.checkCancellation()
@@ -4696,8 +4879,7 @@ final class WorkspaceModel: ObservableObject {
         try worker.send(GenerateCommitMessage(config: config, patch: context.patch, style: writing.style,
                                               instructions: writing.style == .custom ? writing.customInstructions : nil,
                                               relatedSubjects: context.relatedSubjects,
-                                              runtime: config.provider.isAgent
-                                                ? workspace.preferences(for: config.provider).agentRuntime : nil))
+                                              runtime: agentRuntime(for: config.provider)))
         for await event in events {
             try Task.checkCancellation()
             switch event {
@@ -4739,8 +4921,7 @@ final class WorkspaceModel: ObservableObject {
         try worker.send(GeneratePullRequestContent(config: config, baseBranch: base, headBranch: head,
                                                    commitSummary: range.commitSummary, diffSummary: range.diffSummary,
                                                    diffPatch: range.diffPatch,
-                                                   runtime: config.provider.isAgent
-                                                     ? workspace.preferences(for: config.provider).agentRuntime : nil))
+                                                   runtime: agentRuntime(for: config.provider)))
         for await event in events {
             try Task.checkCancellation()
             switch event {
@@ -5099,7 +5280,7 @@ final class WorkspaceModel: ObservableObject {
             error = reason
             return false
         }
-        guard let key = try readCredential(settings.account) else {
+        guard let key = try credentialSecret(settings.account) else {
             if !requiresKey { return true }
             if settings.provider.piProviderID != nil {
                 if hasCredential(for: settings) { return true }
@@ -5382,7 +5563,7 @@ final class WorkspaceModel: ObservableObject {
             }
             if !text.isEmpty {
                 do {
-                    if let key = try readCredential(effectiveModel.validated().account), !key.isEmpty,
+                    if let key = try credentialSecret(effectiveModel.validated().account), !key.isEmpty,
                        text.contains(where: { $0.contains(key) }) {
                         pendingAgentQuestion?.error = String(localized: "Remove the API key from your answer.")
                         return
@@ -5629,10 +5810,14 @@ final class WorkspaceModel: ObservableObject {
 
     /// How a thread's agent program starts: its instance's runtime, and Claude's Compact idle threads resolved against
     /// the default in Settings › Providers › Advanced, which answers Claude Code's resume prompt.
+    /// OpenCode's Server password comes from the Keychain only when a Server URL names the server it opens.
     private func agentRuntime(for provider: Provider) -> AgentRuntime? {
         guard provider.isAgent else { return nil }
         var runtime = workspace.preferences(for: provider).agentRuntime
         if provider == .claude { runtime.idleCompaction = workspace.idleCompactionMode(for: provider).rawValue }
+        if runtime.serverUrl != nil {
+            runtime.serverPassword = try? readCredential(AgentRuntime.serverPasswordAccount(provider))
+        }
         return runtime
     }
 
@@ -6490,7 +6675,7 @@ extension WorkspaceModel {
               conversation?.archived == false, let child = sideChat(scope),
               child.submissionID == nil, child.draft != text, let session = sideChatSessions[scope] else { return }
         do {
-            if let key = try readCredential(child.model.account), !key.isEmpty, text.contains(key) {
+            if let key = try credentialSecret(child.model.account), !key.isEmpty, text.contains(key) {
                 throw WorkspaceError("Enter your API key in Settings › Providers.")
             }
             if let (project, thread, index) = sideChatIndices(scope, in: workspace) {
@@ -6524,7 +6709,7 @@ extension WorkspaceModel {
             guard SideChat.command(in: child.prompt) == nil else {
                 throw WorkspaceError("Side chats cannot start side chats.")
             }
-            let key = try readCredential(child.model.account)
+            let key = try credentialSecret(child.model.account)
             guard key != nil || (child.model.provider.piProviderID != nil && hasCredential(for: child.model)) else {
                 throw WorkspaceError(child.model.provider.missingCredentialMessage)
             }
@@ -6602,7 +6787,7 @@ extension WorkspaceModel {
               request.turnID == session.turnID, request.threadID == scope.id,
               let worker = session.process, let child = sideChat(scope) else { return }
         do {
-            if case .answer(let answers) = decision, let key = try readCredential(child.model.account), !key.isEmpty {
+            if case .answer(let answers) = decision, let key = try credentialSecret(child.model.account), !key.isEmpty {
                 let containsKey = answers.contains {
                     guard case .text(let text) = $0.value else { return false }
                     return text.contains(key)
@@ -6649,7 +6834,7 @@ extension WorkspaceModel {
             guard index != nil || attachments.count < ComposerAttachment.maxCount else {
                 throw WorkspaceError(String(localized: "Attach up to \(ComposerAttachment.maxCount) files per message."))
             }
-            let key = try readCredential(settings.validated().account)
+            let key = try credentialSecret(settings.validated().account)
             guard key.map({ $0.isEmpty || !reference.name.contains($0) }) != false else {
                 throw WorkspaceError("The side chat title contains your API key.")
             }
@@ -8148,7 +8333,7 @@ extension WorkspaceModel {
     }
 
     func delegationCapabilities(inheriting inherited: ModelSettings? = nil) -> DelegationCapabilities {
-        let providers = Provider.allCases.compactMap { provider -> DelegationCapabilities.ProviderInstance? in
+        let providers = instanceOrder.compactMap { provider -> DelegationCapabilities.ProviderInstance? in
             guard !provider.isRetired, workspace.preferences(for: provider).isEnabled,
                   let settings = instanceModel(provider, id: provider.defaultModel),
                   hasCredential(for: settings) else { return nil }
@@ -8177,7 +8362,7 @@ extension WorkspaceModel {
             return .init(providerInstanceId: provider.rawValue, driverKind: provider.isAgent ? provider.rawValue : "pi",
                          label: provider.instanceTitle(displayName: preferences.displayName), models: models,
                          runtimeModes: ToolPermission.offered(by: provider).map(\.delegationMode),
-                         interactionModes: provider == .codex ? [.default, .plan] : [.default])
+                         interactionModes: provider.supportsPlanMode ? [.default, .plan] : [.default])
         }
         return .init(providers: providers, isolationModes: [.shared, .worktree])
     }
@@ -8358,7 +8543,7 @@ extension WorkspaceModel {
         guard args.target?.projectId == nil else { throw WorkspaceError("A project target requires a linked environment.") }
         let settings = try delegationModel(providerID: providerID, model: args.target?.model, options: args.target?.options,
                                            inherited: parentModel)
-        guard interactionMode == .default || settings.provider == .codex else {
+        guard interactionMode == .default || settings.provider.supportsPlanMode else {
             throw WorkspaceError("The requested provider does not support Plan mode for delegated tasks.")
         }
         let supportedPermissions = ToolPermission.offered(by: settings.provider)
@@ -8448,7 +8633,7 @@ extension WorkspaceModel {
     }
 
     private func validateDelegationPrompt(_ text: String, settings: ModelSettings) throws {
-        if let key = try readCredential(settings.account), !key.isEmpty, text.contains(key) {
+        if let key = try credentialSecret(settings.account), !key.isEmpty, text.contains(key) {
             throw WorkspaceError("Remove the API key from the delegated task.")
         }
     }
@@ -8886,7 +9071,7 @@ extension WorkspaceModel {
         do {
             let model = try delegationModel(providerID: request.providerInstanceId, model: request.model,
                                             options: request.options, inherited: nil)
-            guard request.interactionMode == .default || model.provider == .codex else {
+            guard request.interactionMode == .default || model.provider.supportsPlanMode else {
                 throw WorkspaceError("The requested provider does not support Plan mode for delegated tasks.")
             }
             try validateDelegationPrompt(request.task, settings: model)
@@ -9490,7 +9675,7 @@ extension WorkspaceModel {
         if !text.isEmpty {
             let settings = modelSettings(for: thread, in: project)
             let leaked = String(localized: "Enter your API key in Settings › Providers.")
-            if let key = try? readCredential(((try? settings.validated()) ?? settings).account), !key.isEmpty,
+            if let key = try? credentialSecret(((try? settings.validated()) ?? settings).account), !key.isEmpty,
                text.contains(key) {
                 parkedErrors[threadID] = leaked
                 text = ""
@@ -9535,7 +9720,7 @@ extension WorkspaceModel {
     private func checkBackgroundPrompt(_ text: String, on settings: ModelSettings) throws {
         if settings.provider.isAgent {
             if let reason = agentUnavailableReason(settings.provider) { throw WorkspaceError(reason) }
-        } else if let secret = try readCredential(settings.account) {
+        } else if let secret = try credentialSecret(settings.account) {
             if !secret.isEmpty, text.contains(secret) {
                 throw WorkspaceError("Enter your API key in Settings › Providers.")
             }
@@ -9649,7 +9834,7 @@ extension WorkspaceModel {
                 return nil
             }
             do {
-                if let key = try readCredential(account), !key.isEmpty, texts.contains(where: { $0.contains(key) }) {
+                if let key = try credentialSecret(account), !key.isEmpty, texts.contains(where: { $0.contains(key) }) {
                     turn.question?.error = String(localized: "Remove the API key from your answer.")
                     return
                 }

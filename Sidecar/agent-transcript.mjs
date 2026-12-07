@@ -16,7 +16,7 @@ import { join } from "node:path";
 
 export const agentThreadFile = "agent-thread.json";
 export const agentMessagesFile = "messages.ndjson";
-export const agentProviders = ["codex", "claude", "copilot"];
+export const agentProviders = ["codex", "claude", "copilot", "opencode"];
 
 const maxImageBase64 = Math.ceil((4 * 1024 * 1024) / 3) * 4;
 // Why T3 Code sent a `/compact` on its own (OrchestrationV2IdleCompaction).

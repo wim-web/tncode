@@ -30,6 +30,11 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
       { name: "Review", description: "Same name, other case." },
       { name: " ", description: "No name." },
     ] : undefined,
+    // A model named gpt-commands lists its own slash commands the way the OpenCode adapter returns them.
+    commands: model === "gpt-commands" ? [
+      { name: "compact", builtin: true }, { name: "init", description: " guided setup " }, { name: "Init" },
+      { name: "two words" }, { name: "" },
+    ] : undefined,
     // `/compact` is this agent's compaction command, as it is Claude Code's.
     compacts: (text) => text.trim() === "/compact",
     async turn({ text, images, mentions, onText, onActivity, signal }) {
@@ -96,6 +101,7 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
       }
       if (word === "which-session") return { text: current };
       if (word === "idle-mode") return { text: String(runtime.idleCompaction) };
+      if (word === "server") return { text: JSON.stringify({ serverUrl: runtime.serverUrl, serverPassword: runtime.serverPassword }) };
       if (word === "dismiss") {
         host.resumeCompactionDismissed();
         return { text: "dismissed" };

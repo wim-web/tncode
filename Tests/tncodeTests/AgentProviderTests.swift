@@ -31,6 +31,48 @@ final class AgentProviderTests: XCTestCase {
         XCTAssertEqual(fixture.keyReads, 0)
     }
 
+    func testOpenCodeStartsOffAndReachesItsServerWithThePasswordFromKeychain() throws {
+        let fixture = try AgentFixture(model: #"{"provider": "codex", "model": "gpt-6.2-sol"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        // As in T3 Code, OpenCode starts off, and its switch is no customization to reset.
+        XCTAssertFalse(model.workspace.preferences(for: .opencode).isEnabled)
+        XCTAssertFalse(model.workspace.preferences(for: .opencode).isCustomized)
+        XCTAssertTrue(model.workspace.preferences(for: .codex).isEnabled)
+        func saved() throws -> ProviderPreferences? {
+            try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: fixture.root.appendingPathComponent("workspace.json")))
+                .providers?["opencode"]
+        }
+
+        fixture.secrets[AgentRuntime.serverPasswordAccount(.opencode)] = "server-secret"
+        try model.updateProviderPreferences(.opencode) { $0.enabled = true }
+        XCTAssertEqual(try saved(), ProviderPreferences(enabled: true))
+        let probe = try XCTUnwrap(fixture.probes.last)
+        let spawned = try XCTUnwrap(probe.request.agents.first { $0.provider == .opencode })
+        // Without a Server URL, tncode starts the server itself and reads no password.
+        XCTAssertNil(spawned.serverUrl)
+        XCTAssertNil(spawned.serverPassword)
+        XCTAssertEqual(fixture.keyReads, 0)
+
+        // A changed runtime is checked again once the running check ends.
+        try model.updateProviderPreferences(.opencode) { $0.serverUrl = " http://127.0.0.1:4096 " }
+        probe.worker.onClose?()
+        XCTAssertEqual(fixture.probes.count, 2)
+        let attached = try XCTUnwrap(fixture.probes.last?.request.agents.first { $0.provider == .opencode })
+        XCTAssertEqual(attached.serverUrl, "http://127.0.0.1:4096")
+        XCTAssertEqual(attached.serverPassword, "server-secret")
+        XCTAssertNil(attached.launchArgs)
+
+        // A reset keeps the switch; turning it off again saves nothing.
+        XCTAssertTrue(model.workspace.preferences(for: .opencode).isCustomized)
+        try model.updateProviderPreferences(.opencode) { $0 = $0.withoutCustomizations }
+        XCTAssertEqual(try saved(), ProviderPreferences(enabled: true))
+        try model.updateProviderPreferences(.opencode) { $0.enabled = false }
+        XCTAssertNil(try saved())
+        XCTAssertEqual(Provider.opencode.logo, .openCode)
+        XCTAssertEqual(Provider.opencode.label, "OpenCode")
+    }
+
     func testStatusCheckFillsProviderStatusAndThePickers() throws {
         let fixture = try AgentFixture(model: #"{"provider": "codex", "model": "gpt-6.2-sol"}"#,
                                        providers: #"{"copilot": {"enabled": false}}"#)
@@ -425,9 +467,8 @@ final class AgentProviderTests: XCTestCase {
     }
 
     func testProvidersAreGroupedAsAgentsThenPiAndPiSignInsSayTheyRunOnPi() {
-        XCTAssertEqual(Provider.agentInstances, [.codex, .claude, .copilot])
-        XCTAssertEqual(Provider.piInstances, [.piCodex, .piAnthropic, .piCopilot, .openai, .anthropic, .local])
-        XCTAssertEqual(Provider.instanceOrder, Provider.agentInstances + Provider.piInstances)
+        XCTAssertEqual(Provider.agentInstances, [.codex, .claude, .copilot, .opencode])
+        XCTAssertEqual(Provider.legacyPiInstances, [.piCodex, .piAnthropic, .piCopilot, .openai, .anthropic, .local])
         XCTAssertEqual(Provider.claude.instanceTitle(), "Claude")
         XCTAssertEqual(Provider.piAnthropic.instanceTitle(), String(localized: "Claude (Pi)"))
         XCTAssertEqual(Provider.piCopilot.instanceTitle(), String(localized: "GitHub Copilot (Pi)"))
@@ -454,7 +495,15 @@ private final class AgentFixture {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     private(set) var worker = AgentWorker()
     private(set) var started: [(script: String, cwd: String)] = []
+    /// Every helper started, the latest last.
+    private(set) var workers: [AgentWorker] = []
+    /// The status checks sent, in order, with the helper each went to.
+    var probes: [(request: AgentProbeRequest, worker: AgentWorker)] {
+        workers.compactMap { worker in (worker.commands.first as? AgentProbeRequest).map { ($0, worker) } }
+    }
     private(set) var keyReads = 0
+    /// Keychain items the workspace can read, by account.
+    var secrets: [String: String] = [:]
 
     init(model: String, providers: String) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -479,16 +528,17 @@ private final class AgentFixture {
     func open(now: @escaping () -> Date = Date.init) -> WorkspaceModel {
         WorkspaceModel(root: root, keychainService: "dev.tncode.agent.fixture", now: now,
                        piAgentDirectory: root.appending(path: "pi"),
-                       credentialExists: { _ in false },
-                       readCredential: { _ in
+                       credentialExists: { self.secrets[$0] != nil },
+                       readCredential: { account in
             self.keyReads += 1
-            return nil
+            return self.secrets[account]
         }, makeProcess: { _, _ in
             XCTFail("Agent threads must not start Pi.")
             return AgentWorker()
         }, makeAgentProcess: { script, cwd in
             self.started.append((script, cwd))
             self.worker = AgentWorker()
+            self.workers.append(self.worker)
             return self.worker
         })
     }

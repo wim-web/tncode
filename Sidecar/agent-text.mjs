@@ -6,7 +6,8 @@ import { agentEnvironment, AgentError, findAgent } from "./agent-exec.mjs";
 import { compileClaudeSelection } from "./claude-models.mjs";
 
 // One-off text from an agent's own CLI, such as a commit message, as T3 Code's text generators run them:
-// `codex exec --ephemeral` in a read-only sandbox and `claude -p` without tools, neither keeping a session.
+// `codex exec --ephemeral` in a read-only sandbox and `claude -p` without tools, neither keeping a session, and an
+// OpenCode session whose tool requests are all refused, removed afterwards (opencode-agent.mjs).
 // GitHub Copilot has no text generator in T3 Code.
 
 const timeoutMs = 180_000;
@@ -155,6 +156,8 @@ async function claudeText({ model, effort, modelOptions, runtime, cwd, systemPro
 export function generateText({ provider, ...options }) {
   if (provider === "codex") return codexText(options);
   if (provider === "claude") return claudeText(options);
+  // OpenCode's client loads only for OpenCode.
+  if (provider === "opencode") return import("./opencode-agent.mjs").then((module) => module.generateOpenCodeText(options));
   return Promise.reject(new AgentError("unsupported",
     "GitHub Copilot can’t write commit messages. Choose another model under Settings › Source control & issues."));
 }

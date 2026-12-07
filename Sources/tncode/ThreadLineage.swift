@@ -367,6 +367,7 @@ struct ThreadLineage {
         case "claudeAgent", "claude": .claude
         case "anthropic": .anthropic
         case "copilot", "githubCopilot": .copilot
+        case "opencode": .opencode
         default: nil
         }
     }

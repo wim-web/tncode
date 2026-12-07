@@ -37,7 +37,7 @@ final class IdleCompactionTests: XCTestCase {
         XCTAssertEqual(decoded.idleCompactionMode(for: .claude), .off)
         XCTAssertEqual(decoded.dismissedResumeCompaction, ["claude"])
         let override = ProviderPreferences(idleCompaction: .onReturn)
-        XCTAssertEqual(override.normalized.idleCompaction, .onReturn)
+        XCTAssertEqual(override.normalized(enabledByDefault: true).idleCompaction, .onReturn)
         XCTAssertNil(override.withoutCustomizations.idleCompaction)
         XCTAssertEqual(IdleCompactionMode.allCases.map(\.label),
                        ["When you return", "Before the cache expires (beta)", "Never"])
