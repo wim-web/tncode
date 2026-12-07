@@ -7,7 +7,7 @@ struct AutomationToolCancellation: Decodable {
 }
 
 struct AutomationToolRequest: Decodable {
-    enum Name: String, Decodable {
+    enum Name: String, Decodable, CaseIterable {
         case save = "schedule_task"
         case list = "list_scheduled_tasks"
         case delete = "delete_scheduled_task"

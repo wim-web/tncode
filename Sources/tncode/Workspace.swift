@@ -729,6 +729,9 @@ struct Workspace: Codable {
     var dismissedResumeCompaction: [String]?
     /// Settings → Threads → Permissions for projects added from now on. Nil is Full access.
     var defaultToolPermission: ToolPermission?
+    /// Settings → Threads → Tool approvals: the names of tncode's own tools (`AppToolApproval`) that run without
+    /// asking. Nil asks before all of them.
+    var toolsWithoutApproval: [String]?
     /// Named sets of projects the sidebar's project filter switches between, in the order they were made.
     var projectGroups: [ProjectGroup]?
     /// Whether the grouped sidebar's last heading, the projects in no group, is closed.
@@ -753,6 +756,9 @@ struct Workspace: Codable {
         snoozeOptions ?? ThreadSnoozeSchedule.defaultOptions
     }
     var threadPullRequests: ThreadPullRequestPreferences { threadPullRequestPreferences ?? .defaults }
+    /// Whether an agent's call to tncode's tool `name` still stops for approval under Settings → Threads → Tool
+    /// approvals. A tool the setting does not list keeps asking.
+    func asksApproval(forTool name: String) -> Bool { !(toolsWithoutApproval ?? []).contains(name) }
 
     private struct DeviceDefaultSetting {
         let name: () -> String
@@ -791,6 +797,9 @@ struct Workspace: Codable {
         .init(name: { String(localized: "Keep threads with a linked pull request") },
               isChanged: { $0.threadPullRequests.keepPullRequests },
               reset: { $0.threadPullRequestPreferences?.keepPullRequests = false }),
+        .init(name: { String(localized: "Tool approvals") },
+              isChanged: { !($0.toolsWithoutApproval ?? []).isEmpty },
+              reset: { $0.toolsWithoutApproval = nil }),
     ]
 
     var changedDeviceSettingNames: [String] {

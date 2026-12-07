@@ -94,6 +94,7 @@ enum SettingsAnchor: String {
     case autoSettleOnMerge = "auto-settle-merged-threads"
     case autoSettleInactivity = "auto-settle-inactive-threads"
     case autoSettleKeepPullRequests = "auto-settle-keep-pull-requests"
+    case toolApprovals = "tool-approvals"
     case addProjectStartsIn = "add-project-starts-in"
     case worktreeLocation = "storage-worktrees-location"
     case startFromRemote = "start-from-origin"
@@ -420,6 +421,8 @@ struct SettingsSearch {
               keywords: "settle idle sidebar inactivity days"),
         .init(page: .threads, anchor: .autoSettleKeepPullRequests, title: "Keep threads with a linked pull request",
               keywords: "keep open pull request exclude idle inactivity settle"),
+        .init(page: .threads, anchor: .toolApprovals, title: "Tool approvals",
+              keywords: "approve ask confirm agent mcp tncode tools pull request create merge review issue scheduled task permission auto"),
         .init(page: .threads, anchor: .snoozeOptions, title: "Snooze options",
               keywords: "snooze presets times later tonight tomorrow next week remind"),
         .init(page: .threads, anchor: .responseStreaming, title: "Response streaming",
