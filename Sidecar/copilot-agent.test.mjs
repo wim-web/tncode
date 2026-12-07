@@ -102,7 +102,7 @@ test("a new thread starts a Copilot session with tncode's MCP server, its model 
   assert.deepEqual(init.clientCapabilities.fs, { readTextFile: false, writeTextFile: false });
   assert.equal(init.clientCapabilities.terminal, false);
   const events = init.clientCapabilities._meta["github.com/copilot"].events;
-  for (const name of ["assistant.turn_start", "assistant.idle", "assistant.message_delta", "session.compaction_complete", "tool.execution_start"]) {
+  for (const name of ["assistant.message_delta", "session.compaction_complete", "tool.execution_start"]) {
     assert.ok(events.includes(name), name);
   }
   assert.deepEqual(fake.params("session/new"), [{ cwd: fake.cwd, mcpServers: [mcpEntry] }]);
@@ -282,11 +282,11 @@ test("Stop cancels the prompt and keeps the partial reply, also while a card wai
   assert.deepEqual(fake.messages().find((message) => message.id === "perm-1")?.result, { outcome: { outcome: "cancelled" } });
 });
 
-test("a turn ends at Copilot's idle while session/prompt stays open (github/copilot-cli#5293)", async (t) => {
+test("Copilot can finish the build after the foreground goes idle", async (t) => {
   const fake = fakeCopilot(t);
   const agent = await openCopilot(t, fake);
-  const early = await turn(agent, "async work");
-  assert.deepEqual([early.text, early.error], ["done early", undefined]);
+  const completed = await turn(agent, "async work");
+  assert.deepEqual([completed.text, completed.error], ["Waiting for the build.\nBuild completed.", undefined]);
   const next = await turn(agent, "say more");
   assert.deepEqual([next.text, next.error], ["ok", undefined]);
 });

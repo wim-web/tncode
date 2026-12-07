@@ -3,7 +3,7 @@ import Foundation
 
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general, threads, appearance, chat, project, model, sourceControl = "source-control"
-    case diffs, keybindings, worktrees, usage, browser, labs, archived, about
+    case diffs, keybindings, worktrees, usage, browser, archived, about
     case automation = "scheduled-tasks"
 
     var id: String { rawValue }
@@ -23,7 +23,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .automation: String(localized: "Scheduled tasks")
         case .usage: String(localized: "Usage")
         case .browser: String(localized: "Browser")
-        case .labs: String(localized: "Labs")
         case .archived: String(localized: "Archive")
         case .about: String(localized: "About")
         }
@@ -44,7 +43,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .automation: "clock"
         case .usage: "chart.bar"
         case .browser: "globe"
-        case .labs: "flask"
         case .archived: "archivebox"
         case .about: "info.circle"
         }
@@ -69,7 +67,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         (nil, [.general, .appearance, .chat, .diffs, .keybindings]),
         ("Agents", [.model, .threads, .automation, .browser]),
         ("Code", [.project, .sourceControl, .worktrees]),
-        (nil, [.labs, .about, .archived])
+        (nil, [.about, .archived])
     ]
 }
 
@@ -149,7 +147,7 @@ enum SettingsDeepLink: Equatable {
         "": .general, "/": .general, "/general": .general, "/threads": .threads,
         "/appearance": .appearance, "/chat": .chat, "/model": .model, "/source-control": .sourceControl,
         "/diffs": .diffs, "/keybindings": .keybindings, "/worktrees": .worktrees, "/usage": .usage, "/browser": .browser,
-        "/archived": .archived, "/labs": .labs, "/about": .about
+        "/archived": .archived, "/about": .about
     ]
 
     static func handles(_ url: URL) -> Bool {
@@ -368,6 +366,10 @@ struct SettingsSearch {
               keywords: "customize show hide panel card environment editor branch pull request changes lineage side chats"),
         .init(page: .appearance, anchor: .sidebarLimits, title: "Usage limits in sidebar",
               keywords: "rate limits quota remaining ring gauge subscription claude chatgpt copilot"),
+        .init(page: .appearance, anchor: .groupByProject, title: "Group sidebar by project",
+              keywords: "boring sidebar folders project tree classic"),
+        .init(page: .appearance, anchor: .folderRowsMultiline, title: "Two-line folder rows",
+              keywords: "sidebar folder rows multiline agent details"),
         .init(page: .appearance, anchor: .environmentIdentification, title: "Environment identification",
               keywords: "dev nightly latest channel artwork pill label hide none"),
         .init(page: .appearance, anchor: .interfaceFont, title: "Interface font",
@@ -440,11 +442,6 @@ struct SettingsSearch {
               keywords: "worktree location folder directory path drive external disk"),
         .init(page: .worktrees, anchor: .startFromRemote, title: "Start from remote",
               keywords: "new worktrees default origin upstream branch fetch"),
-        .init(page: .labs, title: "Labs", keywords: "beta"),
-        .init(page: .labs, anchor: .groupByProject, title: "Boring sidebar (group by project)",
-              keywords: "beta folders project tree classic sidebar"),
-        .init(page: .labs, anchor: .folderRowsMultiline, title: "Two-line folder rows",
-              keywords: "beta boring sidebar folder rows multiline agent details"),
         .init(page: .archived, title: "Archive", keywords: ""),
         .init(page: .archived, anchor: .archive, title: "Archived threads", keywords: "restore reopen deleted history projects"),
         .init(page: .about, title: "About", keywords: "app version"),

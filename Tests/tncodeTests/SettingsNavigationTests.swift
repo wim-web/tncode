@@ -23,7 +23,8 @@ final class SettingsNavigationTests: XCTestCase {
         availability.usesCustomSearch = true
         XCTAssertEqual(search.results(available: availability).first?.anchor, .customSearchURL)
         search.query = "boring sidebar"
-        XCTAssertEqual(search.results(available: availability).first?.page, .labs)
+        XCTAssertEqual(search.results(available: availability).first?.anchor, .groupByProject)
+        XCTAssertEqual(search.results(available: availability).first?.page, .appearance)
         search.query = "third-party notices"
         XCTAssertEqual(search.results(available: availability).first?.anchor, .licenses)
         search.query = "onboarding"
@@ -345,11 +346,10 @@ final class SettingsNavigationTests: XCTestCase {
         try open("settings")
         try await fixture.expectControls("settings-heading-general", "archive-confirmation", "language")
         try open("settings/appearance")
-        try await fixture.expectControls("settings-heading-appearance", "appearance-color-scheme", "appearance-chat-width")
+        try await fixture.expectControls("settings-heading-appearance", "appearance-color-scheme", "appearance-chat-width",
+                                         "boring-sidebar")
         try open("settings/chat")
         try await fixture.expectControls("settings-heading-chat", "send-shortcut", "follow-up-behavior")
-        try open("settings/labs")
-        try await fixture.expectControls("settings-heading-labs", "boring-sidebar")
         try open("settings/archived")
         try await fixture.expectControls("settings-heading-archived", "settings-scope-project", "archive", "archive-empty")
         try open("settings/archived#archive")

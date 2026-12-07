@@ -2063,7 +2063,7 @@
 "The service returned an invalid sign-in address." = "サービスから無効なログイン URL が返されました。";
 "Could not open the browser. Try opening the sign-in page again." = "ブラウザを開けませんでした。ログインページをもう一度開いてください。";
 
-/* Settings, recreated after T3 Code v0.1.12 (Providers, Threads, Projects, Labs, …) */
+/* Settings, recreated after T3 Code v0.1.12 (Providers, Threads, Projects, …) */
 "settings.scope.beforeProject" = "";
 "settings.scope.afterProject" = "の設定を";
 "settings.scope.beforeEnvironment" = "";
@@ -2175,9 +2175,7 @@
 "Ask before commands and file changes." = "コマンドとファイルの変更の前に確認します。";
 "Auto-approve edits, ask before other actions." = "編集は自動承認し、その他の操作の前に確認します。";
 "Allow commands and edits without prompts." = "確認なしでコマンドと編集を許可します。";
-"Labs" = "試験的機能";
-"Beta" = "ベータ";
-"Boring sidebar (group by project)" = "シンプルなサイドバー（プロジェクトでグループ化）";
+"Group sidebar by project" = "サイドバーをプロジェクトでグループ化";
 "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders." = "サイドバーのスレッドをプロジェクトフォルダーにまとめます。ピン留めしたスレッドは上部に残り、スヌーズ中と対応済みはフォルダーの下に表示されます。";
 "Two-line folder rows" = "2 行のフォルダー行";
 "Show folder threads on two lines: the title, then the agent." = "フォルダー内のスレッドを 2 行で表示します。1 行目にタイトル、2 行目にエージェントを表示します。";

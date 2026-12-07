@@ -358,6 +358,73 @@ test("top-level replies stream as text, tool calls show as activity, and errors 
   await session.close();
 });
 
+test("background builds keep the Claude turn open for completion replies and approvals", async (t) => {
+  const origin = (runId) => ({ kind: "task-notification", runId });
+  const sdk = fakeClaudeSdk({
+    async onPrompt(record, message) {
+      if (message.message.content !== "build") {
+        record.emit(toolUse(message.uuid, ["Bash", { command: "echo continue" }]), {
+          type: "system", subtype: "task_started", task_type: "local_bash", tool_use_id: "tool_0", run_id: "foreground-run",
+          is_backgrounded: false,
+        });
+        return echoWords(record, message);
+      }
+      const started = (id) => ({
+        type: "system", subtype: "task_started", task_id: id, run_id: id + "-run", task_type: "local_bash",
+        tool_use_id: id === "build" ? "tool_0" : "tool_1",
+        is_backgrounded: id === "build",
+      });
+      const completed = (id) => ({
+        type: "system", subtype: "task_notification", task_id: id, run_id: id + "-run", status: "completed",
+      });
+      record.emit(toolUse(message.uuid, ["Bash", { command: "build" }], ["Bash", { command: "verify" }]),
+        started("build"), started("verify"), completed("build"),
+        { type: "system", subtype: "task_updated", run_id: "verify-run", patch: { is_backgrounded: true } },
+        ...reply(message.uuid, "Waiting for builds."), result(message.uuid), ...reply(undefined, "Other task"),
+        toolUse(undefined, ["Bash", { command: "unrelated" }]), { ...started("build"), run_id: "unrelated-shell" },
+        result([], { origin: origin("unrelated"), result: "Other task" }));
+      await new Promise(setImmediate);
+      record.emit(result([], { origin: origin("build-run"), result: "Build completed." }));
+      await new Promise(setImmediate);
+      record.emit(completed("verify"));
+      await new Promise(setImmediate);
+      record.approval = await record.options.canUseTool("Bash", { command: "cat build.log" }, {
+        signal: new AbortController().signal, toolUseID: "read-build-result",
+      });
+      record.emit(result([], { origin: origin("verify-run"), result: "Build verified." }));
+    },
+  });
+  const { session, host } = await openClaude(t, sdk, { permission: "auto" });
+  t.after(() => session.close());
+  assert.deepEqual(await turnOf(session, "build"), { text: "Waiting for builds.\n\nBuild completed.\n\nBuild verified." });
+  assert.equal(sdk.queries[0].approval.behavior, "allow");
+  assert.deepEqual(host.approvals.map(({ details }) => details), ["cat build.log"]);
+  assert.deepEqual(await turnOf(session, "continue now"), { text: "continue" });
+});
+
+test("Stop can interrupt Claude after its foreground reply while a shell is still running", async (t) => {
+  const foreground = Promise.withResolvers();
+  const sdk = fakeClaudeSdk({
+    async onPrompt(record, message) {
+      record.emit(toolUse(message.uuid, ["Bash", { command: "build" }]), {
+        type: "system", subtype: "task_started", task_type: "local_bash", tool_use_id: "tool_0", run_id: "build-run",
+        is_backgrounded: true,
+      }, result(message.uuid, { result: "Waiting for the build." }));
+      await new Promise(setImmediate);
+      foreground.resolve();
+    },
+  });
+  const { session } = await openClaude(t, sdk);
+  t.after(() => session.close());
+  const controller = new AbortController();
+  const pending = turnOf(session, "build", { signal: controller.signal });
+  await foreground.promise;
+  controller.abort();
+  assert.deepEqual(await pending, { text: "Waiting for the build." });
+  assert.equal(sdk.queries[0].interrupts, 1);
+  assert.equal(sdk.queries[0].closed, true);
+});
+
 test("Claude's subagents become child threads with their own frames, and Stop on one stops its task", async (t) => {
   const sdk = fakeClaudeSdk({
     onPrompt: (record, message) => {

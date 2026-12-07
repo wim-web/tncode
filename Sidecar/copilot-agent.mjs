@@ -13,12 +13,10 @@ import { createCopilotSubagents } from "./provider-subagents.mjs";
 const programLabel = "GitHub Copilot CLI";
 const label = "GitHub Copilot";
 const metaKey = "github.com/copilot";
-// Copilot's raw session feed. T3 Code subscribes to these; tncode reads the deltas (to tell a subagent's text from the
-// reply) and the root's turn_start/idle (to end a turn Copilot holds open).
+// Copilot's raw session feed identifies subagents and their text on the shared session.
 const sessionEvents = [
   "subagent.started", "subagent.completed", "subagent.failed", "assistant.message_delta",
-  "assistant.reasoning_delta", "session.compaction_complete", "assistant.turn_start", "assistant.idle",
-  "tool.execution_start",
+  "assistant.reasoning_delta", "session.compaction_complete", "tool.execution_start",
 ];
 const sessionEventMethods = [`${metaKey}/sessionEvent`, `_${metaKey}/sessionEvent`];
 // Copilot keeps failing every prompt with these until its process is replaced.
@@ -435,12 +433,6 @@ export async function open(options) {
       return;
     }
     if (conn === next) subagents.sessionEvent(event);
-    const turn = conn === next ? run : undefined;
-    if (!turn || subagent || data.aborted === true) return;
-    // Copilot holds session/prompt open while an async shell it started runs (github/copilot-cli#5293). The turn ends
-    // at the root's idle once it has started work, as T3 Code ends it.
-    if (event.type === "assistant.turn_start") turn.working = true;
-    else if (event.type === "assistant.idle" && turn.working) turn.end({ idle: true });
   }
 
   async function requestPermission(next, params) {
@@ -473,7 +465,7 @@ export async function open(options) {
   async function turn({ text, images = [], onText, onActivity, signal }) {
     if (run) return { text: "", error: "GitHub Copilot is still answering." };
     const state = {
-      reply: "", tools: new Map(), working: false, onText, onActivity, signal: signal ?? new AbortController().signal,
+      reply: "", tools: new Map(), onText, onActivity, signal: signal ?? new AbortController().signal,
     };
     if (startFailure) {
       const error = startFailure;
@@ -495,6 +487,7 @@ export async function open(options) {
       for (const image of images ?? []) prompt.push({ type: "image", data: image.data, mimeType: image.mimeType });
     }
     run = state;
+    // Foreground idle can precede a shell's completion and Copilot's follow-up (github/copilot-cli#5293).
     const answered = active.rpc.call("session/prompt", { sessionId: active.sessionId, prompt })
       .then((result) => ({ result }), (error) => ({ error }));
     lost = false;
@@ -515,7 +508,7 @@ export async function open(options) {
     }
 
     const reply = state.reply;
-    // A stopped turn, or one that ended at Copilot's idle, keeps what Copilot said.
+    // Stopping or closing the turn keeps what Copilot said.
     if (state.signal.aborted || !("result" in outcome || "error" in outcome)) return { text: reply };
     if (outcome.error) {
       if (isLostSession(outcome.error)) {

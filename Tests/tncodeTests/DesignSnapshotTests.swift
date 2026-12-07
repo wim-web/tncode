@@ -168,8 +168,8 @@ final class DesignSnapshotTests: XCTestCase {
         let suite = "DesignSnapshot.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        // Labs shows its nested two-line folder rows switch only while the boring sidebar is on.
-        if baseName.hasPrefix("sidebar-folders") || settingsPage == .labs {
+        // Appearance shows its nested two-line folder rows switch only while project grouping is on.
+        if baseName.hasPrefix("sidebar-folders") || settingsPage == .appearance {
             defaults.set(true, forKey: SidebarPreference.groupByProject)
         }
         if baseName == "sidebar-folders-multiline" { defaults.set(true, forKey: SidebarPreference.folderRowsMultiline) }
