@@ -29,7 +29,7 @@ struct SettingsSection<Content: View, Trailing: View, Icon: View, TitleAction: V
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
-        VStack(alignment: .leading, spacing: 10) {
+        SettingsColumnLayout(spacing: 10) {
             if let title {
                 HStack(spacing: 16) {
                     HStack(spacing: 4) {
@@ -51,17 +51,114 @@ struct SettingsSection<Content: View, Trailing: View, Icon: View, TitleAction: V
                 .frame(minHeight: 28)
             }
             if plain {
-                VStack(alignment: .leading, spacing: 4) { content }
+                SettingsColumnLayout(spacing: 4) { content }
             } else {
-                VStack(alignment: .leading, spacing: 0) { content }
+                SettingsColumnLayout(spacing: 0) { content }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(1)
-                    .background(flat ? Color.clear : palette.card.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+                    .background {
+                        if !flat {
+                            T3RoundedSurface(fill: palette.card.opacity(0.4), base: palette.canvas, radius: 12,
+                                             shadowOpacity: palette.isDark ? 0 : 0.05)
+                        }
+                    }
                     .overlay {
                         if !flat { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.border.opacity(0.6)) }
                     }
-                    .shadow(color: .black.opacity(flat ? 0 : 0.05), radius: 1, y: 1)
             }
+        }
+    }
+}
+
+/// Single-pass leading-aligned vertical column for scrollable Settings content.
+/// Avoids `VStack`'s multi-pass `prioritize` and recursive `explicitAlignment` queries when nested.
+struct SettingsColumnLayout: Layout {
+    var spacing: CGFloat = 0
+
+    struct Cache {
+        var measured = false
+        var width: CGFloat?
+        var sizes: [CGSize] = []
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.measured = false
+        cache.sizes.removeAll(keepingCapacity: true)
+    }
+
+    private func measure(width: CGFloat?, subviews: Subviews, cache: inout Cache) -> [CGSize] {
+        if cache.measured, cache.width == width, cache.sizes.count == subviews.count {
+            return cache.sizes
+        }
+        let proposal = ProposedViewSize(width: width, height: nil)
+        var sizes: [CGSize] = []
+        sizes.reserveCapacity(subviews.count)
+        for subview in subviews {
+            sizes.append(subview.sizeThatFits(proposal))
+        }
+        cache.measured = true
+        cache.width = width
+        cache.sizes = sizes
+        return sizes
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let sizes = measure(width: proposal.width, subviews: subviews, cache: &cache)
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+        for (index, size) in sizes.enumerated() {
+            if size.width > width { width = size.width }
+            height += size.height
+            if index > 0 { height += spacing }
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let sizes = measure(width: bounds.width, subviews: subviews, cache: &cache)
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        var y = bounds.minY
+        for (index, subview) in subviews.enumerated() {
+            subview.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: childProposal)
+            y += sizes[index].height
+            if index + 1 < subviews.count { y += spacing }
+        }
+    }
+}
+
+/// Rounded surface whose drop shadow stays on its own shape layer instead of propagating to child layers.
+struct T3RoundedSurface: View {
+    let fill: Color
+    var base: Color? = nil
+    var radius: CGFloat = 8
+    var shadowOpacity: Double = 0
+
+    var body: some View {
+        if shadowOpacity > 0 {
+            RoundedRectangle(cornerRadius: radius)
+                .fill(base ?? fill)
+                .shadow(color: .black.opacity(shadowOpacity), radius: 1, y: 1)
+                .overlay {
+                    if base != nil {
+                        RoundedRectangle(cornerRadius: radius).fill(fill)
+                    }
+                }
+        } else {
+            RoundedRectangle(cornerRadius: radius).fill(fill)
+        }
+    }
+}
+
+private struct OptionalDropShadow: ViewModifier {
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        if opacity > 0 {
+            content.shadow(color: .black.opacity(opacity), radius: 1, y: 1)
+        } else {
+            content
         }
     }
 }
@@ -222,14 +319,16 @@ struct T3FieldChrome: ViewModifier {
         content
             .padding(.horizontal, height >= 32 ? 11 : 9)
             .frame(height: height)
-            .background(palette.fieldFill, in: RoundedRectangle(cornerRadius: 8))
+            .background {
+                T3RoundedSurface(fill: palette.fieldFill, radius: 8,
+                                 shadowOpacity: pressed || focused || palette.isDark ? 0 : 0.05)
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? palette.ring : palette.input)
                 if focused {
                     RoundedRectangle(cornerRadius: 8).strokeBorder(palette.ring.opacity(0.24), lineWidth: 3).padding(1)
                 }
             }
-            .shadow(color: .black.opacity(pressed || focused ? 0 : 0.05), radius: 1, y: 1)
     }
 }
 
@@ -482,8 +581,12 @@ struct T3SegmentedControl<Value: Hashable>: View {
                         .lineLimit(1)
                         .padding(.horizontal, 10)
                         .frame(height: 24)
-                        .background(selected ? palette.segmentedSelected : .clear, in: RoundedRectangle(cornerRadius: 6))
-                        .shadow(color: .black.opacity(selected && !palette.isDark ? 0.08 : 0), radius: 1, y: 1)
+                        .background {
+                            if selected {
+                                T3RoundedSurface(fill: palette.segmentedSelected, radius: 6,
+                                                 shadowOpacity: palette.isDark ? 0 : 0.08)
+                            }
+                        }
                         .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
@@ -663,7 +766,7 @@ private struct T3Switch: View {
             Capsule()
                 .fill(on || colorScheme == .light ? palette.canvas : palette.mutedForeground)
                 .frame(width: (thumbSize - 2) * (pressed ? 1.1 : 1), height: thumbSize - 2)
-                .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
+                .modifier(OptionalDropShadow(opacity: palette.isDark ? 0 : 0.05))
                 .padding(2)
         }
         .frame(width: thumbSize * 2 - 2, height: thumbSize + 2)

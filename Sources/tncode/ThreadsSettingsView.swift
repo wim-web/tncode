@@ -415,9 +415,10 @@ struct SettingsPickerTriggerChrome: ViewModifier {
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 8)
             .frame(height: 28)
-            .background(palette.fieldFill, in: RoundedRectangle(cornerRadius: 8))
+            .background {
+                T3RoundedSurface(fill: palette.fieldFill, radius: 8, shadowOpacity: palette.isDark ? 0 : 0.05)
+            }
             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.input) }
-            .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
             .contentShape(RoundedRectangle(cornerRadius: 8))
     }
 }

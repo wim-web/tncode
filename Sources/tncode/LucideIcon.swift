@@ -32,11 +32,23 @@ struct LucideShape: Shape {
 }
 
 enum LucideOutline {
-    /// The outlines are a handful of short commands, so they are parsed each time instead of cached across threads.
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var cache: [LucideGlyph: CGPath] = [:]
+
     static func path(for glyph: LucideGlyph) -> CGPath {
-        let path = CGMutablePath()
-        for element in glyph.elements { element.add(to: path) }
-        return path
+        cacheLock.lock()
+        if let cached = cache[glyph] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+        let mutable = CGMutablePath()
+        for element in glyph.elements { element.add(to: mutable) }
+        let immutable = mutable.copy() ?? mutable
+        cacheLock.lock()
+        cache[glyph] = immutable
+        cacheLock.unlock()
+        return immutable
     }
 }
 

@@ -92,10 +92,16 @@ struct ProviderSettingsView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: cardHeight)
-        .background(palette.card.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+        .background(palette.card.opacity(0.4))
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.border.opacity(0.6)) }
-        .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
+        .background {
+            if !palette.isDark {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(palette.canvas)
+                    .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
+            }
+        }
     }
 
     /// The agents that run on their own program, then Pi's accounts, each under its heading.

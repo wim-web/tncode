@@ -95,6 +95,7 @@ async function verify() {
     "TypingLayoutTests/testTranscriptRowsHostNoSwiftUITextSelection", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTheComposerGrowsAndShrinksWithItsLines", // TNCODE_DESIGN_SNAPSHOTS
     "WorkspacePerformanceTests/testMeasureWorkspaceUpdates", // scripts/measure-workspace-performance.mjs
+    "SettingsPerformanceTests/testMeasureSettingsScroll", // scripts/measure-settings-performance.mjs
     "EnvironmentIdentificationTests/testRenderStageArtworkSnapshots", // TNCODE_STAGE_SNAPSHOTS
   ]);
 
