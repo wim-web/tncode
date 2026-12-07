@@ -3,8 +3,9 @@ import SwiftUI
 import WebKit
 
 struct ChatVisualizationWebView: View {
+    static let initialHeight: CGFloat = 320
     let html: String
-    @State private var height: CGFloat = 320
+    @State private var height = Self.initialHeight
     @State private var failed = false
 
     var body: some View {
@@ -15,6 +16,34 @@ struct ChatVisualizationWebView: View {
             .overlay {
                 if failed { Text("Unable to load this HTML preview.").t3Font(size: 12).foregroundStyle(.secondary) }
             }
+    }
+}
+
+private final class VisualizationWebView: WKWebView {
+    private var forwardsScrollGesture: Bool?
+
+    override func scrollWheel(with event: NSEvent) {
+        let discrete = event.phase.isEmpty && event.momentumPhase.isEmpty
+        if discrete || event.phase == .mayBegin || event.phase == .began {
+            forwardsScrollGesture = nil
+        }
+        let forward = forwardsScrollGesture ?? shouldScrollTranscript(with: event)
+        // Keep the first direction through diagonal movement and the trailing momentum events.
+        if event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
+            forwardsScrollGesture = forward
+        }
+        if forward, let scroll = enclosingScrollView {
+            scroll.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+
+    private func shouldScrollTranscript(with event: NSEvent) -> Bool {
+        if let responder = window?.firstResponder as? NSView,
+           responder === self || responder.isDescendant(of: self) { return false }
+        return event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+            && abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
     }
 }
 
@@ -42,7 +71,7 @@ private struct VisualizationPage: NSViewRepresentable {
             source: Self.observeHeight, injectionTime: .atDocumentEnd, forMainFrameOnly: false,
             in: Coordinator.heightWorld
         ))
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = VisualizationWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.setAccessibilityIdentifier("chat-visualization")

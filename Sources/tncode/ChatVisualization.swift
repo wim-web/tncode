@@ -82,7 +82,11 @@ struct ChatVisualizationPreview: View {
                 case .unavailable:
                     Text("Unable to load this HTML preview.")
                         .t3Font(size: 12)
-                case .loading: ProgressView().controlSize(.small)
+                case .loading:
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: ChatVisualizationWebView.initialHeight)
                 }
             }
             .task {
