@@ -266,7 +266,8 @@ struct ComposerTextField: NSViewRepresentable {
 
         func formatMentions(in text: String) -> NSAttributedString? {
             guard let font else { return nil }
-            return ComposerMentionText.formatted(text, font: font, color: pullRequestLinkColor)
+            return ComposerMentionText.formatted(text, font: font, textColor: textColor ?? .controlTextColor,
+                                                 linkColor: pullRequestLinkColor)
         }
 
         /// SwiftUI disables the composer while a message is in flight, during its view update. Disabling a
