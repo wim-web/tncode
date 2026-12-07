@@ -81,6 +81,28 @@ final class PullRequestActivityTests: XCTestCase {
         ])
     }
 
+    func testTimelineCommitUsesGitAuthorsAvatarWithoutALinkedUser() async throws {
+        let fixture = try Fixture()
+        let avatar = "https://avatars.githubusercontent.com/u/42?s=56"
+        func commit(_ id: String, oid: String, author: [String: Any]) -> [String: Any] {
+            ["id": id, "__typename": "PullRequestCommit",
+             "commit": ["oid": oid, "messageHeadline": id, "committedDate": "2026-01-02T12:00:00Z", "author": author]]
+        }
+        let withAvatar = commit("first", oid: fixture.head, author: ["name": "Alice", "avatarUrl": avatar, "user": NSNull()])
+        let withoutAvatar = commit("second", oid: String(repeating: "b", count: 40),
+                                   author: ["name": "Bob", "user": ["__typename": "User", "login": "bob"]])
+        let emptyAvatar = commit("third", oid: String(repeating: "c", count: 40), author: ["avatarUrl": ""])
+        try fixture.response("Timeline", fields: ["timelineItems": fixture.page([withAvatar, withoutAvatar, emptyAvatar])])
+        try fixture.response("Threads", fields: ["reviewThreads": fixture.page([])])
+
+        let activity = try await fixture.reader.pullRequestActivity(for: fixture.details)
+        let rows = activity.entries.map(PullRequestTimelineRow.event)
+        XCTAssertEqual(rows.map { $0.avatarURL?.absoluteString }, [avatar, nil, nil])
+        XCTAssertEqual(rows.map(\.author), ["Alice", "bob", nil])
+        let query = try XCTUnwrap(fixture.payload("Timeline")["query"] as? String)
+        XCTAssertTrue(query.contains("avatarUrl(size: 56)"))
+    }
+
     func testFirstPageAndThreadRootsAppearWhileOlderPagesAndNestedRepliesAreBlocked() async throws {
         let fixture = try Fixture()
         let recent = fixture.comment("recent", kind: "IssueComment", day: 5)
