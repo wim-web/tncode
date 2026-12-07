@@ -1528,6 +1528,7 @@ final class WorkspaceModel: ObservableObject {
             updated.lastUsedProject = visited.id
         }
         updated.removeAutomationsOfMissingThreads()
+        updated.pinNewThreadModels(leaving: workspace)
         try store.save(updated)
         composerSave?.cancel()
         composerSave = nil
@@ -1604,6 +1605,7 @@ final class WorkspaceModel: ObservableObject {
         var updated = workspace
         guard updated.resetDeviceDefaults() else { return }
         try persist(updated)
+        reopenForNewThreadModel()
     }
 
     func openFolder(relinking id: UUID? = nil, startThread: Bool = false, draftOrigin: DraftProjectScope? = nil) {
@@ -2520,7 +2522,7 @@ final class WorkspaceModel: ObservableObject {
         var draft = start.newDraft()
         draft.composerText = link.prompt.isEmpty ? nil : link.prompt
         if let hint = link.modelHint {
-            let inherited = project?.modelOverride ?? workspace.model
+            let inherited = workspace.newThreadModel(in: project)
             let profiles = [inherited, workspace.model].filter { $0.provider.rawValue == hint.provider }
             let options = composerModelOptions(profiles: profiles, lockedAccount: nil, includeCatalog: hint.model != nil)
             if let match = options.first(where: {
@@ -3625,6 +3627,22 @@ final class WorkspaceModel: ObservableObject {
         try persist(updated)
     }
 
+    /// Settings → Threads → Start new threads with. Drafts not sent yet follow the new order.
+    func updateNewThreadModelPriority(_ priority: NewThreadModelPriority) throws {
+        let stored: NewThreadModelPriority? = priority == .initial ? nil : priority
+        guard workspace.newThreadModelPriority != stored else { return }
+        var updated = workspace
+        updated.newThreadModelPriority = stored
+        try persist(updated)
+        reopenForNewThreadModel()
+    }
+
+    /// An open draft not sent yet reopens on the model new threads now start with.
+    private func reopenForNewThreadModel() {
+        guard conversation?.awaitsFirstSend == true, connectedModel != (try? effectiveModel.validated()) else { return }
+        connect(keepingThread: true)
+    }
+
     /// Settings → Threads → Workspace for All projects. Drafts already open keep their workspace.
     func updateDefaultThreadEnvMode(_ mode: ThreadEnvMode) throws {
         let stored: ThreadEnvMode? = mode == .local ? nil : mode
@@ -4206,7 +4224,15 @@ final class WorkspaceModel: ObservableObject {
     private func selectComposerModel(_ settings: ModelSettings) -> Bool {
         guard let conversation else { return false }
         do {
-            try saveThread(conversation.id) { $0.modelSelection = settings }
+            guard let p = selectedProjectIndex,
+                  let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == conversation.id }),
+                  save({
+                      $0.projects[p].conversations[t].modelSelection = settings
+                      // T3 Code's sticky model selection: new drafts start with the latest pick.
+                      $0.lastPickedModel = settings
+                  }) else {
+                throw WorkspaceError(error ?? "Could not save the thread.")
+            }
             if !phase.isRunning, connectedModel != (try? effectiveModel.validated()) {
                 error = nil
                 connect(keepingThread: true, reopeningForSettings: true)
@@ -4236,6 +4262,8 @@ final class WorkspaceModel: ObservableObject {
         let affectsActiveProject: Bool
         switch scope {
         case .workspace:
+            // The newest choice wins: a new default replaces the last composer pick until the next one.
+            if settings != updated.model { updated.lastPickedModel = nil }
             updated.model = settings
             affectsActiveProject = true
         case .project(let id):

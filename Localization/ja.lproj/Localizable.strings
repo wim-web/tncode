@@ -2155,8 +2155,15 @@
 "Reset add project base directory to default" = "プロジェクト追加のベースディレクトリをデフォルトにリセット";
 "Add project base directory" = "プロジェクト追加のベースディレクトリ";
 "New threads" = "新しいスレッド";
-"Default model for new threads. Projects can override it." = "新しいスレッドのデフォルトモデルです。プロジェクトごとに上書きできます。";
+"Model for new threads until you pick one in a composer. Projects can override it." = "コンポーザーでモデルを選ぶまで、新しいスレッドで使うモデルです。プロジェクトごとに上書きできます。";
 "Model for new threads in this project." = "このプロジェクトの新しいスレッドで使うモデルです。";
+"Model for new threads in this project until you pick one in a composer." = "コンポーザーでモデルを選ぶまで、このプロジェクトの新しいスレッドで使うモデルです。";
+"Start new threads with" = "新しいスレッドで優先するモデル";
+"Reset new thread model to default" = "新しいスレッドで優先するモデルをデフォルトにリセット";
+"Last picked model" = "最後に選んだモデル";
+"Project model" = "プロジェクトのモデル";
+"New threads start with the model you last picked in a composer, even in projects with their own model." = "プロジェクトに独自のモデルがあっても、新しいスレッドはコンポーザーで最後に選んだモデルで始まります。";
+"New threads in a project with its own model start with it. Others start with the model you last picked." = "独自のモデルがあるプロジェクトでは、新しいスレッドはそのモデルで始まります。それ以外は最後に選んだモデルで始まります。";
 "Reset default model to default" = "デフォルトのモデルをデフォルトにリセット";
 "Default model" = "デフォルトのモデル";
 "%@ is turned off." = "%@ はオフになっています。";
