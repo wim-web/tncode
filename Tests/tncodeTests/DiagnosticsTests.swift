@@ -48,9 +48,10 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(written.last?.thread, thread)
         XCTAssertEqual(written.last?.category, .thread)
         XCTAssertEqual(written.first?.at.timeIntervalSince1970 ?? 0, 1_796_600_000, accuracy: 0.001)
-        // The time is readable as written, with the local offset.
+        // The time is readable as written, with the local offset, which is `Z` where the local time is UTC.
         let text = try String(contentsOf: folder.appendingPathComponent(DiagnosticLog.fileName), encoding: .utf8)
-        XCTAssertNotNil(text.range(of: #""at":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d""#, options: .regularExpression))
+        XCTAssertNotNil(text.range(of: #""at":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}([+-]\d\d:\d\d|Z)""#, options: .regularExpression),
+                        String(text.prefix(200)))
     }
 
     func testWhatHappensManyTimesASecondBecomesOneEntryThatCounts() throws {
