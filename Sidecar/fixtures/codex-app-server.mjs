@@ -10,6 +10,8 @@ const pending = new Map();
 const waiting = new Map();
 let nextRequest = 0;
 let archived = process.env.CODEX_FIXTURE_ARCHIVED === "1";
+// The commands unified exec left running, which thread/backgroundTerminals lists.
+let terminals = [];
 
 log({ argv: process.argv.slice(2), codexHome: process.env.CODEX_HOME ?? null, cwd: process.cwd(), pid: process.pid });
 // Some builds print a banner before the protocol starts.
@@ -59,6 +61,10 @@ async function playTurn(threadId, turnId, prompt, cwd) {
   } });
   notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
   switch (prompt.split(/\s/, 1)[0]) {
+    case "serve":
+      terminals = [{ processId: "proc-1", itemId: "item-1", command: "/bin/zsh -lc 'npm run dev'", cwd, osPid: 4242 }];
+      say("m1", "The dev server runs in the background.");
+      return complete();
     case "phases":
       say("p1", "Checking the history.", "commentary");
       say("p2", '::browser-complete{title="Verified import"}', "commentary");
@@ -277,6 +283,12 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
       void playTurn(params.threadId, turnId, prompt, params.cwd).then(() => { activeTurn = undefined; });
       return;
     }
+    case "thread/backgroundTerminals/list":
+      if (process.env.CODEX_FIXTURE_TERMINALS === "unsupported") return fail(-32601, `unsupported ${method}`);
+      return reply({ data: terminals, nextCursor: null });
+    case "thread/backgroundTerminals/clean":
+      terminals = [];
+      return reply({});
     case "turn/interrupt":
     case "turn/steer":
       if (params.turnId !== activeTurn && params.expectedTurnId !== activeTurn) return fail(-32600, "no active turn");

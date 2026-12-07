@@ -7,9 +7,9 @@ import { test } from "node:test";
 import { AgentError } from "./agent-exec.mjs";
 import { compileClaudeSelection } from "./claude-models.mjs";
 import {
-  activityLabel, claudeAutoCompactThreshold, claudeAutoCompactWindow, claudeContextTokens, claudeLocalSettingsDirectory,
-  claudePromptCacheTtlMs, isCompactionCommand, modelList, open, parseLaunchArguments, readLimits, resultError,
-  resumeCompaction, spawnClaudeCode, status,
+  activityLabel, claudeAutoCompactThreshold, claudeAutoCompactWindow, claudeBackgroundTasks, claudeContextTokens,
+  claudeLocalSettingsDirectory, claudePromptCacheTtlMs, claudeTaskOutputRoot, isCompactionCommand, locateClaudeTaskOutput,
+  modelList, open, parseLaunchArguments, readLimits, resultError, resumeCompaction, spawnClaudeCode, status,
 } from "./claude-agent.mjs";
 import { fakeClaudeSdk, reply, result, toolUse } from "./fixtures/claude-fake-sdk.mjs";
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
@@ -58,7 +58,7 @@ async function openClaude(t, sdk, options = {}) {
     },
     host,
   }, { query: sdk.query, resolveSettings: sdk.resolveSettings, findAgent: () => program,
-    ...(options.clock && { now: options.clock }) });
+    ...(options.clock && { now: options.clock }), ...(options.locateTaskOutput && { locateTaskOutput: options.locateTaskOutput }) });
   return { session, host, home };
 }
 
@@ -407,15 +407,15 @@ test("Claude's background shells and monitors reach the app while they run, as T
         toolUse(message.uuid, ["Bash", { command: "npm run build", description: "Build the app" }],
           ["Monitor", { command: "tail -f server.log" }]),
         // The list comes before the task's own start, and leaves out housekeeping and subagents.
-        { type: "system", subtype: "background_tasks_changed", tasks: [
+        { type: "system", subtype: "background_tasks_changed", session_id: "s-1", tasks: [
           { task_id: "build", task_type: "local_bash", description: "Build the app" },
           { task_id: "watcher", task_type: "local_bash", description: "watch", ambient: true },
           { task_id: "agent", task_type: "local_agent", description: "Explore" },
         ] },
         { type: "system", subtype: "task_started", task_id: "build", run_id: "build-run", task_type: "local_bash",
-          tool_use_id: "tool_0", description: "Build the app", is_backgrounded: true },
+          tool_use_id: "tool_0", description: "Build the app", is_backgrounded: true, session_id: "s-1" },
         { type: "system", subtype: "task_started", task_id: "monitor", run_id: "monitor-run", task_type: "local_bash",
-          tool_use_id: "tool_1", description: "", is_backgrounded: true },
+          tool_use_id: "tool_1", description: "", is_backgrounded: true, session_id: "s-1" },
         ...reply(message.uuid, "Building."), result(message.uuid));
       await new Promise(setImmediate);
       record.emit({ type: "system", subtype: "task_notification", task_id: "build", run_id: "build-run", status: "completed" },
@@ -426,14 +426,108 @@ test("Claude's background shells and monitors reach the app while they run, as T
   });
   const host = Object.assign(fakeHost(), { background: [] });
   host.backgroundTasks = (tasks) => host.background.push(tasks);
-  const { session } = await openClaude(t, sdk, { host, clock: () => 1_000 });
+  // Claude Code writes the build's output where T3 Code tails it; the monitor's file is not there yet.
+  const located = [];
+  const locateTaskOutput = (session, id) => {
+    located.push([session, id]);
+    return id === "build" ? `/tmp/claude-501/project/${session}/tasks/build.output` : undefined;
+  };
+  const { session } = await openClaude(t, sdk, { host, clock: () => 1_000, locateTaskOutput });
   assert.deepEqual(await turnOf(session, "build"), { text: "Building.\n\nBuilt." });
-  const build = { id: "build", kind: "command", label: "Build the app", startedAt: 1_000 };
-  const monitor = { id: "monitor", kind: "monitor", label: "tail -f server.log", startedAt: 1_000 };
-  assert.deepEqual(host.background, [[build], [build, monitor], [monitor]]);
+  const build = { id: "build", kind: "command", label: "Build the app", startedAt: 1_000, command: "npm run build",
+    outputFile: "/tmp/claude-501/project/s-1/tasks/build.output" };
+  const monitor = { id: "monitor", kind: "monitor", label: "tail -f server.log", startedAt: 1_000,
+    command: "tail -f server.log" };
+  assert.deepEqual(located.find(([, id]) => id === "monitor"), ["s-1", "monitor"]);
+  // The list names the build before its start says which command it runs.
+  const { command, ...listed } = build;
+  assert.equal(command, "npm run build");
+  assert.deepEqual(host.background, [[listed], [build], [build, monitor], [monitor]]);
   // They end with Claude Code's process.
   await session.close();
   assert.deepEqual(host.background.at(-1), []);
+});
+
+test("a background shell's output file is looked for again until Claude Code has written it, as T3 Code does", () => {
+  const reports = [];
+  const timers = [];
+  let written = false;
+  const tasks = claudeBackgroundTasks((list) => reports.push(list), {
+    clock: () => 5, attempts: 3,
+    locateOutput: (session, id) => written ? `/tmp/claude-501/p/${session}/tasks/${id}.output` : undefined,
+    schedule: (run) => timers.push(run) && timers.length, cancel: () => timers.push("cancelled"),
+  });
+  tasks.receive({ type: "assistant", message: { content: [{ type: "tool_use", id: "tool_0", name: "Bash",
+    input: { command: "npm test" } }] } });
+  tasks.receive({ type: "system", subtype: "task_started", task_id: "t1", task_type: "local_bash", tool_use_id: "tool_0",
+    is_backgrounded: true, session_id: "s" });
+  assert.deepEqual(reports, [[{ id: "t1", kind: "command", label: "npm test", startedAt: 5, command: "npm test" }]]);
+  assert.equal(timers.length, 1);
+  written = true;
+  timers.shift()();
+  assert.deepEqual(reports.at(-1), [{ id: "t1", kind: "command", label: "npm test", startedAt: 5, command: "npm test",
+    outputFile: "/tmp/claude-501/p/s/tasks/t1.output" }]);
+  assert.equal(timers.length, 0, "a found file is not looked for again");
+
+  // A file that never comes is looked for `attempts` times, then left out.
+  written = false;
+  tasks.receive({ type: "system", subtype: "task_started", task_id: "t2", task_type: "local_bash", is_backgrounded: true });
+  while (typeof timers[0] === "function") timers.shift()();
+  assert.equal(timers.length, 0);
+  assert.equal(reports.at(-1).find((task) => task.id === "t2").outputFile, undefined);
+  tasks.receive({ type: "system", subtype: "task_started", task_id: "t3", task_type: "local_bash", is_backgrounded: true });
+  tasks.clear();
+  assert.equal(timers.length, 2);
+  assert.equal(timers[1], "cancelled", "the process ended: its shells are not looked for any more");
+  assert.deepEqual(reports.at(-1), []);
+});
+
+test("Claude's task output is found under its per-user temp root, in the session's tasks folder", (t) => {
+  const root = folder(t);
+  mkdirSync(join(root, "-Users-me-project", "s-1", "tasks"), { recursive: true });
+  writeFileSync(join(root, "-Users-me-project", "s-1", "tasks", "b1.output"), "built\n");
+  assert.equal(locateClaudeTaskOutput(root, "s-1", "b1"), join(root, "-Users-me-project", "s-1", "tasks", "b1.output"));
+  assert.equal(locateClaudeTaskOutput(root, "s-1", "missing"), undefined);
+  assert.equal(locateClaudeTaskOutput(root, "..", "b1"), undefined);
+  assert.equal(locateClaudeTaskOutput(root, "s-1", "../b1"), undefined);
+  assert.equal(locateClaudeTaskOutput(join(root, "absent"), "s-1", "b1"), undefined);
+  const uid = process.getuid();
+  assert.equal(claudeTaskOutputRoot({}, "/work", "darwin"), `/tmp/claude-${uid}`);
+  assert.equal(claudeTaskOutputRoot({ TMPDIR: "/var/t" }, "/work", "linux"), `/var/t/claude-${uid}`);
+  assert.equal(claudeTaskOutputRoot({ CLAUDE_CODE_TMPDIR: " cache ", TMPDIR: "/var/t" }, "/work", "darwin"),
+    `/work/cache/claude-${uid}`);
+});
+
+test("Stop on background work closes Claude Code between turns, ending its monitors, and the next turn resumes", async (t) => {
+  let sessionRef;
+  let duringTurn;
+  const sdk = fakeClaudeSdk({
+    async onPrompt(record, message) {
+      if (message.message.content === "watch") {
+        duringTurn = await sessionRef.stopBackgroundWork();
+        record.emit(toolUse(message.uuid, ["Monitor", { command: "tail -f server.log" }]),
+          { type: "system", subtype: "task_started", task_id: "m1", task_type: "local_bash", tool_use_id: "tool_0",
+            is_backgrounded: true, session_id: "s-1" },
+          ...reply(message.uuid, "Watching."), result(message.uuid));
+      } else {
+        record.emit(...reply(message.uuid, "Again."), result(message.uuid));
+      }
+    },
+  });
+  const host = Object.assign(fakeHost(), { background: [] });
+  host.backgroundTasks = (tasks) => host.background.push(tasks);
+  const { session } = await openClaude(t, sdk, { host });
+  sessionRef = session;
+  t.after(() => session.close());
+  assert.deepEqual(await turnOf(session, "watch"), { text: "Watching." });
+  assert.equal(duringTurn, false, "a running turn keeps its background work");
+  assert.deepEqual(host.background.at(-1).map((task) => task.id), ["m1"]);
+  assert.equal(await session.stopBackgroundWork(), true);
+  assert.equal(sdk.queries[0].closed, true);
+  assert.deepEqual(host.background.at(-1), []);
+  assert.deepEqual(await turnOf(session, "again"), { text: "Again." });
+  assert.equal(sdk.queries.length, 2);
+  assert.equal(sdk.queries[1].options.resume, sdk.queries[0].options.sessionId ?? sdk.queries[0].options.resume);
 });
 
 test("Stop can interrupt Claude after its foreground reply while a shell is still running", async (t) => {

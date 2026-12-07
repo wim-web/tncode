@@ -108,11 +108,26 @@ test("the agent's background shells reach the app with only the fields it reads"
   await worker.next((event) => event.type === "finished");
   assert.deepEqual(worker.events.filter((event) => event.type === "backgroundTasks"), [
     { type: "backgroundTasks", tasks: [
-      { id: "build", kind: "command", label: "npm run build", startedAt: 1_000 },
+      { id: "build", kind: "command", label: "npm run build", startedAt: 1_000, command: "npm run build",
+        outputFile: "/tmp/claude-501/p/s/tasks/build.output" },
       { id: "watch", kind: "monitor", label: "tail -f log" },
+      { id: "serve", kind: "command", label: "serve" },
     ] },
     { type: "backgroundTasks", tasks: [] },
   ]);
+  worker.close();
+});
+
+test("Stop on background work reaches the agent between turns, and the app hears when it could not stop", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID()));
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "stopBackgroundWork" });
+  assert.deepEqual(await worker.next((event) => event.type.startsWith("background")), { type: "backgroundTasks", tasks: [] });
+  worker.send({ type: "stopBackgroundWork" });
+  assert.deepEqual(await worker.next((event) => event.type.startsWith("background")), { type: "backgroundWorkStopFailed" });
   worker.close();
 });
 

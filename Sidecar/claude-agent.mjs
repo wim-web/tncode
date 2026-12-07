@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -77,18 +77,54 @@ export function claudePromptCacheTtlMs(cacheCreation) {
 }
 
 
+/** Claude Code's per-user temp root, where it writes each task's output (T3 Code's claudeTaskOutputRoot). */
+export function claudeTaskOutputRoot(env, cwd, platform = process.platform) {
+  const uid = process.getuid?.();
+  if (uid === undefined) return undefined;
+  const fallback = platform === "darwin" ? "/tmp" : env?.TMPDIR || env?.TMP || env?.TEMP || "/tmp";
+  const base = env?.CLAUDE_CODE_TMPDIR?.trim() || fallback;
+  return resolve(cwd ?? ".", base, `claude-${uid}`);
+}
+
+/**
+ * The file Claude Code writes a task's output to, `<root>/<project>/<session>/tasks/<task>.output`, as T3 Code's
+ * ClaudeTaskOutputTail finds it. The layout is Claude Code's own and may change: then there is none.
+ */
+export function locateClaudeTaskOutput(root, sessionId, taskId) {
+  const name = (value) => typeof value === "string" && /^[A-Za-z0-9._-]{1,200}$/.test(value) && !/^\.\.?$/.test(value);
+  if (!root || !name(sessionId) || !name(taskId)) return undefined;
+  let projects;
+  try { projects = readdirSync(root); } catch { return undefined; }
+  for (const project of projects) {
+    const candidate = join(root, project, sessionId, "tasks", `${taskId}.output`);
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 /**
  * The background shells of one Claude Code process, as T3 Code's ClaudeAdapterV2 keeps its pending background tasks:
  * the `local_bash` tasks of background_tasks_changed, which lists them all, and of the task_started and
  * task_notification around each. A shell a Monitor call started is a monitor. Each is labelled with its description,
- * else its command. `report` gets [{ id, kind: "command" | "monitor", label, startedAt }] whenever they change.
+ * else its command, and carries the command and, once Claude Code has written it, the file its output goes to.
+ * `report` gets [{ id, kind: "command" | "monitor", label, startedAt, command?, outputFile? }] whenever they change.
+ * `locateOutput(sessionId, taskId)` finds that file; it is looked for every `retryMs` up to `attempts` times, as T3
+ * Code looks for it.
  */
-export function claudeBackgroundTasks(report, clock = Date.now) {
+export function claudeBackgroundTasks(report, {
+  clock = Date.now, locateOutput = () => undefined, retryMs = 250, attempts = 40,
+  schedule = setTimeout, cancel = clearTimeout,
+} = {}) {
   // The Bash and Monitor calls, by tool use, and the shells they started, by task: the last 64 of each, as T3 keeps.
   const calls = new Map();
   const shells = new Map();
+  // Each shell's output file once found, and how often it was looked for.
+  const outputs = new Map();
+  const lookups = new Map();
   let tasks = new Map();
   let reported = "[]";
+  let session;
+  let retry;
 
   function remember(map, key, value) {
     map.set(key, value);
@@ -103,13 +139,41 @@ export function claudeBackgroundTasks(report, clock = Date.now) {
     const call = calls.get(shells.get(id)?.toolUseId);
     const text = typeof description === "string" && description.trim() ? description.trim()
       : shells.get(id)?.description || call?.command || previous?.label || "";
+    const command = call?.command || previous?.command;
+    const outputFile = outputs.get(id);
     return {
       id, kind: call?.tool === "Monitor" ? "monitor" : previous?.kind ?? "command", label: text.slice(0, 500),
-      startedAt: previous?.startedAt ?? clock(),
+      startedAt: previous?.startedAt ?? clock(), ...(command && { command: command.slice(0, 4000) }),
+      ...(outputFile && { outputFile }),
     };
   }
 
+  function locate() {
+    let waiting = false;
+    for (const [id, entry] of tasks) {
+      if (entry.outputFile) continue;
+      const tries = lookups.get(id) ?? 0;
+      if (tries >= attempts) continue;
+      remember(lookups, id, tries + 1);
+      let path;
+      try { path = locateOutput(shells.get(id)?.sessionId ?? session, id); } catch { path = undefined; }
+      if (typeof path === "string" && path) {
+        remember(outputs, id, path);
+        tasks.set(id, { ...entry, outputFile: path });
+      } else {
+        waiting = true;
+      }
+    }
+    if (!waiting || retry) return;
+    retry = schedule(() => {
+      retry = undefined;
+      flush();
+    }, retryMs);
+    retry?.unref?.();
+  }
+
   function flush() {
+    locate();
     const list = Array.from(tasks.values()).sort((a, b) => a.startedAt - b.startedAt);
     const json = JSON.stringify(list);
     if (json === reported) return;
@@ -118,6 +182,7 @@ export function claudeBackgroundTasks(report, clock = Date.now) {
   }
 
   function receive(message) {
+    if (typeof message?.session_id === "string" && message.session_id) session = message.session_id;
     if (message?.type === "assistant" && !message.parent_tool_use_id) {
       for (const block of Array.isArray(message.message?.content) ? message.message.content : []) {
         if (block?.type !== "tool_use" || !["Bash", "Monitor"].includes(block.name) || typeof block.id !== "string") continue;
@@ -144,6 +209,7 @@ export function claudeBackgroundTasks(report, clock = Date.now) {
       remember(shells, id, {
         toolUseId: typeof message.tool_use_id === "string" ? message.tool_use_id : undefined,
         description: typeof message.description === "string" ? message.description.trim() : "",
+        sessionId: typeof message.session_id === "string" && message.session_id ? message.session_id : session,
       });
       if (message.is_backgrounded !== true) return;
       tasks.set(id, task(id, message.description));
@@ -162,6 +228,8 @@ export function claudeBackgroundTasks(report, clock = Date.now) {
 
   /** The process ended, and its shells with it. */
   function clear() {
+    if (retry) cancel(retry);
+    retry = undefined;
     tasks = new Map();
     flush();
   }
@@ -211,7 +279,10 @@ export async function open(options, overrides = {}) {
   // Claude's own subagents (its Agent tool), each a child thread in tncode, as T3 Code's ClaudeAdapterV2 tracks them.
   const subagents = createClaudeSubagents(host, { parentModel: model, resolveModel: claudeModelID, activityLabel });
   // Its background shells and monitors, which the app shows while they run.
-  const backgroundTasks = claudeBackgroundTasks((tasks) => host.backgroundTasks?.(tasks), clock);
+  const outputRoot = claudeTaskOutputRoot(env, cwd);
+  const backgroundTasks = claudeBackgroundTasks((tasks) => host.backgroundTasks?.(tasks), {
+    clock, locateOutput: overrides.locateTaskOutput ?? ((session, id) => locateClaudeTaskOutput(outputRoot, session, id)),
+  });
 
   function launchSetup() {
     setup ??= readLaunchSetup(launch, { cwd, userHome });
@@ -822,6 +893,13 @@ export async function open(options, overrides = {}) {
       } catch {
         return false;
       }
+    },
+    // T3 Code's Stop on background work: with no turn running, Claude Code's process closes, and its background
+    // shells, monitors and subagents with it. The next message resumes the conversation in a new process.
+    async stopBackgroundWork() {
+      if (current || closed) return false;
+      if (live && !live.ended) await closeQuery(live);
+      return true;
     },
     // A fresh session (/clear, and scheduled tasks that run in one): the next query starts a new Claude Code
     // conversation instead of resuming this one.

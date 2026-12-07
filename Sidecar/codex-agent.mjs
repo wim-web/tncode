@@ -574,6 +574,77 @@ export function codexContextUsage(tokenUsage) {
 }
 
 /** Opens a tncode thread on Codex. A saved thread resumes now; a new one starts with its first turn. */
+/**
+ * Codex's background terminals: commands its unified exec left running past their call, which the app shows as its
+ * background commands. T3 Code shows none for Codex; Codex lists them in its experimental
+ * thread/backgroundTerminals API, which has no notification, so `read()` is called after each turn and every
+ * `intervalMs` while any runs. `report` gets [{ id, kind: "command", label, startedAt, command }] whenever they change.
+ * A Codex without the API reads as having none.
+ */
+export function codexBackgroundTerminals({ read, report, clock = Date.now, intervalMs = 3000, schedule = setTimeout,
+  cancel = clearTimeout }) {
+  const firstSeen = new Map();
+  let reported = "[]";
+  let timer;
+  let reading;
+  let unsupported = false;
+  let stopped = false;
+
+  function publish(terminals) {
+    const seen = new Map();
+    const tasks = [];
+    for (const terminal of terminals.slice(0, 50)) {
+      const id = terminal?.processId;
+      if (typeof id !== "string" || !id || seen.has(id)) continue;
+      const command = typeof terminal.command === "string" ? terminal.command.trim() : "";
+      seen.set(id, firstSeen.get(id) ?? clock());
+      tasks.push({ id, kind: "command", label: command.slice(0, 500), startedAt: seen.get(id), ...(command && { command }) });
+    }
+    firstSeen.clear();
+    for (const [id, at] of seen) firstSeen.set(id, at);
+    const json = JSON.stringify(tasks);
+    if (json !== reported) {
+      reported = json;
+      report(tasks);
+    }
+    return tasks.length;
+  }
+
+  async function refresh() {
+    if (unsupported || stopped) return;
+    reading ??= (async () => {
+      if (timer) cancel(timer);
+      timer = undefined;
+      let running = 0;
+      try {
+        running = publish(await read() ?? []);
+      } catch (error) {
+        if (error?.rpcCode === -32601 || /method not found|unknown variant|experimental/i.test(error?.message ?? "")) {
+          unsupported = true;
+          publish([]);
+          return;
+        }
+        running = firstSeen.size;
+      }
+      if (running && !stopped) {
+        timer = schedule(() => { timer = undefined; void refresh(); }, intervalMs);
+        timer?.unref?.();
+      }
+    })().finally(() => { reading = undefined; });
+    return reading;
+  }
+
+  return {
+    refresh,
+    get unsupported() { return unsupported; },
+    stop() {
+      stopped = true;
+      if (timer) cancel(timer);
+      timer = undefined;
+    },
+  };
+}
+
 export async function open(options) {
   const { cwd, model, effort, modelOptions, permission, interactionMode, mcp, runtime, host } = options;
   const policy = turnPermissions(permission);
@@ -598,6 +669,17 @@ export async function open(options) {
   const running = () => active && !active.ended ? active : undefined;
   // Codex's own subagents (spawnAgent), each a child thread in tncode, as T3 Code's CodexAdapterV2 tracks them.
   const subagents = createCodexSubagents(host, { activityLabel: (item) => activityLabel(item, cwd) });
+  // Its background terminals, which the app shows as background commands while they run.
+  const terminals = codexBackgroundTerminals({
+    read: async () => {
+      if (!threadId) return [];
+      const response = await rpc.call("thread/backgroundTerminals/list", { threadId, limit: 50 }, { timeoutMs: requestTimeout });
+      // Codex runs them as `/bin/zsh -lc '…'`: they show as the script, as commands do.
+      return (Array.isArray(response?.data) ? response.data : [])
+        .map((terminal) => typeof terminal?.command === "string" ? { ...terminal, command: commandText(terminal.command) } : terminal);
+    },
+    report: (tasks) => host.backgroundTasks?.(tasks),
+  });
 
   function finish(run, error) {
     if (run.ended) return;
@@ -708,6 +790,7 @@ export async function open(options) {
         return;
       case "turn/completed":
         endTurn(run, params.turn);
+        void terminals.refresh();
     }
   }
 
@@ -930,6 +1013,20 @@ export async function open(options) {
       }
     },
 
+    // Stop on background work, as T3 Code offers it: between turns, Codex ends the thread's background terminals.
+    async stopBackgroundWork() {
+      if (running() || closed || terminals.unsupported) return false;
+      if (!threadId) return true;
+      try {
+        await rpc.call("thread/backgroundTerminals/clean", { threadId }, { timeoutMs: requestTimeout });
+      } catch {
+        return false;
+      } finally {
+        await terminals.refresh();
+      }
+      return true;
+    },
+
     // A fresh session (/clear, and scheduled tasks that run in one): the next turn starts a new Codex thread, which
     // saveSession then names, instead of continuing this one.
     async freshSession() {
@@ -940,6 +1037,7 @@ export async function open(options) {
 
     async close() {
       closed = true;
+      terminals.stop();
       if (active) finish(active);
       await rpc.close();
     },

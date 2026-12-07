@@ -6,6 +6,7 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
   // The session the next turn runs in; a fresh session replaces it.
   let current = session ?? "fake-session-1";
   let fresh = 0;
+  let backgroundStops = 0;
   return {
     supportsImages: true,
     // A model named gpt-skills lists skills the way the Claude and Codex adapters return them.
@@ -77,8 +78,10 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
       if (word === "background") {
         // The worker passes on the shells the app can show and drops the rest.
         host.backgroundTasks([
-          { id: "build", kind: "command", label: " npm run build ", startedAt: 1_000, secret: "x" },
-          { id: "watch", kind: "monitor", label: "tail -f log", startedAt: -1 },
+          { id: "build", kind: "command", label: " npm run build ", startedAt: 1_000, secret: "x", command: " npm run build ",
+            outputFile: "/tmp/claude-501/p/s/tasks/build.output" },
+          { id: "watch", kind: "monitor", label: "tail -f log", startedAt: -1, command: 7, outputFile: "relative/watch.output" },
+          { id: "serve", kind: "command", label: "serve", outputFile: "/etc/passwd" },
           { id: "", kind: "command", label: "no id" },
           { id: "agent", kind: "subagent", label: "Explore" },
         ]);
@@ -135,6 +138,12 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
     },
     async stopSubagent(nativeId) {
       host.subagent({ nativeId, status: "cancelled", stoppable: false });
+      return true;
+    },
+    // The first Stop on background work ends it; later ones find nothing it can stop.
+    async stopBackgroundWork() {
+      if (backgroundStops++ > 0) return false;
+      host.backgroundTasks([]);
       return true;
     },
     async freshSession() {

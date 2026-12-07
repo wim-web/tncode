@@ -337,6 +337,7 @@ final class DelegationWorker: PiConnection {
     var prompts: [SendPrompt] { commands.compactMap { $0 as? SendPrompt } }
     var cancels: [CancelPrompt] { commands.compactMap { $0 as? CancelPrompt } }
     var subagentStops: [String] { commands.compactMap { ($0 as? StopSubagent)?.nativeId } }
+    var backgroundStops: Int { commands.filter { $0 is StopBackgroundWork }.count }
 
     private(set) var closed = false
 

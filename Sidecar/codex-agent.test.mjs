@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 import {
-  codexContextUsage, codexSkillMentionText, codexSkills, elicitationAcceptance, open, readLimits, status, turnPermissions,
+  codexBackgroundTerminals, codexContextUsage, codexSkillMentionText, codexSkills, elicitationAcceptance, open, readLimits,
+  status, turnPermissions,
 } from "./codex-agent.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
@@ -125,6 +126,72 @@ async function session(t, f, options = {}) {
   t.after(() => agent.close());
   return { agent, host: fake };
 }
+
+test("Codex's background terminals reach the app after the turn, and Stop on background work cleans them", async (t) => {
+  const f = fixture(t);
+  const fake = host();
+  const reports = [];
+  let reported;
+  fake.backgroundTasks = (tasks) => {
+    reports.push(tasks);
+    reported?.();
+  };
+  const { agent } = await session(t, f, { host: fake });
+  const listed = new Promise((resolve) => { reported = resolve; });
+  assert.deepEqual(await agent.turn({ text: "serve" }), { text: "The dev server runs in the background." });
+  await listed;
+  assert.equal(reports.length, 1);
+  const [server] = reports[0];
+  assert.ok(server.startedAt > 0);
+  assert.deepEqual({ ...server, startedAt: 0 },
+    { id: "proc-1", kind: "command", label: "npm run dev", startedAt: 0, command: "npm run dev" });
+  assert.deepEqual(f.requests("thread/backgroundTerminals/list").at(-1).params, { threadId: "thread-new", limit: 50 });
+
+  assert.equal(await agent.stopBackgroundWork(), true);
+  assert.deepEqual(f.requests("thread/backgroundTerminals/clean").map((request) => request.params), [{ threadId: "thread-new" }]);
+  assert.deepEqual(reports.at(-1), []);
+});
+
+test("a Codex without the background terminals API shows none and is not asked again", async (t) => {
+  const f = fixture(t, { CODEX_FIXTURE_TERMINALS: "unsupported" });
+  const fake = host();
+  const reports = [];
+  fake.backgroundTasks = (tasks) => reports.push(tasks);
+  const { agent } = await session(t, f, { host: fake });
+  await agent.turn({ text: "serve" });
+  await agent.turn({ text: "again" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(reports, []);
+  assert.equal(f.requests("thread/backgroundTerminals/list").length, 1);
+  assert.equal(await agent.stopBackgroundWork(), false);
+});
+
+test("Codex's background terminals are read again while any runs, and each keeps when it was first seen", async () => {
+  const timers = [];
+  const reports = [];
+  let listed = [{ processId: "a", command: "npm run dev" }];
+  let clock = 1_000;
+  const terminals = codexBackgroundTerminals({
+    read: async () => listed, report: (tasks) => reports.push(tasks), clock: () => clock,
+    schedule: (run) => timers.push(run), cancel: () => {},
+  });
+  await terminals.refresh();
+  assert.deepEqual(reports, [[{ id: "a", kind: "command", label: "npm run dev", startedAt: 1_000, command: "npm run dev" }]]);
+  assert.equal(timers.length, 1);
+  clock = 2_000;
+  listed = [{ processId: "a", command: "npm run dev" }, { processId: "b", command: "" }, { processId: "" }];
+  timers.shift()();
+  await new Promise(setImmediate);
+  assert.deepEqual(reports.at(-1), [
+    { id: "a", kind: "command", label: "npm run dev", startedAt: 1_000, command: "npm run dev" },
+    { id: "b", kind: "command", label: "", startedAt: 2_000 },
+  ]);
+  listed = [];
+  timers.shift()();
+  await new Promise(setImmediate);
+  assert.deepEqual(reports.at(-1), []);
+  assert.equal(timers.length, 0, "with none running, nothing is read until the next turn");
+});
 
 test("permission modes map to Codex's approval policy, reviewer and sandbox", () => {
   assert.deepEqual(turnPermissions("supervised"),

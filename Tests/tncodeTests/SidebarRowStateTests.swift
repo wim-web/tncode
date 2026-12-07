@@ -5,8 +5,22 @@ import XCTest
 final class SidebarRowStateTests: XCTestCase {
     private func state(turn: WorkspaceModel.BackgroundTurnStatus? = nil,
                        result: UnseenTurnEnd? = nil,
-                       launch: WorktreeLaunch? = nil, woke: Bool = false) -> SidebarRowState {
-        SidebarRowState(turn: turn, result: result, worktreeLaunch: launch, woke: woke)
+                       launch: WorktreeLaunch? = nil, woke: Bool = false, waiting: Bool = false) -> SidebarRowState {
+        SidebarRowState(turn: turn, result: result, worktreeLaunch: launch, woke: woke, waiting: waiting)
+    }
+
+    /// T3 Code's Waiting: no turn runs, but the agent's subagents still work. A turn and anything that needs the user
+    /// come first; Waiting comes before an unopened result, and recedes as Working does.
+    func testAThreadWaitingOnBackgroundWorkShowsWaitingAfterAnythingRunningOrAsking() {
+        XCTAssertEqual(state(waiting: true).badge, .waiting)
+        XCTAssertEqual(state(turn: .working, waiting: true).badge, .working)
+        XCTAssertEqual(state(turn: .awaitingInput, waiting: true).badge, .input)
+        XCTAssertEqual(state(result: .failed, waiting: true).badge, .waiting)
+        XCTAssertEqual(state(result: .done, waiting: true).badge, .waiting)
+        XCTAssertFalse(state(waiting: true).isWorking)
+        XCTAssertTrue(state(waiting: true).recedes(isActive: false))
+        XCTAssertFalse(state(waiting: true).recedes(isActive: true))
+        XCTAssertEqual(SidebarRowState.Badge.waiting.label, "Waiting")
     }
 
     func testBadgesFollowT3CodesPriority() {

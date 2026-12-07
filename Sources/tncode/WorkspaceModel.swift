@@ -242,10 +242,21 @@ final class WorkspaceModel: ObservableObject {
     private var subagentActivity: [UUID: String] = [:]
     /// The provider subagents at work now, by child thread.
     private var workingSubagentThreads: Set<UUID> = []
+    /// The thread each working provider subagent's agent belongs to, by child thread.
+    @Published private var workingSubagentParents: [UUID: UUID] = [:]
     /// Each working provider subagent's latest line of progress, by child thread.
     @Published private(set) var liveSubagentProgress: [UUID: String] = [:]
     /// The background shells each thread's agent runs now (T3 Code's pending background tasks), by thread.
     @Published private(set) var agentBackgroundTasks: [UUID: [AgentBackgroundTask]] = [:]
+    /// T3 Code's Stop on background work in a thread: what it asked to stop, until that goes or `retryAt` passes, when
+    /// Stop can be pressed again.
+    private struct BackgroundWorkStop {
+        let threadID: UUID
+        let ids: Set<String>
+        let retryAt: Date
+    }
+    @Published private var backgroundWorkStop: BackgroundWorkStop?
+    private var backgroundWorkStopExpiry: Task<Void, Never>?
     /// The provider subagents their parent's agent can stop now (Claude Code's stop_task), by child thread.
     @Published private(set) var stoppableSubagents: Set<UUID> = []
     let fileSaves = WorkspaceFileSaves()
@@ -5695,6 +5706,8 @@ final class WorkspaceModel: ObservableObject {
             receiveProviderSubagentActivity(nativeID: nativeID, text: text, parent: agent.thread)
         case let .backgroundTasks(tasks):
             setBackgroundTasks(tasks, of: id)
+        case .backgroundWorkStopFailed:
+            backgroundWorkStopFailed(in: id)
         // With no turn running, the agent's tool calls are turned down as they are in an idle open thread.
         case let .delegationTool(request):
             receiveDelegationTool(request, for: agent.thread, from: agent.worker)
@@ -5856,6 +5869,8 @@ final class WorkspaceModel: ObservableObject {
             receiveProviderSubagentActivity(nativeID: nativeID, text: text, parent: turn.thread)
         case let .backgroundTasks(tasks):
             setBackgroundTasks(tasks, of: id)
+        case .backgroundWorkStopFailed:
+            backgroundWorkStopFailed(in: id)
         case let .agentQuestion(request):
             guard turn.phase == .running, request.scope.turnID == turn.turnID, request.scope.threadID == id,
                   !request.questions.isEmpty || request.secret != nil, turn.question == nil else { return }
@@ -6228,6 +6243,8 @@ final class WorkspaceModel: ObservableObject {
             if let parent = connectedThread { receiveProviderSubagentActivity(nativeID: nativeID, text: text, parent: parent) }
         case let .backgroundTasks(tasks):
             if let thread = connectedThread?.threadID { setBackgroundTasks(tasks, of: thread) }
+        case .backgroundWorkStopFailed:
+            backgroundWorkStopFailed(in: connectedThread?.threadID)
         case let .agentQuestion(request):
             guard phase == .running, request.scope.turnID == activeTurnID,
                   request.scope.threadID == conversation?.id,
@@ -9726,7 +9743,7 @@ extension WorkspaceModel {
             record.startedAt = update.startedAt ?? record.startedAt
             record.completedAt = update.completedAt
             let live = liveSubagentProgress[child.id]
-            trackProviderSubagent(child.id, update)
+            trackProviderSubagent(child.id, parent: parent.threadID, update)
             // Progress alone stays live; it is saved with the next change of state.
             var compared = record
             compared.progress = saved.progress
@@ -9757,19 +9774,21 @@ extension WorkspaceModel {
                                        status: update.status, progress: update.progress, result: update.result,
                                        startedAt: update.startedAt ?? now(), completedAt: update.completedAt,
                                        parentMessageID: parentMessageID)
-        trackProviderSubagent(child.id, update)
+        trackProviderSubagent(child.id, parent: parent.threadID, update)
         _ = save(navigation: .replace) { workspace in
             guard let index = workspace.projects.firstIndex(where: { $0.id == parent.projectID }) else { return }
             workspace.projects[index].conversations.append(child)
         }
     }
 
-    private func trackProviderSubagent(_ childID: UUID, _ update: ProviderSubagentUpdate) {
+    private func trackProviderSubagent(_ childID: UUID, parent: UUID, _ update: ProviderSubagentUpdate) {
         if update.status.isWorking {
             workingSubagentThreads.insert(childID)
+            if workingSubagentParents[childID] != parent { workingSubagentParents[childID] = parent }
             if liveSubagentProgress[childID] != update.progress { liveSubagentProgress[childID] = update.progress }
         } else {
             workingSubagentThreads.remove(childID)
+            if workingSubagentParents[childID] != nil { workingSubagentParents[childID] = nil }
             subagentActivity[childID] = nil
             if liveSubagentProgress[childID] != nil { liveSubagentProgress[childID] = nil }
         }
@@ -9843,6 +9862,7 @@ extension WorkspaceModel {
         }
         for id in working {
             workingSubagentThreads.remove(id)
+            workingSubagentParents[id] = nil
             liveSubagentProgress[id] = nil
             syncThreadPanel(id)
         }
@@ -9877,6 +9897,59 @@ extension WorkspaceModel {
     func sidebarTurnStatus(of threadID: UUID, automationApproval: Bool = false) -> BackgroundTurnStatus? {
         let status = turnStatus(of: threadID, automationApproval: automationApproval)
         return status == .working && silentCompactionThreads.contains(threadID) ? nil : status
+    }
+
+    /// T3 Code's Waiting row: subagents of the thread's agent still work, which the thread waits on once no turn
+    /// runs in it. Background commands and monitors are not waited on, as in T3 Code.
+    func isWaitingOnBackgroundWork(_ threadID: UUID) -> Bool {
+        workingSubagentParents.values.contains(threadID)
+    }
+
+    // MARK: Background work
+
+    /// What T3 Code's Stop on background work stops in the open thread: its background commands and monitors, and
+    /// its subagents still at work.
+    private func backgroundWorkIDs(of threadID: UUID) -> Set<String> {
+        Set(backgroundTasks(of: threadID).map(\.id)).union(backgroundSubagents(of: threadID).map(\.id.uuidString))
+    }
+
+    /// Stop was pressed and what it stops has not all gone yet; after 10 seconds it can be pressed again, as in T3 Code.
+    func isStoppingBackgroundWork(of threadID: UUID) -> Bool {
+        guard let stop = backgroundWorkStop, stop.threadID == threadID, now() < stop.retryAt else { return false }
+        return !stop.ids.isDisjoint(with: backgroundWorkIDs(of: threadID))
+    }
+
+    /// Stop works while the open thread's agent runs here between turns, as T3 Code turns it off while a run is live.
+    func canStopBackgroundWork(of threadID: UUID) -> Bool {
+        conversation?.id == threadID && process != nil && connectedThread?.threadID == threadID && phase == .ready &&
+            !isStoppingBackgroundWork(of: threadID) && !backgroundWorkIDs(of: threadID).isEmpty
+    }
+
+    /// T3 Code's Stop on background work: the agent ends the thread's background commands, monitors and subagents.
+    /// Claude Code's process closes with them, and the next message resumes the conversation in a new one.
+    func stopBackgroundWork(of threadID: UUID) {
+        guard canStopBackgroundWork(of: threadID), let process else { return }
+        do {
+            try process.send(StopBackgroundWork())
+        } catch {
+            self.error = String(localized: "Failed to stop background work.")
+            return
+        }
+        let retryAt = now().addingTimeInterval(10)
+        backgroundWorkStop = BackgroundWorkStop(threadID: threadID, ids: backgroundWorkIDs(of: threadID), retryAt: retryAt)
+        backgroundWorkStopExpiry?.cancel()
+        backgroundWorkStopExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard let self, self.backgroundWorkStop?.retryAt == retryAt else { return }
+            self.backgroundWorkStop = nil
+        }
+    }
+
+    private func backgroundWorkStopFailed(in threadID: UUID?) {
+        guard let threadID, backgroundWorkStop?.threadID == threadID else { return }
+        backgroundWorkStopExpiry?.cancel()
+        backgroundWorkStop = nil
+        if conversation?.id == threadID { error = String(localized: "Failed to stop background work.") }
     }
 
     // MARK: When you return
