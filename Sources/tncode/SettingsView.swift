@@ -96,7 +96,7 @@ struct SettingsView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         } else {
                             ScrollView {
-                                VStack(alignment: .leading, spacing: 32) {
+                                SettingsColumnLayout(spacing: 32) {
                                     if page.showsScopeSentence {
                                         SettingsScopeSentence(model: model, request: request)
                                     }
@@ -119,8 +119,9 @@ struct SettingsView: View {
                         }
                     }
                 }
-                .frame(maxHeight: .infinity, alignment: .top)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
             }
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         }
         .foregroundStyle(palette.foreground)
         // T3 Code's 30×18 switch is closest to the native small switch, tinted with the primary blue.

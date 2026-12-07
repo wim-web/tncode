@@ -223,19 +223,15 @@ private struct AppearanceModeTile: View {
         let palette = T3Palette(colorScheme, t3Themes)
         Button(action: select) {
             VStack(spacing: 6) {
-                ZStack {
+                Group {
                     switch scheme {
                     case .system:
-                        // One wireframe split down the middle with a 2pt gap.
-                        GeometryReader { geometry in
-                            let half = geometry.size.width / 2
-                            ThemeWireframe(colors: ThemePreviewColors(theme: themes.light, dark: false))
-                                .mask(alignment: .leading) { Rectangle().frame(width: max(0, half - 1)) }
-                            ThemeWireframe(colors: ThemePreviewColors(theme: themes.dark, dark: true))
-                                .mask(alignment: .trailing) { Rectangle().frame(width: max(0, half - 1)) }
-                        }
-                    case .light: ThemeWireframe(colors: ThemePreviewColors(theme: themes.light, dark: false))
-                    case .dark: ThemeWireframe(colors: ThemePreviewColors(theme: themes.dark, dark: true))
+                        ThemeWireframe(light: ThemePreviewColors(theme: themes.light, dark: false),
+                                       dark: ThemePreviewColors(theme: themes.dark, dark: true))
+                    case .light:
+                        ThemeWireframe(single: ThemePreviewColors(theme: themes.light, dark: false))
+                    case .dark:
+                        ThemeWireframe(single: ThemePreviewColors(theme: themes.dark, dark: true))
                     }
                 }
                 .frame(height: 140)
@@ -268,70 +264,123 @@ private struct AppearanceModeTile: View {
 }
 
 /// T3 Code's ThemeWireframe: sidebar with four items, a message bubble, two text lines, the composer and a
-/// floating panel, all placed by percentage of the box.
+/// floating panel, all placed by percentage of the box. Drawn in a single Canvas to avoid layer and mask trees.
 private struct ThemeWireframe: View {
-    let colors: ThemePreviewColors
+    private enum Mode {
+        case single(ThemePreviewColors)
+        case split(light: ThemePreviewColors, dark: ThemePreviewColors)
+    }
+
+    private let mode: Mode
     private let line = Color(red: 127 / 255, green: 127 / 255, blue: 127 / 255).opacity(0.25)
 
+    init(single colors: ThemePreviewColors) {
+        self.mode = .single(colors)
+    }
+
+    init(light: ThemePreviewColors, dark: ThemePreviewColors) {
+        self.mode = .split(light: light, dark: dark)
+    }
+
     var body: some View {
-        GeometryReader { geometry in
-            let w = geometry.size.width, h = geometry.size.height
-            ZStack(alignment: .topLeading) {
-                colors.canvas
-                colors.sidebar
-                    .frame(width: w * 0.22, height: h)
-                    .overlay(alignment: .trailing) { line.frame(width: 1) }
-                box(x: 0.03, y: 0.08, width: 0.16, height: 0.08, radius: 6, fill: colors.surface, stroke: true, in: geometry.size)
-                box(x: 0.03, y: 0.22, width: 0.16, height: 0.07, radius: 6, fill: colors.accentSurface, in: geometry.size)
-                box(x: 0.03, y: 0.32, width: 0.16, height: 0.07, radius: 6, fill: colors.messageSurface.opacity(0.7), in: geometry.size)
-                box(x: 0.03, y: 0.42, width: 0.16, height: 0.07, radius: 6, fill: colors.messageSurface.opacity(0.5), in: geometry.size)
-                box(x: 1 - 0.28 - 0.24, y: 0.11, width: 0.24, height: 0.09, radius: 8, fill: colors.messageSurface, in: geometry.size)
-                box(x: 0.27, y: 0.28, width: 0.34, height: 0.05, radius: 4, fill: line, in: geometry.size)
-                box(x: 0.27, y: 0.38, width: 0.26, height: 0.05, radius: 4, fill: line, in: geometry.size)
-                // Composer: bottom 8%, left 26%, right 6%, 15% tall.
-                let composer = CGSize(width: w * (1 - 0.26 - 0.06), height: h * 0.15)
-                HStack {
-                    Capsule().fill(line.opacity(0.7)).frame(width: composer.width * 0.34, height: composer.height * 0.26)
-                    Spacer(minLength: 0)
-                    Circle().fill(colors.messageAction).frame(width: composer.height * 0.58, height: composer.height * 0.58)
-                }
-                .padding(.horizontal, 4)
-                .frame(width: composer.width, height: composer.height)
-                .background(colors.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(line) }
-                .offset(x: w * 0.26, y: h * (1 - 0.08 - 0.15))
-                // Floating panel: right 5%, top 8%, 20% wide, 46% tall, three rows.
-                let panel = CGSize(width: w * 0.20, height: h * 0.46)
-                ZStack(alignment: .topLeading) {
-                    ForEach(Array([Color(hex: 0x34D399), colors.messageAction, Color(hex: 0xFBBF24)].enumerated()),
-                            id: \.offset) { index, dot in
-                        HStack(spacing: 4) {
-                            Circle().fill(dot.opacity(0.55)).frame(width: panel.height * 0.2 * 0.26,
-                                                                   height: panel.height * 0.2 * 0.26)
-                            RoundedRectangle(cornerRadius: 4).fill(line)
-                                .frame(width: panel.width * 0.78 * 0.52, height: panel.height * 0.2 * 0.30)
-                        }
-                        .frame(width: panel.width * 0.78, height: panel.height * 0.2, alignment: .leading)
-                        .offset(x: panel.width * 0.11, y: panel.height * [0.10, 0.40, 0.70][index])
-                    }
-                }
-                .frame(width: panel.width, height: panel.height, alignment: .topLeading)
-                .background(colors.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(line) }
-                .shadow(color: .black.opacity(0.14), radius: 2.5, y: 2)
-                .offset(x: w * (1 - 0.05 - 0.20), y: h * 0.08)
+        Canvas { context, size in
+            switch mode {
+            case .single(let colors):
+                draw(colors, in: &context, size: size)
+            case .split(let light, let dark):
+                // One wireframe split down the middle with a 2pt gap.
+                let half = size.width / 2
+                let leftWidth = max(0, half - 1)
+                let rightX = half + 1
+                let rightWidth = max(0, size.width - rightX)
+                var left = context
+                left.clip(to: Path(CGRect(x: 0, y: 0, width: leftWidth, height: size.height)))
+                draw(light, in: &left, size: size)
+                var right = context
+                right.clip(to: Path(CGRect(x: rightX, y: 0, width: rightWidth, height: size.height)))
+                draw(dark, in: &right, size: size)
             }
         }
         .accessibilityHidden(true)
     }
 
-    private func box(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, radius: CGFloat, fill: Color,
-                     stroke: Bool = false, in size: CGSize) -> some View {
-        RoundedRectangle(cornerRadius: radius)
-            .fill(fill)
-            .overlay { if stroke { RoundedRectangle(cornerRadius: radius).strokeBorder(line) } }
-            .frame(width: size.width * width, height: size.height * height)
-            .offset(x: size.width * x, y: size.height * y)
+    private func draw(_ colors: ThemePreviewColors, in context: inout GraphicsContext, size: CGSize) {
+        let w = size.width, h = size.height
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(colors.canvas))
+
+        let sidebarWidth = w * 0.22
+        context.fill(Path(CGRect(x: 0, y: 0, width: sidebarWidth, height: h)), with: .color(colors.sidebar))
+        context.fill(Path(CGRect(x: sidebarWidth - 1, y: 0, width: 1, height: h)), with: .color(line))
+
+        drawBox(in: &context, size: size, x: 0.03, y: 0.08, width: 0.16, height: 0.08, radius: 6,
+                fill: colors.surface, stroke: true)
+        drawBox(in: &context, size: size, x: 0.03, y: 0.22, width: 0.16, height: 0.07, radius: 6,
+                fill: colors.accentSurface)
+        drawBox(in: &context, size: size, x: 0.03, y: 0.32, width: 0.16, height: 0.07, radius: 6,
+                fill: colors.messageSurface.opacity(0.7))
+        drawBox(in: &context, size: size, x: 0.03, y: 0.42, width: 0.16, height: 0.07, radius: 6,
+                fill: colors.messageSurface.opacity(0.5))
+        drawBox(in: &context, size: size, x: 1 - 0.28 - 0.24, y: 0.11, width: 0.24, height: 0.09, radius: 8,
+                fill: colors.messageSurface)
+        drawBox(in: &context, size: size, x: 0.27, y: 0.28, width: 0.34, height: 0.05, radius: 4, fill: line)
+        drawBox(in: &context, size: size, x: 0.27, y: 0.38, width: 0.26, height: 0.05, radius: 4, fill: line)
+
+        // Composer: bottom 8%, left 26%, right 6%, 15% tall.
+        let composerRect = CGRect(x: w * 0.26, y: h * (1 - 0.08 - 0.15),
+                                  width: w * (1 - 0.26 - 0.06), height: h * 0.15)
+        let composerPath = Path(roundedRect: composerRect, cornerRadius: 6)
+        context.fill(composerPath, with: .color(colors.surface))
+        context.stroke(Path(roundedRect: composerRect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5.5),
+                       with: .color(line), lineWidth: 1)
+
+        let pillWidth = composerRect.width * 0.34
+        let pillHeight = composerRect.height * 0.26
+        let pillRect = CGRect(x: composerRect.minX + 4, y: composerRect.midY - pillHeight / 2,
+                              width: pillWidth, height: pillHeight)
+        context.fill(Path(roundedRect: pillRect, cornerRadius: pillHeight / 2), with: .color(line.opacity(0.7)))
+
+        let actionSize = composerRect.height * 0.58
+        let actionRect = CGRect(x: composerRect.maxX - 4 - actionSize, y: composerRect.midY - actionSize / 2,
+                                width: actionSize, height: actionSize)
+        context.fill(Path(ellipseIn: actionRect), with: .color(colors.messageAction))
+
+        // Floating panel: right 5%, top 8%, 20% wide, 46% tall, three rows.
+        let panelRect = CGRect(x: w * (1 - 0.05 - 0.20), y: h * 0.08, width: w * 0.20, height: h * 0.46)
+        // Soft stacked shadow without triggering per-frame CoreAnimation Gaussian blur layers.
+        context.fill(Path(roundedRect: panelRect.insetBy(dx: -1.5, dy: -1.5).offsetBy(dx: 0, dy: 2), cornerRadius: 9.5),
+                     with: .color(.black.opacity(0.05)))
+        context.fill(Path(roundedRect: panelRect.insetBy(dx: -0.5, dy: -0.5).offsetBy(dx: 0, dy: 1.5), cornerRadius: 8.5),
+                     with: .color(.black.opacity(0.07)))
+        context.fill(Path(roundedRect: panelRect, cornerRadius: 8), with: .color(colors.surface))
+        context.stroke(Path(roundedRect: panelRect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 7.5),
+                       with: .color(line), lineWidth: 1)
+
+        let dots: [Color] = [Color(hex: 0x34D399), colors.messageAction, Color(hex: 0xFBBF24)]
+        let rowOffsets: [CGFloat] = [0.10, 0.40, 0.70]
+        let rowHeight = panelRect.height * 0.2
+        let dotSize = rowHeight * 0.26
+        let barWidth = panelRect.width * 0.78 * 0.52
+        let barHeight = rowHeight * 0.30
+        for (index, dot) in dots.enumerated() {
+            let rowMidY = panelRect.minY + panelRect.height * rowOffsets[index] + rowHeight / 2
+            let dotX = panelRect.minX + panelRect.width * 0.11
+            context.fill(Path(ellipseIn: CGRect(x: dotX, y: rowMidY - dotSize / 2, width: dotSize, height: dotSize)),
+                         with: .color(dot.opacity(0.55)))
+            let barRect = CGRect(x: dotX + dotSize + 4, y: rowMidY - barHeight / 2,
+                                 width: barWidth, height: barHeight)
+            context.fill(Path(roundedRect: barRect, cornerRadius: min(4, barHeight / 2)), with: .color(line))
+        }
+    }
+
+    private func drawBox(in context: inout GraphicsContext, size: CGSize, x: CGFloat, y: CGFloat,
+                         width: CGFloat, height: CGFloat, radius: CGFloat, fill: Color, stroke: Bool = false) {
+        let rect = CGRect(x: size.width * x, y: size.height * y, width: size.width * width, height: size.height * height)
+        let r = min(radius, min(rect.width, rect.height) / 2)
+        context.fill(Path(roundedRect: rect, cornerRadius: r), with: .color(fill))
+        if stroke {
+            context.stroke(Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: max(0, r - 0.5)),
+                           with: .color(line), lineWidth: 1)
+        }
     }
 }
 
@@ -342,16 +391,30 @@ private struct ThemeGrid: View {
 
     var body: some View {
         let columns = max(1, Int((width + 8) / (256 + 8)))
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
-            ForEach(T3ThemeID.allCases) { theme in
-                ThemeLibraryCard(theme: theme, lightActive: settings.lightTheme == theme,
-                                 darkActive: settings.darkTheme == theme) { mode in
-                    switch mode {
-                    case .light: settings.lightTheme = theme
-                    case .dark: settings.darkTheme = theme
-                    default:
-                        settings.lightTheme = theme
-                        settings.darkTheme = theme
+        let themes = T3ThemeID.allCases
+        let rowCount = (themes.count + columns - 1) / columns
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(0..<rowCount, id: \.self) { row in
+                let start = row * columns
+                HStack(spacing: 8) {
+                    ForEach(0..<columns, id: \.self) { column in
+                        let index = start + column
+                        if index < themes.count {
+                            let theme = themes[index]
+                            ThemeLibraryCard(theme: theme, lightActive: settings.lightTheme == theme,
+                                             darkActive: settings.darkTheme == theme) { mode in
+                                switch mode {
+                                case .light: settings.lightTheme = theme
+                                case .dark: settings.darkTheme = theme
+                                default:
+                                    settings.lightTheme = theme
+                                    settings.darkTheme = theme
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                        } else {
+                            Color.clear.frame(maxWidth: .infinity)
+                        }
                     }
                 }
             }
@@ -436,17 +499,15 @@ private struct ThemePreviewCircle: View {
                     colors.canvas
                     (dark ? Color(hex: 0x09090B) : Color.white).opacity(0.2)
                     RadialGradient(stops: [.init(color: colors.accent, location: 0),
-                                           .init(color: colors.accent.opacity(dark ? 0.62 : 0.72), location: 0.28),
-                                           .init(color: .clear, location: 0.58)],
+                                           .init(color: colors.accent.opacity(dark ? 0.62 : 0.72), location: 0.30),
+                                           .init(color: .clear, location: 0.68)],
                                    center: dark ? UnitPoint(x: 0.28, y: 0.78) : UnitPoint(x: 0.72, y: 0.22),
-                                   startRadius: 0, endRadius: 40)
+                                   startRadius: 0, endRadius: 46)
                     RadialGradient(stops: [.init(color: colors.messageAction.opacity(0.45), location: 0),
-                                           .init(color: .clear, location: 0.55)],
+                                           .init(color: .clear, location: 0.64)],
                                    center: dark ? UnitPoint(x: 0.82, y: 0.18) : UnitPoint(x: 0.18, y: 0.82),
-                                   startRadius: 0, endRadius: 40)
+                                   startRadius: 0, endRadius: 46)
                 }
-                .blur(radius: 3)
-                .scaleEffect(1.1)
                 .frame(width: 56, height: 56)
                 .clipShape(Circle())
                 .overlay { Circle().strokeBorder(palette.canvas, lineWidth: 2) }
@@ -454,7 +515,14 @@ private struct ThemePreviewCircle: View {
                     Circle().strokeBorder(dark ? Color.white.opacity(0.14) : Color.black.opacity(0.1), lineWidth: 1)
                         .padding(2)
                 }
-                .shadow(color: .black.opacity(dark ? 0.18 : 0.08), radius: 1, y: 1)
+                .background {
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(dark ? 0.14 : 0.06))
+                            .offset(y: 1)
+                        Circle().fill(palette.canvas)
+                    }
+                }
                 if picked {
                     Circle().strokeBorder(palette.ring, lineWidth: 2)
                 }
@@ -466,9 +534,15 @@ private struct ThemePreviewCircle: View {
                         .t3Font(size: 10, weight: .medium)
                         .foregroundStyle(palette.foreground)
                         .frame(width: 20, height: 20)
-                        .background(palette.canvas, in: Circle())
+                        .background {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.black.opacity(0.08))
+                                    .offset(y: 1)
+                                Circle().fill(palette.canvas)
+                            }
+                        }
                         .overlay { Circle().strokeBorder(palette.border.opacity(0.7)) }
-                        .shadow(color: .black.opacity(0.1), radius: 1, y: 1)
                         .padding(2)
                 }
             }
