@@ -123,6 +123,8 @@ struct WorkspaceView: View {
     /// Thread details' Git actions: each folder's status, running action and dialogs.
     @StateObject private var gitActions = GitActionsStore()
     @StateObject private var threadServers = ThreadServersStore()
+    /// Which threads' terminals run a process now, for the sidebar rows.
+    @ObservedObject private var terminalActivity = TerminalActivity.shared
     @State private var targetingComposerDrop = false
     @State private var imagePreview: ChatImagePreview?
     @State private var filePreview: ChatAttachment.Opener?
@@ -652,6 +654,11 @@ struct WorkspaceView: View {
             if let tab = proactivePullRequestPanels.observe(input, panel: panel) {
                 rightPanels[thread, default: .init()].showProactive(tab)
             }
+        }
+        // The open thread finds its branch's pull request as it shows and after each turn, with or without a panel
+        // listing it, so the sidebar and the thread details show it.
+        .task(id: selectedPullRequestDiscovery) {
+            if let request = selectedPullRequestDiscovery { await model.discoverSelectedPullRequests(request) }
         }
         .onChange(of: model.threadSelectionRevision) { _, _ in
             expandedProgress.removeAll()
@@ -1603,6 +1610,10 @@ struct WorkspaceView: View {
             deadline: deadline, projectTitle: project.displayTitle, projectName: project.isScratch ? nil : project.title,
             projectIcon: project.icon, isScratch: project.isScratch,
             provider: model.modelSettings(for: thread, in: project).provider,
+            environment: .local, runningTerminals: terminalActivity.runningByThread[link.id] ?? 0,
+            runningSubagents: model.runningSubagentCount(of: link.id),
+            pullRequest: thread.isDraft == true ? nil : SidebarPullRequestBadge(thread.pullRequestLinks),
+            issues: thread.isDraft == true ? nil : SidebarIssueBadge(thread.issueLinks),
             canSnooze: model.canSnooze(ThreadSnoozeTarget(projectID: project.id, threadID: link.id)),
             operationsInProgress: model.operationsInProgress, blocksLeavingThread: model.blocksLeavingThread,
             acceptsAttachments: acceptsAttachments, targeted: targetingAttachmentRow == link.id,
@@ -1622,6 +1633,9 @@ struct WorkspaceView: View {
                     openThread(link)
                 }
             },
+            openPullRequest: { openSidebarPullRequest(liveSidebarThread(link)) },
+            openLinkedItems: { openSidebarLinkedItems(liveSidebarThread(link)) },
+            revealTerminal: { revealSidebarTerminal(liveSidebarThread(link)) },
             snoozeMenu: { snoozeMenuEntries(SnoozeRequest(target: row.target, fromSidebar: true)) },
             receiveDrop: { items in
                 let urls = items.compactMap(ComposerAttachmentInput.fileURL(from:))
@@ -1646,6 +1660,41 @@ struct WorkspaceView: View {
             threadActions(link.thread, project: link.project, fromSidebar: true)
         }
         .equatable()
+    }
+
+    /// A row's pull request badge, as T3 Code's: several open the Linked items list; one opens itself in the right
+    /// panel, which opens its thread, or in the browser when pull requests open there.
+    private func openSidebarPullRequest(_ link: SidebarThread) {
+        guard let badge = SidebarPullRequestBadge(link.thread.pullRequestLinks) else { return }
+        guard badge.count == 1 else { return openSidebarLinkedItems(link) }
+        guard pullRequestLinksOpenInApp, !Self.requestsExternalLink(NSApp.currentEvent) else {
+            openURL(badge.reference.url)
+            return
+        }
+        openThread(link)
+        guard model.conversation?.id == link.id else { return }
+        openWorkspaceContentLink(badge.reference.url)
+    }
+
+    /// A row's issue badge, and its pull request badge for several: the thread with its Linked items list.
+    private func openSidebarLinkedItems(_ link: SidebarThread) {
+        openThread(link)
+        guard model.conversation?.id == link.id else { return }
+        rightPanels[link.id, default: .init()].show(.linkedItems)
+    }
+
+    /// A row's running terminal (revealThreadTerminal): the thread with its terminal drawer open, else its right
+    /// panel's terminal.
+    private func revealSidebarTerminal(_ link: SidebarThread) {
+        openThread(link)
+        guard model.conversation?.id == link.id else { return }
+        if let index = openTerminals.firstIndex(where: { $0.id == activeTerminal }) {
+            focusedComposer = nil
+            openTerminals[index].isOpen = true
+        } else if let panel = rightPanels[link.id], let tab = panel.tabs.first(where: { panel.terminals[$0] != nil }) {
+            focusedComposer = nil
+            rightPanels[link.id]?.show(tab)
+        }
     }
 
     /// The row's thread as the workspace holds it now. A row its last evaluations skipped keeps the one it drew,
@@ -2369,6 +2418,11 @@ struct WorkspaceView: View {
             model.pullRequestPanels.session(for: link.reference, in: scope).open(link)
             rightPanels[scope.threadID, default: .init()].show(link.panel)
         }
+    }
+
+    private var selectedPullRequestDiscovery: ThreadPullRequestDiscoveryRequest? {
+        guard !model.showingWelcome, let scope = model.gitHubScope, model.conversation?.isDraft != true else { return nil }
+        return model.pullRequestDiscoveryRequest(in: scope)
     }
 
     private var proactivePullRequestPanelInput: ThreadPullRequestPanelInput? {

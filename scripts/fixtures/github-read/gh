@@ -342,6 +342,24 @@ JSON
         esac
         exit
         ;;
+    "api:repos/${expected_repo#github.com/}")
+        test "$*" = "api repos/${expected_repo#github.com/} --hostname github.com --method GET"
+        printf '{"full_name":"%s","fork":false,"parent":null,"default_branch":"main"}\n' "${expected_repo#github.com/}"
+        exit
+        ;;
+    "api:repos/${expected_repo#github.com/}/pulls")
+        # The checkout branch's pull requests in every state, as the thread's branch lookup asks for them.
+        slug=${expected_repo#github.com/}
+        test "$*" = "api repos/$slug/pulls --hostname github.com --method GET --raw-field direction=desc --raw-field head=${slug%%/*}:fixture-branch --raw-field per_page=20 --raw-field sort=updated --raw-field state=all"
+        pr_state=open
+        case "$mode" in
+            branch-none) printf '[]\n'; exit ;;
+            pr-merged|pr-closed) pr_state=closed ;;
+        esac
+        printf '[{"number":42,"html_url":"https://%s/pull/42","state":"%s","updated_at":"2026-12-01T12:00:00Z","head":{"ref":"fixture-branch","repo":{"full_name":"%s"}}}]\n' \
+            "$expected_repo" "$pr_state" "$slug"
+        exit
+        ;;
 esac
 actions_url="https://$expected_repo/actions/runs/58008/job"
 checks='null'
