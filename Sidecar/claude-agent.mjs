@@ -343,8 +343,7 @@ export async function open(options, overrides = {}) {
   async function canUseTool(toolName, input, { signal, toolUseID, decisionReason, matchedAskRule, title, description }) {
     const turn = current;
     const cancelled = { behavior: "deny", message: "User cancelled tool execution.", interrupt: true, toolUseID };
-    if (!turn || turn.done || !turn.live ||
-        (turn.waitingForShells && !Array.from(turn.shells.values()).includes("notified"))) {
+    if (!turn || turn.done || !turn.live || (turn.waitingForShells && !hasFinishedShells(turn))) {
       return { behavior: "deny", message: "tncode has no active turn for this tool request.", toolUseID };
     }
     if (toolName === "AskUserQuestion") {
@@ -683,6 +682,7 @@ export async function open(options, overrides = {}) {
   }
 
   function receiveSystem(turn, message) {
+    if (message.subtype === "status") return receiveStatus(turn, message);
     if (message.subtype !== "api_retry") return receiveShellTask(turn, message);
     if (turn.retried) return;
     turn.retried = true;
@@ -715,20 +715,43 @@ export async function open(options, overrides = {}) {
     }
   }
 
+  // Claude Code hands every queued notification to the model with the main thread's next request ("requesting";
+  // subagents' requests send none): folded into the running turn between tool rounds, or as the prompt of the turn it
+  // starts. A folded notification gets no result of its own, so waiting for one would keep the turn open for good.
+  function receiveStatus(turn, message) {
+    if (message.status !== "requesting") return;
+    for (const shells of [turn.shells, turn.unattributedShells]) {
+      for (const [id, state] of shells) if (state === "notified") shells.set(id, "delivered");
+    }
+  }
+
   function hasBackgroundShells(turn) {
     return Array.from(turn.shells.values()).some((state) => state !== "foreground");
   }
 
+  function hasFinishedShells(turn) {
+    return Array.from(turn.shells.values()).some(isFinishedShell);
+  }
+
+  function isFinishedShell(state) {
+    return state === "notified" || state === "delivered";
+  }
+
   function receiveResult(turn, message, echoed) {
     const notification = message.origin?.kind === "task-notification";
-    const shellReply = notification && turn.shells.get(message.origin.runId) === "notified";
+    const shellReply = notification && isFinishedShell(turn.shells.get(message.origin.runId));
     if (shellReply) turn.shells.delete(message.origin.runId);
     if (shellReply || echoed.length) {
       for (const [id, state] of turn.unattributedShells) turn.shells.set(id, state);
     }
     turn.unattributedShells.clear();
     turn.bashCalls.clear();
-    if (!echoed.length && (turn.waitingForShells ? !shellReply : notification)) return;
+    // The model read these with the request this result ends; Claude Code starts no turn for them.
+    for (const [id, state] of turn.shells) if (state === "delivered") turn.shells.delete(id);
+    if (!echoed.length && (turn.waitingForShells ? !shellReply : notification)) {
+      if (turn.waitingForShells && !hasBackgroundShells(turn) && !turn.steers.size) turn.finish({});
+      return;
+    }
     const error = turn.live?.missing && turn.live.resumed ? conversationNotFound : resultError(message, turn.failureHint);
     const pendingShells = hasBackgroundShells(turn);
     // A notification's result identifies its shell; earlier unlabelled text may come from other tasks.

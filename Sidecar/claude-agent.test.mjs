@@ -532,6 +532,43 @@ test("Stop on background work closes Claude Code between turns, ending its monit
   assert.equal(sdk.queries[1].options.resume, sdk.queries[0].options.sessionId ?? sdk.queries[0].options.resume);
 });
 
+// Recorded from Claude Code 2.1.337: a command that finishes between tool rounds reaches the model with the next
+// request ("requesting") and never gets a task-notification result of its own.
+test("a background command Claude read while still working does not keep the turn open", async (t) => {
+  const origin = (runId) => ({ kind: "task-notification", runId });
+  const requesting = (uuid) => ({ type: "system", subtype: "status", status: "requesting",
+    ...(uuid && { user_message_uuids: [uuid] }) });
+  const started = (id, backgrounded = true) => ({
+    type: "system", subtype: "task_started", task_type: "local_bash", tool_use_id: "tool_0", run_id: id + "-run",
+    is_backgrounded: backgrounded,
+  });
+  const completed = (id) => ({ type: "system", subtype: "task_notification", run_id: id + "-run", status: "completed" });
+  const sdk = fakeClaudeSdk({
+    async onPrompt(record, message) {
+      const uuid = message.uuid;
+      if (message.message.content === "test") {
+        // The check ends while Claude sleeps in the foreground; the next request carries its notification.
+        record.emit(requesting(uuid), toolUse(uuid, ["Bash", { command: "check" }]), started("check"),
+          requesting(uuid), toolUse(uuid, ["Bash", { command: "sleep 8" }]), completed("check"),
+          started("sleep", false), completed("sleep"), requesting(uuid), ...reply(uuid, "OK"), result(uuid));
+        return;
+      }
+      // The build's notification turn starts a verify that ends before that turn's next request.
+      record.emit(requesting(uuid), toolUse(uuid, ["Bash", { command: "build" }]), started("build"),
+        requesting(uuid), ...reply(uuid, "Waiting for the build."), result(uuid));
+      await new Promise(setImmediate);
+      record.emit(completed("build"), requesting(), toolUse(undefined, ["Bash", { command: "verify" }]), started("verify"),
+        requesting(), toolUse(undefined, ["Bash", { command: "sleep 8" }]), completed("verify"),
+        started("sleep", false), completed("sleep"), requesting(),
+        result([], { origin: origin("build-run"), result: "Build verified." }));
+    },
+  });
+  const { session } = await openClaude(t, sdk, { permission: "auto" });
+  t.after(() => session.close());
+  assert.deepEqual(await turnOf(session, "test"), { text: "OK" });
+  assert.deepEqual(await turnOf(session, "build"), { text: "Waiting for the build.\n\nBuild verified." });
+});
+
 test("Stop can interrupt Claude after its foreground reply while a shell is still running", async (t) => {
   const foreground = Promise.withResolvers();
   const sdk = fakeClaudeSdk({
