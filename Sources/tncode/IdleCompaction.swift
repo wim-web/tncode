@@ -111,7 +111,7 @@ enum IdleCompaction {
     /// before the cache of Claude's last request runs out until it does, while that request's context holds at least
     /// 200,000 tokens and no compaction followed it.
     static func cacheExpiryWindow(record: ThreadContextRecord?, state: ThreadState, now: Date) -> DateInterval? {
-        guard state.allows, let record, record.provider == .claude, let reading = record.reading else { return nil }
+        guard state.allows, let record, record.provider.isClaude, let reading = record.reading else { return nil }
         if let compaction = record.compaction, compaction.at > reading.at { return nil }
         guard reading.usage.usedTokens >= minimumTokens, let end = reading.usage.promptCacheExpiry, now < end else {
             return nil
@@ -123,7 +123,7 @@ enum IdleCompaction {
     /// context holds at least 200,000 tokens and has sat idle at least as long as Claude keeps the prompt cached
     /// (70 minutes when that is unknown), unless the instance compacts Never.
     static func returnTokens(record: ThreadContextRecord?, mode: IdleCompactionMode, now: Date) -> Int? {
-        guard mode != .off, let record, record.provider == .claude,
+        guard mode != .off, let record, record.provider.isClaude,
               let usage = ThreadContextRecord.usage(reading: record.reading, compaction: record.compaction),
               usage.usedTokens >= minimumTokens, let updated = record.usageTime else { return nil }
         let lifetime = record.reading?.usage.promptCacheTtlMs.map { TimeInterval($0) / 1000 } ?? unknownCacheLifetime

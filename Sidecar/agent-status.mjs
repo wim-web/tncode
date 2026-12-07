@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { claudeSignInUnsetEnv } from "./agent-exec.mjs";
+import { agentProviderKind, isNamedClaude, requireClaudeHome } from "./agent-provider.mjs";
 
 // Checks the agents' own programs for Settings › Providers and the model pickers, as T3 Code's provider status
 // checks do: whether each is installed, its version, whether it is signed in, and its models. Never sends a prompt.
@@ -59,6 +61,7 @@ function cleaned(result) {
   return {
     installed: result?.installed === true,
     version: text(result?.version),
+    executablePath: typeof result?.executablePath === "string" ? result.executablePath : undefined,
     auth: ["authenticated", "unauthenticated"].includes(result?.auth) ? result.auth : "unknown",
     authLabel: text(result?.authLabel),
     ...(result?.supportsLimits === true && { supportsLimits: true }),
@@ -68,12 +71,15 @@ function cleaned(result) {
 }
 
 async function check({ provider, binaryPath, launchArgs, home, serverUrl, serverPassword }, limits) {
-  const override = process.env.TNCODE_TEST_AGENT_STATUS;
-  const module = await import(override ? pathToFileURL(override).href : modules[provider]);
+  const kind = agentProviderKind(provider);
   // OpenCode's settings are a binary path, and a server URL and its password for a server it does not start.
-  const runtime = provider === "opencode"
+  const runtime = kind === "opencode"
     ? { binaryPath: text(binaryPath), serverUrl: text(serverUrl), serverPassword: secret(serverPassword), env: process.env }
-    : { binaryPath: text(binaryPath), launchArgs: text(launchArgs), home: text(home), env: process.env };
+    : { namedClaude: isNamedClaude(provider), binaryPath: text(binaryPath), launchArgs: text(launchArgs),
+      home: text(home), env: process.env };
+  requireClaudeHome(provider, runtime.home);
+  const override = process.env.TNCODE_TEST_AGENT_STATUS;
+  const module = await import(override ? pathToFileURL(override).href : modules[kind]);
   const options = { runtime, cwd: process.env.HOME || homedir(), provider };
   if (limits) return module.readLimits(options);
   let timer;
@@ -99,7 +105,7 @@ input.once("line", async (line) => {
   if (command?.cancelOnDisconnect) input.once("close", stop);
   const limits = command?.type === "limits";
   const agents = (limits || command?.type === "status") && Array.isArray(command.agents)
-    ? command.agents.filter((agent) => Object.hasOwn(modules, agent?.provider)) : [];
+    ? command.agents.filter((agent) => agentProviderKind(agent?.provider)) : [];
   await Promise.all(agents.map(async (agent) => {
     let result;
     try {
@@ -107,9 +113,10 @@ input.once("line", async (line) => {
       result = limits ? reading : cleaned(reading);
     } catch (error) {
       result = limits ? { error: "unavailable" }
-        : cleaned({ installed: true, error: error?.message || "Could not check the provider." });
+        : cleaned({ installed: error?.code !== "invalid_home", error: error?.message || "Could not check the provider." });
     }
-    emit({ type: limits ? "limits" : "agentStatus", provider: agent.provider, ...result });
+    const signIn = !limits && result?.executablePath && isNamedClaude(agent.provider) ? { signInUnsetEnv: claudeSignInUnsetEnv } : {};
+    emit({ ...result, ...signIn, type: limits ? "limits" : "agentStatus", provider: agent.provider });
   }));
   input.off("close", stop);
   input.close();

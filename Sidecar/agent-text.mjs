@@ -2,7 +2,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentEnvironment, AgentError, findAgent } from "./agent-exec.mjs";
+import { agentEnvironment, AgentError, claudeEnvironment, findAgent } from "./agent-exec.mjs";
+import { agentProviderKind, isNamedClaude, requireClaudeHome } from "./agent-provider.mjs";
 import { compileClaudeSelection } from "./claude-models.mjs";
 
 // One-off text from an agent's own CLI, such as a commit message, as T3 Code's text generators run them:
@@ -121,9 +122,10 @@ async function codexText({ model, effort, modelOptions = {}, runtime, cwd, syste
 }
 
 async function claudeText({ model, effort, modelOptions, runtime, cwd, systemPrompt, prompt, schema, signal, promptOnly }) {
-  const { path, folders } = findAgent("claude", { binaryPath: runtime.binaryPath, cwd, env: runtime.env, label: "Claude Code" });
-  const env = agentEnvironment({ env: runtime.env, folders,
-    extra: runtime.home ? { CLAUDE_CONFIG_DIR: expandHome(runtime.home) } : {} });
+  const { path, folders } = findAgent("claude", {
+    binaryPath: runtime.binaryPath, cwd, env: runtime.env, label: "Claude Code", namedClaude: runtime.namedClaude,
+  });
+  const env = claudeEnvironment(runtime, folders);
   // The model with its context window, the effort Claude Code takes for it, and the chosen options as settings, as
   // T3 Code's ClaudeTextGeneration sends them; Fast Mode only when it is on.
   const selection = compileClaudeSelection({ model, effort, modelOptions });
@@ -153,11 +155,17 @@ async function claudeText({ model, effort, modelOptions, runtime, cwd, systemPro
 }
 
 /** The agent's answer to `prompt` under `systemPrompt`, held to `schema`. */
-export function generateText({ provider, ...options }) {
-  if (provider === "codex") return codexText(options);
-  if (provider === "claude") return claudeText(options);
-  // OpenCode's client loads only for OpenCode.
-  if (provider === "opencode") return import("./opencode-agent.mjs").then((module) => module.generateOpenCodeText(options));
-  return Promise.reject(new AgentError("unsupported",
-    "GitHub Copilot can’t write commit messages. Choose another model under Settings › Source control & issues."));
+export async function generateText({ provider, ...options }) {
+  const kind = agentProviderKind(provider);
+  if (kind === "codex") return codexText(options);
+  if (kind === "claude") {
+    requireClaudeHome(provider, options.runtime?.home);
+    return claudeText({ ...options, runtime: { ...options.runtime, namedClaude: isNamedClaude(provider) } });
+  }
+  if (kind === "opencode") {
+    const { generateOpenCodeText } = await import("./opencode-agent.mjs");
+    return generateOpenCodeText(options);
+  }
+  throw new AgentError("unsupported",
+    "GitHub Copilot can’t write commit messages. Choose another model under Settings › Source control & issues.");
 }

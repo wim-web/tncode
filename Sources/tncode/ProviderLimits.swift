@@ -142,10 +142,13 @@ struct ProviderLimits: Equatable {
     var windows: [ProviderLimitWindow]
     var failure: Failure?
     var checkedAt: Date
+    var displayName: String? = nil
+
+    var accountName: String { provider.instanceTitle(displayName: displayName) }
 
     /// "ChatGPT · Pro". Plans come from the provider in lower case.
     var title: String {
-        let name = provider.instanceTitle()
+        let name = accountName
         guard let plan, !plan.isEmpty else { return name }
         return name + " · " + plan.prefix(1).uppercased() + plan.dropFirst()
     }
@@ -211,6 +214,10 @@ final class ProviderLimitsStore: ObservableObject {
             case let .pi(providers): providers
             case let .agent(agent): [agent.provider]
             }
+        }
+
+        var displayName: String? {
+            if case .agent(let agent) = self { agent.displayName } else { nil }
         }
     }
 
@@ -281,7 +288,7 @@ final class ProviderLimitsStore: ObservableObject {
                           let provider = providers.first(where: { $0.limitsSource == id }) else { return }
                     pending.remove(provider)
                     limits[provider] = ProviderLimits(provider: provider, plan: plan, windows: windows, failure: failure,
-                                                      checkedAt: now())
+                                                      checkedAt: now(), displayName: accounts.displayName)
                 case .done:
                     finish(accounts, from: source, missing: pending)
                 }
@@ -307,7 +314,8 @@ final class ProviderLimitsStore: ObservableObject {
         }
         let time = now()
         for provider in missing {
-            var reading = limits[provider] ?? ProviderLimits(provider: provider, windows: [], checkedAt: time)
+            var reading = limits[provider] ?? ProviderLimits(provider: provider, windows: [], checkedAt: time,
+                                                             displayName: accounts.displayName)
             reading.failure = .unavailable
             limits[provider] = reading
         }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { agentProviderKind } from "./agent-provider.mjs";
 
 // tncode's own history for a thread that runs on an agent's program (Codex, Claude, GitHub Copilot), as T3 Code keeps
 // its own: what the user sent and the agent's replies, beside the id of the agent's session that continues it.
@@ -16,7 +17,6 @@ import { join } from "node:path";
 
 export const agentThreadFile = "agent-thread.json";
 export const agentMessagesFile = "messages.ndjson";
-export const agentProviders = ["codex", "claude", "copilot", "opencode"];
 
 const maxImageBase64 = Math.ceil((4 * 1024 * 1024) / 3) * 4;
 // Why T3 Code sent a `/compact` on its own (OrchestrationV2IdleCompaction).
@@ -26,7 +26,7 @@ const isMessage = (record) => (record?.role === "user" || record?.role === "assi
   typeof record.text === "string";
 const isCompaction = (record) => record?.kind === "compaction" && typeof record.turn === "string" && record.turn !== "";
 const isHandoff = (record) => record?.kind === "handoff" && typeof record.turn === "string" && record.turn !== "" &&
-  agentProviders.includes(record.provider) && typeof record.model === "string" && record.model !== "";
+  agentProviderKind(record.provider) && typeof record.model === "string" && record.model !== "";
 
 /** The agent and its session for a thread folder, or undefined when the folder has no agent thread. */
 export function readAgentThread(sessionDir) {
@@ -34,8 +34,8 @@ export function readAgentThread(sessionDir) {
   if (!existsSync(path)) return;
   try {
     const value = JSON.parse(readFileSync(path, "utf8"));
-    if (!agentProviders.includes(value?.agent)) return;
-    return { agent: value.agent, session: typeof value.session === "string" && value.session ? value.session : undefined };
+    if (!agentProviderKind(value?.agent)) return;
+    return { agent: value.agent.toLowerCase(), session: typeof value.session === "string" && value.session ? value.session : undefined };
   } catch {
     return;
   }

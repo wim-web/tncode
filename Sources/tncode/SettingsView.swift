@@ -379,6 +379,7 @@ struct SettingsView: View {
 
     /// The instance Providers opens on: the one search or a sign-in prompt points at.
     private var initialProvider: Provider? {
+        if let provider = request.destination.provider { return provider }
         let current = model.effectiveModel.provider
         switch request.destination.anchor {
         case .apiKey: return current.authKind == .apiKey ? current : model.piInstances.first { $0.authKind == .apiKey }
