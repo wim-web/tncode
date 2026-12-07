@@ -62,7 +62,7 @@ case "$1 $2" in
     "api repos/contributor/workspace")
         echo '{"full_name":"contributor/workspace","fork":true,"parent":{"full_name":"fixture/workspace"}}' ;;
     "api repos/contributor/workspace/pulls")
-        test "$8" = head=contributor:topic
+        case "$*" in *" head=contributor:topic "*) ;; *) exit 97 ;; esac
         echo '[]' ;;
     "api repos/fixture/workspace/pulls")
         case "$*" in

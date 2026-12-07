@@ -2829,6 +2829,13 @@
 "Enter the full GitHub pull request URL when the checkout repository is unavailable." = "チェックアウトのリポジトリを取得できない場合は、GitHub プルリクエストの完全な URL を入力してください。";
 "Reading pull request status…" = "プルリクエストの状態を取得中…";
 "Pull request status unavailable" = "プルリクエストの状態を取得できません";
+"PR #%lld - %@: %@" = "PR #%lld - %@：%@";
+"%@, and %lld more linked" = "%@、ほか %lld 件をリンク中";
+"%lld linked issues" = "リンクされた Issue %lld 件";
+"1 subagent running" = "サブエージェント 1 件が実行中";
+"%lld subagents running" = "サブエージェント %lld 件が実行中";
+"1 terminal process running. Open terminal" = "ターミナルでプロセスが 1 件実行中。ターミナルを開く";
+"%lld terminal processes running. Open terminal" = "ターミナルでプロセスが %lld 件実行中。ターミナルを開く";
 "Last known pull request status" = "最後に取得したプルリクエストの状態";
 "Watching pull request" = "プルリクエストを監視中";
 "Watch for changes" = "変更を監視";

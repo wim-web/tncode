@@ -218,8 +218,8 @@ final class WorkspaceModel: ObservableObject {
     private var subagentTranscripts: [UUID: [ChatMessage]] = [:]
     /// What each working provider subagent is doing now, by child thread.
     private var subagentActivity: [UUID: String] = [:]
-    /// The provider subagents at work now, by child thread.
-    private var workingSubagentThreads: Set<UUID> = []
+    /// The provider subagents at work now: each child thread's parent, by child thread.
+    private var workingSubagentThreads: [UUID: UUID] = [:]
     /// Each working provider subagent's latest line of progress, by child thread.
     @Published private(set) var liveSubagentProgress: [UUID: String] = [:]
     /// The provider subagents their parent's agent can stop now (Claude Code's stop_task), by child thread.
@@ -837,6 +837,8 @@ final class WorkspaceModel: ObservableObject {
     @Published private var pullRequestStatuses: [GitHubPullRequestReference: (status: ThreadPullRequestStatus, checkedAt: Date)] = [:]
     @Published private var discoveredBranchLinks: (checkout: ThreadPullRequestDiscoveryRequest.Checkout, links: [ThreadPullRequestLink])?
     private var pullRequestStackReads: (checkout: ThreadPullRequestDiscoveryRequest.Checkout, results: [GitHubPullRequestReference: StackRead])?
+    /// The selected checkout's branch lookup, shared by the views that ask for it at once.
+    private var branchPullRequestLookup: (checkout: ThreadPullRequestDiscoveryRequest.Checkout, task: Task<GitHubPullRequestDetails?, Never>)?
     private var startingPullRequestWatches: [PullRequestWatchTarget: UUID] = [:]
     /// Errors from parked turns, shown when their thread is opened again.
     private var parkedErrors: [UUID: String] = [:]
@@ -1051,7 +1053,7 @@ final class WorkspaceModel: ObservableObject {
     func turnStatus(of threadID: UUID, automationApproval: Bool = false) -> BackgroundTurnStatus? {
         if let status = backgroundTurns[threadID] { return status }
         // A provider's own subagent works in its parent's turn, not one of its own.
-        if workingSubagentThreads.contains(threadID) { return .working }
+        if workingSubagentThreads[threadID] != nil { return .working }
         if conversation?.id != threadID || !phase.isRunning { return automationApproval ? .pendingApproval : nil }
         if pendingToolApproval != nil { return .pendingApproval }
         return pendingAgentQuestion != nil ? .awaitingInput : .working
@@ -1059,7 +1061,7 @@ final class WorkspaceModel: ObservableObject {
 
     /// When the thread's running turn started, open or in the background.
     func workingSince(_ threadID: UUID) -> Date? {
-        if workingSubagentThreads.contains(threadID) { return panelThread(threadID)?.thread.providerSubagent?.startedAt }
+        if workingSubagentThreads[threadID] != nil { return panelThread(threadID)?.thread.providerSubagent?.startedAt }
         return turnStatus(of: threadID) == nil ? nil : turnStartTimes[threadID]
     }
 
@@ -5794,6 +5796,7 @@ final class WorkspaceModel: ObservableObject {
             wakeThread(turn.thread)
         }
         repositoryRevision += 1
+        discoverBranchPullRequest(turn.thread)
         finishLocalDelegation(thread: turn.thread, runID: turn.turnID, error: error, history: finalHistory,
                               cancelled: turn.phase == .stopping || turn.phase == .stopTimedOut)
         if finalHistory != nil { drainDelegationDelivery(turn.thread) }
@@ -6175,6 +6178,7 @@ final class WorkspaceModel: ObservableObject {
             repositoryRevision += 1
             phase = .ready
             if let thread = connectedThread {
+                discoverBranchPullRequest(thread)
                 finishLocalDelegation(thread: thread, runID: turnID, error: error, history: history,
                                       cancelled: wasStopping)
             }
@@ -7452,11 +7456,17 @@ extension WorkspaceModel {
         guard !Task.isCancelled, request == pullRequestDiscoveryRequest(in: scope), let thread = conversation else { return }
         if discoveredBranchLinks?.checkout != request.checkout {
             var links: [ThreadPullRequestLink] = []
-            if scope.canReadRepository, project?.isScratch == false, thread.worktreeLaunch == nil {
-                let exactCheckout: Bool
-                if case .worktree = thread.workingLocation { exactCheckout = true } else { exactCheckout = false }
-                if let details = try? await gitHubReader(in: scope).trackedPullRequest(exactCheckout: exactCheckout) {
+            if scope.canReadRepository, project?.isScratch == false, thread.worktreeLaunch == nil,
+               let details = await lookUpBranchPullRequest(request.checkout, thread: thread) {
+                guard !Task.isCancelled, request.checkout == pullRequestDiscoveryRequest(in: scope)?.checkout else { return }
+                if let current = conversation, current.ownsBranchPullRequest(.init(details, at: now())) {
                     links = [.init(details, source: .branch, at: now())]
+                    // A worktree is the thread's own checkout. The project checkout's branch can be anyone's, so a
+                    // thread there keeps the pull request only when its own turn ends on that branch.
+                    if case .worktree = current.workingLocation {
+                        keepBranchPullRequest(details, key: ThreadKey(projectID: scope.projectID, threadID: scope.threadID),
+                                              scope: scope)
+                    }
                 }
             }
             guard !Task.isCancelled, request.checkout == pullRequestDiscoveryRequest(in: scope)?.checkout else { return }
@@ -7522,6 +7532,46 @@ extension WorkspaceModel {
         }
     }
 
+    private func lookUpBranchPullRequest(_ checkout: ThreadPullRequestDiscoveryRequest.Checkout,
+                                         thread: Conversation) async -> GitHubPullRequestDetails? {
+        if let lookup = branchPullRequestLookup, lookup.checkout == checkout { return await lookup.task.value }
+        let reader = gitHubReader(in: checkout.scope)
+        let exactCheckout: Bool
+        if case .worktree = thread.workingLocation { exactCheckout = true } else { exactCheckout = false }
+        let task = Task { try? await reader.trackedPullRequest(exactCheckout: exactCheckout) }
+        branchPullRequestLookup = (checkout, task)
+        return await task.value
+    }
+
+    /// T3 Code's branchPullRequest: the pull request found for the thread's branch stays with the thread, so the
+    /// sidebar shows it, its status refreshes in the background, and its merge settles the thread. Drafts keep none,
+    /// and a pull request removed from the thread is not added back.
+    private func keepBranchPullRequest(_ details: GitHubPullRequestDetails, key: ThreadKey, scope: ThreadGitHubScope) {
+        guard let current = pullRequestThread(key),
+              ThreadGitHubScope(project: current.project, thread: current.thread) == scope else { return }
+        let thread = current.thread
+        guard thread.isDraft != true, thread.ownsBranchPullRequest(.init(details, at: now())),
+              thread.dismissedPullRequests?.contains(details.reference) != true,
+              !thread.pullRequestLinks.contains(where: { $0.reference == details.reference }) else { return }
+        try? savePullRequestThread(key) { $0.setPullRequestLink(details, source: .branch, at: now()) }
+    }
+
+    /// A thread whose turn ended looks up its branch's pull request, as T3 Code's ThreadPullRequestService does after
+    /// a thread's own events. The open thread in its own worktree already looks it up as it shows.
+    private func discoverBranchPullRequest(_ key: ThreadKey) {
+        guard let current = pullRequestThread(key), !current.project.isScratch, current.thread.isDraft != true else { return }
+        let scope = ThreadGitHubScope(project: current.project, thread: current.thread)
+        let exactCheckout: Bool
+        if case .worktree = current.thread.workingLocation { exactCheckout = true } else { exactCheckout = false }
+        guard scope.canReadRepository, !(exactCheckout && scope == gitHubScope) else { return }
+        let reader = gitHubReader(in: scope)
+        Task { [weak self] in
+            guard let details = try? await reader.trackedPullRequest(exactCheckout: exactCheckout), let self else { return }
+            self.keepBranchPullRequest(details, key: key, scope: scope)
+            self.startPullRequestWatchLoop()
+        }
+    }
+
     func pullRequestStatus(for link: ThreadPullRequestLink) -> ThreadPullRequestStatus {
         let result = pullRequestStatuses[link.reference]
         if let snapshot = link.snapshot,
@@ -7550,6 +7600,7 @@ extension WorkspaceModel {
         return gitHubScope.map { !selectedPullRequestLinks(in: $0).isEmpty } == true || workspace.projects.contains { project in
             project.detached != true && project.conversations.contains { thread in
                 !thread.archived && (thread.pullRequestWatches?.isEmpty == false || thread.pullRequestWakes?.isEmpty == false ||
+                    thread.showsOpenPullRequest ||
                     (preferences.automaticSettlement && thread.threadShelf == .active && thread.isDraft != true &&
                         (preferences.inactivityDays != nil || !thread.pullRequestLinks.isEmpty)))
             }
@@ -7586,14 +7637,17 @@ extension WorkspaceModel {
                 let key = ThreadKey(projectID: project.id, threadID: thread.id)
                 let watches = pullRequestThread(key)?.thread.pullRequestWatches ?? []
                 let settle = preferences.automaticSettlement && canAutoSettlePullRequestThread(thread)
-                guard scope == selected || settle || !watches.isEmpty || thread.pullRequestWakes?.isEmpty == false else { continue }
+                // The sidebar shows the thread's pull requests, so the open ones refresh even when it cannot settle.
+                let refresh = thread.showsOpenPullRequest
+                guard scope == selected || settle || refresh || !watches.isEmpty || thread.pullRequestWakes?.isEmpty == false
+                else { continue }
                 var snapshots: [GitHubPullRequestReference: ThreadPullRequestSnapshot] = [:]
                 let reader = linkedGitHubReader(in: scope)
                 let links = scope == selected ? selectedPullRequestLinks(in: scope) : thread.pullRequestLinks
                 for link in links {
                     let reference = link.reference
                     let watch = watches.first { $0.reference == reference }
-                    guard scope == selected || settle || watch != nil,
+                    guard scope == selected || settle || watch != nil || (refresh && link.isOpen),
                           isCurrentPullRequestLink(link, in: scope) else { continue }
 
                     if detailsByReference[reference] == nil, failedReads[scope.directory]?.contains(reference) != true {
@@ -9252,7 +9306,7 @@ extension WorkspaceModel {
     private func syncThreadPanel(_ threadID: UUID, reload: Bool = false, history: [ChatMessage]? = nil) {
         guard let session = threadPanelSessions[threadID] else { return }
         if let (project, thread) = panelThread(threadID), thread.providerSubagent?.nativeID != nil {
-            let working = workingSubagentThreads.contains(threadID)
+            let working = workingSubagentThreads[threadID] != nil
             session.apply(.init(phase: working ? .running : .ready,
                                 messages: providerSubagentTranscript(threadID, projectID: project.id),
                                 activity: working ? subagentActivity[threadID] ?? "" : ""))
@@ -9509,6 +9563,12 @@ extension WorkspaceModel {
         return providerSubagents(of: threadID).filter { $0.providerSubagent?.isWorking == true }
     }
 
+    /// How many of a thread's own subagents are at work now, whether or not its turn still runs (T3 Code's
+    /// runningSubagentCount), for its sidebar row.
+    func runningSubagentCount(of threadID: UUID) -> Int {
+        workingSubagentThreads.values.reduce(0) { $0 + ($1 == threadID ? 1 : 0) }
+    }
+
     /// A provider subagent's latest line of progress while it works, else the one it last saved.
     func providerSubagentProgress(_ thread: Conversation) -> String? {
         liveSubagentProgress[thread.id] ?? thread.providerSubagent?.progress
@@ -9563,7 +9623,7 @@ extension WorkspaceModel {
             record.startedAt = update.startedAt ?? record.startedAt
             record.completedAt = update.completedAt
             let live = liveSubagentProgress[child.id]
-            trackProviderSubagent(child.id, update)
+            trackProviderSubagent(child.id, parent: parent.threadID, update)
             // Progress alone stays live; it is saved with the next change of state.
             var compared = record
             compared.progress = saved.progress
@@ -9594,19 +9654,19 @@ extension WorkspaceModel {
                                        status: update.status, progress: update.progress, result: update.result,
                                        startedAt: update.startedAt ?? now(), completedAt: update.completedAt,
                                        parentMessageID: parentMessageID)
-        trackProviderSubagent(child.id, update)
+        trackProviderSubagent(child.id, parent: parent.threadID, update)
         _ = save(navigation: .replace) { workspace in
             guard let index = workspace.projects.firstIndex(where: { $0.id == parent.projectID }) else { return }
             workspace.projects[index].conversations.append(child)
         }
     }
 
-    private func trackProviderSubagent(_ childID: UUID, _ update: ProviderSubagentUpdate) {
+    private func trackProviderSubagent(_ childID: UUID, parent: UUID, _ update: ProviderSubagentUpdate) {
         if update.status.isWorking {
-            workingSubagentThreads.insert(childID)
+            workingSubagentThreads[childID] = parent
             if liveSubagentProgress[childID] != update.progress { liveSubagentProgress[childID] = update.progress }
         } else {
-            workingSubagentThreads.remove(childID)
+            workingSubagentThreads[childID] = nil
             subagentActivity[childID] = nil
             if liveSubagentProgress[childID] != nil { liveSubagentProgress[childID] = nil }
         }
@@ -9642,7 +9702,7 @@ extension WorkspaceModel {
     private func receiveProviderSubagentActivity(nativeID: String, text: String, parent: ThreadKey) {
         guard let (p, t) = providerSubagentChild(nativeID, parent: parent) else { return }
         let childID = workspace.projects[p].conversations[t].id
-        guard workingSubagentThreads.contains(childID) else { return }
+        guard workingSubagentThreads[childID] != nil else { return }
         subagentActivity[childID] = text
         syncThreadPanel(childID)
     }
@@ -9679,7 +9739,7 @@ extension WorkspaceModel {
             }
         }
         for id in working {
-            workingSubagentThreads.remove(id)
+            workingSubagentThreads[id] = nil
             liveSubagentProgress[id] = nil
             syncThreadPanel(id)
         }

@@ -253,6 +253,13 @@ final class ThreadGitHubFixture {
     }
 
     func setRemote(_ url: String) throws { try git("remote", "set-url", "origin", url) }
+
+    /// Puts the selected checkout on `name` with one commit and no upstream, as a thread's worktree branch starts.
+    func checkOutBranch(_ name: String) throws {
+        try git("checkout", "--quiet", "-b", name)
+        try git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "--quiet", "--allow-empty", "-m", "Fixture commit")
+    }
     func setMode(_ mode: String) throws { try Data(mode.utf8).write(to: state, options: .atomic) }
 
     func makeOtherCheckout() throws -> URL {

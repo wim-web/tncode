@@ -130,20 +130,22 @@ final class ThreadPullRequestStatusTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(model.conversation).pullRequestLinks.isEmpty)
     }
 
-    func testMergeSettlementIsOptInAndResumingKeepsTheThreadActive() async throws {
+    func testMergeSettlementIsOnByDefaultAndResumingKeepsTheThreadActive() async throws {
         let fixture = try activeFixture()
         var now = date("2026-12-01T11:00:00Z")
         let model = fixture.open(now: { now })
         defer { model.terminate() }
         let scope = try XCTUnwrap(model.gitHubScope)
+        XCTAssertTrue(ThreadPullRequestPreferences.defaults.settleOnMerge)
         try await model.linkPullRequest("https://github.com/fixture/workspace/pull/42", in: scope, repository: nil)
         let originalActivity = model.conversation?.lastActiveAt
+        try model.updateThreadPullRequestPreferences(.init(settleOnMerge: false))
         try fixture.setMode("pr-merged")
         now = date("2026-12-02T11:00:00Z")
         await model.pollPullRequestWatches()
         XCTAssertEqual(model.conversation?.threadShelf, .active)
 
-        try model.updateThreadPullRequestPreferences(.init(settleOnMerge: true, keepPullRequests: true))
+        try model.updateThreadPullRequestPreferences(.init(keepPullRequests: true))
         await model.pollPullRequestWatches()
         XCTAssertEqual(model.conversation?.threadShelf, .settled)
         XCTAssertEqual(model.conversation?.lastActiveAt, originalActivity)
@@ -187,7 +189,7 @@ final class ThreadPullRequestStatusTests: XCTestCase {
         defer { model.terminate() }
         let scope = try XCTUnwrap(model.gitHubScope)
         try await model.linkPullRequest("https://github.com/fixture/workspace/pull/42", in: scope, repository: nil)
-        try model.updateThreadPullRequestPreferences(.init(inactivityDays: 7, keepPullRequests: true))
+        try model.updateThreadPullRequestPreferences(.init(settleOnMerge: false, inactivityDays: 7, keepPullRequests: true))
         now = date("2026-12-16T11:00:00Z")
         for mode in ["pr-open", "pr-undated", "pr-merged", "network", "pr-unknown"] {
             try fixture.setMode(mode)

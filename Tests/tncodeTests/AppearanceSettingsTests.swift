@@ -169,7 +169,7 @@ final class AppearanceSettingsTests: XCTestCase {
             ("responseStreamingMode", { $0.responseStreamingMode = .turn }),
             ("confirmThreadArchive", { $0.confirmThreadArchive = true }),
             ("proactivePanels", { $0.threadPullRequestPreferences = .init(proactivePanels: true) }),
-            ("settleOnMerge", { $0.threadPullRequestPreferences = .init(settleOnMerge: true) }),
+            ("settleOnMerge", { $0.threadPullRequestPreferences = .init(settleOnMerge: false) }),
             ("inactivityDays", { $0.threadPullRequestPreferences = .init(inactivityDays: 7) }),
             ("keepPullRequests", { $0.threadPullRequestPreferences = .init(keepPullRequests: true) }),
         ]

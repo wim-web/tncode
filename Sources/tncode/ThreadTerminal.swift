@@ -117,6 +117,17 @@ final class TerminalSessionView: LocalProcessTerminalView {
         }
     }
 
+    /// How many of each thread's terminals run a process in their shell, for the sidebar's running terminals.
+    static func runningJobsByThread() -> [UUID: Int] {
+        sessions.allObjects.reduce(into: [:]) { counts, view in
+            guard let thread = view.threadID, view.process.running, shellHasChildren(view.process.shellPid) else { return }
+            counts[thread, default: 0] += 1
+        }
+    }
+
+    /// Whether any terminal's shell still runs, so one could start a process.
+    static var hasLiveSessions: Bool { sessions.allObjects.contains { $0.process.running } }
+
     /// Each running terminal's shell and its thread, so Thread details' Servers can attribute what it starts.
     static func runningShells() -> [ThreadServerDiscovery.TerminalShell] {
         sessions.allObjects.compactMap { view in
@@ -260,10 +271,12 @@ final class TerminalSessionView: LocalProcessTerminalView {
             // As T3 Code's terminals: a server started here stays the thread's after the terminal closes.
             "\(ThreadServerDiscovery.threadVariable)=\(location.thread.uuidString)"
         ], currentDirectory: directory)
+        TerminalActivity.shared.watch()
     }
 
     override func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
         super.processTerminated(source, exitCode: exitCode)
+        TerminalActivity.shared.refresh()
         feed(text: "\r\n[" + String(localized: "Shell exited. Close this terminal to start another.") + "]\r\n")
     }
 }
