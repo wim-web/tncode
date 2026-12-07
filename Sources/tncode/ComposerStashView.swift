@@ -322,7 +322,7 @@ struct ComposerShoulderSurface: ViewModifier {
 }
 
 /// One of T3 Code's composer banners: an attached surface above the card with an icon, a title, an optional
-/// description and an optional dismiss button (ComposerBanner.tsx).
+/// description, optional actions after them and an optional dismiss button (ComposerBanner.tsx).
 struct ComposerBanner: View {
     enum Icon {
         case glyph(LucideGlyph)
@@ -332,6 +332,8 @@ struct ComposerBanner: View {
     let icon: Icon
     let title: String
     var description: String? = nil
+    /// Small text buttons and figures after the text, 10pt apart, as T3 Code's banner actions.
+    var actions: AnyView? = nil
     var dismissLabel: String? = nil
     var dismiss: (() -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
@@ -362,6 +364,13 @@ struct ComposerBanner: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 1)
+            if let actions {
+                HStack(spacing: 10) { actions }
+                    .t3Font(size: 12)
+                    .foregroundStyle(palette.secondaryLabel)
+                    .fixedSize()
+                    .padding(.leading, 6)
+            }
             if let dismiss, let dismissLabel {
                 Button(action: dismiss) {
                     LucideIcon(.x, size: 14)

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { createAgentQuestions } from "./agent-questions.mjs";
@@ -46,7 +47,8 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //                         promptCacheExpiresAt? } | undefined), contextCompaction(afterTokens?, { beforeTokens?,
 //                         idleAge? }?), contextWindow(model, tokens), resumeCompactionDismissed(),
 //                         subagent(state), subagentMessage({ nativeId, id, role, text }), subagentActivity({ nativeId,
-//                         text }) }
+//                         text }), backgroundTasks([{ id, kind: "command" | "monitor", label, startedAt, command?,
+//                         outputFile? }]) }
 //                       contextUsage reports how full the thread's context is whenever the agent says, also between
 //                       turns; undefined means the agent's session started over without its context.
 //                       contextCompaction reports a finished compaction and the tokens it left, when counted
@@ -55,7 +57,9 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //                       a model's window the agent read, for later threads. resumeCompactionDismissed says the user
 //                       chose Don't ask again at Claude's resume prompt.
 //                       The subagent calls report the agent's own subagents, each a child thread in the app
-//                       (provider-subagents.mjs)
+//                       (provider-subagents.mjs). backgroundTasks reports every background shell of the agent that
+//                       runs now, also between turns; startedAt is in milliseconds since 1970, command is the shell
+//                       command and outputFile the absolute path of the file the agent writes its output to
 // AgentSession:
 //   supportsImages      whether turns accept PNG and JPEG images
 //   skills?             the agent's skills for the folder: [{ name, path?, description?, shortDescription?, scope?,
@@ -69,6 +73,8 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   compacts?(text) → boolean   whether the message is the agent's own compaction command, whose turn only compacts:
 //                       the turn reads as compacting, takes no steer, and Skip compaction stops it
 //   stopSubagent?(nativeId) → Promise<boolean>   stops one of the agent's own subagents, where the agent can
+//   stopBackgroundWork?() → Promise<boolean>   between turns, ends the agent's background shells, monitors and
+//                       subagents (T3 Code's Stop on background work); false when it could not
 //   freshSession?() → Promise<void>   the next turn starts a new session of the agent's own, without the earlier
 //                       context (/clear, and scheduled tasks that run in a fresh session); tncode's history keeps
 //                       the earlier messages, and saveSession names the new session once it exists
@@ -297,6 +303,9 @@ async function open(command) {
           emit({ type: "subagentActivity", nativeId, text: text.slice(0, 280) });
         }
       },
+      backgroundTasks: (tasks) => {
+        if (connected && Array.isArray(tasks)) emit({ type: "backgroundTasks", tasks: backgroundTaskList(tasks) });
+      },
     },
   });
   if (!connected) {
@@ -393,6 +402,32 @@ function subagentUpdate(state) {
     if (Number.isFinite(state[key]) && state[key] > 0) update[key] = state[key];
   }
   return update;
+}
+
+/** An agent's background shells, with only the fields the app reads. */
+function backgroundTaskList(tasks) {
+  return tasks.slice(0, 50).flatMap((task) => {
+    if (!validNativeID(task?.id) || !["command", "monitor"].includes(task.kind)) return [];
+    const label = typeof task.label === "string" ? task.label.trim().slice(0, 500) : "";
+    const command = typeof task.command === "string" ? task.command.trim().slice(0, 4000) : "";
+    const outputFile = typeof task.outputFile === "string" && task.outputFile.length <= 4096 && isAbsolute(task.outputFile) &&
+      task.outputFile.endsWith(".output") && !task.outputFile.includes("\0") ? task.outputFile : undefined;
+    return [{
+      id: task.id, kind: task.kind, label, ...(Number.isFinite(task.startedAt) && task.startedAt > 0 && { startedAt: task.startedAt }),
+      ...(command && { command }), ...(outputFile && { outputFile }),
+    }];
+  });
+}
+
+// T3 Code's Stop on background work: between turns the agent ends its background shells, monitors and subagents.
+async function stopBackgroundWork() {
+  let stopped = false;
+  try {
+    stopped = !active && await agent?.stopBackgroundWork?.() === true;
+  } catch {
+    stopped = false;
+  }
+  if (!stopped && connected) emit({ type: "backgroundWorkStopFailed" });
 }
 
 /** OpenCode's Server URL and Server password, for a server the agent attaches to instead of starting one. */
@@ -698,6 +733,9 @@ input.on("line", (line) => {
       return;
     case "stopSubagent":
       if (validNativeID(command.nativeId)) void agent?.stopSubagent?.(command.nativeId).catch(() => {});
+      return;
+    case "stopBackgroundWork":
+      void stopBackgroundWork();
       return;
     case "cancel":
       if (active && active.id === command.turnID) stopActive();

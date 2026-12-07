@@ -40,6 +40,24 @@ final class ProviderSubagentTests: XCTestCase {
             """) else { return XCTFail("not activity") }
         XCTAssertEqual(nativeID, "task-1")
         XCTAssertEqual(text, "rg open")
+        // A kind of background task a later version adds leaves out that task, not the list.
+        guard case .backgroundTasks(let tasks) = try decode("""
+            {"type":"backgroundTasks","tasks":[{"id":"build","kind":"command","label":"Build the app","startedAt":1700000000500,
+             "command":"npm run build","outputFile":"/tmp/claude-501/p/s/tasks/build.output"},
+             {"id":"watch","kind":"monitor","label":"","command":"","outputFile":"watch.output"},
+             {"id":"serve","kind":"command","label":"serve","outputFile":"/etc/passwd"},
+             {"id":"next","kind":"workflow","label":"Spec"}]}
+            """) else { return XCTFail("not background tasks") }
+        XCTAssertEqual(tasks, [
+            AgentBackgroundTask(id: "build", kind: .command, label: "Build the app",
+                                startedAt: Date(timeIntervalSince1970: 1_700_000_000.5), command: "npm run build",
+                                outputFile: "/tmp/claude-501/p/s/tasks/build.output"),
+            AgentBackgroundTask(id: "watch", kind: .monitor, label: ""),
+            AgentBackgroundTask(id: "serve", kind: .command, label: "serve"),
+        ])
+        guard case .backgroundWorkStopFailed = try decode(#"{"type":"backgroundWorkStopFailed"}"#) else {
+            return XCTFail("not a failed stop")
+        }
         // A status a later version adds reads as interrupted rather than failing the workspace.
         let record = try JSONDecoder().decode(Conversation.ProviderSubagent.self, from: Data("""
             {"parentThreadID":"\(UUID().uuidString)","status":"hibernating"}
@@ -91,10 +109,146 @@ final class ProviderSubagentTests: XCTestCase {
         XCTAssertFalse(workspace.settleStaleProviderSubagents())
     }
 
-    func testBackgroundBannerNamesOneSubagentOrCountsThem() {
+    func testBackgroundWorkTitleNamesOneTaskOrCountsThemByKindAsT3() {
         let one = Conversation(id: UUID(), title: "Subagent: Explore the repo")
-        XCTAssertEqual(WorkspaceView.backgroundSubagentsTitle([one]), "Running · Explore the repo")
-        XCTAssertEqual(WorkspaceView.backgroundSubagentsTitle([one, one]), "Running 2 subagents")
+        let build = AgentBackgroundTask(id: "build", kind: .command, label: "Build the app")
+        let unnamed = AgentBackgroundTask(id: "shell", kind: .command, label: " ")
+        let watch = AgentBackgroundTask(id: "watch", kind: .monitor, label: "tail -f\nserver.log")
+        let title = WorkspaceView.backgroundWorkTitle
+        // A subagent is waited on, a command or monitor is not (T3 Code's isAwaitedWork).
+        XCTAssertEqual(title([one], []), "Waiting · Explore the repo")
+        XCTAssertEqual(title([Conversation(id: UUID(), title: "Subagent: ")], []), "Waiting on a subagent")
+        XCTAssertEqual(title([one, one], []), "Waiting on 2 subagents")
+        XCTAssertEqual(title([], [build]), "Running · Build the app")
+        XCTAssertEqual(title([], [unnamed]), "Running a command")
+        XCTAssertEqual(title([], [watch]), "Running · tail -f server.log")
+        XCTAssertEqual(title([], [AgentBackgroundTask(id: "m", kind: .monitor, label: "")]), "Running a monitor")
+        XCTAssertEqual(title([], [build, unnamed]), "Running 2 commands")
+        XCTAssertEqual(title([], [build, watch]), "Running 1 command and 1 monitor")
+        XCTAssertEqual(title([one], [build, unnamed, watch]), "Waiting on 1 subagent, 2 commands and 1 monitor")
+    }
+
+    func testBackgroundWorkDescriptionShowsWhatItsSubagentsDoElseEveryName() {
+        let explore = Conversation(id: UUID(), title: "Subagent: Explore the repo")
+        let audit = Conversation(id: UUID(), title: "Subagent: Audit the tests")
+        let build = AgentBackgroundTask(id: "build", kind: .command, label: "Build the app")
+        let shell = AgentBackgroundTask(id: "shell", kind: .command, label: "", command: "make")
+        let describe = WorkspaceView.backgroundWorkDescription
+        XCTAssertNil(describe([], [build], { _ in nil }), "a command has no activity")
+        XCTAssertEqual(describe([explore], [], { _ in "Reading\n  README.md" }), "Reading README.md")
+        XCTAssertEqual(describe([explore, audit], [build], { $0.id == explore.id ? "Reading" : nil }),
+                       "Explore the repo: Reading")
+        XCTAssertEqual(describe([explore], [build, shell], { _ in nil }), "Explore the repo, Build the app, Command")
+    }
+
+    func testBackgroundWorkDetailsTitleEachShellByItsDescriptionElseCommandElseItsKind() {
+        let title = BackgroundWorkDetailsCard.taskTitle
+        XCTAssertEqual(title(AgentBackgroundTask(id: "a", kind: .command, label: "Build the app", command: "npm run build")),
+                       "Build the app")
+        XCTAssertEqual(title(AgentBackgroundTask(id: "b", kind: .command, label: "npm run build", command: "npm run build")),
+                       "Command")
+        XCTAssertEqual(title(AgentBackgroundTask(id: "c", kind: .monitor, label: "")), "monitor")
+        XCTAssertEqual(title(AgentBackgroundTask(id: "d", kind: .command, label: " ")), "command")
+        XCTAssertEqual(BackgroundWorkDetailsCard.subagentTitle(Conversation(id: UUID(), title: "Subagent: Explore")), "Explore")
+    }
+
+    func testABackgroundShellsOutputShowsItsLastLinesAsATerminalLeavesThem() throws {
+        XCTAssertEqual(BackgroundTaskOutput.displayed("\u{1B}[32mok\u{1B}[0m\r\nstep 1\rstep 2\n\u{1B}]0;title\u{07}done\n\n"),
+                       "ok\nstep 2\ndone")
+        let many = (1...500).map { "line \($0)" }.joined(separator: "\n")
+        let shown = BackgroundTaskOutput.displayed(many).split(separator: "\n")
+        XCTAssertEqual(shown.count, BackgroundTaskOutput.lineLimit)
+        XCTAssertEqual(shown.last, "line 500")
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("background-output-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("task.output")
+        // A file larger than what is read starts at its next whole line.
+        let big = String(repeating: "x", count: BackgroundTaskOutput.readLimit) + "\ncut\nlast line\n"
+        try Data(big.utf8).write(to: file)
+        XCTAssertEqual(BackgroundTaskOutput.tail(of: file.path), "cut\nlast line")
+        XCTAssertNil(BackgroundTaskOutput.tail(of: folder.appendingPathComponent("missing.output").path))
+        XCTAssertNil(BackgroundTaskOutput.tail(of: "/etc/hosts"), "only a task's output file is read")
+    }
+
+    func testStopEndsTheOpenThreadsBackgroundWorkBetweenTurnsAndSaysWhenItCouldNot() throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let model = fixture.open()
+        model.connect()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        worker.emit(.ready([]))
+        model.draft = "Watch the logs"
+        model.send()
+        let prompt = try XCTUnwrap(worker.prompts.last)
+        let watch = AgentBackgroundTask(id: "watch", kind: .monitor, label: "tail -f server.log")
+        worker.emit(.backgroundTasks([watch]))
+        XCTAssertFalse(model.canStopBackgroundWork(of: fixture.parentID), "Stop waits for the turn to end, as in T3 Code")
+        worker.finish(prompt, reply: "Watching.")
+        XCTAssertTrue(model.canStopBackgroundWork(of: fixture.parentID))
+
+        model.stopBackgroundWork(of: fixture.parentID)
+        XCTAssertEqual(worker.backgroundStops, 1)
+        XCTAssertTrue(model.isStoppingBackgroundWork(of: fixture.parentID))
+        XCTAssertFalse(model.canStopBackgroundWork(of: fixture.parentID))
+        model.stopBackgroundWork(of: fixture.parentID)
+        XCTAssertEqual(worker.backgroundStops, 1, "one Stop at a time")
+        worker.emit(.backgroundTasks([]))
+        XCTAssertFalse(model.isStoppingBackgroundWork(of: fixture.parentID))
+        XCTAssertFalse(model.canStopBackgroundWork(of: fixture.parentID), "nothing is left to stop")
+
+        worker.emit(.backgroundTasks([watch]))
+        model.stopBackgroundWork(of: fixture.parentID)
+        worker.emit(.backgroundWorkStopFailed)
+        XCTAssertEqual(model.error, String(localized: "Failed to stop background work."))
+        XCTAssertFalse(model.isStoppingBackgroundWork(of: fixture.parentID))
+        XCTAssertTrue(model.canStopBackgroundWork(of: fixture.parentID), "Stop can be pressed again")
+    }
+
+    func testAThreadWaitsOnItsAgentsSubagentsOnceItsTurnEnds() throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let model = fixture.open()
+        model.connect()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        worker.emit(.ready([]))
+        model.draft = "Audit"
+        model.send()
+        let prompt = try XCTUnwrap(worker.prompts.last)
+        XCTAssertFalse(model.isWaitingOnBackgroundWork(fixture.parentID))
+        worker.emit(.subagent(.init(nativeID: "task-1", status: .running, title: "Audit", startedAt: Date(), stoppable: true)))
+        XCTAssertTrue(model.isWaitingOnBackgroundWork(fixture.parentID))
+        worker.finish(prompt, reply: "Auditing.")
+        let state = SidebarRowState(turn: model.sidebarTurnStatus(of: fixture.parentID), result: nil, worktreeLaunch: nil,
+                                    woke: false, waiting: model.isWaitingOnBackgroundWork(fixture.parentID))
+        XCTAssertEqual(state.status, .waiting)
+        XCTAssertEqual(state.badge, .waiting)
+        XCTAssertTrue(model.canStopBackgroundWork(of: fixture.parentID), "Stop ends a subagent too")
+        worker.emit(.subagent(.init(nativeID: "task-1", status: .completed, title: "Audit", completedAt: Date())))
+        XCTAssertFalse(model.isWaitingOnBackgroundWork(fixture.parentID))
+    }
+
+    func testTheAgentsBackgroundShellsShowForItsThreadUntilItsAgentGoesAway() throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let model = fixture.open()
+        model.connect()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        worker.emit(.ready([]))
+        model.draft = "Build it"
+        model.send()
+        let prompt = try XCTUnwrap(worker.prompts.last)
+        let build = AgentBackgroundTask(id: "build", kind: .command, label: "Build the app")
+        worker.emit(.backgroundTasks([build]))
+        XCTAssertEqual(model.backgroundTasks(of: fixture.parentID), [build])
+        worker.finish(prompt, reply: "Building.")
+        XCTAssertEqual(model.backgroundTasks(of: fixture.parentID), [build], "a shell outlives the turn that started it")
+        worker.emit(.backgroundTasks([]))
+        XCTAssertEqual(model.backgroundTasks(of: fixture.parentID), [])
+        worker.emit(.backgroundTasks([build]))
+        model.shutdown()
+        XCTAssertNil(model.agentBackgroundTasks[fixture.parentID], "its shells end with the agent")
     }
 
     func testAgentSubagentsBecomePersistedReadOnlyChildThreadsInLineageAndPanel() throws {
@@ -178,11 +332,16 @@ final class ProviderSubagentTests: XCTestCase {
         XCTAssertEqual(model.backgroundSubagents(of: fixture.parentID).map(\.id), [second.id])
         XCTAssertEqual(model.runningSubagentCount(of: fixture.parentID), 1, "it still runs after the parent's turn")
 
-        // Opening the subagent shows its conversation without starting an agent of its own.
+        // Opening the subagent shows its conversation without starting an agent of its own. The parent's agent stays
+        // while its subagent works, so leaving the parent does not interrupt it; the agent going away does.
         let workers = fixture.workers.count
         model.selectConversation(child.id, in: fixture.projectID)
         XCTAssertEqual(fixture.workers.count, workers)
         XCTAssertEqual(model.messages.map(\.text), ["Audit them", "Looking at tests", "Stopped early"])
+        XCTAssertEqual(model.panelThread(second.id)?.thread.providerSubagent?.status, .running)
+        XCTAssertFalse(worker.closed)
+        let exit = try XCTUnwrap(worker.onClose)
+        exit()
         XCTAssertEqual(model.panelThread(second.id)?.thread.providerSubagent?.status, .interrupted)
         XCTAssertEqual(model.runningSubagentCount(of: fixture.parentID), 0)
 

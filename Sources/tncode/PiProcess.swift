@@ -81,6 +81,44 @@ struct ExtensionStatus: Equatable {
     let text: String
 }
 
+/// One of the agent's background shells while it runs (claude-agent.mjs's claudeBackgroundTasks), as T3 Code's pending
+/// background tasks: a command, or a monitor a Monitor call started, labelled with its description or command.
+struct AgentBackgroundTask: Decodable, Equatable, Identifiable {
+    enum Kind: String, Decodable { case command, monitor }
+
+    let id: String
+    let kind: Kind
+    let label: String
+    let startedAt: Date?
+    /// The shell command, shown in Background work's details.
+    let command: String?
+    /// The file the agent writes the shell's output to, whose end the details show while it runs.
+    let outputFile: String?
+
+    init(id: String, kind: Kind, label: String, startedAt: Date? = nil, command: String? = nil, outputFile: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.startedAt = startedAt
+        self.command = command
+        self.outputFile = outputFile
+    }
+
+    private enum Field: String, CodingKey { case id, kind, label, startedAt, command, outputFile }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Field.self)
+        id = try fields.decode(String.self, forKey: .id)
+        kind = try fields.decode(Kind.self, forKey: .kind)
+        label = try fields.decodeIfPresent(String.self, forKey: .label) ?? ""
+        startedAt = try fields.decodeIfPresent(Double.self, forKey: .startedAt).map { Date(timeIntervalSince1970: $0 / 1000) }
+        command = try fields.decodeIfPresent(String.self, forKey: .command).flatMap { $0.isEmpty ? nil : $0 }
+        outputFile = try fields.decodeIfPresent(String.self, forKey: .outputFile).flatMap {
+            $0.hasPrefix("/") && $0.hasSuffix(".output") && !$0.contains("\0") ? $0 : nil
+        }
+    }
+}
+
 /// A thread a message mentions with `@`. The agent reads it with read_thread from tncode's MCP server.
 struct PiThreadContext: Encodable, Equatable {
     let threadID: UUID
@@ -118,6 +156,10 @@ enum PiEvent: Decodable {
     case subagentMessage(ProviderSubagentMessage)
     /// What that subagent is doing now.
     case subagentActivity(nativeID: String, text: String)
+    /// Every background shell of the agent that runs now, also between turns.
+    case backgroundTasks([AgentBackgroundTask])
+    /// The agent could not stop its background work.
+    case backgroundWorkStopFailed
     case agentQuestion(AgentQuestionRequest)
     case agentQuestionEnded(AgentQuestionEnd)
     case agentQuestionRejected(AgentQuestionScope)
@@ -140,7 +182,7 @@ enum PiEvent: Decodable {
 
     private enum Field: String, CodingKey {
         case type, requestID, operation, messages, image, file, text, error, turnID, queuedID, mode, threadID, scope, models
-        case thinkingLevels, commands, key, handled, usage, title, body, nativeId, afterTokens, model, tokens
+        case thinkingLevels, commands, key, handled, usage, title, body, nativeId, afterTokens, model, tokens, tasks
     }
     private enum Capability: String, CodingKey { case supportsImages }
     private enum Kind: String, Decodable {
@@ -151,7 +193,7 @@ enum PiEvent: Decodable {
         case pullRequestTool, pullRequestToolCancelled
         case delegationTool, delegationToolCancelled
         case automationTool, automationToolCancelled
-        case subagent, subagentMessage, subagentActivity
+        case subagent, subagentMessage, subagentActivity, backgroundTasks, backgroundWorkStopFailed
         case agentStatus, done
     }
     private enum Operation: String, Decodable { case exists, read }
@@ -213,6 +255,10 @@ enum PiEvent: Decodable {
         case .subagentActivity:
             self = .subagentActivity(nativeID: try fields.decode(String.self, forKey: .nativeId),
                                      text: try fields.decode(String.self, forKey: .text))
+        case .backgroundTasks:
+            // A kind this app does not know yet leaves out that task, not the whole list.
+            self = .backgroundTasks(try fields.decode([Lenient<AgentBackgroundTask>].self, forKey: .tasks).compactMap(\.value))
+        case .backgroundWorkStopFailed: self = .backgroundWorkStopFailed
         case .agentQuestion: self = .agentQuestion(try AgentQuestionRequest(from: decoder))
         case .agentQuestionEnded: self = .agentQuestionEnded(try AgentQuestionEnd(from: decoder))
         case .agentQuestionRejected:
@@ -340,6 +386,8 @@ struct SendQueuedInput: Encodable {
 struct CancelPrompt: Encodable { let type = "cancel"; let turnID: UUID }
 /// Stops one of the agent's own subagents, where its provider can (Claude Code's stop_task).
 struct StopSubagent: Encodable { let type = "stopSubagent"; let nativeId: String }
+/// T3 Code's Stop on background work: between turns the agent ends its background shells, monitors and subagents.
+struct StopBackgroundWork: Encodable { let type = "stopBackgroundWork" }
 
 /// provider-subagents.mjs's report of one of the agent's own subagents.
 struct ProviderSubagentUpdate: Decodable, Equatable {

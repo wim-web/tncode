@@ -6,6 +6,7 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
   // The session the next turn runs in; a fresh session replaces it.
   let current = session ?? "fake-session-1";
   let fresh = 0;
+  let backgroundStops = 0;
   // A session named "gone" is one the agent could not load, as Codex and Copilot find out when they open. The word
   // "lose" is a turn that finds its session gone, as Claude Code finds out when the turn starts. Either way the next
   // turn runs in a new session and answers with the prompt it got.
@@ -99,6 +100,19 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
         host.subagentActivity({ nativeId: "task-1", text: "rg open" });
         return { text: "delegated" };
       }
+      if (word === "background") {
+        // The worker passes on the shells the app can show and drops the rest.
+        host.backgroundTasks([
+          { id: "build", kind: "command", label: " npm run build ", startedAt: 1_000, secret: "x", command: " npm run build ",
+            outputFile: "/tmp/claude-501/p/s/tasks/build.output" },
+          { id: "watch", kind: "monitor", label: "tail -f log", startedAt: -1, command: 7, outputFile: "relative/watch.output" },
+          { id: "serve", kind: "command", label: "serve", outputFile: "/etc/passwd" },
+          { id: "", kind: "command", label: "no id" },
+          { id: "agent", kind: "subagent", label: "Explore" },
+        ]);
+        host.backgroundTasks([]);
+        return { text: "started" };
+      }
       if (word === "which-session") return { text: current };
       if (word === "idle-mode") return { text: String(runtime.idleCompaction) };
       if (word === "server") return { text: JSON.stringify({ serverUrl: runtime.serverUrl, serverPassword: runtime.serverPassword }) };
@@ -150,6 +164,12 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
     },
     async stopSubagent(nativeId) {
       host.subagent({ nativeId, status: "cancelled", stoppable: false });
+      return true;
+    },
+    // The first Stop on background work ends it; later ones find nothing it can stop.
+    async stopBackgroundWork() {
+      if (backgroundStops++ > 0) return false;
+      host.backgroundTasks([]);
       return true;
     },
     async freshSession() {

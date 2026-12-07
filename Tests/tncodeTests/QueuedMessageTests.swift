@@ -750,6 +750,36 @@ final class QueuedMessageTests: XCTestCase {
         XCTAssertTrue(model.queuedMessages.isEmpty)
     }
 
+    /// A thread whose agent still runs a background command sends its queue on that agent, since a second one would
+    /// open the same conversation beside it, and keeps the agent once the queue is done while the command runs.
+    @MainActor
+    func testTheBackgroundQueueGoesOnOnTheAgentKeptForItsBackgroundWork() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let first = fixture.worker
+        let active = try first.start("Active", in: model)
+        fixture.append(["First"], in: model)
+        let id = try XCTUnwrap(model.queuedMessages.first?.id)
+        first.emit(.backgroundTasks([AgentBackgroundTask(id: "watch", kind: .monitor, label: "Watch the build")]))
+        model.selectConversation(fixture.other, in: fixture.project)
+        let other = fixture.worker
+        other.emit(.ready([]))
+        first.finish(active)
+        XCTAssertFalse(first.closed, "the monitor would end with the agent")
+        XCTAssertTrue(fixture.worker === other, "a second agent would open the same conversation")
+        XCTAssertEqual(first.prompts.map(\.text), ["Active", "First"])
+        XCTAssertEqual(first.prompts.last?.queuedID, id)
+        XCTAssertEqual(model.turnStatus(of: fixture.thread), .working)
+
+        first.finish(try XCTUnwrap(first.prompts.last))
+        XCTAssertNil(model.turnStatus(of: fixture.thread))
+        XCTAssertFalse(first.closed, "the monitor still runs")
+        first.emit(.backgroundTasks([]))
+        XCTAssertTrue(first.closed)
+    }
+
     /// A turn that finishes while another thread is open shows Done until its thread is opened.
     @MainActor
     func testATurnThatFinishesInTheBackgroundIsDoneUntilOpened() throws {

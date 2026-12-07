@@ -4,18 +4,19 @@ import SwiftUI
 /// `shouldRecedeSidebarThread`) and the `topStatus` its SidebarThreadRow.tsx shows.
 struct SidebarRowState: Equatable {
     enum Status: Equatable {
-        case approval, input, preparing, working, failed, ready
+        case approval, input, preparing, working, waiting, failed, ready
     }
 
     /// What the status slot says: an icon, a word and its color.
     enum Badge: Equatable {
-        case preparing, working, approval, input, failed, woke, done
+        case preparing, working, waiting, approval, input, failed, woke, done
 
         /// The English key; ja.lproj has T3 Code's Japanese.
         var label: String {
             switch self {
             case .preparing: "Setting up"
             case .working: "Working"
+            case .waiting: "Waiting"
             case .approval: "Approval"
             case .input: "Input"
             case .failed: "Failed"
@@ -24,11 +25,12 @@ struct SidebarRowState: Equatable {
             }
         }
 
-        /// SF Symbols for T3 Code's lucide icons: CircleDashed, ShieldQuestion, MessageCircleQuestion,
-        /// CircleAlert, AlarmClock and CircleCheck.
+        /// SF Symbols for T3 Code's lucide icons: CircleDashed, CircleDotDashed, ShieldQuestion,
+        /// MessageCircleQuestion, CircleAlert, AlarmClock and CircleCheck.
         var symbol: String {
             switch self {
             case .preparing, .working: "circle.dashed"
+            case .waiting: "circle.dashed.inset.filled"
             case .approval: "exclamationmark.shield"
             case .input: "questionmark.bubble"
             case .failed: "exclamationmark.circle"
@@ -37,11 +39,12 @@ struct SidebarRowState: Equatable {
             }
         }
 
-        /// T3 Code's text-info-foreground, text-warning-foreground, indigo, text-error-foreground and
-        /// text-success-foreground.
+        /// T3 Code's text-info-foreground, text-muted-foreground, text-warning-foreground, indigo,
+        /// text-error-foreground and text-success-foreground.
         func color(_ palette: T3Palette) -> Color {
             switch self {
             case .preparing, .working: palette.info
+            case .waiting: palette.mutedForeground
             case .approval, .woke: palette.warning
             case .input: palette.isDark ? Color(hex: 0xA3B3FF) : Color(hex: 0x4F39F6)
             case .failed: palette.destructiveForeground
@@ -56,8 +59,9 @@ struct SidebarRowState: Equatable {
     /// The thread's snooze ran out and it hasn't been opened since.
     let isWoke: Bool
 
+    /// `waiting`: no turn runs, but subagents of the thread's agent still work (T3 Code's idle runtime).
     init(turn: WorkspaceModel.BackgroundTurnStatus?, result: UnseenTurnEnd?,
-         worktreeLaunch: WorktreeLaunch?, woke: Bool) {
+         worktreeLaunch: WorktreeLaunch?, woke: Bool, waiting: Bool = false) {
         if turn == .pendingApproval {
             status = .approval
         } else if turn == .awaitingInput {
@@ -66,6 +70,8 @@ struct SidebarRowState: Equatable {
             status = .preparing
         } else if turn == .working {
             status = .working
+        } else if waiting {
+            status = .waiting
         } else if worktreeLaunch?.failure != nil || result == .failed {
             status = .failed
         } else {
@@ -81,6 +87,7 @@ struct SidebarRowState: Equatable {
         switch status {
         case .preparing: .preparing
         case .working: .working
+        case .waiting: .waiting
         case .approval: .approval
         case .input: .input
         case .failed: .failed
@@ -92,7 +99,7 @@ struct SidebarRowState: Equatable {
     func recedes(isActive: Bool) -> Bool {
         if isActive || status == .input { return false }
         switch status {
-        case .preparing, .working: return true
+        case .preparing, .working, .waiting: return true
         case .ready, .approval: return !isUnread && !isWoke
         case .input, .failed: return false
         }
