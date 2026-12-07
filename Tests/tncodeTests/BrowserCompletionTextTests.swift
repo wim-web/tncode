@@ -52,7 +52,7 @@ final class BrowserCompletionTextTests: XCTestCase {
     func testTitlePunctuationIsVerbatimInDisplaySearchAndCopy() {
         let title = "## [Muse](https://example.com) `quota` **import**"
         let directive = "::browser-complete{title=\"\(title)\"}"
-        let source = TranscriptText.displaySource(directive, role: .assistant, forMarkdown: true)
+        let source = TranscriptText.displaySource(directive, role: .assistant, format: .markdownBlocks)
         guard case .paragraph? = ChatMarkdownBlock.parse(source).first else {
             return XCTFail("A browser headline must be a paragraph")
         }

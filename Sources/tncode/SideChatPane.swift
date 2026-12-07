@@ -46,6 +46,7 @@ struct SideChatPane: View {
                     .padding(.top, 4)
                     .padding(.bottom, 12)
             }
+            .environment(\.chatVisualizationDirectory, model.workingDirectory)
             composer
         }
         .accessibilityElement(children: .contain)
@@ -198,7 +199,7 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
     /// The main transcript's look: the user's words in a right-aligned bubble, replies as plain Markdown.
     @ViewBuilder
     private func messageRow(_ source: String, role: ChatMessage.Role, attachments: [SentAttachment] = []) -> some View {
-        let text = TranscriptText.displaySource(source, role: role, forMarkdown: true)
+        let text = TranscriptText.displaySource(source, role: role, format: .markdownBlocks)
         let body = VStack(alignment: .leading, spacing: 6) {
             if !text.isEmpty {
                 if role == .assistant {

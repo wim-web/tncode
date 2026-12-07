@@ -58,7 +58,7 @@ struct TranscriptSelectionDocument {
         case .message(_, let text, true), .partial(let text):
             source = text
         }
-        let markdown = TranscriptText.displaySource(source, role: .assistant, forMarkdown: true)
+        let markdown = TranscriptText.displaySource(source, role: .assistant, format: .markdownBlocks)
         return ChatMarkdownBlock.parse(markdown).enumerated().flatMap { $1.selectionParts(row: row, block: $0) }
     }
 

@@ -3,6 +3,7 @@ import SwiftUI
 /// Block-level Markdown for assistant replies: paragraphs, headings, lists, fenced code, quotes, rules and tables.
 /// Inline syntax inside each block uses Foundation's Markdown parser.
 enum ChatMarkdownBlock: Equatable {
+    case visualization(ChatVisualization)
     case paragraph(String)
     case heading(level: Int, text: String)
     case list(ordered: Bool, start: Int, items: [ListItem])
@@ -18,7 +19,8 @@ enum ChatMarkdownBlock: Equatable {
     }
 
     static func parse(_ source: String) -> [ChatMarkdownBlock] {
-        let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let lines = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+        let visualizations = Dictionary(ChatVisualization.references(in: source), uniquingKeysWith: { first, _ in first })
         var blocks: [ChatMarkdownBlock] = []
         var paragraph: [String] = []
         var index = 0
@@ -32,6 +34,12 @@ enum ChatMarkdownBlock: Equatable {
         while index < lines.count {
             let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let reference = visualizations[index] {
+                flushParagraph()
+                blocks.append(.visualization(reference))
+                index += 1
+                continue
+            }
             if let fence = Self.fence(trimmed) {
                 flushParagraph()
                 let language = String(trimmed.dropFirst(fence.count)).trimmingCharacters(in: .whitespaces)
@@ -200,6 +208,8 @@ extension ChatMarkdownBlock {
         }
         func rendered(_ text: String) -> String { String(Self.inline(text).characters) }
         switch self {
+        case .visualization(let reference):
+            return [part(reference.label)]
         case .paragraph(let text), .heading(_, let text), .quote(let text):
             return [part(rendered(text))]
         case .code(_, let text):
@@ -281,6 +291,11 @@ private struct ChatMarkdownBlockView: View, Equatable {
     @ViewBuilder
     private func view(for block: ChatMarkdownBlock) -> some View {
         switch block {
+        case .visualization(let reference):
+            VStack(alignment: .leading, spacing: 4) {
+                SelectableTranscriptText(AttributedString(reference.label), color: palette.foreground)
+                ChatVisualizationPreview(reference: reference)
+            }
         case .paragraph(let text):
             inline(text)
         case .heading(let level, let text):
