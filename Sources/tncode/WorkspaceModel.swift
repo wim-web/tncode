@@ -149,6 +149,28 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    /// An agent with no turn running, kept after its thread was left because it still runs background commands or
+    /// subagents, which would end with its process. T3 Code keeps a thread's session when another thread opens; here
+    /// the agent closes once that work ends. Opening the thread, or a turn that starts in it, takes the agent over.
+    private final class LingeringAgent {
+        let thread: ThreadKey
+        let worker: any PiConnection
+        let model: ModelSettings?
+        let permission: ToolPermission
+        var messages: [ChatMessage]
+        let supportsImages: Bool
+
+        init(thread: ThreadKey, worker: any PiConnection, model: ModelSettings?, permission: ToolPermission,
+             messages: [ChatMessage], supportsImages: Bool) {
+            self.thread = thread
+            self.worker = worker
+            self.model = model
+            self.permission = permission
+            self.messages = messages
+            self.supportsImages = supportsImages
+        }
+    }
+
     /// Every change tells the views, except a character typed into the open thread's composer: `editDraft` writes
     /// it quietly and tells them only when something they derive from the text changes.
     @SelectivelyPublished private(set) var workspace = Workspace()
@@ -220,10 +242,22 @@ final class WorkspaceModel: ObservableObject {
     private var subagentTranscripts: [UUID: [ChatMessage]] = [:]
     /// What each working provider subagent is doing now, by child thread.
     private var subagentActivity: [UUID: String] = [:]
-    /// The provider subagents at work now: each child thread's parent, by child thread.
-    private var workingSubagentThreads: [UUID: UUID] = [:]
+    /// The provider subagents at work now: each child thread's parent, by child thread. Published for the sidebar's
+    /// Waiting status and subagent count.
+    @Published private var workingSubagentThreads: [UUID: UUID] = [:]
     /// Each working provider subagent's latest line of progress, by child thread.
     @Published private(set) var liveSubagentProgress: [UUID: String] = [:]
+    /// The background shells each thread's agent runs now (T3 Code's pending background tasks), by thread.
+    @Published private(set) var agentBackgroundTasks: [UUID: [AgentBackgroundTask]] = [:]
+    /// T3 Code's Stop on background work in a thread: what it asked to stop, until that goes or `retryAt` passes, when
+    /// Stop can be pressed again.
+    private struct BackgroundWorkStop {
+        let threadID: UUID
+        let ids: Set<String>
+        let retryAt: Date
+    }
+    @Published private var backgroundWorkStop: BackgroundWorkStop?
+    private var backgroundWorkStopExpiry: Task<Void, Never>?
     /// The provider subagents their parent's agent can stop now (Claude Code's stop_task), by child thread.
     @Published private(set) var stoppableSubagents: Set<UUID> = []
     let fileSaves = WorkspaceFileSaves()
@@ -865,6 +899,8 @@ final class WorkspaceModel: ObservableObject {
     private var connectedThread: ThreadKey?
     /// Turns that keep running in Pi after their thread was left, by thread.
     private var parkedTurns: [UUID: ParkedTurn] = [:]
+    /// Idle agents kept for their background work after their thread was left, by thread.
+    private var lingeringAgents: [UUID: LingeringAgent] = [:]
     private var activeIssueCreations: Set<GitHubRepository> = []
     private var pullRequestCalls: [UUID: (PullRequestToolRequest, Task<Void, Never>)] = [:]
     private var delegationCalls: [UUID: (DelegationToolRequest, Task<Void, Never>)] = [:]
@@ -1066,7 +1102,7 @@ final class WorkspaceModel: ObservableObject {
             status.auth == .authenticated && status.supportsLimits == true
     }
 
-    var limitsProviders: [Provider] { Provider.agentInstances.filter(hasAgentLimits) + piLimitsProviders }
+    var limitsProviders: [Provider] { workspace.agentProviders.filter(hasAgentLimits) + piLimitsProviders }
 
     func refreshProviderLimits(automatic: Bool) {
         if !automatic {
@@ -1074,7 +1110,7 @@ final class WorkspaceModel: ObservableObject {
         } else if let lastAgentCheckAt, now().timeIntervalSince(lastAgentCheckAt) >= ProviderLimitsStore.pollInterval {
             checkAgents(onlyMissingLimits: true)
         }
-        let agents = Provider.agentInstances.filter(hasAgentLimits).map(agentProbe)
+        let agents = workspace.agentProviders.filter(hasAgentLimits).map(agentProbe)
         providerLimits.refresh(piLimitsProviders, agents: agents, automatic: automatic)
     }
 
@@ -1152,14 +1188,14 @@ final class WorkspaceModel: ObservableObject {
 
     func openSettings(_ page: SettingsPage = .general, anchor: SettingsAnchor? = nil, projectID: UUID? = nil,
                       focusDestination: Bool = false, keybinding: KeybindingCommand? = nil,
-                      automationTaskID: UUID? = nil) {
+                      automationTaskID: UUID? = nil, provider: Provider? = nil) {
         guard settingsRequest == nil else { return }
         // Settings opens for all projects, like T3 Code; only the Projects page starts on the current one.
         let project = projects.first { $0.id == (projectID ?? (page == .project ? self.project?.id : nil)) }
         guard page != .project || project != nil else { return }
         settingsRequest = SettingsRequest(page: page, anchor: anchor, projectID: project?.id,
                                           focusDestination: focusDestination, keybinding: keybinding,
-                                          automationTaskID: automationTaskID)
+                                          automationTaskID: automationTaskID, provider: provider)
     }
 
     func openSettingsLink(_ url: URL) -> Bool {
@@ -1485,7 +1521,10 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func shutdown(keepingQueue: Bool = false) {
-        if let thread = connectedThread?.threadID, process != nil { settleProviderSubagents(of: thread) }
+        if let thread = connectedThread?.threadID, process != nil {
+            settleProviderSubagents(of: thread)
+            setBackgroundTasks([], of: thread)
+        }
         cancelPullRequestCalls(for: connectedThread?.threadID)
         cancelDelegationCalls(for: connectedThread?.threadID)
         cancelAutomationCalls(for: connectedThread?.threadID)
@@ -1546,6 +1585,8 @@ final class WorkspaceModel: ObservableObject {
         threadPanelSessions.removeAll()
         for turn in parkedTurns.values { turn.worker.close() }
         parkedTurns.removeAll()
+        for agent in lingeringAgents.values { agent.worker.close() }
+        lingeringAgents.removeAll()
         backgroundTurns.removeAll()
         for session in sideChatSessions.values { session.disconnect() }
         sideChatSessions.removeAll()
@@ -2052,6 +2093,8 @@ final class WorkspaceModel: ObservableObject {
         if selected || wasStartupTarget {
             connect()
         }
+        // A removed project's agents go with it, their background work included.
+        for agent in lingeringAgents.values where agent.thread.projectID == id { closeLingeringAgent(agent.thread.threadID) }
     }
 
     @discardableResult
@@ -2932,6 +2975,13 @@ final class WorkspaceModel: ObservableObject {
         if command.requireHistory {
             try WorkspaceHistory.checkThread(in: root, projectID: project.id, threadID: thread.id)
         }
+        // A thread whose agent was kept for its background work has it open already: opening the thread takes it over.
+        if lingeringAgents[thread.id]?.thread == ThreadKey(projectID: project.id, threadID: thread.id) {
+            try select(index, thread)
+            connect()
+            finishOpeningThreadLink()
+            return true
+        }
         func selectWhenReady() throws {
             let (index, thread) = try resolve()
             let current = try linkedOpenCommand(project: workspace.projects[index], thread: thread, store: store)
@@ -3373,15 +3423,19 @@ final class WorkspaceModel: ObservableObject {
         if archived && isOpen && workspace.projects[p].isScratch {
             let thread = Conversation(id: UUID(), title: "New thread", isDraft: true)
             try openScratchDraft(thread, updating: { $0.projects[p].conversations[t].archived = true })
+            closeLingeringAgent(id)
             return
         }
         var updated = workspace
         updated.projects[p].conversations[t].archived = archived
         if archived && isOpen { updated.projects[p].selectDraft(startingIn: updated.newThreadWorkspace(for: updated.projects[p])) }
         try persist(updated)
-        guard isOpen else { return }
-        showArchive = false
-        if archived { connect() }
+        if isOpen {
+            showArchive = false
+            if archived { connect() }
+        }
+        // An archived thread's agent goes with it, its background work included, once the thread has been left.
+        if archived { closeLingeringAgent(id) }
     }
 
     func moveConversation(_ id: UUID, in projectID: UUID, to shelf: ThreadShelf) {
@@ -3871,11 +3925,104 @@ final class WorkspaceModel: ObservableObject {
     /// When Settings → Providers last refreshed provider status.
     @Published private(set) var providersCheckedAt: Date?
 
+    func addClaudeAccount(name: String, homePath: String) throws -> Provider {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let home = homePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw WorkspaceError("Enter a name for this Claude account.") }
+        guard home.isEmpty || home.hasPrefix("/") || home.hasPrefix("~/") else {
+            throw WorkspaceError("Enter an absolute Claude config directory or a path starting with ~/.")
+        }
+        let id = UUID()
+        let defaultHome = root.appending(path: "claude-accounts").appending(path: id.uuidString.lowercased()).path
+        let path = claudeAccountHome(home.isEmpty ? defaultHome : home)
+        try checkClaudeHome(path, for: nil)
+        let provider = Provider.claudeAccount(id)
+        var updated = workspace
+        var preferences = updated.providers ?? [:]
+        preferences[provider.rawValue] = ProviderPreferences(displayName: name, homePath: path)
+        updated.providers = preferences
+        try persist(updated)
+        checkAgents()
+        return provider
+    }
+
+    private func claudeAccountHome(_ path: String) -> String {
+        let expanded = (path as NSString).expandingTildeInPath
+        let url = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded)
+            : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(expanded)
+        return url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    func claudeSignInCommand(for provider: Provider) -> String? {
+        guard provider.isNamedClaudeAccount, let home = workspace.preferences(for: provider).homePath,
+              let status = agentStatuses[provider], let executable = status.executablePath, executable.hasPrefix("/"),
+              let unset = status.signInUnsetEnv,
+              unset.allSatisfy({ $0.range(of: #"\A[A-Z_][A-Z_0-9]*\z"#, options: .regularExpression) != nil })
+        else { return nil }
+        func quote(_ value: String) -> String {
+            let escaped = value.map { character in
+                switch character {
+                case "'": "'\"'\"'"
+                case "\\": "'\"\\\\\"'"
+                default: String(character)
+                }
+            }.joined()
+            return "'" + escaped + "'"
+        }
+        let environment = unset.flatMap { ["-u", $0] }
+        return (["/usr/bin/env"] + environment + [quote("CLAUDE_CONFIG_DIR=" + home), quote(executable), "auth", "login"])
+            .joined(separator: " ")
+    }
+
+    private func checkClaudeHome(_ path: String, for provider: Provider?) throws {
+        let profiles = [.claude] + workspace.namedClaudeAccounts
+        guard !profiles.contains(where: { other in
+            guard other != provider, let configured = workspace.preferences(for: other).homePath else { return false }
+            return claudeAccountHome(configured) == path
+        }) else {
+            throw WorkspaceError("That config directory is already assigned to a Claude account.")
+        }
+    }
+
+    func removeClaudeAccount(_ provider: Provider) throws {
+        guard provider.isNamedClaudeAccount, var preferences = workspace.providers,
+              preferences[provider.rawValue] != nil else { return }
+        let used = workspace.model.provider == provider
+            || workspace.commitWriting?.writerModel?.provider == provider
+            || workspace.pullRequestGuide?.model?.provider == provider
+            || workspace.delegatedTasks?.contains(where: { $0.model.provider == provider }) == true
+            || workspace.projects.contains { project in
+                project.modelOverride?.provider == provider || project.conversations.contains {
+                    $0.modelSelection?.provider == provider || $0.historyModel?.provider == provider
+                }
+            }
+        guard !used else {
+            throw WorkspaceError("This Claude account is in use. Turn it off to hide it from new threads.")
+        }
+        var updated = workspace
+        preferences[provider.rawValue] = nil
+        updated.providers = preferences
+        updated.favoriteModels?.removeAll { $0.account == provider.rawValue }
+        updated.dismissedResumeCompaction?.removeAll { $0 == provider.rawValue }
+        try persist(updated)
+        agentStatuses[provider] = nil
+        modelCatalog[provider] = nil
+        modelThinkingLevels[provider] = nil
+        refreshLimitsIfRequested()
+    }
+
     func updateProviderPreferences(_ provider: Provider, _ change: (inout ProviderPreferences) -> Void) throws {
         let previous = workspace.preferences(for: provider)
         var next = previous
         change(&next)
-        let stored = next.normalized(enabledByDefault: provider.isEnabledByDefault)
+        var stored = next.normalized(enabledByDefault: provider.isEnabledByDefault)
+        if provider.isNamedClaudeAccount {
+            guard let home = previous.homePath else { throw WorkspaceError("This Claude account is unavailable.") }
+            stored.homePath = home
+            stored.displayName = stored.displayName ?? previous.displayName
+        } else if provider == .claude, let home = stored.homePath, home != previous.homePath {
+            try checkClaudeHome(claudeAccountHome(home), for: provider)
+        }
         guard stored != previous.normalized(enabledByDefault: provider.isEnabledByDefault) else { return }
         var updated = workspace
         var all = updated.providers ?? [:]
@@ -3888,6 +4035,8 @@ final class WorkspaceModel: ObservableObject {
                 agentStatuses[provider] = nil
                 if next.isEnabled { checkAgents() }
             }
+            refreshLimitsIfRequested()
+        } else if next.displayName != previous.displayName {
             refreshLimitsIfRequested()
         }
         // Turning a provider off or on can move a thread that has not started to another model.
@@ -3949,7 +4098,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     /// Every instance in Settings › Providers' order: the agents, then Pi's rows.
-    var instanceOrder: [Provider] { Provider.agentInstances + piInstances }
+    var instanceOrder: [Provider] { workspace.agentProviders + piInstances }
 
     /// The instances the default models use: for new threads, each project, commit messages and pull requests.
     private var defaultModelProviders: [Provider] {
@@ -4058,11 +4207,13 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func agentProbe(_ provider: Provider) -> AgentProbeRequest.Agent {
-        .init(provider, runtime: agentRuntime(for: provider) ?? workspace.preferences(for: provider).agentRuntime)
+        let preferences = workspace.preferences(for: provider)
+        return .init(provider, runtime: agentRuntime(for: provider) ?? preferences.agentRuntime,
+                     displayName: preferences.displayName)
     }
 
     private var enabledAgentProbes: [AgentProbeRequest.Agent] {
-        Provider.agentInstances.filter { workspace.preferences(for: $0).isEnabled }.map(agentProbe)
+        workspace.agentProviders.filter { workspace.preferences(for: $0).isEnabled }.map(agentProbe)
     }
 
     /// Checks Codex, Claude and GitHub Copilot's programs: installed, version, sign-in and models.
@@ -4255,7 +4406,7 @@ final class WorkspaceModel: ObservableObject {
     /// Codex, Claude and GitHub Copilot as the pickers offer them: each agent whose program was found, on the
     /// model it reports as its default.
     private var offeredAgents: [ModelSettings] {
-        Provider.agentInstances.compactMap { provider in
+        workspace.agentProviders.compactMap { provider in
             guard let status = agentStatuses[provider], status.installed else { return nil }
             let model = status.models.first(where: { $0.isDefault == true })?.id ?? status.models.first?.id
             return ModelSettings(provider: provider, model: model ?? provider.defaultModel)
@@ -5775,7 +5926,10 @@ final class WorkspaceModel: ObservableObject {
         let span = DiagnosticActivity.shared.begin("WorkspaceModel.connect")
         defer { DiagnosticActivity.shared.end(span) }
         guard worktreeTask == nil, forkRequest == nil else { return }
-        if !keepingThread { parkRunningTurn() }
+        if !keepingThread {
+            parkRunningTurn()
+            lingerIdleAgent()
+        }
         let sendsAfter = reopening && sendsAfterReopening
         resetConnection(keepingThread: keepingThread, keepingRepository: reopening)
         guard let store, let project, let conversation, let directory = workingDirectory else { return }
@@ -5783,10 +5937,14 @@ final class WorkspaceModel: ObservableObject {
             DiagnosticLog.shared.note(.thread, "Opened the thread.", thread: conversation.id)
             error = parkedErrors.removeValue(forKey: conversation.id)
             if workspaceViewed { markTurnEndSeen(conversation.id) }
-            if let parked = parkedTurns[conversation.id],
-               parked.thread == ThreadKey(projectID: project.id, threadID: conversation.id) {
+            let key = ThreadKey(projectID: project.id, threadID: conversation.id)
+            if let parked = parkedTurns[conversation.id], parked.thread == key {
                 parkedTurns[conversation.id] = nil
                 resume(parked)
+                return
+            }
+            if let agent = takeLingeringAgent(key) {
+                resume(agent)
                 return
             }
         }
@@ -5869,7 +6027,7 @@ final class WorkspaceModel: ObservableObject {
     private func agentRuntime(for provider: Provider) -> AgentRuntime? {
         guard provider.isAgent else { return nil }
         var runtime = workspace.preferences(for: provider).agentRuntime
-        if provider == .claude { runtime.idleCompaction = workspace.idleCompactionMode(for: provider).rawValue }
+        if provider.isClaude { runtime.idleCompaction = workspace.idleCompactionMode(for: provider).rawValue }
         if runtime.serverUrl != nil {
             runtime.serverPassword = try? readCredential(AgentRuntime.serverPasswordAccount(provider))
         }
@@ -5945,6 +6103,146 @@ final class WorkspaceModel: ObservableObject {
         activeTurnID = nil
         pendingToolApproval = nil
         pendingAgentQuestion = nil
+    }
+
+    /// Background commands or subagents the thread's agent still runs. They end with its process.
+    private func hasBackgroundWork(_ threadID: UUID) -> Bool {
+        !(agentBackgroundTasks[threadID] ?? []).isEmpty ||
+            providerSubagents(of: threadID).contains { $0.providerSubagent?.isWorking == true }
+    }
+
+    /// Leaving a thread whose agent is idle but still runs background work keeps the agent until that work ends,
+    /// instead of closing it and the work with it.
+    private func lingerIdleAgent() {
+        guard let worker = process, let thread = connectedThread, thread != openThreadKey, phase == .ready,
+              hasBackgroundWork(thread.threadID) else { return }
+        installLingeringAgent(LingeringAgent(thread: thread, worker: worker, model: connectedModel,
+                                             permission: connectedPermission ?? .supervised, messages: messages,
+                                             supportsImages: supportsImageInput))
+        // Detached first, so the reset that follows leaves the worker running.
+        process = nil
+    }
+
+    private func installLingeringAgent(_ agent: LingeringAgent) {
+        let id = agent.thread.threadID
+        agent.worker.onEvent = { [weak self, weak worker = agent.worker] event in
+            guard let self, let worker, let agent = self.lingeringAgents[id], agent.worker === worker else { return }
+            self.receive(event, lingering: agent)
+        }
+        agent.worker.onClose = { [weak self, weak worker = agent.worker] in
+            guard let self, let worker, self.lingeringAgents[id]?.worker === worker else { return }
+            self.closeLingeringAgent(id)
+        }
+        lingeringAgents[id] = agent
+    }
+
+    private func takeLingeringAgent(_ key: ThreadKey) -> LingeringAgent? {
+        guard let agent = lingeringAgents[key.threadID], agent.thread == key else { return nil }
+        lingeringAgents[key.threadID] = nil
+        return agent
+    }
+
+    /// Opening the thread again picks its kept agent up, as if that agent had just opened the thread.
+    private func resume(_ agent: LingeringAgent) {
+        bind(agent.worker, config: agent.model, permission: agent.permission)
+        phase = .connecting
+        let commands = workingDirectory.flatMap { piCommandsByDirectory[$0] } ?? []
+        receive(.ready(agent.messages, supportsImages: agent.supportsImages, commands: commands), from: agent.worker,
+                account: agent.model?.account)
+    }
+
+    /// A turn that starts in the background in a thread whose agent was kept runs on that agent, since a second one
+    /// would open the same conversation beside it. When the thread's settings changed since, the kept agent goes and
+    /// the turn opens a new one on them, as it would have.
+    private func adoptLingeringAgent(_ key: ThreadKey, for command: OpenConversation) -> LingeringAgent? {
+        guard let agent = lingeringAgents[key.threadID], agent.thread == key else { return nil }
+        guard agent.model == command.config, agent.permission == command.toolPermission else {
+            closeLingeringAgent(key.threadID)
+            return nil
+        }
+        return takeLingeringAgent(key)
+    }
+
+    /// Starts a background turn on a kept agent: the turn begins as it would once a new agent reported it was ready.
+    private func startBackgroundTurn(_ key: ThreadKey, on agent: LingeringAgent, queueDelivery: QueueDelivery = .init()) {
+        let turn = ParkedTurn(thread: key, worker: agent.worker, model: agent.model, permission: agent.permission, turnID: UUID(),
+                              phase: .connecting, messages: agent.messages, partial: "", activity: "", approval: nil,
+                              question: nil, queueDelivery: queueDelivery, supportsImages: agent.supportsImages)
+        installParkedTurn(turn)
+        receive(.ready(agent.messages, supportsImages: agent.supportsImages), parked: turn)
+    }
+
+    private func receive(_ event: PiEvent, lingering agent: LingeringAgent) {
+        let id = agent.thread.threadID
+        switch event {
+        case let .credential(requestID, read):
+            do {
+                guard let account = agent.model?.account else { throw CancellationError() }
+                try replyToCredential(requestID, read: read, account: account, worker: agent.worker)
+            } catch {
+                closeLingeringAgent(id)
+                return
+            }
+        case let .modelCatalog(catalog, levels):
+            applyPiCatalog(catalog, levels)
+        case let .history(history):
+            agent.messages = history
+            saveTranscriptSnapshot(history, of: agent.thread)
+            syncThreadPanel(id, history: history)
+        case let .notice(notice):
+            addNotice(notice, to: id, after: agent.messages.last?.id)
+        case let .contextUsage(usage):
+            recordContextUsage(usage, of: id, provider: agent.model?.provider)
+        case let .contextCompaction(afterTokens):
+            recordContextCompaction(afterTokens: afterTokens, of: id, provider: agent.model?.provider)
+        case let .contextWindow(model, tokens):
+            recordContextWindow(model: model, tokens: tokens, provider: agent.model?.provider)
+        case let .subagent(update):
+            receiveProviderSubagent(update, parent: agent.thread, provider: agent.model?.provider, after: agent.messages.last?.id)
+        case let .subagentMessage(message):
+            receiveProviderSubagentMessage(message, parent: agent.thread)
+        case let .subagentActivity(nativeID, text):
+            receiveProviderSubagentActivity(nativeID: nativeID, text: text, parent: agent.thread)
+        case let .backgroundTasks(tasks):
+            setBackgroundTasks(tasks, of: id)
+        case .backgroundWorkStopFailed:
+            backgroundWorkStopFailed(in: id)
+        // With no turn running, the agent's tool calls are turned down as they are in an idle open thread.
+        case let .delegationTool(request):
+            receiveDelegationTool(request, for: agent.thread, from: agent.worker)
+        case let .delegationToolCancelled(cancellation):
+            cancelDelegationCall(cancellation, threadID: id)
+        case let .automationTool(request):
+            receiveAutomationTool(request, for: agent.thread, worker: agent.worker)
+        case let .automationToolCancelled(cancellation):
+            cancelAutomationTool(cancellation, threadID: id)
+        case let .pullRequestTool(request):
+            receivePullRequestTool(request, for: agent.thread, from: agent.worker)
+        case let .pullRequestToolCancelled(cancellation):
+            cancelPullRequestTool(cancellation, threadID: id)
+        case .resumeCompactionDismissed:
+            dismissResumeCompaction(for: agent.model?.provider)
+        case .fatal:
+            closeLingeringAgent(id)
+            return
+        // Turn events need a turn, and the agent has none until something takes it over.
+        case .ready, .partial, .activity, .toolApproval, .toolApprovalEnded, .agentQuestion, .agentQuestionEnded,
+             .agentQuestionRejected, .inputMode, .queueRejected, .finished, .sentAttachment, .compactionSkipped, .forked,
+             .commitMessage, .reviewGuide, .pullRequestContent, .extensionStatus, .agentStatus, .statusDone:
+            break
+        }
+        if lingeringAgents[id] === agent, !hasBackgroundWork(id) { closeLingeringAgent(id) }
+    }
+
+    /// The kept agent goes, and its background work with it: it ended, or the thread went.
+    private func closeLingeringAgent(_ threadID: UUID) {
+        guard let agent = lingeringAgents.removeValue(forKey: threadID) else { return }
+        cancelPullRequestCalls(for: threadID)
+        cancelDelegationCalls(for: threadID)
+        cancelAutomationCalls(for: threadID)
+        agent.worker.close()
+        settleProviderSubagents(of: threadID)
+        setBackgroundTasks([], of: threadID)
     }
 
     private func installParkedTurn(_ turn: ParkedTurn) {
@@ -6074,6 +6372,10 @@ final class WorkspaceModel: ObservableObject {
             receiveProviderSubagentMessage(message, parent: turn.thread)
         case let .subagentActivity(nativeID, text):
             receiveProviderSubagentActivity(nativeID: nativeID, text: text, parent: turn.thread)
+        case let .backgroundTasks(tasks):
+            setBackgroundTasks(tasks, of: id)
+        case .backgroundWorkStopFailed:
+            backgroundWorkStopFailed(in: id)
         case let .agentQuestion(request):
             guard turn.phase == .running, request.scope.turnID == turn.turnID, request.scope.threadID == id,
                   !request.questions.isEmpty || request.secret != nil, turn.question == nil else { return }
@@ -6126,7 +6428,7 @@ final class WorkspaceModel: ObservableObject {
             reconcilePullRequestWakes(history, thread: turn.thread)
             reconcileBackgroundQueue(recorded, thread: turn.thread)
             saveTranscriptSnapshot(history, of: turn.thread)
-            endParkedTurn(id, error: error, finalHistory: history)
+            endParkedTurn(id, error: error, finalHistory: history, keepingAgent: hasBackgroundWork(id))
             armIdleCompaction(turn.thread, history: history, completed: completed && error == nil,
                               provider: turn.model?.provider)
             // As in the open thread, a turn that failed, stopped or left a message unsent pauses the queue.
@@ -6143,17 +6445,27 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    /// Pi has recorded the turn; opening the thread reopens its history and reconciles it.
-    private func endParkedTurn(_ threadID: UUID, error: String?, finalHistory: [ChatMessage]? = nil) {
+    /// Pi has recorded the turn; opening the thread reopens its history and reconciles it. `keepingAgent` keeps the
+    /// agent of a turn that ended while background work still runs in it, until that work ends. A turn given up before
+    /// it sent anything keeps its agent too while that work runs: the agent was kept for it and nothing went wrong.
+    private func endParkedTurn(_ threadID: UUID, error: String?, finalHistory: [ChatMessage]? = nil, keepingAgent: Bool = false) {
         cancelPullRequestCalls(for: threadID)
         cancelDelegationCalls(for: threadID)
         guard let turn = parkedTurns.removeValue(forKey: threadID) else { return }
+        let keepingAgent = keepingAgent || (error == nil && turn.phase == .connecting && hasBackgroundWork(threadID))
         delegationBackgroundStarts.remove(threadID)
         queueBackgroundStarts[threadID] = nil
         cancelAutomationCalls(for: threadID)
         if let error { failAutomation(turn.thread, message: error) }
-        turn.worker.close()
-        settleProviderSubagents(of: threadID)
+        if keepingAgent {
+            installLingeringAgent(LingeringAgent(thread: turn.thread, worker: turn.worker, model: turn.model,
+                                                 permission: turn.permission, messages: finalHistory ?? turn.messages,
+                                                 supportsImages: turn.supportsImages))
+        } else {
+            turn.worker.close()
+            settleProviderSubagents(of: threadID)
+            setBackgroundTasks([], of: threadID)
+        }
         backgroundTurns[threadID] = nil
         turnStartTimes[threadID] = nil
         idleCompactionStarts.remove(threadID)
@@ -6464,6 +6776,10 @@ final class WorkspaceModel: ObservableObject {
             if let parent = connectedThread { receiveProviderSubagentMessage(message, parent: parent) }
         case let .subagentActivity(nativeID, text):
             if let parent = connectedThread { receiveProviderSubagentActivity(nativeID: nativeID, text: text, parent: parent) }
+        case let .backgroundTasks(tasks):
+            if let thread = connectedThread?.threadID { setBackgroundTasks(tasks, of: thread) }
+        case .backgroundWorkStopFailed:
+            backgroundWorkStopFailed(in: connectedThread?.threadID)
         case let .agentQuestion(request):
             guard phase == .running, request.scope.turnID == activeTurnID,
                   request.scope.threadID == conversation?.id,
@@ -8419,7 +8735,7 @@ extension WorkspaceModel {
                 return DelegationCapabilities.Model(id: id, label: native?.name ?? modelCatalog[provider]?[id] ?? id,
                                                    options: options)
             }
-            return .init(providerInstanceId: provider.rawValue, driverKind: provider.isAgent ? provider.rawValue : "pi",
+            return .init(providerInstanceId: provider.rawValue, driverKind: provider.agentDriverID ?? "pi",
                          label: provider.instanceTitle(displayName: preferences.displayName), models: models,
                          runtimeModes: ToolPermission.offered(by: provider).map(\.delegationMode),
                          interactionModes: provider.supportsPlanMode ? [.default, .plan] : [.default])
@@ -8774,6 +9090,11 @@ extension WorkspaceModel {
               let state = pullRequestThread(key) else { throw WorkspaceError("The task's thread is unavailable.") }
         let command = try openCommand(project: state.project, thread: state.thread, store: store)
         guard command.config != nil else { throw WorkspaceError("The task's provider is unavailable.") }
+        if let agent = adoptLingeringAgent(key, for: command) {
+            delegationBackgroundStarts.insert(key.threadID)
+            startBackgroundTurn(key, on: agent)
+            return
+        }
         let worker = try conversationWorker(store, command: command)
         let turn = ParkedTurn(thread: key, worker: worker, model: command.config, permission: command.toolPermission, turnID: UUID(), phase: .connecting,
                               messages: [], partial: "", activity: "", approval: nil, question: nil,
@@ -9160,7 +9481,7 @@ extension WorkspaceModel {
         result.child = .init(environmentId: address.environmentId, threadId: child.uuidString,
                              label: task.title, link: delegationLink(task))
         // As orchestrator_capabilities names this app's drivers.
-        result.driverKind = task.model.provider.isAgent ? task.model.provider.rawValue : "pi"
+        result.driverKind = task.model.provider.agentDriverID ?? "pi"
         return result
     }
 
@@ -9403,6 +9724,10 @@ extension WorkspaceModel {
                                      queueDelivery: QueueDelivery? = nil) throws {
         // Only a compaction before the cache expires runs without showing as work.
         if !idleCompactionStarts.contains(key.threadID) { silentCompactionThreads.remove(key.threadID) }
+        if let agent = adoptLingeringAgent(key, for: command) {
+            startBackgroundTurn(key, on: agent, queueDelivery: queueDelivery ?? backgroundQueueDelivery(key))
+            return
+        }
         let worker = try conversationWorker(store, command: command)
         let turn = ParkedTurn(thread: key, worker: worker, model: command.config, permission: command.toolPermission, turnID: UUID(),
                               phase: .connecting, messages: [], partial: "", activity: "", approval: nil,
@@ -9942,6 +10267,18 @@ extension WorkspaceModel {
         return natives.count + delegated.count
     }
 
+    /// The background shells the open thread's agent runs now, such as Claude's `run_in_background` commands: the
+    /// working row says they run, and so does the composer once the turn ended.
+    func backgroundTasks(of threadID: UUID) -> [AgentBackgroundTask] {
+        guard conversation?.id == threadID else { return [] }
+        return agentBackgroundTasks[threadID] ?? []
+    }
+
+    private func setBackgroundTasks(_ tasks: [AgentBackgroundTask], of threadID: UUID) {
+        guard (agentBackgroundTasks[threadID] ?? []) != tasks else { return }
+        agentBackgroundTasks[threadID] = tasks.isEmpty ? nil : tasks
+    }
+
     /// The agent's own subagents still at work after the open thread's turn ended, such as Claude's background
     /// agents: the composer says they run.
     func backgroundSubagents(of threadID: UUID) -> [Conversation] {
@@ -9981,7 +10318,7 @@ extension WorkspaceModel {
     private func subagentParentWorker(_ childID: UUID) -> (any PiConnection)? {
         guard let parent = panelThread(childID)?.thread.providerSubagent?.parentThreadID else { return nil }
         if let process, connectedThread?.threadID == parent { return process }
-        return parkedTurns[parent]?.worker
+        return parkedTurns[parent]?.worker ?? lingeringAgents[parent]?.worker
     }
 
     /// The child thread of the parent's subagent `nativeID`, with its project.
@@ -10049,10 +10386,10 @@ extension WorkspaceModel {
 
     private func trackProviderSubagent(_ childID: UUID, parent: UUID, _ update: ProviderSubagentUpdate) {
         if update.status.isWorking {
-            workingSubagentThreads[childID] = parent
+            if workingSubagentThreads[childID] != parent { workingSubagentThreads[childID] = parent }
             if liveSubagentProgress[childID] != update.progress { liveSubagentProgress[childID] = update.progress }
         } else {
-            workingSubagentThreads[childID] = nil
+            if workingSubagentThreads[childID] != nil { workingSubagentThreads[childID] = nil }
             subagentActivity[childID] = nil
             if liveSubagentProgress[childID] != nil { liveSubagentProgress[childID] = nil }
         }
@@ -10162,6 +10499,59 @@ extension WorkspaceModel {
         return status == .working && silentCompactionThreads.contains(threadID) ? nil : status
     }
 
+    /// T3 Code's Waiting row: subagents of the thread's agent still work, which the thread waits on once no turn
+    /// runs in it. Background commands and monitors are not waited on, as in T3 Code.
+    func isWaitingOnBackgroundWork(_ threadID: UUID) -> Bool {
+        workingSubagentThreads.values.contains(threadID)
+    }
+
+    // MARK: Background work
+
+    /// What T3 Code's Stop on background work stops in the open thread: its background commands and monitors, and
+    /// its subagents still at work.
+    private func backgroundWorkIDs(of threadID: UUID) -> Set<String> {
+        Set(backgroundTasks(of: threadID).map(\.id)).union(backgroundSubagents(of: threadID).map(\.id.uuidString))
+    }
+
+    /// Stop was pressed and what it stops has not all gone yet; after 10 seconds it can be pressed again, as in T3 Code.
+    func isStoppingBackgroundWork(of threadID: UUID) -> Bool {
+        guard let stop = backgroundWorkStop, stop.threadID == threadID, now() < stop.retryAt else { return false }
+        return !stop.ids.isDisjoint(with: backgroundWorkIDs(of: threadID))
+    }
+
+    /// Stop works while the open thread's agent runs here between turns, as T3 Code turns it off while a run is live.
+    func canStopBackgroundWork(of threadID: UUID) -> Bool {
+        conversation?.id == threadID && process != nil && connectedThread?.threadID == threadID && phase == .ready &&
+            !isStoppingBackgroundWork(of: threadID) && !backgroundWorkIDs(of: threadID).isEmpty
+    }
+
+    /// T3 Code's Stop on background work: the agent ends the thread's background commands, monitors and subagents.
+    /// Claude Code's process closes with them, and the next message resumes the conversation in a new one.
+    func stopBackgroundWork(of threadID: UUID) {
+        guard canStopBackgroundWork(of: threadID), let process else { return }
+        do {
+            try process.send(StopBackgroundWork())
+        } catch {
+            self.error = String(localized: "Failed to stop background work.")
+            return
+        }
+        let retryAt = now().addingTimeInterval(10)
+        backgroundWorkStop = BackgroundWorkStop(threadID: threadID, ids: backgroundWorkIDs(of: threadID), retryAt: retryAt)
+        backgroundWorkStopExpiry?.cancel()
+        backgroundWorkStopExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard let self, self.backgroundWorkStop?.retryAt == retryAt else { return }
+            self.backgroundWorkStop = nil
+        }
+    }
+
+    private func backgroundWorkStopFailed(in threadID: UUID?) {
+        guard let threadID, backgroundWorkStop?.threadID == threadID else { return }
+        backgroundWorkStopExpiry?.cancel()
+        backgroundWorkStop = nil
+        if conversation?.id == threadID { error = String(localized: "Failed to stop background work.") }
+    }
+
     // MARK: When you return
 
     /// The tokens the open thread's next message compacts first (T3 Code's resumeCompactionTokens), or nil: a Claude
@@ -10170,11 +10560,11 @@ extension WorkspaceModel {
     func compactBeforeSendTokens(at date: Date) -> Int? {
         guard let thread = conversation, !thread.archived, thread.isDraft != true, phase == .ready,
               !operationsInProgress, canUseQueue, queueEdit == nil, pendingToolApproval == nil,
-              pendingAgentQuestion == nil, connectedModel?.provider == .claude,
-              (try? effectiveModel.validated())?.provider == .claude, !freshSessionThreads.contains(thread.id),
-              !resumeCompactionDismissed(for: .claude) else { return nil }
+              pendingAgentQuestion == nil, let provider = connectedModel?.provider, provider.isClaude,
+              effectiveModel.provider == provider, !freshSessionThreads.contains(thread.id),
+              !resumeCompactionDismissed(for: provider) else { return nil }
         return IdleCompaction.returnTokens(record: threadContextRecords[thread.id],
-                                           mode: workspace.idleCompactionMode(for: .claude), now: date)
+                                           mode: workspace.idleCompactionMode(for: provider), now: date)
     }
 
     /// Whether the open thread's next message keeps its full history (the composer's Keep).
@@ -10217,7 +10607,7 @@ extension WorkspaceModel {
     /// IdleCompactionService). A turn that failed, stopped or was itself a `/compact` waits for none.
     private func armIdleCompaction(_ key: ThreadKey, history: [ChatMessage], completed: Bool, provider: Provider?) {
         cancelIdleCompaction(key.threadID)
-        guard completed, provider == .claude, workspace.idleCompactionMode(for: .claude) == .beforeCacheExpires,
+        guard completed, let provider, provider.isClaude, workspace.idleCompactionMode(for: provider) == .beforeCacheExpires,
               let prompt = history.last(where: { $0.role == .user }),
               !IdleCompaction.isCommand(prompt.text, attachments: prompt.attachments?.count ?? 0) else { return }
         idleCompactionTimers[key.threadID] = Task { [weak self] in
@@ -10239,11 +10629,12 @@ extension WorkspaceModel {
     /// When the thread compacts before its cache expires, checked again each time the timer wakes: the mode may have
     /// changed, the thread may be archived, settled or snoozed, and work may have started or be waiting in it.
     private func idleCompactionWindow(_ key: ThreadKey) -> DateInterval? {
-        guard workspace.idleCompactionMode(for: .claude) == .beforeCacheExpires,
-              workspace.preferences(for: .claude).isEnabled,
-              let project = workspace.projects.first(where: { $0.id == key.projectID && $0.detached != true }),
+        guard let project = workspace.projects.first(where: { $0.id == key.projectID && $0.detached != true }),
               let thread = project.conversations.first(where: { $0.id == key.threadID }), thread.isDraft != true
         else { return nil }
+        let provider = modelSettings(for: thread, in: project).provider
+        guard provider.isClaude, workspace.preferences(for: provider).isEnabled,
+              workspace.idleCompactionMode(for: provider) == .beforeCacheExpires else { return nil }
         let id = thread.id
         let open = openThreadKey == key
         let running = turnStatus(of: id) != nil || parkedTurns[id] != nil || idleCompactionStarts.contains(id) ||
@@ -10260,8 +10651,8 @@ extension WorkspaceModel {
             waitingOnUser: (open && (pendingToolApproval != nil || pendingAgentQuestion != nil)) ||
                 thread.automationRun?.stage == .waitingForApproval,
             pendingMergeBack: thread.contextTransfers?.contains { $0.status == .pending } == true,
-            backgroundWork: providerSubagents(of: id).contains { $0.providerSubagent?.isWorking == true },
-            onClaude: (try? modelSettings(for: thread, in: project).validated())?.provider == .claude)
+            backgroundWork: hasBackgroundWork(id),
+            onClaude: threadContextRecords[id]?.provider == provider)
         return IdleCompaction.cacheExpiryWindow(record: threadContextRecords[id], state: state, now: now())
     }
 
@@ -10273,7 +10664,8 @@ extension WorkspaceModel {
               let thread = project.conversations.first(where: { $0.id == key.threadID }) else { return }
         if key == openThreadKey {
             guard connectedThread == key, let process, canStartQueuedMessage, queuedMessages.isEmpty,
-                  connectedModel?.provider == .claude, connectedModel == (try? effectiveModel.validated()) else { return }
+                  connectedModel?.provider.isClaude == true,
+                  connectedModel == (try? effectiveModel.validated()) else { return }
             try? beginTurn(IdleCompaction.command, using: process, idleCompaction: .beforeCacheExpires)
             return
         }

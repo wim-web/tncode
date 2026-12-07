@@ -98,6 +98,39 @@ test("the agent's own subagents reach the app as child thread events, and Stop r
   worker.close();
 });
 
+test("the agent's background shells reach the app with only the fields it reads", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID()));
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "background" });
+  await worker.next((event) => event.type === "finished");
+  assert.deepEqual(worker.events.filter((event) => event.type === "backgroundTasks"), [
+    { type: "backgroundTasks", tasks: [
+      { id: "build", kind: "command", label: "npm run build", startedAt: 1_000, command: "npm run build",
+        outputFile: "/tmp/claude-501/p/s/tasks/build.output" },
+      { id: "watch", kind: "monitor", label: "tail -f log" },
+      { id: "serve", kind: "command", label: "serve" },
+    ] },
+    { type: "backgroundTasks", tasks: [] },
+  ]);
+  worker.close();
+});
+
+test("Stop on background work reaches the agent between turns, and the app hears when it could not stop", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID()));
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "stopBackgroundWork" });
+  assert.deepEqual(await worker.next((event) => event.type.startsWith("background")), { type: "backgroundTasks", tasks: [] });
+  worker.send({ type: "stopBackgroundWork" });
+  assert.deepEqual(await worker.next((event) => event.type.startsWith("background")), { type: "backgroundWorkStopFailed" });
+  worker.close();
+});
+
 test("the agent's context readings reach the app once each, with only real counts", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -656,6 +689,45 @@ test("an unsent draft moves to another agent, and its first message claims it", 
   const back = startWorker(t, home);
   back.send(codex);
   assert.equal((await back.next((event) => event.type === "fatal")).error, "This conversation was made with another agent.");
+});
+
+test("a named Claude thread reopens only with its selected account", { timeout: 15_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const account = randomUUID();
+  const config = { provider: `claude:${account}`, model: "claude-test" };
+  const runtime = { home: "~/.claude-work" };
+  const command = openCommand(home, randomUUID(), { config, runtime });
+
+  const missingHome = startWorker(t, home);
+  missingHome.send({ ...command, runtime: { home: "   " } });
+  assert.match((await missingHome.next((event) => event.type === "fatal")).error, /CLAUDE_CONFIG_DIR/);
+
+  const worker = startWorker(t, home);
+  worker.send(command);
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "hello" });
+  const { messages } = await worker.next((event) => event.type === "finished");
+  assert.match(messages.at(-1).text, /hello$/);
+  worker.close();
+  await worker.exited;
+  assert.deepEqual(JSON.parse(readFileSync(join(command.sessionDir, agentThreadFile), "utf8")),
+    { version: 1, agent: config.provider, session: "fake-session-1" });
+
+  const reopened = startWorker(t, home);
+  reopened.send({ ...command, config: { ...config, provider: `claude:${account.toUpperCase()}` } });
+  assert.deepEqual((await reopened.next((event) => event.type === "ready")).messages, messages);
+  reopened.send({ type: "prompt", turnID: randomUUID(), text: "lose this" });
+  assert.equal((await reopened.next((event) => event.type === "finished")).error, "The session is gone.");
+  reopened.send({ type: "prompt", turnID: randomUUID(), text: "recover" });
+  const recovered = await reopened.next((event) => event.type === "finished");
+  assert.deepEqual(recovered.messages.at(-2).handoffs, [{ provider: config.provider, model: config.model, fromModel: config.model }]);
+  reopened.close();
+  await reopened.exited;
+
+  const another = startWorker(t, home);
+  another.send({ ...command, config: { ...config, provider: `claude:${randomUUID()}` }, runtime: { home: "~/.claude-personal" } });
+  assert.equal((await another.next((event) => event.type === "fatal")).error, "This conversation was made with another agent.");
 });
 
 test("agent-status reports each agent's program and leaves out what the app does not read", async (t) => {

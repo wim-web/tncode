@@ -38,7 +38,7 @@ struct SidebarLimitsSelection: Equatable {
     static func menuItems(_ stored: Binding<String>, readings: [ProviderLimits]) -> [T3MenuItem] {
         let selection = SidebarLimitsSelection(stored: stored.wrappedValue)
         let rows: [T3MenuItem] = readings.map { reading in
-            .checkbox(reading.provider.instanceTitle(), verbatim: true, checked: selection.shows(reading.provider, in: readings),
+            .checkbox(reading.accountName, verbatim: true, checked: selection.shows(reading.provider, in: readings),
                       identifier: "sidebar-limit-\(reading.provider.rawValue)") {
                 var next = SidebarLimitsSelection(stored: stored.wrappedValue)
                 next.set(reading.provider, visible: !next.shows(reading.provider, in: readings), in: readings)
@@ -55,7 +55,14 @@ struct SidebarLimitsSelection: Equatable {
 
 extension ProviderLimitsStore {
     /// The readings in Settings › Providers order.
-    var readings: [ProviderLimits] { (Provider.agentInstances + Provider.legacyPiInstances).compactMap { limits[$0] } }
+    var readings: [ProviderLimits] {
+        let named = limits.values.filter { $0.provider.isNamedClaudeAccount }.sorted {
+            let order = $0.accountName.localizedStandardCompare($1.accountName)
+            return order == .orderedSame ? $0.provider.rawValue < $1.provider.rawValue : order == .orderedAscending
+        }
+        let order = Provider.agentInstances.flatMap { $0 == .claude ? [$0] + named.map(\.provider) : [$0] }
+        return (order + Provider.legacyPiInstances).compactMap { limits[$0] }
+    }
 }
 
 extension ProviderLimits {
@@ -71,7 +78,7 @@ extension ProviderLimits {
     /// "Claude: 5h 72% · Week 41%", for the row's tooltip.
     var ringSummary: String {
         let parts = windows.map { "\($0.shortTitle) \($0.remainingPercent)%" }
-        return provider.instanceTitle() + ": " + (failure?.message(for: provider) ?? parts.joined(separator: " · "))
+        return accountName + ": " + (failure?.message(for: provider) ?? parts.joined(separator: " · "))
     }
 }
 
@@ -183,7 +190,7 @@ struct SidebarLimitsDetails: View {
                             }
                             .opacity(reading.failure == nil ? 1 : 0.5)
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(Text(verbatim: reading.provider.instanceTitle() + " · " + window.title))
+                            .accessibilityLabel(Text(verbatim: reading.accountName + " · " + window.title))
                             .accessibilityValue(Text(verbatim: window.summary(at: context.date)))
                             .accessibilityIdentifier("sidebar-limit-\(reading.provider.rawValue)-\(window.id)")
                         }

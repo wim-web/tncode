@@ -85,6 +85,27 @@ struct ComposerTrigger: Equatable {
         guard let other else { return false }
         return kind == other.kind && range.location == other.range.location
     }
+
+    /// The `@` word `word` names, run on to the caret past spaces, as thread titles have them: `@fix login`. Nil
+    /// once its `@` is gone, or when the text up to the caret crosses a line break or an inline attachment.
+    static func phrase(continuing word: ComposerTrigger, in text: String, cursor: Int) -> ComposerTrigger? {
+        guard word.kind == .path else { return nil }
+        let units = Array(text.utf16)
+        let start = word.range.location
+        guard start < cursor, cursor <= units.count, units[start] == 0x40,
+              start == 0 || isWordBoundary(units[start - 1]) else { return nil }
+        let query = units[(start + 1)..<cursor]
+        guard !query.contains(where: endsPhrase) else { return nil }
+        return ComposerTrigger(kind: .path, query: String(decoding: query, as: UTF16.self),
+                               range: NSRange(location: start, length: cursor - start))
+    }
+
+    private static func endsPhrase(_ unit: UInt16) -> Bool {
+        switch unit {
+        case 0x0A...0x0D, 0x2028, 0x2029, 0xFFFC: true
+        default: false
+        }
+    }
 }
 
 enum ComposerSlashCommand: String, CaseIterable {
@@ -336,12 +357,14 @@ struct ComposerCommandItem: Identifiable, Equatable {
     }
 
     /// The threads an `@` word names (composerThreadItems.ts): none for a bare `@`, at most five, best match
-    /// first and the most recent among equals.
+    /// first and the most recent among equals. Last come titles that spell each word in order from pieces, as a
+    /// Japanese query leaves out the title's particles: `スレッド検索` finds 「スレッドを検索する」.
     static func threads(matching query: String, in candidates: [ComposerThreadMention]) -> [ComposerCommandItem] {
         let fold = { (text: String) in text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }
         let phrase = fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !phrase.isEmpty else { return [] }
         let words = phrase.split(whereSeparator: \.isWhitespace).map(String.init)
+        let wordCharacters = words.map(Array.init)
         return candidates.compactMap { thread -> (ComposerThreadMention, Int)? in
             let title = fold(thread.title)
             let rank: Int
@@ -350,6 +373,7 @@ struct ComposerCommandItem: Identifiable, Equatable {
             else if title.range(of: phrase).map({ $0.lowerBound == title.startIndex || title[title.index(before: $0.lowerBound)].isWhitespace }) == true { rank = 2 }
             else if title.contains(phrase) { rank = 3 }
             else if words.allSatisfy(title.contains) { rank = 4 }
+            else if wordCharacters.allSatisfy({ spells($0, in: title) }) { rank = 5 }
             else { return nil }
             return (thread, rank)
         }
@@ -359,6 +383,39 @@ struct ComposerCommandItem: Identifiable, Equatable {
             ComposerCommandItem(id: "thread:\(thread.id)", kind: .thread(thread), label: thread.title,
                                 description: String(localized: "thread.searchResult", defaultValue: "Thread"))
         }
+    }
+
+    /// Whether the folded title `text` holds `word` in order as pieces of two or more characters or single ideographs, with
+    /// anything between them. The last piece may be any one character, the start of the next piece being typed.
+    /// A lone kana or letter elsewhere matches nearly every title, so `src` does not find "search".
+    private static func spells(_ word: [Character], in text: String) -> Bool {
+        guard !word.isEmpty else { return true }
+        // Most titles do not hold the word's characters in order at all.
+        var matched = 0
+        for character in text where matched < word.count && character == word[matched] { matched += 1 }
+        guard matched == word.count else { return false }
+        let title = Array(text)
+        let m = word.count, n = title.count
+        // From the word's end back: whether word[i...] fits in title[j...] between pieces (`between`), right after
+        // a piece's first character (`afterOne`), or further into a piece (`afterMore`).
+        var afterOne = [Bool](repeating: true, count: n + 1), afterMore = afterOne
+        var between = [Bool](repeating: false, count: n + 1), one = between, more = between
+        for i in stride(from: m - 1, through: 0, by: -1) {
+            between[n] = false
+            for j in stride(from: n - 1, through: 0, by: -1) {
+                between[j] = between[j + 1] || (word[i] == title[j] && afterOne[j + 1])
+            }
+            if i == 0 { break }
+            let ideograph = word[i - 1].unicodeScalars.first?.properties.isIdeographic == true
+            for j in 0...n {
+                let continues = j < n && word[i] == title[j] && afterMore[j + 1]
+                more[j] = between[j] || continues
+                one[j] = (ideograph && between[j]) || continues
+            }
+            swap(&afterOne, &one)
+            swap(&afterMore, &more)
+        }
+        return between[0]
     }
 }
 
@@ -479,11 +536,13 @@ final class ComposerCommandMenu: ObservableObject {
         return items.first?.id
     }
 
-    /// Called with the field editor's text and selection after every edit or caret move.
+    /// Called with the field editor's text and selection after every edit or caret move, except while an input
+    /// method composes text: the menu goes on with the word as committed, so kana awaiting conversion do not close
+    /// a thread phrase.
     func update(text newText: String, selection: NSRange) {
         let edited = newText != text
         text = newText
-        let candidate = selection.length == 0 ? ComposerTrigger.detect(in: newText, cursor: selection.location) : nil
+        let candidate = selection.length == 0 ? word(in: newText, cursor: selection.location) : nil
         let next: ComposerTrigger?
         if edited {
             // An edit opens the menu unless Escape closed this word.
@@ -499,6 +558,15 @@ final class ComposerCommandMenu: ObservableObject {
             next = candidate?.isSameWord(as: trigger) == true ? candidate : nil
         }
         setTrigger(next)
+    }
+
+    /// The word at the caret, or else the open `@` word run on past spaces while a thread title still matches it.
+    /// Only an open menu runs on, so a later phrase that happens to match a title opens nothing.
+    private func word(in text: String, cursor: Int) -> ComposerTrigger? {
+        if let word = ComposerTrigger.detect(in: text, cursor: cursor) { return word }
+        guard let trigger, let phrase = ComposerTrigger.phrase(continuing: trigger, in: text, cursor: cursor),
+              !ComposerCommandItem.threads(matching: phrase.query, in: context.threads).isEmpty else { return nil }
+        return phrase
     }
 
     /// The text was replaced from outside the field: another thread's draft, a restored stash, a sent message.
@@ -544,7 +612,7 @@ final class ComposerCommandMenu: ObservableObject {
 
     func select(_ item: ComposerCommandItem) {
         guard let trigger, let editor = editor(), !editor.hasMarkedText(),
-              let current = ComposerTrigger.detect(in: editor.string, cursor: editor.selectedRange().location),
+              let current = word(in: editor.string, cursor: editor.selectedRange().location),
               current == trigger, editor.selectedRange().length == 0 else { return }
         switch item.kind {
         case .path(let path, _):
@@ -657,7 +725,8 @@ final class ComposerCommandMenu: ObservableObject {
         case .path:
             let query = Self.searchQuery(trigger.query)
             let threads = ComposerCommandItem.threads(matching: trigger.query, in: context.threads)
-            guard let location = context.location else {
+            // A phrase run on past a space names a thread, not a file.
+            guard let location = context.location, !trigger.query.contains(where: \.isWhitespace) else {
                 cancelSearch()
                 show(threads)
                 return

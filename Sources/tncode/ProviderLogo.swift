@@ -53,7 +53,7 @@ extension Provider {
     var logo: ProviderLogo? {
         switch self {
         case .codex, .openai, .piOpenAI, .piCodex: .openAI
-        case .claude, .piAnthropic: .claude
+        case _ where isClaude || self == .piAnthropic: .claude
         case .anthropic: .anthropic
         case .copilot, .piCopilot: .gitHub
         case .opencode: .openCode

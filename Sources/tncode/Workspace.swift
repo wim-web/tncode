@@ -23,12 +23,22 @@ struct Provider: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
     static let piCopilot = Provider(known: "pi:github-copilot")
 
     static let agents: [Provider] = [.codex, .claude, .copilot, .opencode]
+    private static let claudeAccountPrefix = "claude:"
     private static let signInPrefix = "pi:"
     private static let apiKeyPrefix = "pi-key:"
 
     private init(known rawValue: String) { self.rawValue = rawValue }
 
+    static func claudeAccount(_ id: UUID) -> Provider {
+        Provider(known: claudeAccountPrefix + id.uuidString.lowercased())
+    }
+
     init?(rawValue: String) {
+        if rawValue.hasPrefix(Self.claudeAccountPrefix),
+           let id = UUID(uuidString: String(rawValue.dropFirst(Self.claudeAccountPrefix.count))) {
+            self = .claudeAccount(id)
+            return
+        }
         guard Self.agents.contains(Provider(known: rawValue)) || ["local", "openai", "anthropic"].contains(rawValue)
                 || Self.piID(rawValue, after: Self.signInPrefix) != nil || Self.piID(rawValue, after: Self.apiKeyPrefix) != nil
         else { return nil }
@@ -65,8 +75,11 @@ struct Provider: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
     }
 
     var id: Self { self }
+    var isNamedClaudeAccount: Bool { rawValue.hasPrefix(Self.claudeAccountPrefix) }
+    var isClaude: Bool { self == .claude || isNamedClaudeAccount }
     /// Runs on the agent's own program (agent-worker.mjs) instead of Pi.
-    var isAgent: Bool { Self.agents.contains(self) }
+    var isAgent: Bool { isNamedClaudeAccount || Self.agents.contains(self) }
+    var agentDriverID: String? { isAgent ? (isClaude ? Provider.claude.rawValue : rawValue) : nil }
     /// Agents that can run a delegated task in Plan mode: Codex's plan collaboration mode and OpenCode's plan agent.
     var supportsPlanMode: Bool { self == .codex || self == .opencode }
     /// Whether the instance starts turned on, as in T3 Code: OpenCode starts off until it is turned on in Settings.
@@ -96,7 +109,7 @@ struct Provider: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
     var label: String {
         switch self {
         case .codex: "Codex"
-        case .claude: "Claude"
+        case _ where isClaude: "Claude"
         case .copilot: "GitHub Copilot"
         case .opencode: "OpenCode"
         case .openai: String(localized: "OpenAI (API key)")
@@ -119,7 +132,7 @@ struct Provider: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
     var defaultModel: String {
         switch self {
         case .codex: "gpt-6.2-sol"
-        case .claude: "claude-opus-5-5"
+        case _ where isClaude: "claude-opus-5-5"
         case .copilot: "auto"
         case .opencode: "opencode/big-pickle"
         case .openai: "gpt-5-mini"
@@ -892,9 +905,25 @@ struct Workspace: Codable {
     }
     /// The instance's settings, its switch resolved: an instance that starts off is off until it is turned on.
     func preferences(for provider: Provider) -> ProviderPreferences {
-        var preferences = providers?[provider.rawValue] ?? ProviderPreferences()
+        var preferences = providers?[provider.rawValue] ?? ProviderPreferences(
+            enabled: provider.isNamedClaudeAccount ? false : nil
+        )
         if preferences.enabled == nil, !provider.isEnabledByDefault { preferences.enabled = false }
         return preferences
+    }
+
+    var namedClaudeAccounts: [Provider] {
+        (providers ?? [:]).keys.sorted().compactMap(Provider.init(rawValue:))
+            .filter(\.isNamedClaudeAccount).sorted {
+                let order = preferences(for: $0).displayName?.localizedStandardCompare(
+                    preferences(for: $1).displayName ?? "")
+                guard let order, order != .orderedSame else { return $0.rawValue < $1.rawValue }
+                return order == .orderedAscending
+            }
+    }
+
+    var agentProviders: [Provider] {
+        Provider.agentInstances.flatMap { $0 == .claude ? [$0] + namedClaudeAccounts : [$0] }
     }
     var effectiveSnoozeOptions: [ThreadSnoozeSchedule.Option] {
         snoozeOptions ?? ThreadSnoozeSchedule.defaultOptions

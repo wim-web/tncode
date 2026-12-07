@@ -623,7 +623,7 @@ struct SettingsModelPickerButton: View {
                 },
                 toggleFavorite: { model.toggleFavoriteModel($0) },
                 setPermission: { _ in },
-                openSetup: { picking = false }, close: { picking = false })
+                openSetup: { _ in picking = false }, close: { picking = false })
             .frame(width: ComposerModelPicker.width, height: ComposerModelPicker.height)
         }
     }

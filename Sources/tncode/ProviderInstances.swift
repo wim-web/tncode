@@ -183,6 +183,8 @@ struct AgentStatus: Decodable, Equatable {
     var version: String? = nil
     let auth: Auth
     var authLabel: String? = nil
+    var executablePath: String? = nil
+    var signInUnsetEnv: [String]? = nil
     var supportsLimits: Bool? = nil
     let models: [Model]
     var error: String? = nil
@@ -206,14 +208,18 @@ struct AgentProbeRequest: Encodable {
         var home: String?
         var serverUrl: String?
         var serverPassword: String?
+        var displayName: String?
 
-        init(_ provider: Provider, runtime: AgentRuntime) {
+        enum CodingKeys: String, CodingKey { case provider, binaryPath, launchArgs, home, serverUrl, serverPassword }
+
+        init(_ provider: Provider, runtime: AgentRuntime, displayName: String? = nil) {
             self.provider = provider
             binaryPath = runtime.binaryPath
             launchArgs = runtime.launchArgs
             home = runtime.home
             serverUrl = runtime.serverUrl
             serverPassword = runtime.serverPassword
+            self.displayName = displayName
         }
     }
 

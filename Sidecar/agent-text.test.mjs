@@ -9,6 +9,7 @@ import { commitMessageSchema } from "./commit-message.mjs";
 // Fake CLIs that record how they were called: argv and stdin go to calls.json beside them.
 function fakeCLI(folder, name, script) {
   const path = join(folder, name);
+  mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `#!${process.execPath}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const args = process.argv.slice(2);
@@ -102,6 +103,33 @@ process.stdout.write(JSON.stringify({ type: "result", is_error: false, structure
   assert.equal(args[args.indexOf("--effort") + 1], "low");
   assert.deepEqual(JSON.parse(args[args.indexOf("--json-schema") + 1]), commitMessageSchema);
   assert.equal(args.includes("--settings"), false);
+});
+
+test("named Claude text generation uses the account's home and refuses a missing home", async (t) => {
+  const { root, bin, home, calls, env } = setup(t);
+  const claude = fakeCLI(bin, "node_modules/@anthropic-ai/claude-code/cli.js", `
+const { CLAUDE_CONFIG_DIR, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_BASE_URL } = process.env;
+process.stdout.write(JSON.stringify({ type: "result", result: ANTHROPIC_API_KEY || CLAUDE_CODE_OAUTH_TOKEN ||
+  ANTHROPIC_BASE_URL || CLAUDE_CONFIG_DIR }));
+`);
+  const request = {
+    provider: "claude:01e867cf-67d6-4aea-a2c7-e72db34071b4", model: "claude-test", cwd: root,
+    systemPrompt: "S", prompt: "P", schema: commitMessageSchema,
+  };
+  await assert.rejects(generateText({ ...request, runtime: { binaryPath: claude, env } }), /CLAUDE_CONFIG_DIR/);
+  const wrapper = fakeCLI(bin, "claude", "throw new Error('wrapper should never start')");
+  await assert.rejects(generateText({ ...request, runtime: { binaryPath: wrapper, home: "~/.claude-work", env } }),
+    /Choose a Claude Code executable/);
+  const inherited = {
+    ...env, CLAUDE_CONFIG_DIR: "/default", ANTHROPIC_API_KEY: "shell-key",
+    CLAUDE_CODE_OAUTH_TOKEN: "shell-oauth", ANTHROPIC_BASE_URL: "https://shell-gateway.example",
+  };
+  for (const profile of [".claude-work", ".claude-personal"]) {
+    assert.equal(await generateText({
+      ...request, runtime: { binaryPath: claude, home: `~/${profile}`, env: inherited },
+    }), join(home, profile));
+  }
+  assert.deepEqual(calls().map(({ env }) => env.CLAUDE_CONFIG_DIR), [join(home, ".claude-work"), join(home, ".claude-personal")]);
 });
 
 test("Claude's chosen model options become its model id, effort and settings, Fast Mode only when on", async (t) => {

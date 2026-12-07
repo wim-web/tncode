@@ -107,6 +107,7 @@ struct WorkspaceView: View {
     @State private var focusScratchHeadline: DraftProjectScope?
     @State private var composerFileMentionRevision: Int?
     @State private var showingComposerStash = false
+    @State private var backgroundWorkDetails: BackgroundWorkDetailsRequest?
     /// The `@` and `/` suggestions of the main composer; only the menu's own view observes it.
     @State private var composerMenu = ComposerCommandMenu()
     /// The composer card's top edge in the window, which bounds the `@` and `/` menu's height.
@@ -721,6 +722,9 @@ struct WorkspaceView: View {
                     try await applyWorkspaceChange(.init(scope: scope, choice: choice))
                 }
             }
+        }
+        .t3Dialog(item: $backgroundWorkDetails, width: 512) { request in
+            BackgroundWorkDetailsCard(model: model, request: request, close: { backgroundWorkDetails = nil })
         }
         .t3Dialog(item: $gitActions.commitDialog) { request in
             GitCommitDialog(store: gitActions, model: model, request: request,
@@ -1602,7 +1606,8 @@ struct WorkspaceView: View {
         let row = SidebarRowContext(
             threadID: link.id, projectID: project.id, variant: variant, selected: selected,
             state: SidebarRowState(turn: model.sidebarTurnStatus(of: link.id, automationApproval: thread.automationRun?.stage == .waitingForApproval), result: thread.unseenTurnEnd,
-                                   worktreeLaunch: thread.worktreeLaunch, woke: wokeAt != nil),
+                                   worktreeLaunch: thread.worktreeLaunch, woke: wokeAt != nil,
+                                   waiting: model.isWaitingOnBackgroundWork(link.id)),
             wokeAt: wokeAt, workingSince: model.workingSince(link.id), unsent: !selected && thread.hasUnsentMessage,
             isDraft: thread.isDraft == true, pinned: thread.threadShelf == .pinned, title: thread.displayTitle,
             draftTitle: thread.isDraft == true ? model.openDraftListing(for: thread)?.title ?? thread.sidebarDraftTitle : nil,
@@ -4686,6 +4691,7 @@ struct WorkspaceView: View {
     private var workingRow: some View {
         let since = model.conversation.flatMap { model.workingSince($0.id) }
         let awaited = model.conversation.map { model.subagentsAwaited(in: $0.id) } ?? 0
+        let background = model.conversation.map { model.backgroundTasks(of: $0.id) } ?? []
         return TranscriptStreamReader(stream: model.stream) { stream in
             // Read here, in the reader's body, so a new activity updates the row.
             let activity = stream.activity
@@ -4709,12 +4715,16 @@ struct WorkspaceView: View {
                             }
                             .fixedSize()
                             if model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
-                                // T3 Code says what the turn waits on while its subagents work.
+                                // T3 Code says what the turn waits on while its subagents work, and which background
+                                // commands run.
                                 Group {
                                     if awaited == 1 {
                                         Text("Waiting on a subagent")
                                     } else if awaited > 1 {
                                         Text("Waiting on \(awaited) subagents")
+                                    } else if !background.isEmpty {
+                                        Text(verbatim: Self.backgroundWorkTitle(subagents: [], tasks: background))
+                                            .accessibilityIdentifier("transcript-working-background")
                                     } else if !activity.isEmpty {
                                         Text(verbatim: activity)
                                     }
@@ -4887,15 +4897,20 @@ struct WorkspaceView: View {
         return max(0, composerCardTop - WorkspaceLayout.headerHeight - 24 - ComposerShoulder.overlap)
     }
 
-    /// The banners attached above the composer card (T3 Code's ComposerBannerStack): an extension's status text and
-    /// the fresh session `/clear` armed.
+    /// The banners attached above the composer card (T3 Code's ComposerBannerStack): the background work still running
+    /// after the turn, an extension's status text and the fresh session `/clear` armed.
     @ViewBuilder
     private func composerBanners(_ thread: Conversation) -> some View {
-        let background = model.backgroundSubagents(of: thread.id)
-        if !background.isEmpty {
-            ComposerBanner(icon: .glyph(.bot), title: Self.backgroundSubagentsTitle(background))
+        let subagents = model.backgroundSubagents(of: thread.id)
+        let tasks = model.phase.isRunning ? [] : model.backgroundTasks(of: thread.id)
+        if !subagents.isEmpty || !tasks.isEmpty {
+            ComposerBanner(icon: .glyph(subagents.isEmpty ? .terminal : .bot),
+                           title: Self.backgroundWorkTitle(subagents: subagents, tasks: tasks),
+                           description: Self.backgroundWorkDescription(subagents: subagents, tasks: tasks,
+                                                                       progress: model.providerSubagentProgress),
+                           actions: AnyView(backgroundWorkActions(thread, subagents: subagents, tasks: tasks)))
                 .padding(.horizontal, ComposerShoulder.inset)
-                .accessibilityIdentifier("composer-background-subagents")
+                .accessibilityIdentifier("composer-background-work")
         }
         if !model.extensionStatuses.isEmpty {
             ComposerBanner(icon: .text("▸"),
@@ -4913,13 +4928,88 @@ struct WorkspaceView: View {
         }
     }
 
-    /// T3 Code's background work banner for subagents: "Running · {title}" for one, "Running {n} subagents" for more.
-    static func backgroundSubagentsTitle(_ subagents: [Conversation]) -> String {
-        guard subagents.count == 1, let only = subagents.first else {
-            return String(localized: "Running \(subagents.count) subagents")
+    /// The background work banner's actions, as T3 Code's: how long its one item has run, Details, and Stop, which
+    /// works between turns.
+    @ViewBuilder
+    private func backgroundWorkActions(_ thread: Conversation, subagents: [Conversation],
+                                       tasks: [AgentBackgroundTask]) -> some View {
+        let start = subagents.count + tasks.count == 1
+            ? subagents.first?.providerSubagent?.startedAt ?? tasks.first?.startedAt : nil
+        if let start {
+            TimelineView(.periodic(from: start, by: 1)) { context in
+                Text(verbatim: Self.elapsedLabel(max(1, context.date.timeIntervalSince(start))))
+                    .monospacedDigit()
+            }
+            .accessibilityIdentifier("background-work-elapsed")
         }
-        let label = ThreadLineage.subagentTitle(only.displayTitle).trimmingCharacters(in: .whitespaces)
-        return label.isEmpty ? String(localized: "Running a subagent") : String(localized: "Running · \(label)")
+        Button {
+            guard let project = model.project else { return }
+            backgroundWorkDetails = BackgroundWorkDetailsRequest(threadID: thread.id, projectID: project.id)
+        } label: {
+            Text("Details")
+        }
+        .buttonStyle(T3ChipButtonStyle(height: 20, horizontalPadding: 4, foreground: palette.secondaryLabel))
+        .accessibilityIdentifier("background-work-details-button")
+        Button {
+            model.stopBackgroundWork(of: thread.id)
+        } label: {
+            if model.isStoppingBackgroundWork(of: thread.id) { Text("Stopping…") } else { Text("Stop") }
+        }
+        .buttonStyle(T3ChipButtonStyle(height: 20, horizontalPadding: 4, foreground: palette.secondaryLabel))
+        .disabled(!model.canStopBackgroundWork(of: thread.id))
+        .accessibilityIdentifier("background-work-stop")
+    }
+
+    /// T3 Code's background work banner description: what its one subagent is doing, else the latest of several
+    /// subagents' progress after its name, else every item's name.
+    static func backgroundWorkDescription(subagents: [Conversation], tasks: [AgentBackgroundTask],
+                                          progress: (Conversation) -> String?) -> String? {
+        func activity(_ subagent: Conversation) -> String? {
+            let line = progress(subagent)?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return line?.isEmpty == false ? line : nil
+        }
+        if subagents.count + tasks.count == 1 { return subagents.first.flatMap(activity) }
+        if let latest = subagents.last(where: { activity($0) != nil }), let line = activity(latest) {
+            return "\(BackgroundWorkDetailsCard.subagentTitle(latest)): \(line)"
+        }
+        let names = subagents.map(BackgroundWorkDetailsCard.subagentTitle) + tasks.map { task in
+            let label = task.label.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            return label.isEmpty ? BackgroundWorkDetailsCard.taskTitle(task) : label
+        }
+        return names.joined(separator: ", ")
+    }
+
+    /// T3 Code's background work title (backgroundWorkSummary): "Running · {label}" for one command or monitor and
+    /// "Running {groups}" for more, such as "Running 2 commands and 1 monitor". A subagent is waited on, so with one
+    /// the title reads "Waiting · {label}" or "Waiting on {groups}".
+    static func backgroundWorkTitle(subagents: [Conversation], tasks: [AgentBackgroundTask]) -> String {
+        let commands = tasks.filter { $0.kind == .command }
+        let monitors = tasks.filter { $0.kind == .monitor }
+        let waiting = !subagents.isEmpty
+        if subagents.count + tasks.count == 1 {
+            if let only = subagents.first {
+                let label = ThreadLineage.subagentTitle(only.displayTitle).trimmingCharacters(in: .whitespaces)
+                return label.isEmpty ? String(localized: "Waiting on a subagent") : String(localized: "Waiting · \(label)")
+            }
+            guard let only = tasks.first else { return "" }
+            let label = only.label.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            if !label.isEmpty { return String(localized: "Running · \(label)") }
+            return only.kind == .monitor ? String(localized: "Running a monitor") : String(localized: "Running a command")
+        }
+        var groups: [String] = []
+        if !subagents.isEmpty {
+            groups.append(subagents.count == 1 ? String(localized: "1 subagent") : String(localized: "\(subagents.count) subagents"))
+        }
+        if !commands.isEmpty {
+            groups.append(commands.count == 1 ? String(localized: "1 command") : String(localized: "\(commands.count) commands"))
+        }
+        if !monitors.isEmpty {
+            groups.append(monitors.count == 1 ? String(localized: "1 monitor") : String(localized: "\(monitors.count) monitors"))
+        }
+        guard let last = groups.last else { return "" }
+        let listed = groups.count == 1 ? last
+            : String(localized: "\(groups.dropLast().joined(separator: ", ")) and \(last)")
+        return waiting ? String(localized: "Waiting on \(listed)") : String(localized: "Running \(listed)")
     }
 
     /// A line Pi added to the turn, as T3 Code's work log shows a system notice.
@@ -5461,7 +5551,10 @@ struct WorkspaceView: View {
 
     private var composerModelButton: some View {
         let settings = model.effectiveModel
-        let name = model.effectiveModelName
+        let provider = settings.provider
+        let accountName = provider.instanceTitle(displayName: model.workspace.preferences(for: provider).displayName)
+        let name = provider.isClaude && !model.workspace.namedClaudeAccounts.isEmpty
+            ? "\(accountName) · \(model.effectiveModelName)" : model.effectiveModelName
         let current = (try? settings.validated()) ?? settings
         // As T3 Code's trigger: the level it runs at (or Thinking on or off), a lightning bolt for a faster speed,
         // Ultracode's icon while it is on, and the context window.
@@ -5538,9 +5631,9 @@ struct WorkspaceView: View {
                     if model.chooseComposerModelOption(id, value, in: picker.scope) { refreshComposerModelPicker() }
                 }, toggleFavorite: { model.toggleFavoriteModel($0) },
                 setPermission: { model.setToolPermission($0) },
-                openSetup: {
+                openSetup: { provider in
                     composerModelPicker = nil
-                    model.openSettings(.model)
+                    model.openSettings(.model, provider: provider)
                 }, close: closeComposerModelPicker)
             .frame(width: width, height: height)
             .position(x: x, y: min(y, geometry.size.height - height / 2 - 4))

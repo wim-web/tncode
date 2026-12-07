@@ -94,6 +94,31 @@ final class ComposerPiMenusTests: XCTestCase {
         XCTAssertEqual(found[0].description, String(localized: "thread.searchResult", defaultValue: "Thread"))
     }
 
+    func testAtMenuFindsTitlesThatSpellTheQueryFromPiecesInOrder() {
+        let now = Date()
+        func thread(_ title: String, age: Double) -> ComposerThreadMention {
+            ComposerThreadMention(id: UUID(), projectID: UUID(), title: title, lastActive: now.addingTimeInterval(-age))
+        }
+        let search = thread("@ でスレッドを検索するとき、長くなると引っかからなくなる", age: 1)
+        let color = thread("スレッド添付あとの文字が色が変わる", age: 2)
+        let whole = thread("スレッド検索の改善", age: 3)
+        let english = thread("Search the code", age: 4)
+        func labels(_ query: String) -> [String] {
+            ComposerCommandItem.threads(matching: query, in: [search, color, whole, english]).map(\.label)
+        }
+        // A title holding the query whole comes first, though older.
+        XCTAssertEqual(labels("スレッド検索"), [whole.title, search.title])
+        XCTAssertEqual(labels("スレッド検索するとき長く"), [search.title])
+        // A single ideograph is a piece; the last piece may be the one character typed so far.
+        XCTAssertEqual(labels("添付色変わる"), [color.title])
+        XCTAssertEqual(labels("スレッド検"), [whole.title, search.title])
+        // A lone kana or letter between pieces is not.
+        XCTAssertEqual(labels("スの検索"), [])
+        XCTAssertEqual(labels("src"), [])
+        // Each word of a phrase, in any order.
+        XCTAssertEqual(labels("変わる スレッド文字"), [color.title])
+    }
+
     func testMentionsEscapeTheirLabels() throws {
         XCTAssertEqual(ComposerThreadMention.text(title: "Fix [auth] \\ flow", link: "tncode://thread/v1/x"),
                        #"[Fix \[auth\] \\ flow](tncode://thread/v1/x)"#)

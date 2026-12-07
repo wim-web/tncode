@@ -181,7 +181,7 @@ final class TranscriptSelectionController {
                 }
                 return { [weak surface] in surface?.pullRequestActions?.open(url, in: destination) }
             }
-            return { [weak surface] in surface?.openLink?(url) }
+            return { [weak surface] in ChatFileLink.open(url) { surface?.openLink?($0) } }
         }
         press = (event.locationInWindow, open)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
