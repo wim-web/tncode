@@ -5458,7 +5458,10 @@ struct WorkspaceView: View {
 
     private var composerModelButton: some View {
         let settings = model.effectiveModel
-        let name = model.effectiveModelName
+        let provider = settings.provider
+        let accountName = provider.instanceTitle(displayName: model.workspace.preferences(for: provider).displayName)
+        let name = provider.isClaude && !model.workspace.namedClaudeAccounts.isEmpty
+            ? "\(accountName) · \(model.effectiveModelName)" : model.effectiveModelName
         let current = (try? settings.validated()) ?? settings
         // As T3 Code's trigger: the level it runs at (or Thinking on or off), a lightning bolt for a faster speed,
         // Ultracode's icon while it is on, and the context window.
@@ -5535,9 +5538,9 @@ struct WorkspaceView: View {
                     if model.chooseComposerModelOption(id, value, in: picker.scope) { refreshComposerModelPicker() }
                 }, toggleFavorite: { model.toggleFavoriteModel($0) },
                 setPermission: { model.setToolPermission($0) },
-                openSetup: {
+                openSetup: { provider in
                     composerModelPicker = nil
-                    model.openSettings(.model)
+                    model.openSettings(.model, provider: provider)
                 }, close: closeComposerModelPicker)
             .frame(width: width, height: height)
             .position(x: x, y: min(y, geometry.size.height - height / 2 - 4))

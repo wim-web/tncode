@@ -6,7 +6,8 @@ import { createAgentQuestions } from "./agent-questions.mjs";
 import { isSlashCommand, recoveryContext } from "./context-handoff.mjs";
 import { createContextUsageReporter } from "./context-usage.mjs";
 import { generateText } from "./agent-text.mjs";
-import { agentProviders, openAgentTranscript } from "./agent-transcript.mjs";
+import { agentProviderKind, isNamedClaude, requireClaudeHome } from "./agent-provider.mjs";
+import { openAgentTranscript } from "./agent-transcript.mjs";
 import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt, pullRequestContentSchema } from "./pull-request-content.mjs";
@@ -206,13 +207,15 @@ async function open(command) {
   sessionDir = command.sessionDir;
   if (!validID(threadID)) throw new Error("This conversation has an invalid ID.");
   if (!toolPermissions.includes(toolPermission)) throw new Error("This thread has unknown permissions.");
-  if (!agentProviders.includes(config?.provider) || typeof config.model !== "string" || !config.model.trim()) {
+  const providerKind = agentProviderKind(config?.provider);
+  if (!providerKind || typeof config.model !== "string" || !config.model.trim()) {
     throw new Error("Choose a provider and a model in Settings.");
   }
+  requireClaudeHome(config.provider, runtime?.home);
   if (typeof sessionDir !== "string" || !sessionDir) throw new Error("The thread’s history folder is missing.");
   mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
-  agentConfig = { provider: config.provider, model: config.model.trim() };
-  transcript = openAgentTranscript(sessionDir, { agent: config.provider });
+  agentConfig = { provider: config.provider.toLowerCase(), model: config.model.trim() };
+  transcript = openAgentTranscript(sessionDir, { agent: agentConfig.provider });
   if (command.requireHistory && !transcript.records().length) throw new Error("The linked thread’s history is missing.");
   // The saved history shows while tncode's tools and the agent's program start; `ready` follows with the same.
   const saved = transcript.history();
@@ -233,7 +236,7 @@ async function open(command) {
   }
   if (!connected) return;
 
-  const openAgent = await loadAdapter(config.provider);
+  const openAgent = await loadAdapter(providerKind);
   const session = await openAgent({
     cwd,
     model: config.model.trim(),
@@ -244,6 +247,7 @@ async function open(command) {
     session: transcript.session,
     mcp: { name: mcpServerName, ...mcpServer.config },
     runtime: {
+      namedClaude: isNamedClaude(config.provider),
       binaryPath: typeof runtime?.binaryPath === "string" && runtime.binaryPath.trim() ? runtime.binaryPath.trim() : undefined,
       launchArgs: typeof runtime?.launchArgs === "string" ? runtime.launchArgs : undefined,
       home: typeof runtime?.home === "string" && runtime.home.trim() ? runtime.home.trim() : undefined,
@@ -415,7 +419,7 @@ async function generateTextResponse(command) {
   const { config, style, runtime } = command;
   const guide = command.type === "generateReviewGuide";
   const pullRequest = command.type === "generatePullRequestContent";
-  if (!agentProviders.includes(config?.provider) || typeof config.model !== "string" || !config.model.trim()) {
+  if (!agentProviderKind(config?.provider) || typeof config.model !== "string" || !config.model.trim()) {
     throw new Error("Choose a provider and a model in Settings.");
   }
   commitRequest = new AbortController();

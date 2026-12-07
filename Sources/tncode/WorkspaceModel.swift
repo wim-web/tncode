@@ -1016,7 +1016,7 @@ final class WorkspaceModel: ObservableObject {
             status.auth == .authenticated && status.supportsLimits == true
     }
 
-    var limitsProviders: [Provider] { Provider.agentInstances.filter(hasAgentLimits) + piLimitsProviders }
+    var limitsProviders: [Provider] { workspace.agentProviders.filter(hasAgentLimits) + piLimitsProviders }
 
     func refreshProviderLimits(automatic: Bool) {
         if !automatic {
@@ -1024,7 +1024,7 @@ final class WorkspaceModel: ObservableObject {
         } else if let lastAgentCheckAt, now().timeIntervalSince(lastAgentCheckAt) >= ProviderLimitsStore.pollInterval {
             checkAgents(onlyMissingLimits: true)
         }
-        let agents = Provider.agentInstances.filter(hasAgentLimits).map(agentProbe)
+        let agents = workspace.agentProviders.filter(hasAgentLimits).map(agentProbe)
         providerLimits.refresh(piLimitsProviders, agents: agents, automatic: automatic)
     }
 
@@ -1102,14 +1102,14 @@ final class WorkspaceModel: ObservableObject {
 
     func openSettings(_ page: SettingsPage = .general, anchor: SettingsAnchor? = nil, projectID: UUID? = nil,
                       focusDestination: Bool = false, keybinding: KeybindingCommand? = nil,
-                      automationTaskID: UUID? = nil) {
+                      automationTaskID: UUID? = nil, provider: Provider? = nil) {
         guard settingsRequest == nil else { return }
         // Settings opens for all projects, like T3 Code; only the Projects page starts on the current one.
         let project = projects.first { $0.id == (projectID ?? (page == .project ? self.project?.id : nil)) }
         guard page != .project || project != nil else { return }
         settingsRequest = SettingsRequest(page: page, anchor: anchor, projectID: project?.id,
                                           focusDestination: focusDestination, keybinding: keybinding,
-                                          automationTaskID: automationTaskID)
+                                          automationTaskID: automationTaskID, provider: provider)
     }
 
     func openSettingsLink(_ url: URL) -> Bool {
@@ -3821,11 +3821,104 @@ final class WorkspaceModel: ObservableObject {
     /// When Settings → Providers last refreshed provider status.
     @Published private(set) var providersCheckedAt: Date?
 
+    func addClaudeAccount(name: String, homePath: String) throws -> Provider {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let home = homePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw WorkspaceError("Enter a name for this Claude account.") }
+        guard home.isEmpty || home.hasPrefix("/") || home.hasPrefix("~/") else {
+            throw WorkspaceError("Enter an absolute Claude config directory or a path starting with ~/.")
+        }
+        let id = UUID()
+        let defaultHome = root.appending(path: "claude-accounts").appending(path: id.uuidString.lowercased()).path
+        let path = claudeAccountHome(home.isEmpty ? defaultHome : home)
+        try checkClaudeHome(path, for: nil)
+        let provider = Provider.claudeAccount(id)
+        var updated = workspace
+        var preferences = updated.providers ?? [:]
+        preferences[provider.rawValue] = ProviderPreferences(displayName: name, homePath: path)
+        updated.providers = preferences
+        try persist(updated)
+        checkAgents()
+        return provider
+    }
+
+    private func claudeAccountHome(_ path: String) -> String {
+        let expanded = (path as NSString).expandingTildeInPath
+        let url = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded)
+            : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(expanded)
+        return url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    func claudeSignInCommand(for provider: Provider) -> String? {
+        guard provider.isNamedClaudeAccount, let home = workspace.preferences(for: provider).homePath,
+              let status = agentStatuses[provider], let executable = status.executablePath, executable.hasPrefix("/"),
+              let unset = status.signInUnsetEnv,
+              unset.allSatisfy({ $0.range(of: #"\A[A-Z_][A-Z_0-9]*\z"#, options: .regularExpression) != nil })
+        else { return nil }
+        func quote(_ value: String) -> String {
+            let escaped = value.map { character in
+                switch character {
+                case "'": "'\"'\"'"
+                case "\\": "'\"\\\\\"'"
+                default: String(character)
+                }
+            }.joined()
+            return "'" + escaped + "'"
+        }
+        let environment = unset.flatMap { ["-u", $0] }
+        return (["/usr/bin/env"] + environment + [quote("CLAUDE_CONFIG_DIR=" + home), quote(executable), "auth", "login"])
+            .joined(separator: " ")
+    }
+
+    private func checkClaudeHome(_ path: String, for provider: Provider?) throws {
+        let profiles = [.claude] + workspace.namedClaudeAccounts
+        guard !profiles.contains(where: { other in
+            guard other != provider, let configured = workspace.preferences(for: other).homePath else { return false }
+            return claudeAccountHome(configured) == path
+        }) else {
+            throw WorkspaceError("That config directory is already assigned to a Claude account.")
+        }
+    }
+
+    func removeClaudeAccount(_ provider: Provider) throws {
+        guard provider.isNamedClaudeAccount, var preferences = workspace.providers,
+              preferences[provider.rawValue] != nil else { return }
+        let used = workspace.model.provider == provider
+            || workspace.commitWriting?.writerModel?.provider == provider
+            || workspace.pullRequestGuide?.model?.provider == provider
+            || workspace.delegatedTasks?.contains(where: { $0.model.provider == provider }) == true
+            || workspace.projects.contains { project in
+                project.modelOverride?.provider == provider || project.conversations.contains {
+                    $0.modelSelection?.provider == provider || $0.historyModel?.provider == provider
+                }
+            }
+        guard !used else {
+            throw WorkspaceError("This Claude account is in use. Turn it off to hide it from new threads.")
+        }
+        var updated = workspace
+        preferences[provider.rawValue] = nil
+        updated.providers = preferences
+        updated.favoriteModels?.removeAll { $0.account == provider.rawValue }
+        updated.dismissedResumeCompaction?.removeAll { $0 == provider.rawValue }
+        try persist(updated)
+        agentStatuses[provider] = nil
+        modelCatalog[provider] = nil
+        modelThinkingLevels[provider] = nil
+        refreshLimitsIfRequested()
+    }
+
     func updateProviderPreferences(_ provider: Provider, _ change: (inout ProviderPreferences) -> Void) throws {
         let previous = workspace.preferences(for: provider)
         var next = previous
         change(&next)
-        let stored = next.normalized(enabledByDefault: provider.isEnabledByDefault)
+        var stored = next.normalized(enabledByDefault: provider.isEnabledByDefault)
+        if provider.isNamedClaudeAccount {
+            guard let home = previous.homePath else { throw WorkspaceError("This Claude account is unavailable.") }
+            stored.homePath = home
+            stored.displayName = stored.displayName ?? previous.displayName
+        } else if provider == .claude, let home = stored.homePath, home != previous.homePath {
+            try checkClaudeHome(claudeAccountHome(home), for: provider)
+        }
         guard stored != previous.normalized(enabledByDefault: provider.isEnabledByDefault) else { return }
         var updated = workspace
         var all = updated.providers ?? [:]
@@ -3838,6 +3931,8 @@ final class WorkspaceModel: ObservableObject {
                 agentStatuses[provider] = nil
                 if next.isEnabled { checkAgents() }
             }
+            refreshLimitsIfRequested()
+        } else if next.displayName != previous.displayName {
             refreshLimitsIfRequested()
         }
         // Turning a provider off or on can move a thread that has not started to another model.
@@ -3899,7 +3994,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     /// Every instance in Settings › Providers' order: the agents, then Pi's rows.
-    var instanceOrder: [Provider] { Provider.agentInstances + piInstances }
+    var instanceOrder: [Provider] { workspace.agentProviders + piInstances }
 
     /// The instances the default models use: for new threads, each project, commit messages and pull requests.
     private var defaultModelProviders: [Provider] {
@@ -4008,11 +4103,13 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func agentProbe(_ provider: Provider) -> AgentProbeRequest.Agent {
-        .init(provider, runtime: agentRuntime(for: provider) ?? workspace.preferences(for: provider).agentRuntime)
+        let preferences = workspace.preferences(for: provider)
+        return .init(provider, runtime: agentRuntime(for: provider) ?? preferences.agentRuntime,
+                     displayName: preferences.displayName)
     }
 
     private var enabledAgentProbes: [AgentProbeRequest.Agent] {
-        Provider.agentInstances.filter { workspace.preferences(for: $0).isEnabled }.map(agentProbe)
+        workspace.agentProviders.filter { workspace.preferences(for: $0).isEnabled }.map(agentProbe)
     }
 
     /// Checks Codex, Claude and GitHub Copilot's programs: installed, version, sign-in and models.
@@ -4205,7 +4302,7 @@ final class WorkspaceModel: ObservableObject {
     /// Codex, Claude and GitHub Copilot as the pickers offer them: each agent whose program was found, on the
     /// model it reports as its default.
     private var offeredAgents: [ModelSettings] {
-        Provider.agentInstances.compactMap { provider in
+        workspace.agentProviders.compactMap { provider in
             guard let status = agentStatuses[provider], status.installed else { return nil }
             let model = status.models.first(where: { $0.isDefault == true })?.id ?? status.models.first?.id
             return ModelSettings(provider: provider, model: model ?? provider.defaultModel)
@@ -5814,7 +5911,7 @@ final class WorkspaceModel: ObservableObject {
     private func agentRuntime(for provider: Provider) -> AgentRuntime? {
         guard provider.isAgent else { return nil }
         var runtime = workspace.preferences(for: provider).agentRuntime
-        if provider == .claude { runtime.idleCompaction = workspace.idleCompactionMode(for: provider).rawValue }
+        if provider.isClaude { runtime.idleCompaction = workspace.idleCompactionMode(for: provider).rawValue }
         if runtime.serverUrl != nil {
             runtime.serverPassword = try? readCredential(AgentRuntime.serverPasswordAccount(provider))
         }
@@ -8359,7 +8456,7 @@ extension WorkspaceModel {
                 return DelegationCapabilities.Model(id: id, label: native?.name ?? modelCatalog[provider]?[id] ?? id,
                                                    options: options)
             }
-            return .init(providerInstanceId: provider.rawValue, driverKind: provider.isAgent ? provider.rawValue : "pi",
+            return .init(providerInstanceId: provider.rawValue, driverKind: provider.agentDriverID ?? "pi",
                          label: provider.instanceTitle(displayName: preferences.displayName), models: models,
                          runtimeModes: ToolPermission.offered(by: provider).map(\.delegationMode),
                          interactionModes: provider.supportsPlanMode ? [.default, .plan] : [.default])
@@ -9100,7 +9197,7 @@ extension WorkspaceModel {
         result.child = .init(environmentId: address.environmentId, threadId: child.uuidString,
                              label: task.title, link: delegationLink(task))
         // As orchestrator_capabilities names this app's drivers.
-        result.driverKind = task.model.provider.isAgent ? task.model.provider.rawValue : "pi"
+        result.driverKind = task.model.provider.agentDriverID ?? "pi"
         return result
     }
 
@@ -10110,11 +10207,11 @@ extension WorkspaceModel {
     func compactBeforeSendTokens(at date: Date) -> Int? {
         guard let thread = conversation, !thread.archived, thread.isDraft != true, phase == .ready,
               !operationsInProgress, canUseQueue, queueEdit == nil, pendingToolApproval == nil,
-              pendingAgentQuestion == nil, connectedModel?.provider == .claude,
-              (try? effectiveModel.validated())?.provider == .claude, !freshSessionThreads.contains(thread.id),
-              !resumeCompactionDismissed(for: .claude) else { return nil }
+              pendingAgentQuestion == nil, let provider = connectedModel?.provider, provider.isClaude,
+              effectiveModel.provider == provider, !freshSessionThreads.contains(thread.id),
+              !resumeCompactionDismissed(for: provider) else { return nil }
         return IdleCompaction.returnTokens(record: threadContextRecords[thread.id],
-                                           mode: workspace.idleCompactionMode(for: .claude), now: date)
+                                           mode: workspace.idleCompactionMode(for: provider), now: date)
     }
 
     /// Whether the open thread's next message keeps its full history (the composer's Keep).
@@ -10157,7 +10254,7 @@ extension WorkspaceModel {
     /// IdleCompactionService). A turn that failed, stopped or was itself a `/compact` waits for none.
     private func armIdleCompaction(_ key: ThreadKey, history: [ChatMessage], completed: Bool, provider: Provider?) {
         cancelIdleCompaction(key.threadID)
-        guard completed, provider == .claude, workspace.idleCompactionMode(for: .claude) == .beforeCacheExpires,
+        guard completed, let provider, provider.isClaude, workspace.idleCompactionMode(for: provider) == .beforeCacheExpires,
               let prompt = history.last(where: { $0.role == .user }),
               !IdleCompaction.isCommand(prompt.text, attachments: prompt.attachments?.count ?? 0) else { return }
         idleCompactionTimers[key.threadID] = Task { [weak self] in
@@ -10179,11 +10276,12 @@ extension WorkspaceModel {
     /// When the thread compacts before its cache expires, checked again each time the timer wakes: the mode may have
     /// changed, the thread may be archived, settled or snoozed, and work may have started or be waiting in it.
     private func idleCompactionWindow(_ key: ThreadKey) -> DateInterval? {
-        guard workspace.idleCompactionMode(for: .claude) == .beforeCacheExpires,
-              workspace.preferences(for: .claude).isEnabled,
-              let project = workspace.projects.first(where: { $0.id == key.projectID && $0.detached != true }),
+        guard let project = workspace.projects.first(where: { $0.id == key.projectID && $0.detached != true }),
               let thread = project.conversations.first(where: { $0.id == key.threadID }), thread.isDraft != true
         else { return nil }
+        let provider = modelSettings(for: thread, in: project).provider
+        guard provider.isClaude, workspace.preferences(for: provider).isEnabled,
+              workspace.idleCompactionMode(for: provider) == .beforeCacheExpires else { return nil }
         let id = thread.id
         let open = openThreadKey == key
         let running = turnStatus(of: id) != nil || parkedTurns[id] != nil || idleCompactionStarts.contains(id) ||
@@ -10201,7 +10299,7 @@ extension WorkspaceModel {
                 thread.automationRun?.stage == .waitingForApproval,
             pendingMergeBack: thread.contextTransfers?.contains { $0.status == .pending } == true,
             backgroundWork: providerSubagents(of: id).contains { $0.providerSubagent?.isWorking == true },
-            onClaude: (try? modelSettings(for: thread, in: project).validated())?.provider == .claude)
+            onClaude: threadContextRecords[id]?.provider == provider)
         return IdleCompaction.cacheExpiryWindow(record: threadContextRecords[id], state: state, now: now())
     }
 
@@ -10213,7 +10311,8 @@ extension WorkspaceModel {
               let thread = project.conversations.first(where: { $0.id == key.threadID }) else { return }
         if key == openThreadKey {
             guard connectedThread == key, let process, canStartQueuedMessage, queuedMessages.isEmpty,
-                  connectedModel?.provider == .claude, connectedModel == (try? effectiveModel.validated()) else { return }
+                  connectedModel?.provider.isClaude == true,
+                  connectedModel == (try? effectiveModel.validated()) else { return }
             try? beginTurn(IdleCompaction.command, using: process, idleCompaction: .beforeCacheExpires)
             return
         }

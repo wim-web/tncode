@@ -4,6 +4,77 @@ import XCTest
 /// Codex, Claude and GitHub Copilot run on their own program through agent-worker.mjs, as T3 Code runs them.
 @MainActor
 final class AgentProviderTests: XCTestCase {
+    func testProviderSetupTargetsTheSelectedClaudeAccount() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"claude","model":"claude-opus-5-5"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.terminate() }
+        let work = try model.addClaudeAccount(name: "Work Claude", homePath: "")
+
+        model.openSettings(.model, provider: work)
+
+        XCTAssertEqual(model.settingsRequest?.page, .model)
+        XCTAssertEqual(model.settingsRequest?.destination.provider, work)
+        XCTAssertEqual(model.effectiveModel.provider, .claude)
+    }
+
+    func testClaudeAccountsKeepSeparateStatusAndOpenTheThreadOnTheSelectedAccount() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"claude","model":"claude-opus-5-5"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let folder = fixture.root.resolvingSymlinksInPath()
+        let workHome = folder.appending(path: "work").path
+        let main = try model.addClaudeAccount(name: "Personal Claude", homePath: "")
+        let mainHome = try XCTUnwrap(model.workspace.preferences(for: main).homePath)
+        XCTAssertTrue(mainHome.hasPrefix(folder.appending(path: "claude-accounts").path + "/"))
+        let work = try model.addClaudeAccount(name: "Work Claude", homePath: workHome)
+        XCTAssertThrowsError(try model.addClaudeAccount(name: "Duplicate", homePath: workHome + "/."))
+
+        fixture.worker.emit(.statusDone)
+        let request = try XCTUnwrap(fixture.worker.commands.first as? AgentProbeRequest)
+        XCTAssertEqual(request.agents.filter { $0.provider.isNamedClaudeAccount }.map(\.home), [mainHome, workHome])
+        let opus = Provider.claude.defaultModel
+        for provider in [main, work] {
+            let status = """
+            {"type":"agentStatus","provider":"\(provider.rawValue)","installed":true,"auth":"authenticated",
+             "supportsLimits":true,"executablePath":"/opt/bin/claude","signInUnsetEnv":["ANTHROPIC_API_KEY"],
+             "models":[{"id":"\(opus)","name":"Opus"}]}
+            """
+            fixture.worker.emit(try JSONDecoder().decode(PiEvent.self, from: Data(status.utf8)))
+        }
+        fixture.worker.emit(.statusDone)
+        XCTAssertEqual(model.limitsProviders, [main, work])
+        XCTAssertEqual(model.claudeSignInCommand(for: work),
+                       "/usr/bin/env -u ANTHROPIC_API_KEY 'CLAUDE_CONFIG_DIR=\(workHome)' '/opt/bin/claude' auth login")
+
+        model.connect()
+        fixture.worker.emit(.ready([]))
+        let scope = try XCTUnwrap(model.draftProjectScope)
+        let accounts = model.composerModelProviders()
+        XCTAssertEqual(accounts.filter { $0.provider.isNamedClaudeAccount }.map(\.title), ["Personal Claude", "Work Claude"])
+        let workModel = try XCTUnwrap(accounts.first { $0.provider == work }?.options.first)
+        XCTAssertTrue(model.chooseComposerModel(workModel, in: scope))
+        let open = try XCTUnwrap(fixture.worker.commands.first as? OpenConversation)
+        XCTAssertEqual(open.config?.provider, work)
+        XCTAssertEqual(open.runtime?.home, workHome)
+        XCTAssertEqual(open.runtime?.idleCompaction, IdleCompactionMode.standard.rawValue)
+        fixture.worker.emit(.ready([]))
+        model.draft = "Hello Claude"
+        model.send()
+        XCTAssertEqual(model.conversation?.historyModel?.provider, work)
+        XCTAssertTrue(model.composerModelProviders().first { $0.provider == main }?.locked == true)
+        XCTAssertThrowsError(try model.removeClaudeAccount(work))
+        try model.removeClaudeAccount(main)
+
+        let index = fixture.root.appending(path: WorkspaceStore.indexName)
+        let saved = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: index))
+        XCTAssertEqual(saved.activeProject?.conversations.first?.historyModel?.provider, work)
+        XCTAssertEqual(saved.namedClaudeAccounts, [work])
+        XCTAssertEqual(saved.preferences(for: work).homePath, workHome)
+        XCTAssertEqual(saved.model.provider, .claude)
+    }
+
     func testAgentThreadsOpenOnTheAgentWorkerWithTheirRuntimeAndNeedNoKey() throws {
         let fixture = try AgentFixture(model: #"{"provider": "codex", "model": "gpt-6.2-sol", "thinkingLevel": "high"}"#,
                                        providers: #"{"codex": {"binaryPath": "/opt/bin/codex", "launchArgs": "-c a=1", "homePath": "~/.codex-work"}}"#)
