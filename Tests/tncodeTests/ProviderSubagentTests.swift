@@ -216,11 +216,16 @@ final class ProviderSubagentTests: XCTestCase {
         worker.finish(prompt, reply: "Audit started.")
         XCTAssertEqual(model.backgroundSubagents(of: fixture.parentID).map(\.id), [second.id])
 
-        // Opening the subagent shows its conversation without starting an agent of its own.
+        // Opening the subagent shows its conversation without starting an agent of its own. The parent's agent stays
+        // while its subagent works, so leaving the parent does not interrupt it; the agent going away does.
         let workers = fixture.workers.count
         model.selectConversation(child.id, in: fixture.projectID)
         XCTAssertEqual(fixture.workers.count, workers)
         XCTAssertEqual(model.messages.map(\.text), ["Audit them", "Looking at tests", "Stopped early"])
+        XCTAssertEqual(model.panelThread(second.id)?.thread.providerSubagent?.status, .running)
+        XCTAssertFalse(worker.closed)
+        let exit = try XCTUnwrap(worker.onClose)
+        exit()
         XCTAssertEqual(model.panelThread(second.id)?.thread.providerSubagent?.status, .interrupted)
 
         // Both are saved with the workspace, with their state, and the first with its conversation.
