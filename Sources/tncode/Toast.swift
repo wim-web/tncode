@@ -74,6 +74,10 @@ final class ToastCenter: ObservableObject {
     func add(_ kind: ToastKind?, title: String, description: String? = nil, link: ToastLink? = nil,
              timeout: TimeInterval? = nil, threadID: UUID? = nil, hideCopyButton: Bool = false,
              id: UUID? = nil) -> UUID {
+        if kind == .error || kind == .warning {
+            DiagnosticLog.shared.note(.error, "Toast: " + [title, description].compactMap { $0 }.joined(separator: " — "),
+                                      thread: threadID)
+        }
         if let id, let index = toasts.firstIndex(where: { $0.id == id }) {
             var toast = toasts[index]
             toast.kind = kind

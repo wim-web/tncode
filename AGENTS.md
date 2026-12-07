@@ -24,6 +24,34 @@
 
 `NSWindow` や `NSPanel` を作るテスト、`finishLaunching()` を呼ぶテストは、テスト関数の最初の行で `try requireTestDesktop()` を呼ぶ（`Tests/tncodeTests/TestDesktop.swift`）。ウィンドウを作るヘルパーや fixture の初期化でも、ウィンドウより前に呼ぶ。ウィンドウを画面の外に置いても、キーの入力先、シート、メニュー、ポップオーバー、子ウィンドウはユーザーの画面とキーボードに届く。`TNCODE_DESIGN_SNAPSHOTS` 用のオフスクリーン描画だけは `DesignSnapshotSession.open()` を使う。
 
+## 固まった・重い・動きがおかしいという報告を調べるとき
+
+tncode は自分のしたことを、データフォルダの `diagnostics` に残す（正式版は `~/.tncode/diagnostics`、Dev 版は `~/.tncode-dev/diagnostics`）。まずここを読む。ファイルを読むだけなので、実機テストの決まりには当たらない。
+
+| 置き場所 | 中身 |
+| --- | --- |
+| `log.ndjson`（あふれた分は `log.previous.ndjson`） | アプリがしたことを起きた順に 1 行ずつ。起動と終了、開いたスレッド、ヘルパー（`agent-worker.mjs` など）の起動・届いた出来事・送った指示の型名・stderr・終了コード、動いているヘルパーが何に CPU を使っているか（1 分ごと）、画面に出したエラー、メインスレッドの応答の遅れ、見張りが気づいたこと。起きたときに書くので、固まっても強制終了しても残る |
+| `reports/<日時>-<理由>/` | その時点の記録。`sample.txt` はアプリの全スレッドのスタック（macOS の `sample`）、`processes.txt` はアプリが起動したエージェントとそのコマンドの一覧（CPU、経過時間）、`report.json` は理由とログの直近の行 |
+| `running.json` | アプリが動いている間だけある。残っていれば、前回は強制終了かクラッシュ |
+
+レポートの理由は 4 つ。`manual` 以外はアプリが自分で保存する。
+
+- `unresponsive`: メインスレッドが 5 秒応答しない
+- `sluggish`: メインスレッドが直近 30 秒のうち 10 秒、CPU コアの半分以上を使っている（入力がもたつくとき）
+- `busy`: アプリが 30 秒続けて CPU コア 1 つ分を使い切っている（どのスレッドでも）
+- `manual`: Help メニューの「診断レポートを保存」。上のどれにも当たらないのに動きがおかしいときの、最後の手段
+
+読み方。
+
+- `report.json` に `lasted` がないレポートは、治る前にアプリが終了された（強制終了を含む）
+- `log.ndjson` の `thread` はスレッドの ID。`count` と `until` は、同じ出来事が続いた回数と最後の時刻
+- 返答が来ないスレッドは、ログをそのスレッドの ID で絞る。`was sent SendPrompt` のあと `sent finished …` がなければターンは終わっていない。その間に `is working: … most of it in <コマンド>` があればそのコマンドを実行中、`has gone quiet` のあと何もなければ待ったまま、`exited …` や `stderr:` があればヘルパーが落ちている
+- `The main thread took over a quarter of a second to answer.`（と `over a second`）は、5 秒に満たない引っかかり。スタックは残らないが、いつ引っかかったかはわかる
+- `The run before this one … did not quit normally.` の行は、前回が強制終了かクラッシュだったことを示す。macOS のクラッシュレポートがあれば、そのパスも同じ行にある
+- 見張りはメインスレッドの外で動く。メインスレッドが止まっていてもレポートは保存される
+
+新しい処理を足すときは、あとから追えるように `DiagnosticLog.shared.note` で残す。ヘルパーに送る指示は型名だけを書き、中身（プロンプトや鍵）は書かない。
+
 ## ルールと強制手段
 
 | ルール | 強制手段 |
@@ -33,6 +61,7 @@
 | `.keyDown` 監視は `WindowKeyMonitor` を経由して `T3PopupStack` を守る | `Sources/tncode/WindowKeyMonitor.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
 | 文字のフォントは `t3Font`・`t3CodeFont`・`t3BodyText`・`t3GlyphFont`・`T3Typography` を通し、設定の Typography（ファミリーとサイズ）に従わせる。`.font(.system(...))`、`.font(.caption)` などや `NSFont.systemFont(ofSize:)` を直接使わない | `Sources/tncode/T3Typography.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
 | チャットの遅延スタック（トランスクリプト、サイドチャット、スレッドパネル）の行では、選択できる文字を `SelectableTranscriptText` で出す。SwiftUI の `.textSelection(.enabled)` は使わない。行に重なる AppKit のテキストフィールドと遅延スタックが互いのレイアウトを無効にし続け、メインスレッドが空かずキー入力が遅れる | `Sources/tncode/SelectableTranscriptText.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI）。オフスクリーンでは `TypingLayoutTests`（`TNCODE_DESIGN_SNAPSHOTS`）が行を調べる |
+| ヘルパーの stderr と終了コード、画面に出したエラーを捨てずに診断ログへ残す。ヘルパーに送る指示は型名だけを残す | `PiJSONProcess`・`ToastCenter`・`WorkspaceModel.error` が `DiagnosticLog` に書く。`DiagnosticsTests` で検証する |
 | `Localization/ja.lproj/Localizable.strings` に構文誤り・重複・書式指定子不一致・未訳キーを残さない | `scripts/check-repo.mjs`（`plutil -lint`・重複・書式・`Sources/tncode` 照合、`verify-headless.mjs` / CI） |
 | デバイス設定の変更検出とリセットは所有者ごとの単一テーブルから導く | `AppearanceSettings.defaultSettings` / `Workspace.deviceDefaultSettings` / `SettingsView.localDeviceSettings` + `AppearanceSettingsTests` |
 | 編集中の下書きは開いた時点のサイドバー表示とタイトルを保ち、最初の送信で行を表示する | `WorkspaceModel` が `OpenDraftListing` を保持し、サイドバーの両レイアウトとキーボード移動に同じ表示判定を使う。`ComposerDraftTests` で検証する |

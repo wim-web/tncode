@@ -79,6 +79,10 @@ struct TncodeApp: App {
         let model = WorkspaceModel(root: root, keychainService: keychainService,
                                    appBuild: override == nil ? AppBuild.current() : nil)
         model.remoteDelegationClient = LinkedDelegationClient(root: root)
+        let diagnostics = AppDiagnostics(root: root, app: AppDiagnostics.describe())
+        model.diagnostics = diagnostics
+        // A verification run keeps the record but shows no toast its scenario does not expect.
+        if override != nil { diagnostics.onEvent = nil }
         _model = StateObject(wrappedValue: model)
         let appearanceDefaults = override == nil ? .standard : UserDefaults(suiteName: "dev.tncode.appearance.\(scope)")
         _appearance = StateObject(wrappedValue: AppearanceSettings(defaults: appearanceDefaults))
@@ -218,6 +222,8 @@ struct TncodeApp: App {
             Button("Show Welcome", action: model.openWelcome)
                 .accessibilityIdentifier("show-welcome-menu")
                 .disabled(!model.canOpenWelcome || model.showingSettings || model.showingWelcome)
+            Button("Save Diagnostic Report", action: model.saveDiagnosticReport)
+                .accessibilityIdentifier("save-diagnostic-report-menu")
         }
     }
 
@@ -239,6 +245,7 @@ final class WorkspaceApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // SwiftUI can present the window before routing the URL that launched it.
         finishedLaunching = true
+        model?.diagnostics?.start()
         model?.appUpdater.start()
     }
 
@@ -260,6 +267,7 @@ final class WorkspaceApplicationDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         model?.terminate()
+        model?.diagnostics?.stop()
         // Last, once the workers are stopped: the helper waits for this process to exit before it swaps the app.
         model?.appUpdater.launchPendingInstall()
     }

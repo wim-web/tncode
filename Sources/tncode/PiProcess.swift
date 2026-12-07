@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import os
 
 struct ChatMessage: Codable, Equatable, Identifiable {
     enum Role: String, Codable { case user, assistant }
@@ -466,6 +467,28 @@ protocol PiConnection: AnyObject {
     func close()
 }
 
+/// One field of a line a helper wrote that is no event the app knows: only a text field is read.
+private struct DiagnosticLineField: Decodable {
+    let text: String?
+
+    init(from decoder: Decoder) throws {
+        text = try? decoder.singleValueContainer().decode(String.self)
+    }
+}
+
+extension PiEvent: DiagnosticSummarizing {
+    /// The events that replace what a thread shows say how much they carry.
+    var diagnosticSummary: String? {
+        switch self {
+        case let .ready(messages, _, _): "ready with \(messages.count) messages"
+        case let .history(messages): "history with \(messages.count) messages"
+        case let .finished(_, messages, error, _):
+            "finished with \(messages.count) messages" + (error == nil ? "" : " and an error")
+        default: nil
+        }
+    }
+}
+
 typealias PiProcess = PiJSONProcess<PiEvent>
 
 extension PiJSONProcess: PiConnection where Event == PiEvent {}
@@ -475,6 +498,11 @@ final class PiJSONProcess<Event: Decodable> {
     private let child = Process()
     private let input = Pipe()
     private let output = Pipe()
+    private let errors = Pipe()
+    /// The helper's name in the diagnostic log, such as `agent-worker.mjs [4242]`.
+    private let source: String
+    private let thread: UUID?
+    private let closing = OSAllocatedUnfairLock(initialState: false)
     var onEvent: ((Event) -> Void)?
     var onClose: (() -> Void)?
 
@@ -534,8 +562,40 @@ final class PiJSONProcess<Event: Decodable> {
         child.environment?[ThreadServerDiscovery.threadVariable] = thread?.uuidString
         child.standardInput = input
         child.standardOutput = output
-        child.standardError = FileHandle.nullDevice
-        try child.run()
+        // The diagnostic log keeps what the helper says is wrong and how it ends: neither reaches the app otherwise.
+        child.standardError = errors
+        let log = DiagnosticLog.shared
+        let name = arguments.last.map { URL(fileURLWithPath: $0).lastPathComponent } ?? executable.lastPathComponent
+        self.thread = thread
+        child.terminationHandler = { [closing] process in
+            let end = process.terminationReason == .uncaughtSignal ? "was ended by signal \(process.terminationStatus)"
+                : "exited with status \(process.terminationStatus)"
+            let asked = closing.withLock { $0 } ? " after the app closed it" : " on its own"
+            log.note(.helper, "\(name) [\(process.processIdentifier)] \(end)\(asked).", thread: thread)
+            log.setHelper(nil, pid: process.processIdentifier)
+        }
+        do {
+            try child.run()
+        } catch {
+            log.note(.helper, "\(name) could not start: \(error.localizedDescription)", thread: thread)
+            throw error
+        }
+        let source = "\(name) [\(child.processIdentifier)]"
+        self.source = source
+        log.note(.helper, "\(source) started in \(cwd).", thread: thread)
+        log.setHelper(.init(source: source, thread: thread), pid: child.processIdentifier)
+        // One that is already gone was taken off the list before it was put on.
+        if !child.isRunning { log.setHelper(nil, pid: child.processIdentifier) }
+        let errorOutput = DiagnosticErrorOutput(source: source, thread: thread, log: log)
+        errors.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                errorOutput.finish()
+                return
+            }
+            errorOutput.append(data)
+        }
 
         let reader = output.fileHandleForReading
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -552,24 +612,47 @@ final class PiJSONProcess<Event: Decodable> {
                 while let newline = unread.firstIndex(of: 10) {
                     line.append(contentsOf: unread[..<newline])
                     if let event = try? decoder.decode(Event.self, from: line) {
+                        // Noted here, off the main thread: the log shows what arrived even when nothing handles it.
+                        log.note(.helper, "\(source) sent \(Self.name(of: event)).", thread: thread, repeats: true)
                         DispatchQueue.main.async { [weak self] in self?.onEvent?(event) }
+                    } else if line.contains(where: { $0 > 32 }) {
+                        log.note(.helper, "\(source) wrote a line the app does not read\(Self.kind(of: line)).",
+                                 thread: thread, repeats: true)
                     }
                     line.removeAll()
                     unread = unread[(newline + 1)...]
                 }
                 line.append(contentsOf: unread)
             }
+            log.note(.helper, "\(source) closed its output.", thread: thread)
             DispatchQueue.main.async { [weak self] in self?.onClose?() }
         }
+    }
+
+    /// What the diagnostic log calls an event: what it says of itself, or the name of its case.
+    private nonisolated static func name(of event: Event) -> String {
+        if let summary = (event as? any DiagnosticSummarizing)?.diagnosticSummary { return summary }
+        return Mirror(reflecting: event).children.first?.label ?? String(describing: event)
+    }
+
+    /// The `type` of a line that is JSON but no event the app knows, for the diagnostic log.
+    private nonisolated static func kind(of line: Data) -> String {
+        guard let type = (try? JSONDecoder().decode([String: DiagnosticLineField].self, from: line))?["type"]?.text else {
+            return ""
+        }
+        return ": \(type.prefix(80))"
     }
 
     func send(_ command: any Encodable) throws {
         var data = try JSONEncoder().encode(command)
         data.append(10)
+        // The command's type only: commands carry prompts and keys.
+        DiagnosticLog.shared.note(.helper, "\(source) was sent \(type(of: command)).", thread: thread, repeats: true)
         try input.fileHandleForWriting.write(contentsOf: data)
     }
 
     func close() {
+        closing.withLock { $0 = true }
         onEvent = nil
         onClose = nil
         try? input.fileHandleForWriting.close()

@@ -579,6 +579,16 @@
 /* PiProcess.swift */
 "App resources are missing." = "アプリのリソースが見つかりません。";
 
+/* AppDiagnostics.swift (WorkspaceModel shows these) */
+"Recording what tncode is doing…" = "tncode の動作を記録しています…";
+"Diagnostic report saved" = "診断レポートを保存しました";
+"Show report" = "レポートを表示";
+"Could not save the diagnostic report" = "診断レポートを保存できませんでした";
+"A diagnostic report was saved." = "診断レポートを保存しました。";
+"tncode stopped responding for %lld seconds" = "tncode が %lld 秒間応答しませんでした";
+"tncode is keeping the processor busy" = "tncode が CPU を使い続けています";
+"tncode stopped responding before it last quit" = "前回、tncode は応答しなくなったまま終了しました";
+
 /* TncodeApp.swift */
 "Dismiss" = "閉じる";
 "Your draft couldn’t be saved" = "下書きを保存できませんでした";
@@ -593,6 +603,7 @@
 "Usage…" = "使用量…";
 "Browser Settings…" = "ブラウザー設定…";
 "Show Welcome" = "ようこそページを表示";
+"Save Diagnostic Report" = "診断レポートを保存";
 "Add Project…" = "プロジェクトを追加…";
 "New Thread" = "新しいスレッド";
 "New Thread (⌘N)" = "新しいスレッド (⌘N)";

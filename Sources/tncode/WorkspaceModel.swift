@@ -787,7 +787,49 @@ final class WorkspaceModel: ObservableObject {
 
     var error: String? {
         get { errorNotice?.message }
-        set { errorNotice = newValue.map { ErrorNotice(threadID: conversation?.id, message: $0) } }
+        set {
+            if let newValue { DiagnosticLog.shared.note(.error, "Error shown: \(newValue)", thread: conversation?.id) }
+            errorNotice = newValue.map { ErrorNotice(threadID: conversation?.id, message: $0) }
+        }
+    }
+
+    /// Help > Save Diagnostic Report: what the app is doing over the next few seconds, for trouble it cannot notice
+    /// itself, such as typing that lags or a reply that never comes.
+    func saveDiagnosticReport() {
+        guard let diagnostics else { return }
+        let toast = toasts.add(.loading, title: String(localized: "Recording what tncode is doing…"))
+        diagnostics.saveReport { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case let .success(folder):
+                toasts.add(.success, title: String(localized: "Diagnostic report saved"), description: folder.path,
+                           link: ToastLink(title: String(localized: "Show report"), url: folder), timeout: 0, id: toast)
+            case let .failure(error):
+                toasts.add(.error, title: String(localized: "Could not save the diagnostic report"),
+                           description: ToastCenter.describe(error), id: toast)
+            }
+        }
+    }
+
+    /// Says that a report was saved, once the app can say it. One about not responding stays until it is closed,
+    /// since nobody may have been looking when it passed.
+    private func showDiagnostics(_ event: AppDiagnostics.Event) {
+        func link(_ folder: URL?) -> ToastLink? {
+            folder.map { ToastLink(title: String(localized: "Show report"), url: $0) }
+        }
+        let saved = String(localized: "A diagnostic report was saved.")
+        switch event {
+        case let .recovered(seconds, report):
+            toasts.add(.warning, title: String(localized: "tncode stopped responding for \(seconds) seconds"),
+                       description: report == nil ? nil : saved, link: link(report), timeout: 0,
+                       id: Self.diagnosticToasts[.unresponsive])
+        case let .busy(report):
+            toasts.add(.warning, title: String(localized: "tncode is keeping the processor busy"),
+                       description: saved, link: link(report), timeout: 10, id: Self.diagnosticToasts[.busy])
+        case let .previousRunStoppedResponding(report):
+            toasts.add(.warning, title: String(localized: "tncode stopped responding before it last quit"),
+                       description: saved, link: link(report), timeout: 0, id: Self.diagnosticToasts[.unresponsive])
+        }
     }
 
     func dismissError(_ notice: ErrorNotice) {
@@ -832,6 +874,11 @@ final class WorkspaceModel: ObservableObject {
     var remoteDelegationClient: (any RemoteDelegationClient)? {
         didSet { if recoveredDelegation { resumeRemoteDelegations() } }
     }
+    /// The app's own record of trouble. The app sets it; tests run without one.
+    var diagnostics: AppDiagnostics? {
+        didSet { diagnostics?.onEvent = { [weak self] in self?.showDiagnostics($0) } }
+    }
+    private static let diagnosticToasts: [TroubleDetector.Kind: UUID] = [.unresponsive: UUID(), .busy: UUID()]
     private var appToolApprovals: [String: CheckedContinuation<Bool, Never>] = [:]
     private var pullRequestWatchLoop: Task<Void, Never>?
     private var pollingPullRequests = false
@@ -5726,6 +5773,7 @@ final class WorkspaceModel: ObservableObject {
         resetConnection(keepingThread: keepingThread, keepingRepository: reopening)
         guard let store, let project, let conversation, let directory = workingDirectory else { return }
         if !keepingThread {
+            DiagnosticLog.shared.note(.thread, "Opened the thread.", thread: conversation.id)
             error = parkedErrors.removeValue(forKey: conversation.id)
             if workspaceViewed { markTurnEndSeen(conversation.id) }
             if let parked = parkedTurns[conversation.id],
@@ -6167,6 +6215,7 @@ final class WorkspaceModel: ObservableObject {
     func hasBackgroundTurn(_ threadID: UUID) -> Bool { parkedTurns[threadID] != nil }
 
     private func connectionFailed(_ message: String) {
+        DiagnosticLog.shared.note(.error, "The thread's agent connection failed: \(message)", thread: connectedThread?.threadID)
         if let pending = pendingThreadLink, pending.worker === process { rejectPendingThreadLink(message) }
         let interruptedTurn = phase.isRunning ? connectedThread : nil
         if let thread = connectedThread {
