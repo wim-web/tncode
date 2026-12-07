@@ -78,6 +78,98 @@ export function claudePromptCacheTtlMs(cacheCreation) {
 
 
 /**
+ * The background shells of one Claude Code process, as T3 Code's ClaudeAdapterV2 keeps its pending background tasks:
+ * the `local_bash` tasks of background_tasks_changed, which lists them all, and of the task_started and
+ * task_notification around each. A shell a Monitor call started is a monitor. Each is labelled with its description,
+ * else its command. `report` gets [{ id, kind: "command" | "monitor", label, startedAt }] whenever they change.
+ */
+export function claudeBackgroundTasks(report, clock = Date.now) {
+  // The Bash and Monitor calls, by tool use, and the shells they started, by task: the last 64 of each, as T3 keeps.
+  const calls = new Map();
+  const shells = new Map();
+  let tasks = new Map();
+  let reported = "[]";
+
+  function remember(map, key, value) {
+    map.set(key, value);
+    for (const oldest of map.keys()) {
+      if (map.size <= 64) break;
+      map.delete(oldest);
+    }
+  }
+
+  function task(id, description) {
+    const previous = tasks.get(id);
+    const call = calls.get(shells.get(id)?.toolUseId);
+    const text = typeof description === "string" && description.trim() ? description.trim()
+      : shells.get(id)?.description || call?.command || previous?.label || "";
+    return {
+      id, kind: call?.tool === "Monitor" ? "monitor" : previous?.kind ?? "command", label: text.slice(0, 500),
+      startedAt: previous?.startedAt ?? clock(),
+    };
+  }
+
+  function flush() {
+    const list = Array.from(tasks.values()).sort((a, b) => a.startedAt - b.startedAt);
+    const json = JSON.stringify(list);
+    if (json === reported) return;
+    reported = json;
+    report(list);
+  }
+
+  function receive(message) {
+    if (message?.type === "assistant" && !message.parent_tool_use_id) {
+      for (const block of Array.isArray(message.message?.content) ? message.message.content : []) {
+        if (block?.type !== "tool_use" || !["Bash", "Monitor"].includes(block.name) || typeof block.id !== "string") continue;
+        const command = typeof block.input?.command === "string" ? block.input.command.trim() : "";
+        remember(calls, block.id, { tool: block.name, command });
+      }
+      return;
+    }
+    if (message?.type !== "system") return;
+    const id = message.task_id;
+    if (message.subtype === "background_tasks_changed") {
+      if (!Array.isArray(message.tasks)) return;
+      const next = new Map();
+      for (const entry of message.tasks) {
+        if (entry?.task_type !== "local_bash" || entry.ambient === true || typeof entry.task_id !== "string" ||
+            !entry.task_id) continue;
+        next.set(entry.task_id, task(entry.task_id, entry.description));
+      }
+      tasks = next;
+    } else if (typeof id !== "string" || !id) {
+      return;
+    } else if (message.subtype === "task_started") {
+      if (message.task_type !== "local_bash" || message.ambient === true || message.skip_transcript === true) return;
+      remember(shells, id, {
+        toolUseId: typeof message.tool_use_id === "string" ? message.tool_use_id : undefined,
+        description: typeof message.description === "string" ? message.description.trim() : "",
+      });
+      if (message.is_backgrounded !== true) return;
+      tasks.set(id, task(id, message.description));
+    } else if (message.subtype === "task_updated") {
+      const status = message.patch?.status;
+      if (["completed", "failed", "killed"].includes(status)) tasks.delete(id);
+      else if (message.patch?.is_backgrounded === true && shells.has(id)) tasks.set(id, task(id, message.patch.description));
+      else return;
+    } else if (message.subtype === "task_notification") {
+      tasks.delete(id);
+    } else {
+      return;
+    }
+    flush();
+  }
+
+  /** The process ended, and its shells with it. */
+  function clear() {
+    tasks = new Map();
+    flush();
+  }
+
+  return { receive, clear };
+}
+
+/**
  * Opens a thread on Claude Code (see agent-worker.mjs for the AgentSession contract). `overrides` replaces the SDK's
  * `query` and `resolveSettings`, `findAgent` and `programVersion` in tests; the app never passes it.
  */
@@ -118,6 +210,8 @@ export async function open(options, overrides = {}) {
   let resumedIdleAge;
   // Claude's own subagents (its Agent tool), each a child thread in tncode, as T3 Code's ClaudeAdapterV2 tracks them.
   const subagents = createClaudeSubagents(host, { parentModel: model, resolveModel: claudeModelID, activityLabel });
+  // Its background shells and monitors, which the app shows while they run.
+  const backgroundTasks = claudeBackgroundTasks((tasks) => host.backgroundTasks?.(tasks), clock);
 
   function launchSetup() {
     setup ??= readLaunchSetup(launch, { cwd, userHome });
@@ -321,8 +415,11 @@ export async function open(options, overrides = {}) {
         if (message?.type === "result" && message.subtype !== "success" &&
             message.errors?.some((error) => String(error).startsWith(missingConversation))) handle.missing = true;
         trackContext(message);
-        // Every subagent frame counts, also those of a background subagent that outlives the turn.
-        if (live === handle || current?.live === handle) subagents.receive(message);
+        // Every subagent and background task frame counts, also those of one that outlives the turn.
+        if (live === handle || current?.live === handle) {
+          subagents.receive(message);
+          backgroundTasks.receive(message);
+        }
         if (current?.live === handle) receive(current, message);
       }
     } catch (error) {
@@ -330,8 +427,9 @@ export async function open(options, overrides = {}) {
     } finally {
       handle.ended = true;
       handle.input.close();
-      // Claude Code's subagents end with its process: stopped by tncode, or lost with it.
+      // Claude Code's subagents and background tasks end with its process: stopped by tncode, or lost with it.
       if (handle.answered) subagents.settleWorking(handle.closing ? "cancelled" : "failed");
+      backgroundTasks.clear();
       if (handle.stderr.includes(missingConversation)) handle.missing = true;
       if (live === handle) live = undefined;
       if (current?.live === handle && !current.stopping) current.finish({ error: endedError(handle) });

@@ -98,6 +98,24 @@ test("the agent's own subagents reach the app as child thread events, and Stop r
   worker.close();
 });
 
+test("the agent's background shells reach the app with only the fields it reads", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID()));
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "background" });
+  await worker.next((event) => event.type === "finished");
+  assert.deepEqual(worker.events.filter((event) => event.type === "backgroundTasks"), [
+    { type: "backgroundTasks", tasks: [
+      { id: "build", kind: "command", label: "npm run build", startedAt: 1_000 },
+      { id: "watch", kind: "monitor", label: "tail -f log" },
+    ] },
+    { type: "backgroundTasks", tasks: [] },
+  ]);
+  worker.close();
+});
+
 test("the agent's context readings reach the app once each, with only real counts", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));

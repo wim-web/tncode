@@ -43,7 +43,7 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //                         promptCacheExpiresAt? } | undefined), contextCompaction(afterTokens?, { beforeTokens?,
 //                         idleAge? }?), contextWindow(model, tokens), resumeCompactionDismissed(),
 //                         subagent(state), subagentMessage({ nativeId, id, role, text }), subagentActivity({ nativeId,
-//                         text }) }
+//                         text }), backgroundTasks([{ id, kind: "command" | "monitor", label, startedAt }]) }
 //                       contextUsage reports how full the thread's context is whenever the agent says, also between
 //                       turns; undefined means the agent's session started over without its context.
 //                       contextCompaction reports a finished compaction and the tokens it left, when counted
@@ -52,7 +52,8 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //                       a model's window the agent read, for later threads. resumeCompactionDismissed says the user
 //                       chose Don't ask again at Claude's resume prompt.
 //                       The subagent calls report the agent's own subagents, each a child thread in the app
-//                       (provider-subagents.mjs)
+//                       (provider-subagents.mjs). backgroundTasks reports every background shell of the agent that
+//                       runs now, also between turns; startedAt is in milliseconds since 1970
 // AgentSession:
 //   supportsImages      whether turns accept PNG and JPEG images
 //   skills?             the agent's skills for the folder: [{ name, path?, description?, shortDescription?, scope?,
@@ -273,6 +274,9 @@ async function open(command) {
           emit({ type: "subagentActivity", nativeId, text: text.slice(0, 280) });
         }
       },
+      backgroundTasks: (tasks) => {
+        if (connected && Array.isArray(tasks)) emit({ type: "backgroundTasks", tasks: backgroundTaskList(tasks) });
+      },
     },
   });
   if (!connected) {
@@ -353,6 +357,17 @@ function subagentUpdate(state) {
     if (Number.isFinite(state[key]) && state[key] > 0) update[key] = state[key];
   }
   return update;
+}
+
+/** An agent's background shells, with only the fields the app reads. */
+function backgroundTaskList(tasks) {
+  return tasks.slice(0, 50).flatMap((task) => {
+    if (!validNativeID(task?.id) || !["command", "monitor"].includes(task.kind)) return [];
+    const label = typeof task.label === "string" ? task.label.trim().slice(0, 500) : "";
+    return [{
+      id: task.id, kind: task.kind, label, ...(Number.isFinite(task.startedAt) && task.startedAt > 0 && { startedAt: task.startedAt }),
+    }];
+  });
 }
 
 /** The model options in the thread's settings: string and boolean values by option id. */

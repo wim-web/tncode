@@ -74,6 +74,17 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
         host.subagentActivity({ nativeId: "task-1", text: "rg open" });
         return { text: "delegated" };
       }
+      if (word === "background") {
+        // The worker passes on the shells the app can show and drops the rest.
+        host.backgroundTasks([
+          { id: "build", kind: "command", label: " npm run build ", startedAt: 1_000, secret: "x" },
+          { id: "watch", kind: "monitor", label: "tail -f log", startedAt: -1 },
+          { id: "", kind: "command", label: "no id" },
+          { id: "agent", kind: "subagent", label: "Explore" },
+        ]);
+        host.backgroundTasks([]);
+        return { text: "started" };
+      }
       if (word === "which-session") return { text: current };
       if (word === "idle-mode") return { text: String(runtime.idleCompaction) };
       if (word === "dismiss") {

@@ -222,6 +222,8 @@ final class WorkspaceModel: ObservableObject {
     private var workingSubagentThreads: Set<UUID> = []
     /// Each working provider subagent's latest line of progress, by child thread.
     @Published private(set) var liveSubagentProgress: [UUID: String] = [:]
+    /// The background shells each thread's agent runs now (T3 Code's pending background tasks), by thread.
+    @Published private(set) var agentBackgroundTasks: [UUID: [AgentBackgroundTask]] = [:]
     /// The provider subagents their parent's agent can stop now (Claude Code's stop_task), by child thread.
     @Published private(set) var stoppableSubagents: Set<UUID> = []
     let fileSaves = WorkspaceFileSaves()
@@ -1384,7 +1386,10 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func shutdown(keepingQueue: Bool = false) {
-        if let thread = connectedThread?.threadID, process != nil { settleProviderSubagents(of: thread) }
+        if let thread = connectedThread?.threadID, process != nil {
+            settleProviderSubagents(of: thread)
+            setBackgroundTasks([], of: thread)
+        }
         cancelPullRequestCalls(for: connectedThread?.threadID)
         cancelDelegationCalls(for: connectedThread?.threadID)
         cancelAutomationCalls(for: connectedThread?.threadID)
@@ -5665,6 +5670,8 @@ final class WorkspaceModel: ObservableObject {
             receiveProviderSubagentMessage(message, parent: turn.thread)
         case let .subagentActivity(nativeID, text):
             receiveProviderSubagentActivity(nativeID: nativeID, text: text, parent: turn.thread)
+        case let .backgroundTasks(tasks):
+            setBackgroundTasks(tasks, of: id)
         case let .agentQuestion(request):
             guard turn.phase == .running, request.scope.turnID == turn.turnID, request.scope.threadID == id,
                   !request.questions.isEmpty || request.secret != nil, turn.question == nil else { return }
@@ -5722,6 +5729,7 @@ final class WorkspaceModel: ObservableObject {
         if let error { failAutomation(turn.thread, message: error) }
         turn.worker.close()
         settleProviderSubagents(of: threadID)
+        setBackgroundTasks([], of: threadID)
         backgroundTurns[threadID] = nil
         turnStartTimes[threadID] = nil
         idleCompactionStarts.remove(threadID)
@@ -6027,6 +6035,8 @@ final class WorkspaceModel: ObservableObject {
             if let parent = connectedThread { receiveProviderSubagentMessage(message, parent: parent) }
         case let .subagentActivity(nativeID, text):
             if let parent = connectedThread { receiveProviderSubagentActivity(nativeID: nativeID, text: text, parent: parent) }
+        case let .backgroundTasks(tasks):
+            if let thread = connectedThread?.threadID { setBackgroundTasks(tasks, of: thread) }
         case let .agentQuestion(request):
             guard phase == .running, request.scope.turnID == activeTurnID,
                   request.scope.threadID == conversation?.id,
@@ -9441,6 +9451,18 @@ extension WorkspaceModel {
         }
         let delegated = delegatedTasks(for: threadID).filter { $0.parentMessageID == turn && !delegationStatus($0).isTerminal }
         return natives.count + delegated.count
+    }
+
+    /// The background shells the open thread's agent runs now, such as Claude's `run_in_background` commands: the
+    /// working row says they run, and so does the composer once the turn ended.
+    func backgroundTasks(of threadID: UUID) -> [AgentBackgroundTask] {
+        guard conversation?.id == threadID else { return [] }
+        return agentBackgroundTasks[threadID] ?? []
+    }
+
+    private func setBackgroundTasks(_ tasks: [AgentBackgroundTask], of threadID: UUID) {
+        guard (agentBackgroundTasks[threadID] ?? []) != tasks else { return }
+        agentBackgroundTasks[threadID] = tasks.isEmpty ? nil : tasks
     }
 
     /// The agent's own subagents still at work after the open thread's turn ended, such as Claude's background

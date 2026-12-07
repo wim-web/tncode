@@ -400,6 +400,42 @@ test("background builds keep the Claude turn open for completion replies and app
   assert.deepEqual(await turnOf(session, "continue now"), { text: "continue" });
 });
 
+test("Claude's background shells and monitors reach the app while they run, as T3 Code's pending background tasks", async (t) => {
+  const sdk = fakeClaudeSdk({
+    async onPrompt(record, message) {
+      record.emit(
+        toolUse(message.uuid, ["Bash", { command: "npm run build", description: "Build the app" }],
+          ["Monitor", { command: "tail -f server.log" }]),
+        // The list comes before the task's own start, and leaves out housekeeping and subagents.
+        { type: "system", subtype: "background_tasks_changed", tasks: [
+          { task_id: "build", task_type: "local_bash", description: "Build the app" },
+          { task_id: "watcher", task_type: "local_bash", description: "watch", ambient: true },
+          { task_id: "agent", task_type: "local_agent", description: "Explore" },
+        ] },
+        { type: "system", subtype: "task_started", task_id: "build", run_id: "build-run", task_type: "local_bash",
+          tool_use_id: "tool_0", description: "Build the app", is_backgrounded: true },
+        { type: "system", subtype: "task_started", task_id: "monitor", run_id: "monitor-run", task_type: "local_bash",
+          tool_use_id: "tool_1", description: "", is_backgrounded: true },
+        ...reply(message.uuid, "Building."), result(message.uuid));
+      await new Promise(setImmediate);
+      record.emit({ type: "system", subtype: "task_notification", task_id: "build", run_id: "build-run", status: "completed" },
+        { type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "monitor", task_type: "local_bash", description: "" }] });
+      await new Promise(setImmediate);
+      record.emit(result([], { origin: { kind: "task-notification", runId: "build-run" }, result: "Built." }));
+    },
+  });
+  const host = Object.assign(fakeHost(), { background: [] });
+  host.backgroundTasks = (tasks) => host.background.push(tasks);
+  const { session } = await openClaude(t, sdk, { host, clock: () => 1_000 });
+  assert.deepEqual(await turnOf(session, "build"), { text: "Building.\n\nBuilt." });
+  const build = { id: "build", kind: "command", label: "Build the app", startedAt: 1_000 };
+  const monitor = { id: "monitor", kind: "monitor", label: "tail -f server.log", startedAt: 1_000 };
+  assert.deepEqual(host.background, [[build], [build, monitor], [monitor]]);
+  // They end with Claude Code's process.
+  await session.close();
+  assert.deepEqual(host.background.at(-1), []);
+});
+
 test("Stop can interrupt Claude after its foreground reply while a shell is still running", async (t) => {
   const foreground = Promise.withResolvers();
   const sdk = fakeClaudeSdk({

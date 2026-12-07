@@ -4625,6 +4625,7 @@ struct WorkspaceView: View {
     private var workingRow: some View {
         let since = model.conversation.flatMap { model.workingSince($0.id) }
         let awaited = model.conversation.map { model.subagentsAwaited(in: $0.id) } ?? 0
+        let background = model.conversation.map { model.backgroundTasks(of: $0.id) } ?? []
         return TranscriptStreamReader(stream: model.stream) { stream in
             // Read here, in the reader's body, so a new activity updates the row.
             let activity = stream.activity
@@ -4642,12 +4643,16 @@ struct WorkspaceView: View {
                     }
                     .fixedSize()
                     if model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
-                        // T3 Code says what the turn waits on while its subagents work.
+                        // T3 Code says what the turn waits on while its subagents work, and which background
+                        // commands run.
                         Group {
                             if awaited == 1 {
                                 Text("Waiting on a subagent")
                             } else if awaited > 1 {
                                 Text("Waiting on \(awaited) subagents")
+                            } else if !background.isEmpty {
+                                Text(verbatim: Self.backgroundWorkTitle(subagents: [], tasks: background))
+                                    .accessibilityIdentifier("transcript-working-background")
                             } else if !activity.isEmpty {
                                 Text(verbatim: activity)
                             }
@@ -4815,15 +4820,17 @@ struct WorkspaceView: View {
         return max(0, composerCardTop - WorkspaceLayout.headerHeight - 24 - ComposerShoulder.overlap)
     }
 
-    /// The banners attached above the composer card (T3 Code's ComposerBannerStack): an extension's status text and
-    /// the fresh session `/clear` armed.
+    /// The banners attached above the composer card (T3 Code's ComposerBannerStack): the background work still running
+    /// after the turn, an extension's status text and the fresh session `/clear` armed.
     @ViewBuilder
     private func composerBanners(_ thread: Conversation) -> some View {
-        let background = model.backgroundSubagents(of: thread.id)
-        if !background.isEmpty {
-            ComposerBanner(icon: .glyph(.bot), title: Self.backgroundSubagentsTitle(background))
+        let subagents = model.backgroundSubagents(of: thread.id)
+        let tasks = model.phase.isRunning ? [] : model.backgroundTasks(of: thread.id)
+        if !subagents.isEmpty || !tasks.isEmpty {
+            ComposerBanner(icon: .glyph(subagents.isEmpty ? .terminal : .bot),
+                           title: Self.backgroundWorkTitle(subagents: subagents, tasks: tasks))
                 .padding(.horizontal, ComposerShoulder.inset)
-                .accessibilityIdentifier("composer-background-subagents")
+                .accessibilityIdentifier("composer-background-work")
         }
         if !model.extensionStatuses.isEmpty {
             ComposerBanner(icon: .text("▸"),
@@ -4841,13 +4848,35 @@ struct WorkspaceView: View {
         }
     }
 
-    /// T3 Code's background work banner for subagents: "Running · {title}" for one, "Running {n} subagents" for more.
-    static func backgroundSubagentsTitle(_ subagents: [Conversation]) -> String {
-        guard subagents.count == 1, let only = subagents.first else {
-            return String(localized: "Running \(subagents.count) subagents")
+    /// T3 Code's background work title (backgroundWorkSummary): "Running · {label}" for one subagent, command or
+    /// monitor, and "Running {groups}" for more, such as "Running 1 subagent and 2 commands".
+    static func backgroundWorkTitle(subagents: [Conversation], tasks: [AgentBackgroundTask]) -> String {
+        let commands = tasks.filter { $0.kind == .command }
+        let monitors = tasks.filter { $0.kind == .monitor }
+        if subagents.count + tasks.count == 1 {
+            if let only = subagents.first {
+                let label = ThreadLineage.subagentTitle(only.displayTitle).trimmingCharacters(in: .whitespaces)
+                return label.isEmpty ? String(localized: "Running a subagent") : String(localized: "Running · \(label)")
+            }
+            guard let only = tasks.first else { return "" }
+            let label = only.label.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            if !label.isEmpty { return String(localized: "Running · \(label)") }
+            return only.kind == .monitor ? String(localized: "Running a monitor") : String(localized: "Running a command")
         }
-        let label = ThreadLineage.subagentTitle(only.displayTitle).trimmingCharacters(in: .whitespaces)
-        return label.isEmpty ? String(localized: "Running a subagent") : String(localized: "Running · \(label)")
+        var groups: [String] = []
+        if !subagents.isEmpty {
+            groups.append(subagents.count == 1 ? String(localized: "1 subagent") : String(localized: "\(subagents.count) subagents"))
+        }
+        if !commands.isEmpty {
+            groups.append(commands.count == 1 ? String(localized: "1 command") : String(localized: "\(commands.count) commands"))
+        }
+        if !monitors.isEmpty {
+            groups.append(monitors.count == 1 ? String(localized: "1 monitor") : String(localized: "\(monitors.count) monitors"))
+        }
+        guard let last = groups.last else { return "" }
+        let listed = groups.count == 1 ? last
+            : String(localized: "\(groups.dropLast().joined(separator: ", ")) and \(last)")
+        return String(localized: "Running \(listed)")
     }
 
     /// A line Pi added to the turn, as T3 Code's work log shows a system notice.

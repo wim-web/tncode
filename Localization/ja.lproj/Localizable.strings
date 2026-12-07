@@ -3209,7 +3209,14 @@
 "Waiting on %lld subagents" = "%lld 個のサブエージェントを待っています";
 "Running a subagent" = "サブエージェントを実行中";
 "Running · %@" = "実行中 · %@";
-"Running %lld subagents" = "%lld 個のサブエージェントを実行中";
+"Running a command" = "コマンドを実行中";
+"Running a monitor" = "モニターを実行中";
+"Running %@" = "%@ を実行中";
+"1 command" = "1 個のコマンド";
+"%lld commands" = "%lld 個のコマンド";
+"1 monitor" = "1 個のモニター";
+"%lld monitors" = "%lld 個のモニター";
+"%@ and %@" = "%@、%@";
 "Servers" = "サーバー";
 "server.owner.agent" = "エージェント";
 "Open in the browser panel. ⌘-click for your browser." = "ブラウザーパネルで開きます。⌘-click で自分のブラウザーで開きます。";
