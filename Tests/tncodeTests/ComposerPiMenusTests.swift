@@ -143,6 +143,29 @@ final class ComposerPiMenusTests: XCTestCase {
         XCTAssertEqual(editor.draftText, "See  ")
     }
 
+    func testTypingAfterThreadMentionKeepsComposerTextColor() throws {
+        let link = ThreadLink(workspaceID: UUID(), root: FileManager.default.temporaryDirectory,
+                              projectID: UUID(), threadID: UUID())
+        let mention = ComposerThreadMention.text(title: "Login", link: link.text)
+        let field = ComposerTextField.Field()
+        field.font = T3Typography().promptNSFont
+        let color = NSColor.white
+        field.textColor = color
+        let editor = ComposerTextField.Editor()
+        editor.owner = field
+        editor.string = "@login"
+        editor.textColor = color
+        editor.setSelectedRange(NSRange(location: 6, length: 0))
+
+        XCTAssertTrue(editor.replaceCommand(in: NSRange(location: 0, length: 6), with: mention + " "))
+        editor.insertNewlineIgnoringFieldEditor(nil)
+        editor.insertText("モックが見えない", replacementRange: editor.selectedRange())
+
+        XCTAssertEqual(editor.draftText, "\(mention) \nモックが見えない")
+        let text = editor.attributedString()
+        XCTAssertEqual(text.attribute(.foregroundColor, at: text.length - 1, effectiveRange: nil) as? NSColor, color)
+    }
+
     func testHashMenuReadsPullRequestsAfterAPauseAndExplainsAnEmptyList() async throws {
         let menu = ComposerCommandMenu()
         XCTAssertEqual(open(menu, "#").emptyText, String(localized: "Pull requests are not available for this project."))
