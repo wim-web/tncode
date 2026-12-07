@@ -6,6 +6,7 @@ import CoreGraphics
 enum LucideGlyph: String, CaseIterable, Sendable {
     case arrowLeft = "arrow-left"
     case arrowRight = "arrow-right"
+    case arrowRightLeft = "arrow-right-left"
     case arrowUp = "arrow-up"
     case arrowUpLeft = "arrow-up-left"
     case arrowUpRight = "arrow-up-right"
@@ -134,6 +135,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         switch self {
         case .arrowLeft: [.path("m12 19-7-7 7-7"), .path("M19 12H5")]
         case .arrowRight: [.path("M5 12h14"), .path("m12 5 7 7-7 7")]
+        case .arrowRightLeft: [.path("m16 3 4 4-4 4"), .path("M20 7H4"), .path("m8 21-4-4 4-4"), .path("M4 17h16")]
         case .arrowUp: [.path("m5 12 7-7 7 7"), .path("M12 19V5")]
         case .arrowUpLeft: [.path("M7 17V7h10"), .path("M17 17 7 7")]
         case .arrowUpRight: [.path("M7 7h10v10"), .path("M7 17 17 7")]

@@ -148,7 +148,7 @@ test("the model is always set, an effort the model lacks is left alone, and an u
   assert.deepEqual(seen.notices, [["warning", "GitHub Copilot does not offer retired-model, so it uses its default model."]]);
 });
 
-test("an existing thread loads its Copilot session without its replay, and a failed load starts a new one", async (t) => {
+test("an existing thread loads its Copilot session without its replay, and a failed load starts a new one for the history", async (t) => {
   const fake = fakeCopilot(t);
   const { seen, host } = fakeHost();
   const agent = await openCopilot(t, fake, { session: "saved-1", host });
@@ -159,13 +159,21 @@ test("an existing thread loads its Copilot session without its replay, and a fai
   const reply = await turn(agent, "say hi");
   assert.deepEqual([reply.text, reply.error], ["ok", undefined]);
 
+  assert.equal(agent.lostSession, false);
+
+  // As T3 Code's resume fallback, the new session's first prompt carries the thread's history from the worker.
   const failing = fakeCopilot(t, { FAKE_ACP_LOAD: "fail" });
   const other = fakeHost();
-  await openCopilot(t, failing, { session: "gone-1", host: other.host });
+  const recovered = await openCopilot(t, failing, { session: "gone-1", host: other.host });
   assert.equal(failing.params("session/load").length, 1);
   assert.equal(failing.params("session/new").length, 1);
   assert.deepEqual(other.seen.saved, ["fake-session-1"]);
-  assert.deepEqual(other.seen.notices.map(([level]) => level), ["warning"]);
+  assert.deepEqual(other.seen.notices, []);
+  assert.equal(recovered.lostSession, true);
+  await recovered.prepare();
+  assert.equal(failing.params("session/new").length, 1, "an open session needs no start before the turn");
+  assert.equal((await turn(recovered, "say hi")).text, "ok");
+  assert.equal(recovered.lostSession, false);
 });
 
 test("a fresh session restarts Copilot on a new session for the next turn", async (t) => {
@@ -177,6 +185,10 @@ test("a fresh session restarts Copilot on a new session for the next turn", asyn
   assert.equal((await turn(agent, "say hi")).text, "ok");
   await agent.freshSession();
   assert.equal(readings.at(-1), undefined);
+  // The worker's prepare starts the new session before the turn's prompt is put together.
+  await agent.prepare();
+  assert.equal(fake.params("session/new").length, 1);
+  assert.equal(agent.lostSession, false);
   assert.equal((await turn(agent, "say hi")).text, "ok");
   assert.equal(fake.params("session/load").length, 1);
   assert.equal(fake.params("session/new").length, 1);

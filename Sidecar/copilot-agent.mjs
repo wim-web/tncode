@@ -243,8 +243,16 @@ export async function open(options) {
   let run;
   let approvals = Promise.resolve();
   let warnedModel = false;
+  // T3 Code's resume fallback: Copilot could not load the saved session, so the new one gets the thread's history
+  // from the worker with its first prompt.
+  let lost = false;
+  // A start that failed while the worker prepared the turn, which the turn then reports.
+  let startFailure;
 
-  const session = { supportsImages: false, turn, freshSession, close };
+  const session = {
+    supportsImages: false, turn, freshSession, close, prepare,
+    get lostSession() { return lost; },
+  };
   // Copilot's own subagents (its task tool), each a child thread in tncode, as T3 Code's copilotAcp.ts routes them.
   const subagents = createCopilotSubagents(host, { activityLabel });
 
@@ -297,8 +305,7 @@ export async function open(options) {
   }
 
   function reopenFailed() {
-    host.notice?.("warning",
-      "GitHub Copilot could not reopen this thread's session, so it continues in a new one without the earlier context.");
+    lost = true;
   }
 
   async function create(next, servers) {
@@ -448,11 +455,23 @@ export async function open(options) {
       : permissionOption(options, "reject_once"));
   }
 
+  // Starts Copilot again before the worker puts the prompt together, so a session it could not load is known then.
+  // Returns nothing when Copilot is already up.
+  function prepare() {
+    if (run || closed || (conn && !conn.rpc.stopped && !restart)) return undefined;
+    return connect().catch((error) => { startFailure = error; });
+  }
+
   async function turn({ text, images = [], onText, onActivity, signal }) {
     if (run) return { text: "", error: "GitHub Copilot is still answering." };
     const state = {
       reply: "", tools: new Map(), onText, onActivity, signal: signal ?? new AbortController().signal,
     };
+    if (startFailure) {
+      const error = startFailure;
+      startFailure = undefined;
+      return { text: "", error: error?.message || "GitHub Copilot could not start." };
+    }
     if (!conn || conn.rpc.stopped || restart) {
       try {
         await connect();
@@ -471,6 +490,7 @@ export async function open(options) {
     // Foreground idle can precede a shell's completion and Copilot's follow-up (github/copilot-cli#5293).
     const answered = active.rpc.call("session/prompt", { sessionId: active.sessionId, prompt })
       .then((result) => ({ result }), (error) => ({ error }));
+    lost = false;
     let cancelTimer;
     const cancel = () => {
       void active.rpc.notify("session/cancel", { sessionId: active.sessionId }).catch(() => {});
@@ -515,6 +535,8 @@ export async function open(options) {
     if (run || closed) return;
     sessionId = undefined;
     restart = true;
+    lost = false;
+    startFailure = undefined;
     host.contextUsage?.(undefined);
   }
 

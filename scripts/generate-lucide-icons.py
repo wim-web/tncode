@@ -17,6 +17,7 @@ import sys
 ICONS = [
     "arrow-left",
     "arrow-right",
+    "arrow-right-left",
     "arrow-up",
     "arrow-up-left",
     "arrow-up-right",

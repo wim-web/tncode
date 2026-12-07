@@ -3329,6 +3329,7 @@
 "%@ %@ → %@ tokens" = "%1$@ %2$@ → %3$@ トークン";
 "Context compacted %@ → %@ tokens" = "コンテキストを圧縮しました (%1$@ → %2$@ トークン)";
 "Context compaction" = "コンテキストの圧縮";
+"Context handoff" = "コンテキストの引き継ぎ";
 "Compact and send" = "圧縮して送信";
 "Keep" = "維持";
 "Compact" = "圧縮";
