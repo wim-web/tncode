@@ -147,6 +147,33 @@ final class AutomationTests: XCTestCase {
         XCTAssertTrue(model.automationTasks.isEmpty)
     }
 
+    func testScheduleTurnedOffInToolApprovalsSavesWithoutAskingWhileDeleteStillAsks() async throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        model.connect()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        worker.emit(.ready([]))
+        try model.updateToolApproval(.saveScheduledTask, asks: false)
+        model.draft = "Schedule the daily report"
+        model.send()
+        let turn = try XCTUnwrap(worker.prompts.last?.turnID)
+        let create = try worker.call(.save, thread: fixture.foreground, turn: turn, arguments: [
+            "prompt": "Write a report", "schedule": ["type": "fixed_time", "timeOfDay": "09:00", "timeZone": "Asia/Tokyo"]
+        ])
+        try await waitFor { worker.reply(create) != nil }
+        XCTAssertNil(worker.reply(create)?.error)
+        XCTAssertNil(model.pendingToolApproval)
+        let task = try XCTUnwrap(model.automationTasks.first)
+
+        let delete = try worker.call(.delete, thread: fixture.foreground, turn: turn,
+                                     arguments: ["scheduledTaskId": task.id.uuidString])
+        try await waitFor { model.pendingToolApproval?.requestID == delete.uuidString }
+        model.respond(to: delete.uuidString, with: .decline)
+        try await waitFor { worker.reply(delete) != nil }
+        XCTAssertEqual(model.automationTasks.count, 1)
+    }
+
     func testRecurringSchedulesSkipMissedSlotsAndRespectWeekdays() throws {
         let clock = ISO8601DateFormatter()
         let friday = try XCTUnwrap(clock.date(from: "2026-01-02T00:01:00Z"))

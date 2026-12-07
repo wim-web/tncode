@@ -30,7 +30,7 @@ struct KeybindingsSettingsView: View {
     var body: some View {
         let allRows = store.rows(sendShortcut: sendShortcut)
         let rows = KeybindingRow.filter(allRows, query: query)
-        VStack(alignment: .leading, spacing: 32) {
+        SettingsColumnLayout(spacing: 32) {
             SettingsSection("Keybindings") {
                 toolbar
             }
@@ -229,6 +229,7 @@ private struct KeybindingGroupsList: View, Equatable {
     }
 
     var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
         let groups = KeybindingGroup.groups(for: rows)
         var seen = Set<KeybindingCommand>()
         // Each command's first row, which settings search scrolls to.
@@ -237,32 +238,28 @@ private struct KeybindingGroupsList: View, Equatable {
             SettingsSection {
                 Text("No keybindings match your search.")
                     .t3Font(size: 14)
-                    .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
+                    .foregroundStyle(palette.mutedForeground)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 48)
                     .accessibilityIdentifier("keybindings-empty")
             }
         } else {
-            // Its own stack: behind `.equatable()` the sections would otherwise be drawn over each other.
-            VStack(alignment: .leading, spacing: 32) {
+            // Its own column: behind `.equatable()` the sections would otherwise be drawn over each other.
+            SettingsColumnLayout(spacing: 32) {
                 ForEach(groups) { group in
                     SettingsSection(group.title) {
-                        // Lazy: only rows near the visible part of the page are built. A command's first row is
-                        // identified by its search anchor, so settings search can scroll to it before it is built.
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Self.items(group.rows, anchored: anchored)) { item in
-                                let row = item.row
-                                VStack(spacing: 0) {
-                                    if item.index > 0 { SettingsDivider() }
-                                    KeybindingSettingsRow(
-                                        row: row, allRows: allRows, highlighted: item.isAnchor && target == row.command,
-                                        stacked: stacked,
-                                        save: { actions.save($0, row) },
-                                        reset: { actions.reset(row) }, unassign: { actions.unassign(row) },
-                                        remove: { actions.remove(row) })
-                                        // A saved change makes a new row with fresh drafts.
-                                        .id(row.id)
-                                }
+                        ForEach(Self.items(group.rows, anchored: anchored)) { item in
+                            let row = item.row
+                            SettingsColumnLayout(spacing: 0) {
+                                if item.index > 0 { SettingsDivider() }
+                                KeybindingSettingsRow(
+                                    row: row, allRows: allRows, highlighted: item.isAnchor && target == row.command,
+                                    stacked: stacked, palette: palette,
+                                    save: { actions.save($0, row) },
+                                    reset: { actions.reset(row) }, unassign: { actions.unassign(row) },
+                                    remove: { actions.remove(row) })
+                                    // A saved change makes a new row with fresh drafts.
+                                    .id(row.id)
                             }
                         }
                     }
@@ -294,6 +291,7 @@ private struct KeybindingSettingsRow: View {
     let allRows: [KeybindingRow]
     let highlighted: Bool
     let stacked: Bool
+    let palette: T3Palette
     let save: (KeybindingRule) -> Void
     let reset: () -> Void
     let unassign: () -> Void
@@ -304,16 +302,15 @@ private struct KeybindingSettingsRow: View {
     @State private var whenValid = true
     @State private var hovering = false
     @State private var menuOpen = false
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
 
-    init(row: KeybindingRow, allRows: [KeybindingRow], highlighted: Bool, stacked: Bool,
+    init(row: KeybindingRow, allRows: [KeybindingRow], highlighted: Bool, stacked: Bool, palette: T3Palette,
          save: @escaping (KeybindingRule) -> Void, reset: @escaping () -> Void, unassign: @escaping () -> Void,
          remove: @escaping () -> Void) {
         self.row = row
         self.allRows = allRows
         self.highlighted = highlighted
         self.stacked = stacked
+        self.palette = palette
         self.save = save
         self.reset = reset
         self.unassign = unassign
@@ -330,43 +327,18 @@ private struct KeybindingSettingsRow: View {
     }
 
     var body: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-                             : AnyLayout(HStackLayout(alignment: .center, spacing: 32))
-        layout {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    // The command's name as a tooltip, set up only on the row under the pointer.
-                    if hovering {
-                        title(palette).help(Text(verbatim: row.command.rawValue))
-                    } else {
-                        title(palette)
-                    }
-                    Color.clear.frame(width: 20, height: 20)
+        Group {
+            if stacked {
+                VStack(alignment: .leading, spacing: 12) {
+                    rowText
+                    rowControls
                 }
-                .frame(minHeight: 20)
-                if row.isUnassigned && !dirty {
-                    Text("No keyboard shortcut assigned. Click Unassigned to set one.")
-                        .t3Font(size: 12)
-                        .foregroundStyle(palette.mutedForeground)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    KeybindingWhenRow(
-                        expression: whenExpression, value: whenDraft,
-                        editLabel: String(localized: "Edit when clause for \(row.command.title)"),
-                        identifier: "keybinding-when-\(row.id)", hoverable: hovering,
-                        change: { whenDraft = $0 }, validity: { whenValid = $0 })
+            } else {
+                HStack(alignment: .center, spacing: 32) {
+                    rowText
+                    rowControls
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 6) {
-                KeybindingConflictWarning(labels: conflicts)
-                rowMenu
-                    .opacity(hovering || menuOpen ? 1 : 0)
-                keyControl
-                    .padding(.trailing, -6)
-            }
-            .fixedSize(horizontal: !stacked, vertical: false)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -379,7 +351,46 @@ private struct KeybindingSettingsRow: View {
         .accessibilityIdentifier("keybinding-row-\(row.command.rawValue)")
     }
 
-    private func title(_ palette: T3Palette) -> some View {
+    private var rowText: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                // The command's name as a tooltip, set up only on the row under the pointer.
+                if hovering {
+                    title.help(Text(verbatim: row.command.rawValue))
+                } else {
+                    title
+                }
+                Color.clear.frame(width: 20, height: 20)
+            }
+            .frame(minHeight: 20)
+            if row.isUnassigned && !dirty {
+                Text("No keyboard shortcut assigned. Click Unassigned to set one.")
+                    .t3Font(size: 12)
+                    .foregroundStyle(palette.mutedForeground)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                KeybindingWhenRow(
+                    expression: whenExpression, value: whenDraft,
+                    editLabel: String(localized: "Edit when clause for \(row.command.title)"),
+                    identifier: "keybinding-when-\(row.id)", palette: palette, hoverable: hovering,
+                    change: { whenDraft = $0 }, validity: { whenValid = $0 })
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var rowControls: some View {
+        HStack(spacing: 6) {
+            KeybindingConflictWarning(labels: conflicts)
+            rowMenu
+                .opacity(hovering || menuOpen ? 1 : 0)
+            keyControl
+                .padding(.trailing, -6)
+        }
+        .fixedSize(horizontal: !stacked, vertical: false)
+    }
+
+    private var title: some View {
         HStack(spacing: 8) {
             Text(verbatim: row.command.title)
                 .t3Font(size: 14, weight: .medium)
@@ -403,7 +414,7 @@ private struct KeybindingSettingsRow: View {
             .accessibilityIdentifier("keybinding-save-\(row.id)")
         }
         if showsPill {
-            KeybindingPill(shortcut: row.isUnassigned ? nil : row.binding.shortcut, hoverable: hovering) {
+            KeybindingPill(shortcut: row.isUnassigned ? nil : row.binding.shortcut, palette: palette, hoverable: hovering) {
                 recording = true
             }
                 .accessibilityLabel(Text(String(localized: "Edit shortcut for \(row.command.title): \(row.isUnassigned ? String(localized: "Unassigned") : row.binding.shortcut.label)")))
@@ -474,12 +485,11 @@ private struct KeybindingSettingsRow: View {
 private struct KeybindingPill: View {
     /// Nil for an unassigned row.
     let shortcut: KeybindingShortcut?
+    let palette: T3Palette
     /// Whether the pointer is over the row, so the pill tracks it too.
     let hoverable: Bool
     let action: () -> Void
     @State private var hovering = false
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
         if hoverable {
@@ -490,7 +500,6 @@ private struct KeybindingPill: View {
     }
 
     private var pill: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
         let hovering = hoverable && self.hovering
         return Button(action: action) {
             Group {
@@ -508,9 +517,11 @@ private struct KeybindingPill: View {
             }
             .padding(.horizontal, 6)
             .frame(height: 28)
-            .background(hovering ? palette.accentFill : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .background {
+                if hovering { RoundedRectangle(cornerRadius: 6).fill(palette.accentFill) }
+            }
             .overlay {
-                RoundedRectangle(cornerRadius: 6).strokeBorder(hovering ? palette.border.opacity(0.7) : .clear)
+                if hovering { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.border.opacity(0.7)) }
             }
             .contentShape(RoundedRectangle(cornerRadius: 6))
         }
@@ -554,7 +565,7 @@ private struct NewKeybindingRow: View {
                     expression: whenExpression, value: whenDraft,
                     editLabel: command.map { String(localized: "Edit when clause for \($0.title)") }
                         ?? String(localized: "Edit when clause for new keybinding"),
-                    identifier: "keybinding-when-new",
+                    identifier: "keybinding-when-new", palette: palette,
                     change: { whenDraft = $0 }, validity: { whenValid = $0 })
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -842,15 +853,13 @@ private struct KeybindingWhenRow: View {
     let value: KeybindingWhen?
     let editLabel: String
     let identifier: String
+    let palette: T3Palette
     var hoverable = true
     let change: (KeybindingWhen?) -> Void
     let validity: (Bool) -> Void
     @State private var open = false
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 6) {
             Text("When", comment: "Heading for keybinding conditions")
                 .t3Font(size: 12)
@@ -861,7 +870,8 @@ private struct KeybindingWhenRow: View {
                         .t3Font(size: 11, design: expression.isEmpty ? .default : .monospaced)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    LucideIcon(.chevronDown, size: 14).opacity(0.6)
+                    LucideIcon(.chevronDown, size: 14)
+                        .foregroundStyle((expression.isEmpty && !open ? palette.mutedForeground : palette.foreground).opacity(0.6))
                 }
             }
             .buttonStyle(KeybindingButtonStyle(kind: expression.isEmpty ? .ghostMuted : .ghost, size: .micro,
@@ -1323,17 +1333,23 @@ private struct KeybindingButtonStyle: ButtonStyle {
 
         private var chrome: some View {
             let shape = RoundedRectangle(cornerRadius: radius)
+            let castsShadow = (kind == .outline || kind == .primary) && !palette.isDark
+            let needsOpaqueBase = castsShadow && kind == .outline && (pressed || lit)
             return configuration.label
                 .t3Font(size: size == .compact ? 12 : size == .micro ? 11 : 14, weight: .medium)
                 .lineLimit(1)
                 .foregroundStyle(foreground)
                 .padding(.horizontal, horizontalPadding)
                 .frame(width: size == .icon || size == .iconSmall ? height : nil, height: height)
-                .background(fill, in: shape)
+                .background {
+                    if lit || kind == .primary || kind == .outline {
+                        T3RoundedSurface(fill: fill, base: needsOpaqueBase ? palette.canvas : nil,
+                                         radius: radius, shadowOpacity: castsShadow ? 0.05 : 0)
+                    }
+                }
                 .overlay {
                     if kind == .outline { shape.strokeBorder(palette.outlineBorder) }
                 }
-                .shadow(color: .black.opacity(kind == .outline || kind == .primary ? 0.05 : 0), radius: 1, y: 1)
                 .contentShape(shape)
                 .scaleEffect(configuration.isPressed ? 0.97 : 1)
                 .opacity(isEnabled ? 1 : 0.64)

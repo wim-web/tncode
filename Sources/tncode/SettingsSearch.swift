@@ -82,6 +82,7 @@ enum SettingsAnchor: String {
     case folderRowsMultiline = "boring-sidebar-multiline"
     case language
     case defaultModel = "default-model"
+    case newThreadModel = "new-thread-model"
     case defaultPermissions = "default-permissions"
     case newThreads = "new-threads"
     case theme
@@ -94,6 +95,7 @@ enum SettingsAnchor: String {
     case autoSettleOnMerge = "auto-settle-merged-threads"
     case autoSettleInactivity = "auto-settle-inactive-threads"
     case autoSettleKeepPullRequests = "auto-settle-keep-pull-requests"
+    case toolApprovals = "tool-approvals"
     case addProjectStartsIn = "add-project-starts-in"
     case worktreeLocation = "storage-worktrees-location"
     case startFromRemote = "start-from-origin"
@@ -408,6 +410,8 @@ struct SettingsSearch {
               keywords: "base directory folder browser path home"),
         .init(page: .threads, anchor: .defaultModel, title: "Default model",
               keywords: "new thread project provider reasoning effort"),
+        .init(page: .threads, anchor: .newThreadModel, title: "Start new threads with",
+              keywords: "model priority last picked sticky remember previous project default composer"),
         .init(page: .threads, anchor: .defaultPermissions, title: "Permissions",
               keywords: "new thread default runtime mode supervised approvals auto accept edits full access"),
         .init(page: .threads, anchor: .newThreads, title: "New threads",
@@ -420,6 +424,8 @@ struct SettingsSearch {
               keywords: "settle idle sidebar inactivity days"),
         .init(page: .threads, anchor: .autoSettleKeepPullRequests, title: "Keep threads with a linked pull request",
               keywords: "keep open pull request exclude idle inactivity settle"),
+        .init(page: .threads, anchor: .toolApprovals, title: "Tool approvals",
+              keywords: "approve ask confirm agent mcp tncode tools pull request create merge review issue scheduled task permission auto"),
         .init(page: .threads, anchor: .snoozeOptions, title: "Snooze options",
               keywords: "snooze presets times later tonight tomorrow next week remind"),
         .init(page: .threads, anchor: .responseStreaming, title: "Response streaming",

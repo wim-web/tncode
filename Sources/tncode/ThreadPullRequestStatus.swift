@@ -77,7 +77,8 @@ struct ThreadPullRequestPreferences: Codable, Equatable {
     static let inactivityDayRange = 1...90
 
     var proactivePanels = false
-    var settleOnMerge = false
+    /// T3 Code's sidebarAutoSettleOnMerge, on unless turned off.
+    var settleOnMerge = true
     var inactivityDays: Int?
     var keepPullRequests = false
 
@@ -90,16 +91,40 @@ struct ThreadPullRequestPreferences: Codable, Equatable {
         guard observed.count == links.count, observed.allSatisfy({ $0.state != .unknown }) else { return false }
 
         let activity = [thread.lastActiveAt, thread.sidebarAnchorAt, thread.snoozedUntil].compactMap { $0 }.max()
+        // A pull request linked after it finished is a reference, not work the thread waited on. The branch's own
+        // pull request is the thread's work however late it was found, as T3 Code settles on its branch lookup.
         if automaticSettlement, observed.allSatisfy({ $0.state.isTerminal && $0.terminalAt != nil }),
            let (link, latest) = zip(links, observed)
             .max(by: { ($0.1.terminalAt ?? .distantPast) < ($1.1.terminalAt ?? .distantPast) }),
            (latest.state == .closed || settleOnMerge),
-           let terminal = latest.terminalAt, let linkedAt = link.linkedAt,
-           terminal > linkedAt, terminal > (activity ?? .distantPast), terminal <= now {
+           let terminal = latest.terminalAt,
+           link.source == .branch || link.linkedAt.map({ terminal > $0 }) == true,
+           terminal > (activity ?? .distantPast), terminal <= now {
             return true
         }
         guard let days = inactivityDays, Self.inactivityDayRange.contains(days),
               !keepPullRequests || links.isEmpty, let activity else { return false }
         return now.timeIntervalSince(activity) > Double(days * 86_400)
+    }
+}
+
+extension ThreadPullRequestLink {
+    /// Not yet merged or closed, as far as the thread last read it.
+    var isOpen: Bool { snapshot.map { !$0.state.isTerminal } ?? true }
+}
+
+extension Conversation {
+    /// The sidebar shows this thread's pull requests and at least one has not finished, so it keeps being read.
+    var showsOpenPullRequest: Bool {
+        !archived && threadShelf != .settled && isDraft != true && pullRequestLinks.contains(where: \.isOpen)
+    }
+
+    /// T3 Code's pullRequestPredatesThread: an open pull request found for the thread's branch is its own, and a
+    /// merged or closed one only when it finished after the thread began (its first message, or its return from
+    /// Settled), so a reused branch name does not bring in old work.
+    func ownsBranchPullRequest(_ snapshot: ThreadPullRequestSnapshot) -> Bool {
+        guard snapshot.state.isTerminal else { return true }
+        guard let began = sidebarAnchorAt ?? lastActiveAt else { return true }
+        return snapshot.terminalAt.map { $0 >= began } ?? false
     }
 }

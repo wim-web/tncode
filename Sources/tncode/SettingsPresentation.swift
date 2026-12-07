@@ -9,6 +9,7 @@ struct SettingsPresentation: ViewModifier {
     let pasteboard: NSPasteboard
     let openWelcome: () -> Void
     @State private var returnFocus = ReturnFocus()
+    @State private var viewportSize = CGSize(width: 1080, height: 720)
 
     /// A sheet hands focus back to the main window when it closes; the in-window modal does the same.
     private final class ReturnFocus {
@@ -48,19 +49,16 @@ struct SettingsPresentation: ViewModifier {
             }
             .overlay {
                 if let request = model.settingsRequest {
-                    GeometryReader { window in
-                        let frame = T3RouteModalLayout.frame(in: window.size)
-                        ZStack(alignment: .topLeading) {
-                            T3ModalBackdrop { request.requestClose() }
-                            SettingsView(model: model, appearance: appearance, browserDefaults: browserDefaults,
-                                         request: request, pasteboard: pasteboard, openWelcome: openWelcome)
-                                .defaultAppStorage(browserDefaults)
-                                .environment(\.settingsViewportHeight, window.size.height)
-                                .frame(width: frame.width, height: frame.height)
-                                .modifier(T3ModalCard(radius: frame.radius))
-                                .offset(x: frame.minX, y: frame.minY)
-                        }
+                    let radius = T3RouteModalLayout.frame(in: viewportSize).radius
+                    T3RouteModalContainer {
+                        T3ModalBackdrop { request.requestClose() }
+                        SettingsView(model: model, appearance: appearance, browserDefaults: browserDefaults,
+                                     request: request, pasteboard: pasteboard, openWelcome: openWelcome)
+                            .defaultAppStorage(browserDefaults)
+                            .environment(\.settingsViewportHeight, viewportSize.height)
+                            .modifier(T3ModalCard(radius: radius))
                     }
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
                     .ignoresSafeArea()
                     .id(request.id)
                     .transition(.opacity.combined(with: .scale(scale: 0.985)))
@@ -108,6 +106,24 @@ struct T3ModalBackdrop: View {
     }
 }
 
+/// Places the modal backdrop and card at exact window bounds without querying SettingsView's size during scrolls.
+private struct T3RouteModalContainer: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 2 else { return }
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+        let frame = T3RouteModalLayout.frame(in: bounds.size)
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: frame.width, height: frame.height)
+        )
+    }
+}
+
 /// Canvas-coloured card with T3 Code's modal radius, hairline border and shadow.
 struct T3ModalCard: ViewModifier {
     var radius: CGFloat = 16
@@ -117,9 +133,12 @@ struct T3ModalCard: ViewModifier {
     func body(content: Content) -> some View {
         let palette = T3Palette(colorScheme, t3Themes)
         content
-            .background(palette.canvas, in: RoundedRectangle(cornerRadius: radius))
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(palette.border) }
-            .shadow(color: .black.opacity(0.35), radius: 20, y: 25)
+            .background {
+                RoundedRectangle(cornerRadius: radius)
+                    .fill(palette.canvas)
+                    .shadow(color: .black.opacity(0.35), radius: 20, y: 25)
+            }
     }
 }

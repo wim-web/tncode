@@ -35,6 +35,10 @@ struct ThreadsSettingsView: View {
             }
             SettingsSection("New threads") {
                 DefaultModelRow(model: model, project: project, settingsFocus: settingsFocus)
+                if project == nil {
+                    SettingsDivider()
+                    NewThreadModelPriorityRow(model: model, settingsFocus: settingsFocus)
+                }
                 SettingsDivider()
                 DefaultPermissionsRow(model: model, project: project, settingsFocus: settingsFocus)
                 SettingsDivider()
@@ -42,6 +46,7 @@ struct ThreadsSettingsView: View {
             }
             if project == nil {
                 ThreadPullRequestSettingsView(model: model, settingsFocus: settingsFocus)
+                ToolApprovalSettingsView(model: model, settingsFocus: settingsFocus)
                 SnoozeOptionsSettingsView(model: model, settingsFocus: settingsFocus)
             }
             // T3 Code's section also has the text generation model and thread title instructions, which tncode does
@@ -132,6 +137,51 @@ private struct ThreadPullRequestSettingsView: View {
     }
 }
 
+/// "Tool approvals": which of tncode's own tools (`AppToolApproval`) stop for approval when an agent calls them.
+/// tncode's addition; T3 Code asks before none of them.
+private struct ToolApprovalSettingsView: View {
+    @ObservedObject var model: WorkspaceModel
+    let settingsFocus: FocusState<SettingsFocus?>.Binding
+    @State private var error: String?
+
+    var body: some View {
+        SettingsSection("Tool approvals", plain: true) {
+            SettingsSection {
+                ForEach(AppToolApproval.allCases) { tool in
+                    if tool != AppToolApproval.allCases.first { SettingsDivider() }
+                    row(tool)
+                }
+            }
+            SettingsMessage(String(localized: "Agents ask before using the tools turned on here, except pull request and issue tools in Full access. A tool turned off runs without asking in every permission mode."),
+                            isError: false)
+                .padding(.horizontal, 16)
+            if let error { SettingsMessage(error).padding(.horizontal, 16) }
+        }
+    }
+
+    private func row(_ tool: AppToolApproval) -> some View {
+        let asks = model.workspace.asksApproval(forTool: tool.rawValue)
+        return SettingsRow(tool.title, description: tool.rawValue,
+                           reset: asks ? nil :
+                            SettingsResetButton("Reset to default", id: "reset-tool-approval-\(tool.rawValue)") {
+                                set(tool, asks: true)
+                            }) {
+            SettingsSwitch(tool.title, isOn: Binding(get: { asks }, set: { set(tool, asks: $0) }))
+                .modifier(OptionalSettingsTarget(target: tool == AppToolApproval.allCases.first
+                                                    ? (.toolApprovals, settingsFocus) : nil))
+        }
+    }
+
+    private func set(_ tool: AppToolApproval, asks: Bool) {
+        do {
+            try model.updateToolApproval(tool, asks: asks)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
 /// "Model": the provider and model new threads start with, plus its reasoning effort.
 struct DefaultModelRow: View {
     @ObservedObject var model: WorkspaceModel
@@ -147,8 +197,7 @@ struct DefaultModelRow: View {
         let status = statusLine(selected)
         let effort = model.effort(for: current)
         SettingsRow("Model",
-                    description: project == nil ? "Default model for new threads. Projects can override it."
-                                                : "Model for new threads in this project.",
+                    description: rowDescription,
                     status: status,
                     reset: project?.modelOverride == nil ? nil :
                         SettingsResetButton("Reset default model to default", id: "reset-model-override") { reset() }) {
@@ -160,6 +209,17 @@ struct DefaultModelRow: View {
                 ThinkingLevelPicker(effort: effort) { level in chooseLevel(level, effort: effort) }
             }
         }
+    }
+
+    /// A pick in a composer comes before this model, and before a project's own one unless Start new threads with
+    /// puts projects first.
+    private var rowDescription: String {
+        guard project != nil else {
+            return String(localized: "Model for new threads until you pick one in a composer. Projects can override it.")
+        }
+        return model.workspace.newThreadModelPriority == .project
+            ? String(localized: "Model for new threads in this project.")
+            : String(localized: "Model for new threads in this project until you pick one in a composer.")
     }
 
     private func statusLine(_ option: ComposerModelOption?) -> String? {
@@ -304,6 +364,41 @@ private struct DefaultPermissionsRow: View {
     }
 }
 
+/// "Start new threads with": whether a new draft takes the model last picked in a composer or its project's own
+/// model first, for all projects.
+private struct NewThreadModelPriorityRow: View {
+    @ObservedObject var model: WorkspaceModel
+    var settingsFocus: FocusState<SettingsFocus?>.Binding
+    @State private var error: String?
+
+    private var value: NewThreadModelPriority { model.workspace.newThreadModelPriority ?? .initial }
+
+    var body: some View {
+        SettingsRow("Start new threads with", description: value.summary,
+                    reset: model.workspace.newThreadModelPriority == nil ? nil :
+                        SettingsResetButton("Reset new thread model to default", id: "reset-new-thread-model") {
+                            set(.initial)
+                        }) {
+            T3Select("Start new threads with", selection: Binding(get: { value }, set: { set($0) }),
+                     options: NewThreadModelPriority.allCases.map { ($0, $0.title) }, width: nil, minWidth: 144,
+                     optionIdentifier: { "new-thread-model-\($0.rawValue)" })
+                .settingsTarget(.newThreadModel, focus: settingsFocus)
+                .accessibilityIdentifier(SettingsAnchor.newThreadModel.rawValue)
+        } detail: {
+            if let error { SettingsMessage(error) }
+        }
+    }
+
+    private func set(_ priority: NewThreadModelPriority) {
+        do {
+            try model.updateNewThreadModelPriority(priority)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
 /// "Response streaming": how replies show while the agent writes them, for All projects or one project.
 private struct ResponseStreamingRow: View {
     @ObservedObject var model: WorkspaceModel
@@ -415,9 +510,10 @@ struct SettingsPickerTriggerChrome: ViewModifier {
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, 8)
             .frame(height: 28)
-            .background(palette.fieldFill, in: RoundedRectangle(cornerRadius: 8))
+            .background {
+                T3RoundedSurface(fill: palette.fieldFill, radius: 8, shadowOpacity: palette.isDark ? 0 : 0.05)
+            }
             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.input) }
-            .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
             .contentShape(RoundedRectangle(cornerRadius: 8))
     }
 }

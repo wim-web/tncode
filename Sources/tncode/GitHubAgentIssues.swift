@@ -1,6 +1,6 @@
 import Foundation
 
-enum IssueTool: String {
+enum IssueTool: String, CaseIterable {
     case list = "list_issues"
     case read = "read_issue"
     case create = "create_issue"
