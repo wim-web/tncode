@@ -176,8 +176,8 @@ final class DiagnosticActivity: @unchecked Sendable {
             guard state.longStretches <= Self.stretchLines else { return turned }
             let ran = state.tallies.filter { $0.value.stretch == state.stretch }
                 .map { Ran(name: $0.key, count: $0.value.stretchCount, seconds: $0.value.stretchSeconds) }
-            turned.lines.append("The main thread worked for \(Self.seconds(lasted)) seconds without a break. "
-                + Self.describe(ran))
+            turned.lines.append(Line(lead: "The main thread worked for \(Self.seconds(lasted)) seconds without a break. ",
+                                     ran: ran))
             return turned
         })
     }
@@ -186,7 +186,7 @@ final class DiagnosticActivity: @unchecked Sendable {
     /// nothing follows it.
     func current() -> String? {
         let time = uptime()
-        return state.withLockUnchecked { state in
+        let line = state.withLockUnchecked { state -> Line? in
             guard let start = state.stretchStart else { return nil }
             var text = "It has worked for \(Self.seconds(time - start)) seconds without a break"
             let inside = state.open.filter(\.onMainThread)
@@ -194,8 +194,9 @@ final class DiagnosticActivity: @unchecked Sendable {
             if !inside.isEmpty { text += ", inside " + inside.joined(separator: ", then ") }
             let ran = state.tallies.filter { $0.value.stretch == state.stretch }
                 .map { Ran(name: $0.key, count: $0.value.stretchCount, seconds: $0.value.stretchSeconds) }
-            return text + ". " + Self.describe(ran)
+            return Line(lead: text + ". ", ran: ran)
         }
+        return line.map { $0.lead + Self.describe($0.ran) }
     }
 
     /// Writes the summary of the window now, whatever its age. Before a report, and when the app quits.
@@ -210,8 +211,15 @@ final class DiagnosticActivity: @unchecked Sendable {
         finish(state.withLockUnchecked { Self.turn(&$0, at: time, for: .due) })
     }
 
+    /// A line for the log, before what ran is put in order: that is done once the lock is given back, so that
+    /// work the main thread counts meanwhile does not wait for it.
+    private struct Line {
+        var lead: String
+        var ran: [Ran]
+    }
+
     private struct Turned {
-        var lines: [String] = []
+        var lines: [Line] = []
         /// A window opened: its summary is due in ten seconds.
         var opened = false
     }
@@ -223,7 +231,7 @@ final class DiagnosticActivity: @unchecked Sendable {
     }
 
     private func finish(_ turned: Turned) {
-        for line in turned.lines { log.note(.activity, line) }
+        for line in turned.lines { log.note(.activity, line.lead + Self.describe(line.ran)) }
         if turned.opened { later(Self.window) { [weak self] in self?.windowIsDue() } }
     }
 
@@ -258,7 +266,7 @@ final class DiagnosticActivity: @unchecked Sendable {
                 } else if state.longest >= longStretch {
                     text += ", \(seconds(state.longest)) at the longest"
                 }
-                turned.lines.append(text + ". " + describe(ran))
+                turned.lines.append(Line(lead: text + ". ", ran: ran))
             }
             // What ran in a stretch that is still going stays, for the line about that stretch.
             let going = state.stretchStart == nil ? -1 : state.stretch
