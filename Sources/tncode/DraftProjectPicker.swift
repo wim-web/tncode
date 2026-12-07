@@ -49,6 +49,7 @@ struct DraftProjectPicker: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("DraftProjectPicker.body")
         let (matches, actions, destinations) = results
         let selected = highlightedDestination(in: destinations)
         VStack(alignment: .leading, spacing: 0) {
@@ -162,6 +163,7 @@ struct DraftProjectPicker: View {
 
     private func row(_ title: String, destination: Destination, selected: Destination?, identifier: String,
                      project: Project? = nil) -> some View {
+        let _ = DiagnosticActivity.shared.count("DraftProjectPicker.row")
         let current = project != nil && model.project?.id == project?.id
         // Highlight (keyboard or pointer) wins over the current project's quieter selected fill.
         let fill: Color = destination == selected ? palette.itemHighlight : current ? palette.itemSelected : .clear

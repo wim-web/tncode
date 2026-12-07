@@ -46,6 +46,7 @@ struct ThreadTerminal: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadTerminal.body")
         TerminalHost(terminal: self)
     }
 
@@ -53,6 +54,7 @@ struct ThreadTerminal: View {
         let terminal: ThreadTerminal
 
         func makeNSView(context: Context) -> TerminalSessionView {
+            DiagnosticActivity.shared.count("TerminalHost.makeNSView")
             let view = TerminalSessionView(frame: NSRect(x: 0, y: 0, width: 360, height: TerminalDrawerHeight.defaultContent))
             view.font = context.environment.t3Typography.terminalNSFont
             view.isHidden = true
@@ -81,6 +83,7 @@ struct ThreadTerminal: View {
         }
 
         static func dismantleNSView(_ terminal: TerminalSessionView, coordinator: ()) {
+            DiagnosticActivity.shared.count("TerminalHost.dismantleNSView")
             terminal.onFocus = nil
             terminal.onCycle = nil
             terminal.onCommand = nil
@@ -95,6 +98,7 @@ struct ThreadTerminalKeyboard: View {
     var keybindings = KeybindingConfig.defaults
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadTerminalKeyboard.body")
         WindowKeyMonitor { event, window in
             guard window.attachedSheet == nil, NSApp.modalWindow == nil,
                   let terminal = window.firstResponder as? TerminalSessionView else { return false }
@@ -173,6 +177,7 @@ final class TerminalSessionView: LocalProcessTerminalView {
     }
 
     override func viewDidMoveToWindow() {
+        DiagnosticActivity.shared.count("TerminalSessionView.viewDidMoveToWindow")
         super.viewDidMoveToWindow()
         if window != nil { updateFocus() }
     }

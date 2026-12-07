@@ -9,6 +9,7 @@ struct ChatVisualizationWebView: View {
     @State private var failed = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ChatVisualizationWebView.body")
         VisualizationPage(html: html, height: $height, failed: $failed)
             .frame(maxWidth: .infinity)
             .frame(height: failed ? 44 : height)
@@ -56,6 +57,7 @@ private struct VisualizationPage: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
+        DiagnosticActivity.shared.count("VisualizationPage.makeNSView")
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -87,6 +89,7 @@ private struct VisualizationPage: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        DiagnosticActivity.shared.count("VisualizationPage.dismantleNSView")
         coordinator.loadTask?.cancel()
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "height", contentWorld: Coordinator.heightWorld)

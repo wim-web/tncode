@@ -33,6 +33,7 @@ struct PullRequestChecksStatus: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestChecksStatus.body")
         Button { isPresented.toggle() } label: {
             ViewThatFits(in: .horizontal) {
                 if !compact {
@@ -103,6 +104,7 @@ struct PullRequestChecksView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestChecksView.body")
         VStack(alignment: .leading, spacing: 10) {
             if let selectedLog {
                 PullRequestCheckLogView(reader: reader, details: details, check: selectedLog.check) {
@@ -135,7 +137,8 @@ struct PullRequestChecksView: View {
     }
 
     private var checkGroups: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let _ = DiagnosticActivity.shared.count("PullRequestChecksView.checkGroups")
+        return VStack(alignment: .leading, spacing: 2) {
             if details.checks.isEmpty {
                 Text(details.checksAvailable ? "No checks reported" : "Checks unavailable")
                     .t3Font(size: 12)
@@ -157,6 +160,7 @@ struct PullRequestChecksView: View {
 
     @ViewBuilder
     private func checkActions(_ row: CheckRow) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestChecksView.checkActions")
         let check = row.check
         let canReadLog = check.logJob(in: details.reference) != nil
         let handoff = actions.startThread ?? actions.addToChat
@@ -192,6 +196,7 @@ struct PullRequestChecksView: View {
 
     @ViewBuilder
     private var workflows: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestChecksView.workflows")
         Text("GitHub Actions runs").t3Font(size: 12, weight: .medium).foregroundStyle(.secondary)
             .padding(.top, 4)
         switch workflowResult {
@@ -255,6 +260,7 @@ private struct PullRequestWorkflowRow: View {
     let compact: Bool
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestWorkflowRow.body")
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             CheckPhaseIcon(phase: run.phase)
             Link(run.name, destination: run.url).t3Font(.callout)
@@ -280,6 +286,7 @@ private struct PullRequestCheckStatusRow: View {
     @State private var hovered = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestCheckStatusRow.body")
         Group {
             if let url = check.url {
                 Link(destination: url) { row }
@@ -298,7 +305,8 @@ private struct PullRequestCheckStatusRow: View {
     }
 
     private var row: some View {
-        HStack(alignment: .top, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestCheckStatusRow.row")
+        return HStack(alignment: .top, spacing: 8) {
             CheckPhaseIcon(phase: check.phase)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: check.name)
@@ -334,6 +342,7 @@ private struct CheckPhaseIcon: View {
     @Environment(\.t3Themes) private var themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("CheckPhaseIcon.body")
         let palette = T3Palette(colorScheme, themes)
         let appearance: (LucideGlyph, Color) = switch phase {
         case .failed: (.circleX, palette.destructiveForeground)
@@ -358,6 +367,7 @@ struct PullRequestCheckLogView: View {
     @State private var result: Result<GitHubCheckLog, Error>?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestCheckLogView.body")
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Button(action: back) { Label("Back to checks", systemImage: "chevron.left") }

@@ -25,5 +25,8 @@ struct TranscriptStreamReader<Content: View>: View {
     let stream: TranscriptStream
     @ViewBuilder let content: (TranscriptStream) -> Content
 
-    var body: some View { content(stream) }
+    var body: some View {
+        let _ = DiagnosticActivity.shared.count("TranscriptStreamReader.body")
+        content(stream)
+    }
 }

@@ -80,6 +80,7 @@ struct ToolApprovalCard: View {
     let respond: (ToolApprovalDecision) -> Void
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ToolApprovalCard.body")
         VStack(alignment: .leading, spacing: 8) {
             Label(approval.heading, systemImage: "checkmark.shield")
                 .t3Font(.callout, weight: .semibold)

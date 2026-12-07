@@ -125,6 +125,7 @@ struct SidebarRowStatusLabel: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarRowStatusLabel.body")
         HStack(spacing: 4) {
             Image(systemName: badge.symbol)
                 .t3Font(size: compact ? 10 : 13, weight: .medium)
@@ -157,6 +158,7 @@ struct SidebarRowControlLabel<Content: View>: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarRowControlLabel.body")
         let palette = T3Palette(colorScheme, t3Themes)
         content
             .foregroundStyle(hovering && isEnabled ? palette.foreground : palette.mutedForeground)
@@ -182,6 +184,7 @@ struct SidebarRowHover<Content: View>: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarRowHover.body")
         content(hovering).onHover { hovering = $0 }
     }
 }

@@ -34,7 +34,8 @@ extension View {
                                identifier: ((Item) -> String)? = nil,
                                onDismiss: (() -> Void)? = nil,
                                confirm: @escaping (Item) -> Void) -> some View {
-        t3Dialog(item: item, width: 512, dismissesOnBackdrop: false, onDismiss: onDismiss) { current in
+        let _ = DiagnosticActivity.shared.count("View.t3ConfirmDialog")
+        return t3Dialog(item: item, width: 512, dismissesOnBackdrop: false, onDismiss: onDismiss) { current in
             T3ConfirmDialogCard(title: title(current), message: message(current), confirmTitle: confirmTitle,
                                 destructive: destructive, identifier: identifier?(current),
                                 cancel: { item.wrappedValue = nil },
@@ -52,7 +53,8 @@ extension View {
     func t3Dialog<Item, Card: View>(item: Binding<Item?>, width: CGFloat = 512, dismissesOnBackdrop: Bool = true,
                                     onDismiss: (() -> Void)? = nil,
                                     @ViewBuilder content: @escaping (Item) -> Card) -> some View {
-        modifier(T3DialogPresenter(item: item, width: width, dismissesOnBackdrop: dismissesOnBackdrop,
+        let _ = DiagnosticActivity.shared.count("View.t3Dialog")
+        return modifier(T3DialogPresenter(item: item, width: width, dismissesOnBackdrop: dismissesOnBackdrop,
                                    onDismiss: onDismiss, card: content))
     }
 }
@@ -69,6 +71,7 @@ struct T3ConfirmDialogCard: View {
     @FocusState private var confirmFocused: Bool
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3ConfirmDialogCard.body")
         let name = identifier ?? "confirm-dialog"
         VStack(alignment: .leading, spacing: 0) {
             T3DialogHeader(title: title, description: message)
@@ -115,6 +118,7 @@ struct T3DialogHeader: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3DialogHeader.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: title)
@@ -145,6 +149,7 @@ struct T3DialogFooter<Content: View>: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3DialogFooter.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 8) { content() }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -164,6 +169,7 @@ struct T3DialogButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3DialogButtonStyle.makeBody")
         Chrome(configuration: configuration, kind: kind, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
 
@@ -175,6 +181,7 @@ struct T3DialogButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .t3Font(size: 14, weight: .medium)
                 .lineLimit(1)
@@ -228,6 +235,7 @@ struct T3DialogSurface: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3DialogSurface.body")
         let palette = T3Palette(colorScheme, t3Themes)
         content
             .background(palette.dialogGlass)
@@ -247,6 +255,7 @@ private struct T3DialogPresenter<Item, Card: View>: ViewModifier {
     @State private var returnFocus = T3DialogReturnFocus()
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3DialogPresenter.body")
         let presented = item != nil
         content
             .blur(radius: presented ? 2 : 0)

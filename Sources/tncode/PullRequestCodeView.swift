@@ -51,6 +51,7 @@ struct PullRequestCodeView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestCodeView.body")
         GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 0) {
                 toolbar(wide: geometry.size.width >= 512)
@@ -95,7 +96,8 @@ struct PullRequestCodeView: View {
     }
 
     private func toolbar(wide: Bool) -> some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("PullRequestCodeView.toolbar")
+        return HStack(spacing: 4) {
             Menu {
                 Button("All commits") { changeScope(nil) }
                 ForEach(session.commits) { entry in
@@ -182,7 +184,8 @@ struct PullRequestCodeView: View {
 
     private func tool(_ label: LocalizedStringKey, icon: String, active: Bool = false,
                       action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon) }
+        let _ = DiagnosticActivity.shared.count("PullRequestCodeView.tool")
+        return Button(action: action) { Image(systemName: icon) }
             .buttonStyle(T3IconButtonStyle(active: active))
             .help(Text(label)).accessibilityLabel(Text(label))
     }
@@ -198,7 +201,8 @@ struct PullRequestCodeView: View {
     }
 
     private func diffList(width: CGFloat) -> some View {
-        ScrollViewReader { proxy in
+        let _ = DiagnosticActivity.shared.count("PullRequestCodeView.diffList")
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(visibleFiles, id: \.path) { file in
@@ -220,6 +224,7 @@ struct PullRequestCodeView: View {
     }
 
     private func fileSection(_ file: GitHubPullRequestFile, width: CGFloat, proxy: ScrollViewProxy) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestCodeView.fileSection")
         let folded = session.isFolded(file.path)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
@@ -304,6 +309,7 @@ struct PullRequestCodeView: View {
     }
 
     private var fileList: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestCodeView.fileList")
         let files = visibleFiles.filter { file in
             session.filter.isEmpty || file.path.localizedCaseInsensitiveContains(session.filter)
                 || file.previousPath?.localizedCaseInsensitiveContains(session.filter) == true
@@ -379,6 +385,7 @@ struct PullRequestCodeView: View {
     }
 
     @ViewBuilder private var footer: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestCodeView.footer")
         if session.revealMissing { Text("The linked file is outside the available changes.").padding(8) }
         if let error = session.threadsError {
             Button("Retry review annotations") { Task { await session.loadThreads(reader: reader, refresh: true) } }
@@ -403,6 +410,7 @@ struct PullRequestCodeView: View {
     }
 
     @ViewBuilder private var emptyCatalog: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestCodeView.emptyCatalog")
         if session.pageError != nil || session.loadingPage || session.snapshot == nil {
             pageStatus.padding(12)
         } else if session.total == 0 || session.commitOID != nil {
@@ -412,6 +420,7 @@ struct PullRequestCodeView: View {
     }
 
     @ViewBuilder private var pageStatus: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestCodeView.pageStatus")
         if let error = session.pageError {
             VStack(alignment: .leading, spacing: 6) {
                 Text(error.localizedDescription).accessibilityIdentifier("pr-files-error")
@@ -424,7 +433,8 @@ struct PullRequestCodeView: View {
     }
 
     private func stale(_ error: Error) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("PullRequestCodeView.stale")
+        return VStack(alignment: .leading, spacing: 6) {
             Text(error.localizedDescription).accessibilityIdentifier("pr-files-stale")
             Button("Load latest changes", action: refresh).accessibilityIdentifier("pr-files-refresh")
         }.padding(12)

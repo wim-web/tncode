@@ -42,6 +42,7 @@ struct CustomSnoozeView: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("CustomSnoozeView.body")
         VStack(alignment: .leading, spacing: 0) {
             T3DialogHeader(title: String(localized: "Custom snooze"),
                            description: String(localized: "Choose when snoozed threads return to your inbox."),
@@ -103,7 +104,8 @@ struct CustomSnoozeView: View {
 
     /// Label above its control: 14pt medium, 8pt apart, each column half the row.
     private func field<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("CustomSnoozeView.field")
+        return VStack(alignment: .leading, spacing: 8) {
             Text(localized: label)
                 .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(palette.foreground)
@@ -114,7 +116,8 @@ struct CustomSnoozeView: View {
 
     /// Full-width segmented toggle group (ui/toggle-group.tsx `variant="segmented"`).
     private var modePicker: some View {
-        HStack(spacing: 2) {
+        let _ = DiagnosticActivity.shared.count("CustomSnoozeView.modePicker")
+        return HStack(spacing: 2) {
             ForEach(Mode.allCases) { item in
                 let selected = item == mode
                 Button {
@@ -155,6 +158,7 @@ struct CustomSnoozeView: View {
 
     /// Outline button showing the day ("Nov 29, 2026") that opens a calendar, as T3 Code's date popover.
     private var dateButton: some View {
+        let _ = DiagnosticActivity.shared.count("CustomSnoozeView.dateButton")
         let calendar = ThreadSnoozeSchedule.localCalendar
         let day = selectedDay ?? model.initialCustomSnoozeDate
         let style = Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: calendar.timeZone)
@@ -184,7 +188,8 @@ struct CustomSnoozeView: View {
 
     /// NumberField group: − input +, inside one bordered 32pt field.
     private var durationField: some View {
-        HStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("CustomSnoozeView.durationField")
+        return HStack(spacing: 0) {
             stepButton("minus", label: "Decrease duration", id: "snooze-duration-decrement", by: -1)
             TextField("Snooze for", text: $amount)
                 .textFieldStyle(.plain)
@@ -204,7 +209,8 @@ struct CustomSnoozeView: View {
     }
 
     private func stepButton(_ symbol: String, label: String, id: String, by step: Double) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("CustomSnoozeView.stepButton")
+        return Button {
             let value = max(0, (Double(amount.trimmingCharacters(in: .whitespaces)) ?? 0) + step)
             amount = value.rounded() == value ? String(Int(value)) : String(value)
         } label: {
@@ -220,7 +226,8 @@ struct CustomSnoozeView: View {
 
     /// The unit select (default size, 32pt), opening over itself with the chosen unit on the trigger.
     private var unitSelect: some View {
-        T3Select("Unit", selection: Binding(get: { unit }, set: { picked in
+        let _ = DiagnosticActivity.shared.count("CustomSnoozeView.unitSelect")
+        return T3Select("Unit", selection: Binding(get: { unit }, set: { picked in
             unit = picked
             error = nil
         }), options: ThreadSnoozeSchedule.Unit.allCases.map { ($0, $0.rawValue) }, width: nil, height: 32,
@@ -246,6 +253,7 @@ private struct SnoozeStepStyle: ButtonStyle {
     let palette: T3Palette
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("SnoozeStepStyle.makeBody")
         Chrome(configuration: configuration, palette: palette)
     }
 
@@ -255,6 +263,7 @@ private struct SnoozeStepStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .foregroundStyle(hovering ? palette.foreground : palette.mutedForeground)
                 .background(hovering || configuration.isPressed ? palette.accentFill : .clear,

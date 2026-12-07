@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import ObjectiveC
 import os
 
 /// What the app's own code is doing, counted where it runs: how often each kind of work ran, how long it took, and
@@ -299,5 +301,16 @@ final class DiagnosticActivity: @unchecked Sendable {
 
     private static func seconds(_ value: Double) -> String {
         String(format: "%.1f", value)
+    }
+}
+
+private var countedChangesKey: UInt8 = 0
+
+extension ObservableObject where ObjectWillChangePublisher == ObservableObjectPublisher {
+    /// Counts every change the object announces, for as long as it lives. Each change redraws what reads the object,
+    /// so one that keeps causing itself shows in the log by its count. Called once, at the end of `init`.
+    func countChanges(as name: String) {
+        let changes = objectWillChange.sink { _ in DiagnosticActivity.shared.count(name) }
+        objc_setAssociatedObject(self, &countedChangesKey, changes, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 }

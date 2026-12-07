@@ -11,6 +11,7 @@ struct BrowserPreviewView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserPreviewView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(spacing: 0) {
             // The "+" follows the last tab, as in T3 Code's tab strip, until the tabs need to scroll.
@@ -57,7 +58,8 @@ struct BrowserPreviewView: View {
     }
 
     private var tabChips: some View {
-        ForEach(preview.tabs) { tab in
+        let _ = DiagnosticActivity.shared.count("BrowserPreviewView.tabChips")
+        return ForEach(preview.tabs) { tab in
             BrowserTabChip(tab: tab, selected: preview.selectedTabID == tab.id) {
                 preview.selectTab(tab.id)
             } close: {
@@ -69,7 +71,8 @@ struct BrowserPreviewView: View {
 
     /// Opens another tab in this thread, in the default or the alternate website-data profile.
     private var newTabMenu: some View {
-        T3MenuButton(placement: T3PopupPlacement(align: .end), items: {
+        let _ = DiagnosticActivity.shared.count("BrowserPreviewView.newTabMenu")
+        return T3MenuButton(placement: T3PopupPlacement(align: .end), items: {
             BrowserProfile.allCases.map { profile in
                 .item(profile.label, verbatim: true,
                       identifier: "browser-new-tab-\(profile.rawValue.lowercased())") { preview.addTab(profile: profile) }
@@ -97,6 +100,7 @@ private struct BrowserTabChip: View {
     @State private var hoveringClose = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserTabChip.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let title = tab.pageURL?.host() ?? String(localized: "Browser")
         HStack(spacing: 2) {
@@ -159,6 +163,7 @@ struct BrowserSessionView: View {
     private static let rowHeight: CGFloat = 40
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserSessionView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(spacing: 0) {
             controls(palette)
@@ -195,7 +200,8 @@ struct BrowserSessionView: View {
     /// T3 Code's PreviewChromeRow: navigation, a badge for a non-default profile, the address field, then the
     /// floating-preview button and the More menu, with the page-load progress along the bottom edge.
     private func controls(_ palette: T3Palette) -> some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("BrowserSessionView.controls")
+        return HStack(spacing: 4) {
             HStack(spacing: 2) {
                 browserIconButton(.arrowLeft, "Back", id: "browser-back", action: session.goBack)
                     .disabled(!session.canGoBack)
@@ -261,6 +267,7 @@ private struct BrowserAddressField: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserAddressField.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let isFocused = focused.wrappedValue
         HStack(spacing: 0) {
@@ -307,6 +314,7 @@ private struct BrowserRefreshGlyph: View {
     let spinning: Bool
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserRefreshGlyph.body")
         if spinning {
             TimelineView(.animation) { context in
                 LucideIcon(.refreshCw, size: 14)
@@ -327,6 +335,7 @@ private struct BrowserLoadingBar: View {
     @State private var visible = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserLoadingBar.body")
         let palette = T3Palette(colorScheme, t3Themes)
         UnevenRoundedRectangle(bottomTrailingRadius: 1, topTrailingRadius: 1)
             .fill(palette.primary)
@@ -362,6 +371,7 @@ private struct BrowserMoreMenu: View {
     static let keybindingContext = KeybindingContext(previewFocus: true, previewOpen: true)
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserMoreMenu.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 0) {
             row("Find on page", shortcut: keybindings.label(for: .previewFind, in: Self.keybindingContext),
@@ -419,7 +429,8 @@ private struct BrowserMoreMenu: View {
     }
 
     private func row(_ title: String, shortcut: String? = nil, id: String, action: @escaping () -> Void) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("BrowserMoreMenu.row")
+        return Button {
             dismiss()
             action()
         } label: {
@@ -438,12 +449,14 @@ private struct BrowserMoreMenu: View {
     }
 
     private func separator(_ palette: T3Palette) -> some View {
-        palette.border.frame(height: 1).padding(.horizontal, 8).padding(.vertical, 4)
+        let _ = DiagnosticActivity.shared.count("BrowserMoreMenu.separator")
+        return palette.border.frame(height: 1).padding(.horizontal, 8).padding(.vertical, 4)
     }
 
     private func zoomButton(_ glyph: LucideGlyph, _ title: String, id: String, outline: Bool,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("BrowserMoreMenu.zoomButton")
+        return Button(action: action) {
             LucideIcon(glyph, size: 14)
         }
         .buttonStyle(BrowserSmallIconButtonStyle(outline: outline))
@@ -461,6 +474,7 @@ private struct BrowserSmallIconButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("BrowserSmallIconButtonStyle.makeBody")
         Chrome(configuration: configuration, outline: outline, radius: round ? 12 : 8,
                palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
@@ -474,6 +488,7 @@ private struct BrowserSmallIconButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             let shape = RoundedRectangle(cornerRadius: radius)
             configuration.label
                 .foregroundStyle(outline || hovering ? palette.foreground : palette.mutedForeground)
@@ -504,6 +519,7 @@ private struct BrowserMenuIconLabel: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserMenuIconLabel.body")
         let palette = T3Palette(colorScheme, t3Themes)
         LucideIcon(glyph, size: 14)
             .foregroundStyle(hovering ? palette.foreground : palette.mutedForeground)
@@ -522,6 +538,7 @@ struct BrowserPageContent: View {
     @Environment(\.keybindings) private var keybindings
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserPageContent.body")
         page
             .overlay(alignment: .topTrailing) {
                 BrowserZoomIndicator(zoom: session.zoom).padding(12)
@@ -538,7 +555,8 @@ struct BrowserPageContent: View {
     }
 
     private var page: some View {
-        ZStack {
+        let _ = DiagnosticActivity.shared.count("BrowserPageContent.page")
+        return ZStack {
             if case let .unreachable(url, message, domain, code) = session.problem {
                 BrowserUnreachableView(url: url, reason: browserFriendlyError(domain: domain, code: code, message: message),
                                        errorCode: "\(domain) \(code)", compact: surface == .miniPlayer,
@@ -568,6 +586,7 @@ struct BrowserPageContent: View {
 
     @ViewBuilder
     private var findBar: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserPageContent.findBar")
         if let find = session.find {
             BrowserFindBar(session: session, find: find, focused: $findFocused)
                 .task(id: find.focusRequest) {
@@ -616,6 +635,7 @@ private struct BrowserFindBar: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserFindBar.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let noMatches = !find.query.isEmpty && (find.status == .noMatches || find.status == .unavailable)
         let shape = RoundedRectangle(cornerRadius: 16)
@@ -667,7 +687,8 @@ private struct BrowserFindBar: View {
 
     private func findButton(_ glyph: LucideGlyph, _ title: String, id: String,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("BrowserFindBar.findButton")
+        return Button(action: action) {
             LucideIcon(glyph, size: 14)
         }
         .buttonStyle(BrowserSmallIconButtonStyle(outline: false, round: true))
@@ -699,6 +720,7 @@ private struct BrowserZoomIndicator: View {
     @State private var visible = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserZoomIndicator.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Text(verbatim: "\(zoom)%")
             .t3Font(size: 12, weight: .medium)
@@ -740,6 +762,7 @@ private struct BrowserNoticeToast: View {
     @State private var toast: Toast?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserNoticeToast.body")
         let palette = T3Palette(colorScheme, t3Themes)
         ZStack {
             if let toast {
@@ -793,6 +816,7 @@ private struct BrowserEmptyState: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserEmptyState.body")
         let palette = T3Palette(colorScheme, t3Themes)
         GeometryReader { geometry in
             ScrollView {
@@ -809,7 +833,8 @@ private struct BrowserEmptyState: View {
 
     /// A 36pt bordered globe tile with two tilted copies behind it, then the title and the hint.
     private func emptyState(_ palette: T3Palette) -> some View {
-        VStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("BrowserEmptyState.emptyState")
+        return VStack(spacing: 0) {
             ZStack {
                 tile(palette).scaleEffect(0.84, anchor: .bottomLeading).rotationEffect(.degrees(-10), anchor: .bottomLeading)
                     .offset(x: -2, y: -1)
@@ -836,7 +861,8 @@ private struct BrowserEmptyState: View {
     }
 
     private func tile(_ palette: T3Palette) -> some View {
-        RoundedRectangle(cornerRadius: 8)
+        let _ = DiagnosticActivity.shared.count("BrowserEmptyState.tile")
+        return RoundedRectangle(cornerRadius: 8)
             .fill(palette.card)
             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border) }
             .frame(width: 36, height: 36)
@@ -855,6 +881,7 @@ private struct BrowserUnreachableView: View {
     @State private var showsDetails = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserUnreachableView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let host = url.host(percentEncoded: false).map { name in url.port.map { "\(name):\($0)" } ?? name }
             ?? url.absoluteString
@@ -938,6 +965,7 @@ private struct BrowserUnreachableView: View {
 /// The crossed-out page T3 Code draws for an unreachable site (64×64 outline).
 private struct BrowserErrorGlyph: Shape {
     func path(in rect: CGRect) -> Path {
+        DiagnosticActivity.shared.count("BrowserErrorGlyph.path")
         let scale = min(rect.width, rect.height) / 64
         var path = Path()
         path.addLines([CGPoint(x: 16, y: 12), CGPoint(x: 48, y: 12), CGPoint(x: 48, y: 52), CGPoint(x: 16, y: 52)])
@@ -985,7 +1013,8 @@ func browserFriendlyError(domain: String, code: Int, message: String) -> String 
 /// 24pt ghost icon button with a 14pt Lucide glyph (T3 Code's `size="icon-xs"`).
 private func browserIconButton(_ glyph: LucideGlyph, _ title: String, id: String,
                                action: @escaping () -> Void) -> some View {
-    Button(action: action) {
+    let _ = DiagnosticActivity.shared.count("browserIconButton")
+    return Button(action: action) {
         LucideIcon(glyph, size: 14)
     }
     .buttonStyle(T3IconButtonStyle(size: 24))
@@ -1005,7 +1034,10 @@ struct BrowserWebView: NSViewRepresentable {
     @ObservedObject var session: BrowserPreviewSession
     let surface: BrowserSurface
 
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> NSView {
+        DiagnosticActivity.shared.count("BrowserWebView.makeNSView")
+        return NSView()
+    }
 
     func updateNSView(_ host: NSView, context: Context) {
         DiagnosticActivity.shared.count("BrowserWebView.updateNSView")
@@ -1019,6 +1051,7 @@ struct BrowserWebView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ host: NSView, coordinator: ()) {
+        DiagnosticActivity.shared.count("BrowserWebView.dismantleNSView")
         host.subviews = []
     }
 }

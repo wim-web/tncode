@@ -16,6 +16,7 @@ struct PullRequestGuideSettingsView: View {
     private var settings: PullRequestGuideSettings { model.pullRequestGuideSettings }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideSettingsView.body")
         SettingsSection("Review guides") {
             SettingsRow("Enable review guides",
                         description: "Add a Guide tab to pull requests. The model runs when you write or rewrite a guide.") {
@@ -51,6 +52,7 @@ struct PullRequestGuideSettingsView: View {
     }
 
     private var writerModelRow: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideSettingsView.writerModelRow")
         let current = model.selectableModel(settings.model ?? model.effectiveModel)
         return SettingsRow("Review guide model",
                            description: "When a separate model is off, guides use the active model.") {

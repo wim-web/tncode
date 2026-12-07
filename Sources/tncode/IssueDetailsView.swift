@@ -25,6 +25,7 @@ final class GitHubIssueSessions: ObservableObject {
         }
         sessions[reference] = session
         return session
+        countChanges(as: "GitHubIssueSessions change")
     }
 }
 
@@ -65,6 +66,7 @@ final class GitHubIssueSession: ObservableObject {
         self.store = store
         self.didWrite = didWrite
         restorePendingComment()
+        countChanges(as: "GitHubIssueSession change")
     }
 
     private func restorePendingComment() {
@@ -299,6 +301,7 @@ struct IssueDetailsView: View {
     @State private var memberPicker: GitHubIssueCollection?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.body")
         Group {
             if let loaded {
                 ScrollView {
@@ -317,6 +320,7 @@ struct IssueDetailsView: View {
     }
 
     private func summary(_ loaded: Loaded) -> some View {
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.summary")
         let issue = loaded.issue
         let activity = loaded.snapshot?.activity
         let canEdit = loaded.writeBlocked == nil && activity?.viewerCanUpdate == true
@@ -426,7 +430,8 @@ struct IssueDetailsView: View {
     }
 
     private func editButton(_ label: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: "pencil") }
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.editButton")
+        return Button(action: action) { Image(systemName: "pencil") }
             .help(Text(localized: label))
             .accessibilityLabel(Text(localized: label))
             .accessibilityIdentifier(id)
@@ -434,7 +439,8 @@ struct IssueDetailsView: View {
     }
 
     private func descriptionEditor(_ loaded: Loaded) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.descriptionEditor")
+        return VStack(alignment: .leading, spacing: 8) {
             T3SegmentedControl("Markdown editor mode", selection: $previewDescription,
                                options: [(false, "Write", nil), (true, "Preview", nil)], nativeAccessibility: true)
                 .accessibilityIdentifier("issue-description-mode")
@@ -465,7 +471,8 @@ struct IssueDetailsView: View {
     }
 
     private func editActions(_ field: String, loaded: Loaded) -> some View {
-        HStack {
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.editActions")
+        return HStack {
             Button("Save") { save(loaded) }
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityIdentifier("issue-\(field)-save")
@@ -478,6 +485,7 @@ struct IssueDetailsView: View {
 
     @ViewBuilder
     private func stateControl(_ issue: GitHubIssueActivity, loaded: Loaded) -> some View {
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.stateControl")
         let current = loaded.statuses?.current ?? issue.standardState
         let options = loaded.statuses?.states.filter { option in
             option != current && loaded.statuses?.allows(option, for: issue) == true
@@ -501,6 +509,7 @@ struct IssueDetailsView: View {
     }
 
     private func membership(_ collection: GitHubIssueCollection, activity: GitHubIssueActivity, loaded: Loaded) -> some View {
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.membership")
         let members = collection.members(of: activity)
         let isLabels = collection == .labels
         let canTriage = loaded.writeBlocked == nil && loaded.snapshot?.canTriage == true
@@ -550,6 +559,7 @@ struct IssueDetailsView: View {
     }
 
     private func issueActions(_ loaded: Loaded) -> some View {
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.issueActions")
         let issue = loaded.issue
         return HStack {
             if let activity = loaded.snapshot?.activity, loaded.writeBlocked == nil,
@@ -578,7 +588,8 @@ struct IssueDetailsView: View {
     }
 
     private func comments(_ comments: GitHubIssueActivity.Comments, reference: GitHubIssueReference) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.comments")
+        return VStack(alignment: .leading, spacing: 8) {
             Divider()
             Text(comments.totalCount > 0 ? "Activity (\(comments.totalCount))" : "Activity")
                 .t3Font(.headline)
@@ -609,7 +620,8 @@ struct IssueDetailsView: View {
     }
 
     private func composer(_ loaded: Loaded) -> some View {
-        VStack(alignment: .trailing, spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.composer")
+        return VStack(alignment: .trailing, spacing: 6) {
             TextEditor(text: $session.comment)
                 .frame(height: 58)
                 .accessibilityLabel("Add a comment")
@@ -624,7 +636,8 @@ struct IssueDetailsView: View {
     }
 
     private func errorAndRetry(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("IssueDetailsView.errorAndRetry")
+        return VStack(alignment: .leading, spacing: 8) {
             Text(message)
                 .accessibilityIdentifier("issue-detail-error")
             Button("Retry") { refresh += 1 }

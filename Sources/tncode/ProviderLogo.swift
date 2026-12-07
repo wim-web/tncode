@@ -79,6 +79,7 @@ struct ProviderLogoMark: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderLogoMark.body")
         if let logo = provider.logo {
             let shape = ProviderLogoShape(logo: logo)
             if let color = logo.brandColor {
@@ -122,6 +123,7 @@ struct ProviderLogoShape: Shape {
     var part = Part.outline
 
     func path(in rect: CGRect) -> Path {
+        DiagnosticActivity.shared.count("ProviderLogoShape.path")
         let box = logo.viewBox
         let scale = min(rect.width / box.width, rect.height / box.height)
         let offset = CGPoint(x: rect.midX - box.width * scale / 2, y: rect.midY - box.height * scale / 2)

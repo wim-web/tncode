@@ -95,6 +95,7 @@ final class AppearanceSettings: ObservableObject {
         typography = Self.loadTypography(from: defaults)
         fontSmoothing = defaults?.object(forKey: Self.fontSmoothingKey) as? Bool ?? true
         FontSmoothing.apply(fontSmoothing, to: defaults)
+        countChanges(as: "AppearanceSettings change")
     }
 
     /// Families are strings; a size outside its range falls back to the default, as T3 Code's schema does.

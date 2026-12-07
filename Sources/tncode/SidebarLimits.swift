@@ -97,6 +97,7 @@ struct SidebarLimitsRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarLimitsRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let selection = SidebarLimitsSelection(stored: stored)
         let shown = selection.shown(in: store.readings)
@@ -156,6 +157,7 @@ struct SidebarLimitsDetails: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarLimitsDetails.body")
         let palette = T3Palette(colorScheme, t3Themes)
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 10) {
@@ -215,6 +217,7 @@ struct SidebarLimitDoubleRing: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarLimitDoubleRing.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let (outer, inner) = reading.ringWindows
         ZStack {
@@ -232,6 +235,7 @@ struct SidebarLimitDoubleRing: View {
 
     @ViewBuilder
     private func arc(_ window: ProviderLimitWindow?, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarLimitDoubleRing.arc")
         let width: CGFloat = 2
         if let window {
             let share = CGFloat(window.remainingPercent) / 100
@@ -260,6 +264,7 @@ struct SidebarLimitRing: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarLimitRing.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let share = CGFloat(window.remainingPercent) / 100
         ZStack {

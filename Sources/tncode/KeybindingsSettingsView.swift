@@ -28,6 +28,7 @@ struct KeybindingsSettingsView: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingsSettingsView.body")
         let allRows = store.rows(sendShortcut: sendShortcut)
         let rows = KeybindingRow.filter(allRows, query: query)
         SettingsColumnLayout(spacing: 32) {
@@ -71,7 +72,8 @@ struct KeybindingsSettingsView: View {
 
     /// Search box, Add keybinding and the file button, in the page's first card.
     private var toolbar: some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("KeybindingsSettingsView.toolbar")
+        return HStack(spacing: 8) {
             HStack(spacing: 8) {
                 LucideIcon(.search, size: 14)
                     .foregroundStyle(palette.mutedForeground.opacity(0.8))
@@ -229,6 +231,7 @@ private struct KeybindingGroupsList: View, Equatable {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingGroupsList.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let groups = KeybindingGroup.groups(for: rows)
         var seen = Set<KeybindingCommand>()
@@ -276,6 +279,7 @@ private struct OpenOnlyPopup<Popup: View>: ViewModifier {
     @ViewBuilder let popup: () -> Popup
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("OpenOnlyPopup.body")
         if isPresented {
             content.t3Popup(isPresented: $isPresented, placement: placement, content: popup)
         } else {
@@ -327,6 +331,7 @@ private struct KeybindingSettingsRow: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingSettingsRow.body")
         Group {
             if stacked {
                 VStack(alignment: .leading, spacing: 12) {
@@ -352,7 +357,8 @@ private struct KeybindingSettingsRow: View {
     }
 
     private var rowText: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("KeybindingSettingsRow.rowText")
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 // The command's name as a tooltip, set up only on the row under the pointer.
                 if hovering {
@@ -380,7 +386,8 @@ private struct KeybindingSettingsRow: View {
     }
 
     private var rowControls: some View {
-        HStack(spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("KeybindingSettingsRow.rowControls")
+        return HStack(spacing: 6) {
             KeybindingConflictWarning(labels: conflicts)
             rowMenu
                 .opacity(hovering || menuOpen ? 1 : 0)
@@ -391,7 +398,8 @@ private struct KeybindingSettingsRow: View {
     }
 
     private var title: some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("KeybindingSettingsRow.title")
+        return HStack(spacing: 8) {
             Text(verbatim: row.command.title)
                 .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(palette.foreground)
@@ -403,6 +411,7 @@ private struct KeybindingSettingsRow: View {
 
     @ViewBuilder
     private var keyControl: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingSettingsRow.keyControl")
         let showsPill = !recording && keyDraft == row.key && !row.key.isEmpty && !dirty
         if dirty {
             Button(String(localized: "Save")) {
@@ -449,7 +458,8 @@ private struct KeybindingSettingsRow: View {
     // MARK: Menu
 
     private var rowMenu: some View {
-        Button { menuOpen.toggle() } label: {
+        let _ = DiagnosticActivity.shared.count("KeybindingSettingsRow.rowMenu")
+        return Button { menuOpen.toggle() } label: {
             LucideIcon(.ellipsis, size: 14)
         }
         .buttonStyle(KeybindingButtonStyle(kind: .ghostMuted, size: .iconSmall, pressed: menuOpen,
@@ -492,6 +502,7 @@ private struct KeybindingPill: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingPill.body")
         if hoverable {
             pill.onHover { hovering = $0 }
         } else {
@@ -500,6 +511,7 @@ private struct KeybindingPill: View {
     }
 
     private var pill: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingPill.pill")
         let hovering = hoverable && self.hovering
         return Button(action: action) {
             Group {
@@ -549,6 +561,7 @@ private struct NewKeybindingRow: View {
     private var canSave: Bool { command != nil && !keyDraft.trimmingCharacters(in: .whitespaces).isEmpty && whenValid }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("NewKeybindingRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
                              : AnyLayout(HStackLayout(alignment: .center, spacing: 32))
@@ -619,6 +632,7 @@ private struct NewKeybindingRow: View {
 
     /// The command combobox: a search field over every command, each with the keys it already has.
     private var commandPicker: some View {
+        let _ = DiagnosticActivity.shared.count("NewKeybindingRow.commandPicker")
         let palette = T3Palette(colorScheme, t3Themes)
         var shortcuts: [KeybindingCommand: [(label: String, when: String)]] = [:]
         for row in allRows {
@@ -672,6 +686,7 @@ private struct KeybindingConflictWarning: View {
     let labels: [String]
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingConflictWarning.body")
         if !labels.isEmpty {
             let description = switch labels.count {
             case 1: String(localized: "Conflicts with \(labels[0]).")
@@ -695,6 +710,7 @@ private struct KeybindingWarningIcon: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingWarningIcon.body")
         let palette = T3Palette(colorScheme, t3Themes)
         LucideIcon(.triangleAlert, size: 14)
             .foregroundStyle(palette.warning)
@@ -728,6 +744,7 @@ private struct KeybindingRecorder: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingRecorder.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let placeholder = recording ? String(localized: "Press shortcut") : String(localized: "Unassigned")
         let shown = recording ? "" : text
@@ -765,6 +782,7 @@ private struct KeybindingRecorder: View {
         let key: (KeybindingEvent, Bool) -> Outcome
 
         func makeNSView(context: Context) -> KeybindingCaptureView {
+            DiagnosticActivity.shared.count("KeyCapture.makeNSView")
             let view = KeybindingCaptureView()
             view.focusOnAppear = focusOnAppear
             update(view)
@@ -808,6 +826,7 @@ final class KeybindingCaptureView: NSView {
     required init?(coder: NSCoder) { nil }
 
     override func viewDidMoveToWindow() {
+        DiagnosticActivity.shared.count("KeybindingCaptureView.viewDidMoveToWindow")
         super.viewDidMoveToWindow()
         guard focusOnAppear, window != nil else { return }
         focusOnAppear = false
@@ -863,6 +882,7 @@ private struct KeybindingWhenRow: View {
     @State private var open = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingWhenRow.body")
         HStack(spacing: 6) {
             Text("When", comment: "Heading for keybinding conditions")
                 .t3Font(size: 12)
@@ -925,6 +945,7 @@ private struct KeybindingWhenEditor: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingWhenEditor.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let parse = parsed
         let unknown: [String] = if case .valid(let node?) = parse {
@@ -997,7 +1018,8 @@ private struct KeybindingWhenEditor: View {
     }
 
     private func addButton(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("KeybindingWhenEditor.addButton")
+        return Button(action: action) {
             HStack(spacing: 6) {
                 LucideIcon(.plus, size: 14)
                 Text(localized: title)
@@ -1098,6 +1120,7 @@ private struct KeybindingWhenNodeEditor: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingWhenNodeEditor.body")
         let palette = T3Palette(colorScheme, t3Themes)
         if let condition = WhenTree.condition(node) {
             HStack(spacing: 8) {
@@ -1136,6 +1159,7 @@ private struct KeybindingWhenNodeEditor: View {
     }
 
     private func group(_ palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingWhenNodeEditor.group")
         let op: WhenTree.Operator = if case .or = node { .or } else { .and }
         let children = WhenTree.children(node, op)
         return VStack(alignment: .leading, spacing: 8) {
@@ -1186,6 +1210,7 @@ private struct KeybindingWhenNodeEditor: View {
 
     /// A child under its parent: 16pt in, with the tree's vertical line and the tick to the child.
     private func connected<Content: View>(depth: Int, @ViewBuilder content: () -> Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingWhenNodeEditor.connected")
         let palette = T3Palette(colorScheme, t3Themes)
         let line = depth <= 1 ? palette.border : palette.border.opacity(0.7)
         return content()
@@ -1200,6 +1225,7 @@ private struct KeybindingWhenNodeEditor: View {
     }
 
     private func variableSelect(_ identifier: String) -> some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingWhenNodeEditor.variableSelect")
         let known = KeybindingWhen.knownVariables
         let options = known.contains(identifier) ? known : [identifier] + known
         return HStack(spacing: 4) {
@@ -1211,7 +1237,8 @@ private struct KeybindingWhenNodeEditor: View {
     }
 
     private func addButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("KeybindingWhenNodeEditor.addButton")
+        return Button(action: action) {
             HStack(spacing: 6) {
                 LucideIcon(.plus, size: 14)
                 Text(localized: title)
@@ -1221,6 +1248,7 @@ private struct KeybindingWhenNodeEditor: View {
     }
 
     private func removeButton(trailing: Bool, action: @escaping () -> Void) -> some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingWhenNodeEditor.removeButton")
         let label = WhenTree.removeLabel(node, depth: depth)
         return Button(action: action) {
             LucideIcon(.minus, size: 14)
@@ -1238,6 +1266,7 @@ private struct NotToggle: View {
     let toggle: (Bool) -> Void
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("NotToggle.body")
         Button { toggle(!pressed) } label: {
             Text("Not", comment: "Logical negation toggle")
                 .frame(minWidth: 26)
@@ -1253,6 +1282,7 @@ private struct UnknownConditionWarning: View {
     let identifiers: [String]
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("UnknownConditionWarning.body")
         let label = identifiers.count == 1
             ? String(localized: "Unknown condition: \(identifiers[0])")
             : String(localized: "Unknown conditions: \(identifiers.joined(separator: ", "))")
@@ -1294,6 +1324,7 @@ private struct KeybindingButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("KeybindingButtonStyle.makeBody")
         Chrome(configuration: configuration, kind: kind, size: size, pressed: pressed, hoverable: hoverable,
                palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
@@ -1327,6 +1358,7 @@ private struct KeybindingButtonStyle: ButtonStyle {
         private var lit: Bool { (hoverable && hovering && isEnabled) || pressed }
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             if hoverable {
                 chrome.onHover { hovering = $0 }
             } else {
@@ -1335,6 +1367,7 @@ private struct KeybindingButtonStyle: ButtonStyle {
         }
 
         private var chrome: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.chrome")
             let shape = RoundedRectangle(cornerRadius: radius)
             let castsShadow = (kind == .outline || kind == .primary) && !palette.isDark
             let needsOpaqueBase = castsShadow && kind == .outline && (pressed || lit)

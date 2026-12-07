@@ -44,6 +44,7 @@ struct TranscriptHandoffRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("TranscriptHandoffRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 12) {
             Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1)
@@ -69,7 +70,8 @@ struct TranscriptHandoffRow: View {
     }
 
     private func endpoint(_ endpoint: Endpoint) -> some View {
-        HStack(spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("TranscriptHandoffRow.endpoint")
+        return HStack(spacing: 6) {
             ProviderLogoMark(provider: endpoint.provider)
                 .frame(width: 12, height: 12)
                 .accessibilityHidden(true)

@@ -61,6 +61,7 @@ struct WorkspaceRenderedFileView: View {
     @State private var rendered: Rendered?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceRenderedFileView.body")
         let input = Input(format: format, text: text)
         Group {
             if let rendered, rendered.input == input {
@@ -106,7 +107,8 @@ struct WorkspaceRenderedFileView: View {
     }
 
     private func notice(_ message: String, id: String) -> some View {
-        Text(localized: message).t3Font(.callout).foregroundStyle(.secondary).padding(8)
+        let _ = DiagnosticActivity.shared.count("WorkspaceRenderedFileView.notice")
+        return Text(localized: message).t3Font(.callout).foregroundStyle(.secondary).padding(8)
             .accessibilityIdentifier(id)
     }
 }
@@ -121,6 +123,7 @@ struct WorkspaceReadOnlyTable: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(rows: rows, cellIdentifier: cellIdentifier) }
 
     func makeNSView(context: Context) -> NSScrollView {
+        DiagnosticActivity.shared.count("WorkspaceReadOnlyTable.makeNSView")
         let view = NSTableView()
         view.setAccessibilityLabel(NSLocalizedString(label, comment: ""))
         view.setAccessibilityIdentifier(identifier)

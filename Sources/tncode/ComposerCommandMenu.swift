@@ -471,6 +471,10 @@ enum SearchScore {
 /// hands it the keys that drive the list.
 @MainActor
 final class ComposerCommandMenu: ObservableObject {
+    init() {
+        countChanges(as: "ComposerCommandMenu change")
+    }
+
     struct Context {
         var location: WorkspaceFilesLocation?
         var sideChat = ComposerSideChatAvailability()
@@ -822,6 +826,7 @@ struct ComposerCommandMenuView: View {
     private static let maxListHeight: CGFloat = 288
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerCommandMenuView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Group {
             if menu.items.isEmpty {
@@ -875,6 +880,7 @@ struct ComposerCommandMenuView: View {
     }
 
     private func list(_ palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerCommandMenuView.list")
         let height = CGFloat(menu.items.count) * Self.rowHeight + Self.listPadding * 2
         let limit = max(Self.rowHeight + Self.listPadding * 2, min(Self.maxListHeight, maxHeight))
         let active = menu.activeID
@@ -898,7 +904,8 @@ struct ComposerCommandMenuView: View {
 
     private func row(_ item: ComposerCommandItem, active: Bool, trigger: ComposerTrigger.Kind?,
                      palette: T3Palette) -> some View {
-        Button { menu.select(item) } label: {
+        let _ = DiagnosticActivity.shared.count("ComposerCommandMenuView.row")
+        return Button { menu.select(item) } label: {
             HStack(spacing: 8) {
                 icon(item, palette: palette)
                 ComposerCommandRowLayout {
@@ -927,6 +934,7 @@ struct ComposerCommandMenuView: View {
 
     @ViewBuilder
     private func icon(_ item: ComposerCommandItem, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerCommandMenuView.icon")
         switch item.kind {
         case .path(let path, let isDirectory):
             FileEntryIcon(path: path, kind: isDirectory ? .folder : .file, size: 16)
@@ -949,6 +957,7 @@ struct ComposerCommandMenuView: View {
 
     @ViewBuilder
     private func label(_ item: ComposerCommandItem, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerCommandMenuView.label")
         if case .skill(let skill, true) = item.kind {
             Text("\(Text(verbatim: "/skill:").foregroundStyle(palette.secondaryLabel))\(Text(verbatim: skill.name))")
         } else {
@@ -1009,6 +1018,7 @@ private struct ComposerSkillBadge: View {
     let palette: T3Palette
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerSkillBadge.body")
         HStack(spacing: 4) {
             LucideIcon(skill.badgeIcon, size: 12)
             Text(verbatim: skill.badge(withSkillSuffix: suffix))
@@ -1039,6 +1049,7 @@ private struct ComposerCommandDescription: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerCommandDescription.body")
         Text(verbatim: text)
             .t3Font(size: 12)
             .foregroundStyle(color)
@@ -1066,6 +1077,7 @@ private struct ComposerMenuTooltipKey: PreferenceKey {
 
     static var defaultValue: Tooltip? { nil }
     static func reduce(value: inout Tooltip?, nextValue: () -> Tooltip?) {
+        DiagnosticActivity.shared.count("ComposerMenuTooltipKey.reduce")
         if value == nil { value = nextValue() }
     }
 }
@@ -1084,6 +1096,7 @@ private struct ComposerMenuTooltip: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerMenuTooltip.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Text(verbatim: text)
             .t3Font(size: 12)
@@ -1146,6 +1159,7 @@ struct ComposerTopMenu<Stash: View>: View {
     @ViewBuilder let stash: () -> Stash
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerTopMenu.body")
         if menu.isOpen {
             ComposerCommandMenuView(menu: menu, maxHeight: maxHeight)
         } else {

@@ -132,6 +132,7 @@ struct ThreadTerminalDrawer: View {
     private var visible: Bool { selected && drawer.isOpen }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadTerminalDrawer.body")
         let height = limits.clamp(dragHeight ?? preferredHeight.map { CGFloat($0) } ?? TerminalDrawerHeight.defaultHeight)
         let palette = T3Palette(colorScheme, t3Themes)
         // T3 has no toolbar row: the controls float over the terminal or head the terminal list.
@@ -202,6 +203,7 @@ struct ThreadTerminalDrawer: View {
     }
 
     private func paneView(_ pane: Int, presented: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("ThreadTerminalDrawer.paneView")
         let active = drawer.activePane == pane
         return ThreadTerminal(location: drawer.id, number: pane, visible: presented,
                               focusRequest: presented && active ? drawer.focusRequest : nil,
@@ -223,6 +225,7 @@ struct TerminalPaneSeparator: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("TerminalPaneSeparator.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let line: CGFloat = index > 0 ? 1 : 0
         let sideBySide = direction == .horizontal
@@ -294,6 +297,7 @@ struct TerminalGroupChrome<Panes: View>: View {
     private var terminalCount: Int { groups.reduce(0) { $0 + $1.panes.count } }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("TerminalGroupChrome.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let showsList = terminalCount > 1
         HStack(spacing: showsList ? 6 : 0) {
@@ -356,6 +360,7 @@ struct TerminalGroupChrome<Panes: View>: View {
     private static var commands: [ThreadTerminal.Command] { [.split, .splitVertical, .new, .close] }
 
     private func actionButton(_ command: ThreadTerminal.Command, strip: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("TerminalGroupChrome.actionButton")
         let label = label(command)
         return Button { perform(command, activePane) } label: {
             LucideIcon(glyph(command), size: 13)
@@ -369,7 +374,8 @@ struct TerminalGroupChrome<Panes: View>: View {
 
     /// One terminal: a bordered group 8pt from the top right, with 1×16 separators.
     private func floatingActions(_ palette: T3Palette) -> some View {
-        HStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("TerminalGroupChrome.floatingActions")
+        return HStack(spacing: 0) {
             ForEach(Array(Self.commands.enumerated()), id: \.offset) { index, command in
                 if index > 0 {
                     Rectangle()
@@ -390,6 +396,7 @@ struct TerminalGroupChrome<Panes: View>: View {
 
     /// Two or more terminals: the buttons in a 22pt strip, then every terminal by group.
     private func list(_ palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("TerminalGroupChrome.list")
         let border = palette.border.opacity(0.7)
         let showsHeaders = groups.count > 1 || groups.contains { $0.panes.count > 1 }
         return VStack(spacing: 0) {
@@ -446,6 +453,7 @@ struct TerminalGroupChrome<Panes: View>: View {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("TerminalGroupHeader.body")
             let palette = T3Palette(colorScheme, t3Themes)
             let split = group.panes.count > 1
             let title = !split ? String(localized: "Single")
@@ -495,6 +503,7 @@ private struct TerminalListRow: View {
     @State private var hoveringClose = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("TerminalListRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let title = String(localized: "Terminal \(pane)")
         let closeLabel = String(localized: "Close \(title)")
@@ -541,6 +550,7 @@ private struct TerminalActionButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("TerminalActionButtonStyle.makeBody")
         Chrome(configuration: configuration, strip: strip, palette: T3Palette(colorScheme, t3Themes),
                isEnabled: isEnabled)
     }
@@ -553,6 +563,7 @@ private struct TerminalActionButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             let fill = strip ? palette.accentFill.opacity(0.7) : palette.accentFill
             configuration.label
                 .foregroundStyle(palette.foreground.opacity(0.9))
@@ -574,7 +585,8 @@ private struct TerminalDrawerDivider: NSViewRepresentable {
     let onResize: (CGFloat) -> Void
 
     func makeNSView(context: Context) -> TerminalDrawerDividerView {
-        TerminalDrawerDividerView()
+        DiagnosticActivity.shared.count("TerminalDrawerDivider.makeNSView")
+        return TerminalDrawerDividerView()
     }
 
     func updateNSView(_ view: TerminalDrawerDividerView, context: Context) {

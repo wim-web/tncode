@@ -34,6 +34,7 @@ struct ComposerTextField: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> Field {
+        DiagnosticActivity.shared.count("ComposerTextField.makeNSView")
         let field = Field()
         field.cell = Cell(textCell: "")
         field.allowsEditingTextAttributes = true

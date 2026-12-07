@@ -55,6 +55,7 @@ struct PullRequestActivityView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.body")
         Group {
             switch mode {
             case .summary:
@@ -71,7 +72,8 @@ struct PullRequestActivityView: View {
     }
 
     private var discussion: some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.discussion")
+        return LazyVStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 5) {
                 Text("Discussion").t3Font(.headline)
                 Spacer(minLength: 0)
@@ -104,6 +106,7 @@ struct PullRequestActivityView: View {
     }
 
     @ViewBuilder private var status: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.status")
         if let error = session.readError {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: error).t3Font(.callout).foregroundStyle(.secondary)
@@ -127,6 +130,7 @@ struct PullRequestActivityView: View {
     }
 
     private var timeline: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.timeline")
         let rows = session.timeline(for: details, openedAt: createdAt, newestFirst: newestFirst)
         let revealed = revealedEntry
         let position = revealed.flatMap { entry in
@@ -179,6 +183,7 @@ struct PullRequestActivityView: View {
     }
 
     @ViewBuilder private func timelineRow(_ row: PullRequestTimelineRow, reveal: RevealPosition?) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.timelineRow")
         HStack(alignment: .top, spacing: 16) {
             marker(row)
                 .padding(.top, 4)
@@ -246,6 +251,7 @@ struct PullRequestActivityView: View {
     }
 
     private func marker(_ row: PullRequestTimelineRow) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.marker")
         let fallback = Group {
             if let login = row.author, let initial = login.first {
                 Text(verbatim: String(initial).uppercased())
@@ -278,13 +284,15 @@ struct PullRequestActivityView: View {
     }
 
     private func timestamp(_ date: Date) -> some View {
-        Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.timestamp")
+        return Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
             .t3Font(.caption).foregroundStyle(palette.mutedForeground)
             .help(date.formatted())
     }
 
     @ViewBuilder
     private func event(_ entry: GitHubPullRequestActivity.Entry, target: GitHubPullRequestActivityTarget) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.event")
         switch entry {
         case .comment(let comment):
             commentCard(comment, target: target, allowsHandoff: true)
@@ -327,7 +335,8 @@ struct PullRequestActivityView: View {
 
     private func threadCard(_ thread: GitHubPullRequestActivity.Thread,
                             target: GitHubPullRequestActivityTarget) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.threadCard")
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 if let openFile = actions.openFile, !thread.isOutdated {
                     Button { openFile(thread.path, thread.line) } label: {
@@ -376,7 +385,8 @@ struct PullRequestActivityView: View {
 
     private func commentCard(_ comment: GitHubPullRequestActivity.Comment,
                              target: GitHubPullRequestActivityTarget, allowsHandoff: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.commentCard")
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 byline(comment)
                 if let verdict = verdictLabel(comment.state) {
@@ -417,7 +427,8 @@ struct PullRequestActivityView: View {
     }
 
     private func byline(_ comment: GitHubPullRequestActivity.Comment) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.byline")
+        return VStack(alignment: .leading, spacing: 3) {
             if let author = comment.author {
                 Text(verbatim: author.login).t3Font(.callout, weight: .semibold)
             } else {
@@ -433,6 +444,7 @@ struct PullRequestActivityView: View {
     @ViewBuilder
     private func reactions(_ comment: GitHubPullRequestActivity.Comment,
                            target: GitHubPullRequestActivityTarget) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.reactions")
         let groups = (comment.reactionGroups ?? []).filter { $0.reactors.totalCount > 0 }
         if !groups.isEmpty {
             ScrollView(.horizontal) {
@@ -458,6 +470,7 @@ struct PullRequestActivityView: View {
 
     private func reactionMenu(_ comment: GitHubPullRequestActivity.Comment,
                               target: GitHubPullRequestActivityTarget) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.reactionMenu")
         let groups = comment.reactionGroups ?? []
         return Menu {
             ForEach(GitHubPullRequestActivity.Reaction.allCases) { reaction in
@@ -479,6 +492,7 @@ struct PullRequestActivityView: View {
 
     @ViewBuilder
     private func handoff(_ text: String, url: URL, location: String?, canFix: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.handoff")
         if let add = actions.addToChat {
             Button("Add to chat") { add(context(text, url: url, location: location)) }
         }
@@ -498,6 +512,7 @@ struct PullRequestActivityView: View {
 
     private func replyEditor(_ thread: GitHubPullRequestActivity.Thread,
                              target: GitHubPullRequestActivityTarget) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.replyEditor")
         let binding = Binding(get: { session.replies[thread.id] ?? "" }, set: { session.replies[thread.id] = $0 })
         return VStack(alignment: .leading, spacing: 8) {
             PullRequestMarkdownEditor(text: binding, details: details, mentions: session.mentions)
@@ -517,6 +532,7 @@ struct PullRequestActivityView: View {
 
     private func editEditor(_ comment: GitHubPullRequestActivity.Comment,
                              target: GitHubPullRequestActivityTarget) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestActivityView.editEditor")
         let binding = Binding(get: { session.edits[comment.id] ?? comment.body }, set: { session.edits[comment.id] = $0 })
         return VStack(alignment: .leading, spacing: 8) {
             PullRequestMarkdownEditor(text: binding, details: details, mentions: session.mentions)
@@ -582,6 +598,7 @@ struct PullRequestCommentComposer: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestCommentComposer.body")
         VStack(alignment: .leading, spacing: 8) {
             PullRequestMarkdownEditor(text: $session.comment, details: details, mentions: session.mentions,
                                      placeholder: "Leave a comment")
@@ -639,13 +656,17 @@ struct PullRequestCommentComposer: View {
 struct PullRequestTimelineOrderButton: View {
     @AppStorage("pullRequestTimelineNewestFirst") private var newestFirst = true
 
-    var body: some View { ActivityOrderButton(newestFirst: $newestFirst) }
+    var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestTimelineOrderButton.body")
+        ActivityOrderButton(newestFirst: $newestFirst)
+    }
 }
 
 private struct ActivityOrderButton: View {
     @Binding var newestFirst: Bool
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ActivityOrderButton.body")
         Button { newestFirst.toggle() } label: {
             HStack(spacing: 4) {
                 Image(systemName: "arrow.up.arrow.down").t3GlyphFont(size: 10)

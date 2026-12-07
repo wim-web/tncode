@@ -4,6 +4,11 @@ import SwiftUI
 final class SidebarThreadDrag: NSObject, ObservableObject, NSDraggingSource {
     static let type = NSPasteboard.PasteboardType("dev.tncode.sidebar-thread")
 
+    override init() {
+        super.init()
+        countChanges(as: "SidebarThreadDrag change")
+    }
+
     struct Source {
         let drag: SidebarThreadDrag
         let origin: () -> SidebarThreadDragOrigin?

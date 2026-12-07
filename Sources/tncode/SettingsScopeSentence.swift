@@ -9,6 +9,7 @@ struct SettingsScopeSentence: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsScopeSentence.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let projects = model.projects
         let selected = projects.first { $0.id == request.projectID }
@@ -95,6 +96,7 @@ private struct SettingsScopeMenu<Icon: View>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsScopeMenu.body")
         let palette = T3Palette(colorScheme, t3Themes)
         T3MenuButton(placement: T3PopupPlacement(align: .start), style: searchable ? .combobox : .menu,
                      width: searchable ? 320 : 296, searchPrompt: searchable ? search : nil, items: { items }) { open in

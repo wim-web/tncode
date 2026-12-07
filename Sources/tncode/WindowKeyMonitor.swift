@@ -16,6 +16,7 @@ struct WindowKeyMonitor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(handle: handle) }
 
     func makeNSView(context: Context) -> NSView {
+        DiagnosticActivity.shared.count("WindowKeyMonitor.makeNSView")
         let anchor = WindowKeyMonitorAnchor()
         anchor.popupDepth = context.environment.t3PopupDepth
         let coordinator = context.coordinator
@@ -45,6 +46,7 @@ struct WindowKeyMonitor: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        DiagnosticActivity.shared.count("WindowKeyMonitor.dismantleNSView")
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
     }
 }
@@ -69,6 +71,7 @@ final class FocusVisibility: ObservableObject {
             }
             return event
         }
+        countChanges(as: "FocusVisibility change")
     }
 
     /// Whether the event moves focus by keyboard (true) or pointer (false); a shortcut with ⌘, ⌥ or ⌃ is neither,
@@ -84,13 +87,17 @@ final class FocusVisibility: ObservableObject {
 
 extension View {
     /// The system focus ring only while focus came from the keyboard (`FocusVisibility`).
-    func focusVisibleRing() -> some View { modifier(FocusVisibleRing()) }
+    func focusVisibleRing() -> some View {
+        let _ = DiagnosticActivity.shared.count("View.focusVisibleRing")
+        return modifier(FocusVisibleRing())
+    }
 }
 
 private struct FocusVisibleRing: ViewModifier {
     @ObservedObject private var visibility = FocusVisibility.shared
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("FocusVisibleRing.body")
         content.focusEffectDisabled(!visibility.fromKeyboard)
     }
 }

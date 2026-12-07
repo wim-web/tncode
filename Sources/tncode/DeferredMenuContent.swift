@@ -6,5 +6,8 @@ import SwiftUI
 struct DeferredMenuContent<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
-    var body: some View { content() }
+    var body: some View {
+        let _ = DiagnosticActivity.shared.count("DeferredMenuContent.body")
+        content()
+    }
 }

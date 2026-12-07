@@ -31,6 +31,7 @@ struct ArchivedThreadsSettingsView: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ArchivedThreadsSettingsView.body")
         let projects = model.threadProjects
         let project = projects.first { $0.id == projectID }
         let paths = project.map { project in
@@ -58,6 +59,7 @@ struct ArchivedThreadsSettingsView: View {
     }
 
     private func checkoutPicker(_ project: Project, paths: [String]) -> some View {
+        let _ = DiagnosticActivity.shared.count("ArchivedThreadsSettingsView.checkoutPicker")
         var options: [(String?, String)] = [(nil, String(localized: "All checkouts"))]
         if let path = checkout, !paths.contains(path) { options.append((path, String(localized: "Unavailable checkout"))) }
         options += paths.map { (Optional($0), $0) }
@@ -72,7 +74,8 @@ struct ArchivedThreadsSettingsView: View {
     }
 
     private func unavailable(_ message: String) -> some View {
-        Text(localized: message)
+        let _ = DiagnosticActivity.shared.count("ArchivedThreadsSettingsView.unavailable")
+        return Text(localized: message)
             .t3Font(size: 14)
             .foregroundStyle(palette.mutedForeground)
             .padding(.horizontal, 16)
@@ -81,6 +84,7 @@ struct ArchivedThreadsSettingsView: View {
 
     @ViewBuilder
     private func archivedRows(in projects: [Project], checkout: String?) -> some View {
+        let _ = DiagnosticActivity.shared.count("ArchivedThreadsSettingsView.archivedRows")
         let rows = SidebarThread.matching(in: projects, archived: true).filter { row in
             checkout == nil || row.thread.workingLocation.directory(in: row.project) == checkout
         }
@@ -126,6 +130,7 @@ struct ArchivedThreadsSettingsView: View {
     }
 
     private func archivedRow(_ row: SidebarThread) -> some View {
+        let _ = DiagnosticActivity.shared.count("ArchivedThreadsSettingsView.archivedRow")
         let path = row.thread.workingLocation.directory(in: row.project)
         let enabled = model.canChangeArchive(for: row.id)
         return SettingsRow(row.thread.title, description: path) {
@@ -162,6 +167,7 @@ private struct ArchiveTarget: ViewModifier {
     let focus: FocusState<SettingsFocus?>.Binding
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("ArchiveTarget.body")
         if first {
             content.accessibilityElement(children: .contain).focusable().focusEffectDisabled()
                 .settingsTarget(.archive, focus: focus)

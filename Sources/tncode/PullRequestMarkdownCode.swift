@@ -9,6 +9,7 @@ struct PullRequestMarkdownCode: View {
     @State private var wraps = true
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdownCode.body")
         let codeText = PullRequestSyntaxText(code: code, language: language, palette: palette)
             .lineSpacing(CGFloat(typography.codeSize) * 0.18)
             .padding(.horizontal, 15)
@@ -64,6 +65,7 @@ struct PullRequestSyntaxText: View {
     @State private var highlight = HighlightCache()
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestSyntaxText.body")
         Text(highlight.value(for: code, language: language, palette: palette))
             .t3CodeFont()
             .foregroundStyle(palette.foreground)
@@ -192,6 +194,7 @@ struct PullRequestMarkdownCopyButton: View {
     @State private var copied = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdownCopyButton.body")
         let title: LocalizedStringKey = copied ? "Copied" : label
         Button {
             let pasteboard = NSPasteboard.general

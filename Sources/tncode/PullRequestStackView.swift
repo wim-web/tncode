@@ -29,6 +29,7 @@ struct PullRequestStackView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestStackView.body")
         HStack(spacing: 0) {
             switch load {
             case .loading, .absent:
@@ -63,7 +64,8 @@ struct PullRequestStackView: View {
     }
 
     private func stackMenu(_ stack: GitHubPullRequestStack, access: Access) -> some View {
-        Menu {
+        let _ = DiagnosticActivity.shared.count("PullRequestStackView.stackMenu")
+        return Menu {
             Section {
                 ForEach(Array(stack.layers.reversed())) { layer in
                     Button {
@@ -135,6 +137,7 @@ struct PullRequestStackView: View {
         _ title: LocalizedStringResource, stack: GitHubPullRequestStack, methods: [GitHubStackMergeMethod],
         action: @escaping (GitHubStackMergeMethod) -> GitHubStackAction
     ) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestStackView.mergeMenu")
         if methods.count == 1, let method = methods.first {
             Button(title) { confirm(action(method), stack: stack) }
         } else {

@@ -13,6 +13,7 @@ struct ThreadAutomationRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadAutomationRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 10) {
             LucideIcon(.calendarClock)
@@ -83,6 +84,7 @@ struct OpenAutomationLink: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("OpenAutomationLink.body")
         Button(action: open) {
             Text("Open automation")
                 .t3Font(size: 12)

@@ -75,6 +75,7 @@ struct PullRequestMarkdownInline: View {
     private var urls: Set<URL> { Set(value.runs.compactMap(\.imageURL)) }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdownInline.body")
         Group {
             if value.runs.count == 1, let run = value.runs.first,
                let video = run[PullRequestMarkdownVideoAttribute.self], expandsImages {

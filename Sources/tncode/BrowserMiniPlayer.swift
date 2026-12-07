@@ -100,6 +100,7 @@ struct BrowserMiniPlayerObstacles: PreferenceKey {
     static let defaultValue: [BrowserMiniPlayerObstacle: Anchor<CGRect>] = [:]
 
     static func reduce(value: inout [BrowserMiniPlayerObstacle: Anchor<CGRect>], nextValue: () -> [BrowserMiniPlayerObstacle: Anchor<CGRect>]) {
+        DiagnosticActivity.shared.count("BrowserMiniPlayerObstacles.reduce")
         value.merge(nextValue(), uniquingKeysWith: { _, next in next })
     }
 }
@@ -119,6 +120,7 @@ struct BrowserMiniPlayer: View {
     @State private var showingControls = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserMiniPlayer.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let rect = placement.frame(in: canvas, avoiding: obstacles)
         BrowserPageContent(session: tab, surface: .miniPlayer)
@@ -152,7 +154,8 @@ struct BrowserMiniPlayer: View {
     /// T3 Code's mini-player handle: a small dot in the corner that opens into a 32pt pill of controls while the
     /// pointer is over it. Dragging the pill moves the player.
     private func controls(_ palette: T3Palette, rect: CGRect) -> some View {
-        ZStack(alignment: .topTrailing) {
+        let _ = DiagnosticActivity.shared.count("BrowserMiniPlayer.controls")
+        return ZStack(alignment: .topTrailing) {
             HStack(spacing: 2) {
                 control("Open in right panel", label: "Open preview in right panel", .panelRight, "browser-mini-dock", dock)
                 control("Pop into separate window", label: "Pop preview into separate window", .pictureInPicture2,
@@ -205,7 +208,8 @@ struct BrowserMiniPlayer: View {
 
     private func control(_ tooltip: String, label: String, _ glyph: LucideGlyph, _ id: String,
                          _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("BrowserMiniPlayer.control")
+        return Button(action: action) {
             LucideIcon(glyph, size: 14)
         }
         .buttonStyle(T3IconButtonStyle(size: 24))

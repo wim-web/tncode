@@ -119,6 +119,7 @@ struct SourceControlView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.body")
         let read = request
         let activeCheckout = checkout
         let history = historyRequest
@@ -200,7 +201,8 @@ struct SourceControlView: View {
     }
 
     private var comparisonControls: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.comparisonControls")
+        return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Button {
                     chooser = chooser == .scope ? nil : .scope
@@ -248,7 +250,8 @@ struct SourceControlView: View {
 
     private func diffToggle(_ label: String, help: String, icon: String, id: String, active: Bool,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.diffToggle")
+        return Button(action: action) {
             Image(systemName: icon)
                 .frame(width: 22, height: 20)
                 .background(active ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 4))
@@ -262,6 +265,7 @@ struct SourceControlView: View {
     }
 
     private var baseButton: some View {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.baseButton")
         let label = baseRef.map { ref in
             GitBranchRef.displayName(ref) + (ref.hasPrefix("refs/remotes/") ? String(localized: " (Remote)") : "")
         } ??
@@ -278,7 +282,8 @@ struct SourceControlView: View {
     }
 
     private var scopeChoices: some View {
-        ScrollView {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.scopeChoices")
+        return ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 choice(String(localized: "Changes"), id: "git-review-scope-changes") { selectScope(.changes) }
                 choice(String(localized: "Uncommitted"), id: "git-review-scope-uncommitted") { selectScope(.uncommitted) }
@@ -306,6 +311,7 @@ struct SourceControlView: View {
 
     @ViewBuilder
     private func commitLink(_ commit: GitChangesCommit, id: String) -> some View {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.commitLink")
         if let repository = checkout?.repository, let url = commit.webURL(in: repository) {
             Link(destination: url) {
                 Image(systemName: "arrow.up.right.square")
@@ -317,6 +323,7 @@ struct SourceControlView: View {
     }
 
     private var baseChoices: some View {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.baseChoices")
         let query = refSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidates = checkout?.baseChoices.filter { $0.matches(query) } ?? []
         return VStack(alignment: .leading, spacing: 4) {
@@ -346,6 +353,7 @@ struct SourceControlView: View {
     }
 
     private func baseChoice(_ candidate: GitChangesBaseChoice) -> some View {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.baseChoice")
         let primary = candidate.primary
         let useRemote = candidate.remote.map { baseRef?.utf8.elementsEqual($0.id.utf8) == true } ?? false
         return HStack {
@@ -367,7 +375,8 @@ struct SourceControlView: View {
     }
 
     private func choice(_ label: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.choice")
+        return Button(action: action) {
             Text(label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
@@ -392,7 +401,8 @@ struct SourceControlView: View {
     }
 
     private func comparisonFiles(_ files: [GitChangesFile]) -> some View {
-        ScrollView {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.comparisonFiles")
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
                 ForEach(files) { file in
                     let label = file.previousPath.map { "\($0) → \(file.path)" } ?? file.path
@@ -411,6 +421,7 @@ struct SourceControlView: View {
     }
 
     private func files(_ state: GitRepositoryState) -> some View {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.files")
         let paths = Set(state.files.map(\.path))
         let trackedPaths = Set(state.files.filter { $0.indexStatus != "?" }.map(\.path))
         let selectionCount = String(localized: "\(paths.subtracting(excludedPaths).count) of \(paths.count) selected")
@@ -443,7 +454,8 @@ struct SourceControlView: View {
     }
 
     private func fileRows(_ files: [GitFileChange], trackedPaths: Set<String>) -> some View {
-        ScrollView {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.fileRows")
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 3) {
                 if files.isEmpty {
                     Text("Working tree clean")
@@ -525,7 +537,8 @@ struct SourceControlView: View {
         _ title: String, symbol: String, id: String, file: GitFileChange,
         operation: @escaping (GitWorkspace) async throws -> Void
     ) -> some View {
-        Button { mutate(operation) } label: { Image(systemName: symbol) }
+        let _ = DiagnosticActivity.shared.count("SourceControlView.fileAction")
+        return Button { mutate(operation) } label: { Image(systemName: symbol) }
             .buttonStyle(.plain)
             .disabled(busy)
             .help(title)
@@ -534,7 +547,8 @@ struct SourceControlView: View {
     }
 
     private var diffHeader: some View {
-        HStack {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.diffHeader")
+        return HStack {
             if let path = selected?.path ?? comparisonSelection?.path {
                 if managesWorkingTree, let relative = state?.workspacePath(for: path) {
                     Button { openFile(relative) } label: {
@@ -572,7 +586,8 @@ struct SourceControlView: View {
     }
 
     private var patchContent: some View {
-        Group {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.patchContent")
+        return Group {
             if checkoutError?.0 == request, let message = checkoutError?.1 {
                 reviewFailure(message)
             } else if let reviewRequest, reviewError?.0 == reviewRequest, let message = reviewError?.1 {
@@ -602,12 +617,14 @@ struct SourceControlView: View {
     }
 
     private func reviewFailure(_ message: String) -> some View {
-        Text(message).t3Font(.callout).foregroundStyle(.red)
+        let _ = DiagnosticActivity.shared.count("SourceControlView.reviewFailure")
+        return Text(message).t3Font(.callout).foregroundStyle(.red)
             .fixedSize(horizontal: false, vertical: true).padding(10)
             .accessibilityIdentifier("git-review-error")
     }
 
     private func patchLines(_ patch: String) -> some View {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.patchLines")
         let lines = patch.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false)
         return LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(lines.indices, id: \.self) { index in
@@ -627,6 +644,7 @@ struct SourceControlView: View {
     }
 
     private func commitBar(_ state: GitRepositoryState) -> some View {
+        let _ = DiagnosticActivity.shared.count("SourceControlView.commitBar")
         let paths = Set(state.files.map(\.path)).subtracting(excludedPaths)
         let message = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         return Group {
@@ -795,6 +813,7 @@ private struct CommitMessageField: NSViewRepresentable {
     @Binding var message: String
 
     func makeNSView(context: Context) -> Field {
+        DiagnosticActivity.shared.count("CommitMessageField.makeNSView")
         let field = Field()
         field.bezelStyle = .roundedBezel
         field.placeholderString = String(localized: "Leave empty to auto-generate")

@@ -53,6 +53,7 @@ struct SidebarProjectScopePicker: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarProjectScopePicker.body")
         Group {
             if let group = editingGroup {
                 SidebarProjectGroupEditor(model: model, group: group, isNew: group.id == newGroupID,
@@ -77,6 +78,7 @@ struct SidebarProjectScopePicker: View {
     }
 
     private var list: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarProjectScopePicker.list")
         let results = results
         let active = activeChoice(in: results.choices)
         return VStack(alignment: .leading, spacing: 0) {
@@ -160,7 +162,8 @@ struct SidebarProjectScopePicker: View {
     }
 
     private func sectionLabel(_ title: LocalizedStringKey) -> some View {
-        Text(title)
+        let _ = DiagnosticActivity.shared.count("SidebarProjectScopePicker.sectionLabel")
+        return Text(title)
             .t3Font(size: 12, weight: .medium)
             .foregroundStyle(palette.mutedForeground)
             .padding(.horizontal, 8)
@@ -171,7 +174,8 @@ struct SidebarProjectScopePicker: View {
 
     private func scopeRow<Content: View>(_ choice: Choice, active: Choice?,
                                          @ViewBuilder content: () -> Content) -> some View {
-        content()
+        let _ = DiagnosticActivity.shared.count("SidebarProjectScopePicker.scopeRow")
+        return content()
             .frame(height: 32)
             .background(active == choice ? palette.itemHighlight : .clear, in: RoundedRectangle(cornerRadius: 4))
             .onHover { inside in
@@ -181,6 +185,7 @@ struct SidebarProjectScopePicker: View {
     }
 
     private func actionButton(_ choice: Choice, title: LocalizedStringKey, icon: String, id: String) -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarProjectScopePicker.actionButton")
         let selected = choice == .all && model.sidebarProjectFilter.selection.isEmpty
         return Button { select(choice) } label: {
             HStack(spacing: 8) {
@@ -201,6 +206,7 @@ struct SidebarProjectScopePicker: View {
     /// A group: a click shows its projects, the pencil or a right-click edits it. One with no projects to show
     /// opens for editing instead.
     private func groupRow(_ group: ProjectGroup, highlighted: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarProjectScopePicker.groupRow")
         let count = model.projectGroupMembers(group).count
         let selected = model.activeProjectGroup?.id == group.id
         return ZStack(alignment: .trailing) {
@@ -244,6 +250,7 @@ struct SidebarProjectScopePicker: View {
     }
 
     private var newGroupButton: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarProjectScopePicker.newGroupButton")
         let count = model.sidebarProjectFilter.selection.count
         return Button { select(.newGroup) } label: {
             HStack(spacing: 8) {
@@ -372,6 +379,7 @@ private struct SidebarProjectGroupEditor: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarProjectGroupEditor.body")
         let projects = model.sidebarProjectGroups
         let count = model.projectGroupMembers(group).count
         VStack(alignment: .leading, spacing: 0) {
@@ -433,7 +441,8 @@ private struct SidebarProjectGroupEditor: View {
     }
 
     private func memberRow(_ project: Project, included: Bool) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("SidebarProjectGroupEditor.memberRow")
+        return Button {
             model.setProjectGroupMember(group.id, project: project.id, included: !included)
         } label: {
             HStack(spacing: 8) {
@@ -458,7 +467,8 @@ private struct SidebarProjectGroupEditor: View {
     }
 
     private func checkbox(_ on: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 4)
+        let _ = DiagnosticActivity.shared.count("SidebarProjectGroupEditor.checkbox")
+        return RoundedRectangle(cornerRadius: 4)
             .fill(on ? palette.primary : .clear)
             .overlay {
                 if on {
@@ -487,6 +497,7 @@ private struct SidebarProjectSearch: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSTextField {
+        DiagnosticActivity.shared.count("SidebarProjectSearch.makeNSView")
         let field = NSTextField(string: text)
         field.isBezeled = false
         field.drawsBackground = false
@@ -514,6 +525,7 @@ private struct SidebarProjectSearch: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ field: NSTextField, coordinator: Coordinator) {
+        DiagnosticActivity.shared.count("SidebarProjectSearch.dismantleNSView")
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
     }
 

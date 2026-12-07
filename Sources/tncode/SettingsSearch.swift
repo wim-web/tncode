@@ -252,6 +252,7 @@ final class SettingsRequest: ObservableObject, Identifiable {
         destination = Destination(navigationID: focusDestination ? UUID() : nil,
                                   page: page, anchor: anchor, projectID: projectID, keybinding: keybinding,
                                   automationTaskID: automationTaskID, provider: provider)
+        countChanges(as: "SettingsRequest change")
     }
 
     func navigate(to page: SettingsPage, anchor: SettingsAnchor?, projectID: UUID?, keybinding: KeybindingCommand? = nil) {

@@ -19,6 +19,7 @@ struct ThreadLinkedItemsView: View {
     @State private var watchRequests: Set<GitHubPullRequestReference> = []
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLinkedItemsView.body")
         let thread = workspace.gitHubScope == scope ? workspace.conversation : nil
         let pullRequests = workspace.selectedPullRequestLinks(in: scope)
         let discovery = workspace.pullRequestDiscoveryRequest(in: scope)
@@ -95,7 +96,8 @@ struct ThreadLinkedItemsView: View {
     }
 
     private func sectionHeading(_ title: String) -> some View {
-        Text(localized: title)
+        let _ = DiagnosticActivity.shared.count("ThreadLinkedItemsView.sectionHeading")
+        return Text(localized: title)
             .t3Font(.caption, weight: .semibold)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -104,6 +106,7 @@ struct ThreadLinkedItemsView: View {
     }
 
     private func issueRow(_ link: ThreadIssueLink) -> some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLinkedItemsView.issueRow")
         let reference = link.reference
         let selected = selection == .issue(reference)
         return Button { select(.issue(reference)) } label: {
@@ -118,6 +121,7 @@ struct ThreadLinkedItemsView: View {
     }
 
     private func issueDetails(_ reference: GitHubIssueReference) -> some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLinkedItemsView.issueDetails")
         let revision = selectionRevision
         return VStack(spacing: 0) {
             HStack {
@@ -147,6 +151,7 @@ struct ThreadLinkedItemsView: View {
     }
 
     private func pullRequestRow(_ link: ThreadPullRequestLink, canWatch: Bool, archived: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLinkedItemsView.pullRequestRow")
         let reference = link.reference
         let identifier = "\(reference.repository.slug)-\(reference.number)"
         let selected = selection == .pullRequest(reference)
@@ -205,7 +210,8 @@ struct ThreadLinkedItemsView: View {
 
     private func rowLabel(_ title: String, repository: GitHubRepository, number: Int, source: String? = nil,
                           stack: ThreadPullRequestLink.StackPosition? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("ThreadLinkedItemsView.rowLabel")
+        return VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: title)
                 .t3Font(.callout, weight: .medium)
                 .lineLimit(2)
@@ -324,6 +330,7 @@ struct LinkThreadGitHubItemDialog: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("LinkThreadGitHubItemDialog.body")
         let work = request
         VStack(alignment: .leading, spacing: 12) {
             Text("Link \(itemName)").t3Font(.title3, weight: .semibold)

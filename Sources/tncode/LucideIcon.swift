@@ -12,6 +12,7 @@ struct LucideIcon: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("LucideIcon.body")
         LucideShape(glyph: glyph)
             .stroke(style: StrokeStyle(lineWidth: size / 12, lineCap: .round, lineJoin: .round))
             .frame(width: size, height: size)
@@ -23,6 +24,7 @@ struct LucideShape: Shape {
     let glyph: LucideGlyph
 
     func path(in rect: CGRect) -> Path {
+        DiagnosticActivity.shared.count("LucideShape.path")
         let scale = min(rect.width, rect.height) / 24
         var transform = CGAffineTransform(translationX: rect.midX - 12 * scale, y: rect.midY - 12 * scale)
             .scaledBy(x: scale, y: scale)

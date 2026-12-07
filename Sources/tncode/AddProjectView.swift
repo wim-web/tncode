@@ -96,6 +96,7 @@ struct AddProjectView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AddProjectView.body")
         let sections = sections
         let rows = sections.flatMap(\.rows)
         let selected = (rows.first { $0.id == highlighted } ?? rows.first)?.id
@@ -176,6 +177,7 @@ struct AddProjectView: View {
     }
 
     private func list(_ sections: [RowGroup], selected: String?) -> some View {
+        let _ = DiagnosticActivity.shared.count("AddProjectView.list")
         let content = sections.reduce(0) { total, group in
             let message = group.message.map { $0.count > 60 ? 52 : 36 } ?? 0
             return total + 28 + group.rows.count * 48 + message
@@ -199,7 +201,8 @@ struct AddProjectView: View {
     }
 
     private func groupView(_ group: RowGroup, selected: String?) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("AddProjectView.groupView")
+        return VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: group.title)
                 .t3Font(size: 12, weight: .medium)
                 .foregroundStyle(palette.mutedForeground)
@@ -224,7 +227,8 @@ struct AddProjectView: View {
     }
 
     private func rowView(_ row: Row, selected: Bool) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("AddProjectView.rowView")
+        return Button {
             highlighted = row.id
             choose(row)
         } label: {
@@ -265,6 +269,7 @@ struct AddProjectView: View {
 
     @ViewBuilder
     private func icon(for row: Row) -> some View {
+        let _ = DiagnosticActivity.shared.count("AddProjectView.icon")
         switch row {
         case .repository, .folder: LucideIcon(.folder)
         case .clone(let remote):
@@ -278,6 +283,7 @@ struct AddProjectView: View {
     }
 
     private func title(for row: Row) -> some View {
+        let _ = DiagnosticActivity.shared.count("AddProjectView.title")
         let text: AttributedString = switch row {
         case .repository(let match):
             highlighted(match.repository.name, at: match.nameHighlights, size: 14)
@@ -295,6 +301,7 @@ struct AddProjectView: View {
     }
 
     private func subtitle(for row: Row) -> some View {
+        let _ = DiagnosticActivity.shared.count("AddProjectView.subtitle")
         let text: AttributedString = switch row {
         case .repository(let match):
             highlighted(match.repository.location, at: match.locationHighlights, size: 12)
@@ -336,7 +343,8 @@ struct AddProjectView: View {
     }
 
     private func footer(selected: Row?, navigable: Bool) -> some View {
-        HStack(spacing: 12) {
+        let _ = DiagnosticActivity.shared.count("AddProjectView.footer")
+        return HStack(spacing: 12) {
             if cloning != nil {
                 hint("Esc", stopping ? "Stopping clone…" : "Stop clone")
             } else {
@@ -362,7 +370,8 @@ struct AddProjectView: View {
     }
 
     private func key<Content: View>(_ content: Content) -> some View {
-        content
+        let _ = DiagnosticActivity.shared.count("AddProjectView.key")
+        return content
             .t3Font(size: 12, weight: .medium)
             .imageScale(.small)
             .foregroundStyle(palette.foreground)
@@ -372,7 +381,8 @@ struct AddProjectView: View {
     }
 
     private func hint(_ name: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("AddProjectView.hint")
+        return HStack(spacing: 4) {
             key(Text(verbatim: name))
             Text(localized: label)
         }
@@ -440,6 +450,7 @@ private struct Spinning: ViewModifier {
     @State private var turned = false
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("Spinning.body")
         content
             .rotationEffect(.degrees(turned ? 360 : 0))
             .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: turned)
@@ -460,6 +471,7 @@ struct GhqCloneView: View {
     @State private var error: String?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GhqCloneView.body")
         VStack(alignment: .leading, spacing: 14) {
             Text("Clone repository").t3Font(.title3, weight: .semibold)
             Text(verbatim: remote.argument)

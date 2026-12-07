@@ -19,6 +19,7 @@ struct BackgroundWorkDetailsCard: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BackgroundWorkDetailsCard.body")
         let subagents = model.backgroundSubagents(of: request.threadID)
         let tasks = model.phase.isRunning ? [] : model.backgroundTasks(of: request.threadID)
         VStack(alignment: .leading, spacing: 0) {
@@ -66,6 +67,7 @@ struct BackgroundWorkDetailsCard: View {
 
     @ViewBuilder
     private func section(title: String, waiting: Bool, command: String?, outputFile: String?, subagent: UUID?) -> some View {
+        let _ = DiagnosticActivity.shared.count("BackgroundWorkDetailsCard.section")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -119,6 +121,7 @@ struct BackgroundTaskOutputView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BackgroundTaskOutputView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Group {
             if !text.isEmpty {

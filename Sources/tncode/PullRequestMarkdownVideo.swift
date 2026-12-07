@@ -30,6 +30,7 @@ struct PullRequestMarkdownVideoView: View {
     @SwiftUI.State private var attempt = 0
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdownVideoView.body")
         VStack(alignment: .leading, spacing: 6) {
             switch state {
             case .idle:

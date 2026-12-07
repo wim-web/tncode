@@ -14,6 +14,7 @@ struct FoundTranscriptText: NSViewRepresentable {
         var needsReveal = false
 
         override func layout() {
+            DiagnosticActivity.shared.count("View.layout")
             super.layout()
             guard needsReveal, window != nil, bounds.width > 0, let findSelection else { return }
             needsReveal = false
@@ -22,6 +23,7 @@ struct FoundTranscriptText: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> View {
+        DiagnosticActivity.shared.count("FoundTranscriptText.makeNSView")
         let view = View()
         view.isEditable = false
         view.isSelectable = true

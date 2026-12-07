@@ -13,6 +13,7 @@ struct ThreadServersSection: View {
     @State private var paging = ThreadServerPaging()
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadServersSection.body")
         VStack(alignment: .leading, spacing: 0) {
             ThreadDetailsHeading(title: String(localized: "Servers"))
             ForEach(servers.prefix(paging.limit)) { server in
@@ -43,6 +44,7 @@ struct ThreadServerRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadServerRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Button { open(WorkspaceView.requestsExternalLink(NSApp.currentEvent)) } label: {
             HStack(spacing: 10) {
@@ -95,6 +97,7 @@ private struct ThreadServerSpinner: View {
     @State private var turned = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadServerSpinner.body")
         LucideIcon(.loaderCircle, size: 12)
             .rotationEffect(.degrees(turned ? 360 : 0))
             .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: turned)

@@ -20,6 +20,7 @@ struct PromptLinkView: View {
     private var isSearching: Bool { if case .searching = lookup { true } else { false } }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PromptLinkView.body")
         if let reference = review.link.pullRequest {
             PullRequestPromptLinkView(model: model, review: review, reference: reference, didOpen: didOpen)
         } else if let (request, remote) = clone {
@@ -95,6 +96,7 @@ struct PromptLinkView: View {
 
     @ViewBuilder
     private func repositoryChoices(_ repository: GitHubRepository) -> some View {
+        let _ = DiagnosticActivity.shared.count("PromptLinkView.repositoryChoices")
         switch lookup {
         case .idle:
             Button("Find Registered Project") {
@@ -150,6 +152,7 @@ struct PromptLinkPreview: View {
     let link: PromptLink
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PromptLinkPreview.body")
         if !link.prompt.isEmpty {
             ScrollView {
                 Text(verbatim: link.prompt)

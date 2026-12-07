@@ -28,6 +28,7 @@ struct PullRequestPanelComposer: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestPanelComposer.body")
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if target?.allows(.comment) == true {

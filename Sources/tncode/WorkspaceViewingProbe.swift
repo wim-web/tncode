@@ -7,7 +7,10 @@ import SwiftUI
 struct WorkspaceViewingProbe: NSViewRepresentable {
     let report: (Bool) -> Void
 
-    func makeNSView(context: Context) -> Probe { Probe(report: report) }
+    func makeNSView(context: Context) -> Probe {
+        DiagnosticActivity.shared.count("WorkspaceViewingProbe.makeNSView")
+        return Probe(report: report)
+    }
 
     func updateNSView(_ view: Probe, context: Context) {
         DiagnosticActivity.shared.count("WorkspaceViewingProbe.updateNSView")
@@ -27,6 +30,7 @@ struct WorkspaceViewingProbe: NSViewRepresentable {
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
         override func viewDidMoveToWindow() {
+            DiagnosticActivity.shared.count("Probe.viewDidMoveToWindow")
             super.viewDidMoveToWindow()
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []

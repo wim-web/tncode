@@ -18,6 +18,7 @@ struct CommitWritingSettingsView: View {
     private var settings: CommitWritingSettings { model.commitWritingSettings }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("CommitWritingSettingsView.body")
         SettingsSection("Commits & pull requests") {
             SettingsRow("Commit and pull request writing", description: settings.style.summary,
                         reset: settings.style == .repository && settings.customInstructions.isEmpty ? nil :
@@ -69,6 +70,7 @@ struct CommitWritingSettingsView: View {
     }
 
     private var writerModelRow: some View {
+        let _ = DiagnosticActivity.shared.count("CommitWritingSettingsView.writerModelRow")
         let current = model.selectableModel(settings.writerModel ?? model.workspace.model)
         let options = model.defaultModelOptions(current: current)
         return SettingsRow("Source control writer model",

@@ -104,6 +104,7 @@ struct WorkspaceFilesView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilesView.body")
         VStack(spacing: 0) {
             if let mentionError {
                 FileSurfaceNotice(message: mentionError, tone: .warning, id: "files-mention-error") { EmptyView() }
@@ -201,7 +202,8 @@ struct WorkspaceFilesView: View {
     // MARK: Explorer
 
     private var explorer: some View {
-        VStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilesView.explorer")
+        return VStack(spacing: 0) {
             treeHeader
             switch tree {
             case .none:
@@ -234,7 +236,8 @@ struct WorkspaceFilesView: View {
 
     /// Refresh, search and expand-all on one 40pt row (FileBrowserPanel.tsx).
     private var treeHeader: some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilesView.treeHeader")
+        return HStack(spacing: 4) {
             Button { refreshing += 1 } label: {
                 FileSpinningGlyph(glyph: .refreshCw, size: 14, spinning: loadingTree)
             }
@@ -291,6 +294,7 @@ struct WorkspaceFilesView: View {
     /// Drafts that could not be saved, here or in a checkout that moved. Shown only while there are any.
     @ViewBuilder
     private var unsavedFilesButton: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilesView.unsavedFilesButton")
         let unsaved = saves.pendingFiles(for: location.threadID)
         if !unsaved.isEmpty {
             Button { showingUnsaved.toggle() } label: {
@@ -327,7 +331,8 @@ struct WorkspaceFilesView: View {
     }
 
     private func treeMessage(_ message: String) -> some View {
-        Text(localized: message)
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilesView.treeMessage")
+        return Text(localized: message)
             .t3Font(size: 12)
             .foregroundStyle(palette.mutedForeground)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -336,6 +341,7 @@ struct WorkspaceFilesView: View {
     }
 
     private func treeRows(_ tree: WorkspaceFileTree) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilesView.treeRows")
         let rows = tree.rows(expanded: expanded, query: query)
         return ScrollViewReader { proxy in
             ScrollView {
@@ -364,6 +370,7 @@ struct WorkspaceFilesView: View {
     }
 
     private func fileRow(_ row: WorkspaceFileTreeRow) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilesView.fileRow")
         let entry = row.entry
         let file = WorkspaceFileTarget(location: location, path: entry.path)
         let selected = entry.path == selection || (selection == nil && entry.path == highlightedFolder)
@@ -401,6 +408,7 @@ struct WorkspaceFilesView: View {
     /// The row menu of fileContextMenu.ts plus the tree's mention actions.
     @ViewBuilder
     private func treeMenu(_ entry: WorkspaceFileEntry) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilesView.treeMenu")
         let file = WorkspaceFileTarget(location: location, path: entry.path)
         Button("Open") { openExternally(entry.path, with: nil, reveal: false) }
             .accessibilityIdentifier("files-tree-open")
@@ -435,7 +443,8 @@ struct WorkspaceFilesView: View {
     }
 
     private func resizeHandle(width: CGFloat, rowWidth: CGFloat) -> some View {
-        palette.border.opacity(0.6)
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilesView.resizeHandle")
+        return palette.border.opacity(0.6)
             .frame(width: 1)
             .overlay {
                 Color.clear
@@ -568,6 +577,7 @@ private struct FileSurfaceChromeHeight: PreferenceKey {
     static let defaultValue: CGFloat = 40
 
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        DiagnosticActivity.shared.count("FileSurfaceChromeHeight.reduce")
         value = nextValue()
     }
 }
@@ -579,6 +589,7 @@ private struct FileMentionMenuItems: View {
     let add: () -> Void
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileMentionMenuItems.body")
         Button("Copy mention", action: copy)
             .accessibilityIdentifier(idPrefix + "-copy-mention")
         Button("Add to chat", action: add)
@@ -598,6 +609,7 @@ private struct FileTreeRowView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileTreeRowView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let entry = row.entry
         Button(action: action) {
@@ -662,6 +674,7 @@ struct FileEntryIcon: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileEntryIcon.body")
         let style = Self.style(path: path, kind: kind)
         LucideIcon(style.glyph, size: size)
             .foregroundStyle(style.tint.color(dark: colorScheme == .dark))
@@ -716,6 +729,7 @@ private struct FileOpenWithMenu: View {
     let open: (URL) -> Void
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileOpenWithMenu.body")
         if let app = NSWorkspace.shared.urlForApplication(toOpen: url) {
             Menu("Open with") {
                 Button(FileOpenInChoice.name(of: app)) { open(app) }
@@ -733,6 +747,7 @@ private struct FileSpinningGlyph: View {
     @State private var angle = 0.0
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileSpinningGlyph.body")
         LucideIcon(glyph, size: size)
             .rotationEffect(.degrees(angle))
             .onAppear { if spinning { spin() } }
@@ -755,6 +770,7 @@ private struct FileSurfaceHeader<Leading: View, Actions: View>: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileSurfaceHeader.body")
         HStack(spacing: 8) {
             leading.frame(maxWidth: .infinity, alignment: .leading)
             actions
@@ -779,6 +795,7 @@ private struct FileSurfaceNotice<Trailing: View>: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileSurfaceNotice.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 8) {
             Text(verbatim: message)
@@ -835,6 +852,7 @@ private struct FileBreadcrumbsView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileBreadcrumbsView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let crumbs = WorkspaceFileBreadcrumb.trail(projectName: projectName, path: trail, endsWithFile: endsWithFile)
         let currentIndex = crumbs.lastIndex { $0.path == current } ?? crumbs.count - 1
@@ -875,6 +893,7 @@ private struct FileBreadcrumbsView: View {
 
     @ViewBuilder
     private func crumb(_ crumb: WorkspaceFileBreadcrumb, index: Int, currentIndex: Int, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("FileBreadcrumbsView.crumb")
         let tooltip = crumb.path.isEmpty ? projectName : crumb.path
         let identifier = crumb.kind == .project ? "files-breadcrumb-root"
             : crumb.kind == .file && index == currentIndex ? "files-breadcrumb-file" : "files-breadcrumb-" + crumb.path
@@ -916,6 +935,7 @@ private struct FileCrumbButtonStyle: ButtonStyle {
     let color: Color
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("FileCrumbButtonStyle.makeBody")
         Chrome(configuration: configuration, color: color)
     }
 
@@ -927,6 +947,7 @@ private struct FileCrumbButtonStyle: ButtonStyle {
         @Environment(\.t3Themes) private var t3Themes
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             let palette = T3Palette(colorScheme, t3Themes)
             configuration.label
                 .foregroundStyle(hovering ? palette.foreground : color)
@@ -952,6 +973,7 @@ private struct FileBreadcrumbChevron: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileBreadcrumbChevron.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let lit = open || hovering
         Button { open.toggle() } label: {
@@ -1008,6 +1030,7 @@ private struct FileBreadcrumbMenu: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileBreadcrumbMenu.body")
         VStack(alignment: .leading, spacing: 0) {
             if let parent {
                 Button { directory = parent } label: {
@@ -1037,6 +1060,7 @@ private struct FileBreadcrumbMenu: View {
 
     @ViewBuilder
     private var entries: some View {
+        let _ = DiagnosticActivity.shared.count("FileBreadcrumbMenu.entries")
         switch tree {
         case .none:
             Button {} label: {
@@ -1071,7 +1095,8 @@ private struct FileBreadcrumbMenu: View {
     }
 
     private func item(_ entry: WorkspaceFileEntry) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("FileBreadcrumbMenu.item")
+        return Button {
             if entry.kind == .folder {
                 directory = entry.path
             } else {
@@ -1098,19 +1123,22 @@ private struct FileBreadcrumbMenu: View {
     }
 
     private func row(_ glyph: LucideGlyph, _ title: String) -> some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("FileBreadcrumbMenu.row")
+        return HStack(spacing: 8) {
             LucideIcon(glyph, size: 16).foregroundStyle(palette.mutedForeground)
             Text(verbatim: title).lineLimit(1).truncationMode(.tail)
         }
     }
 
     private func note(_ message: String) -> some View {
-        Button {} label: { Text(localized: message) }
+        let _ = DiagnosticActivity.shared.count("FileBreadcrumbMenu.note")
+        return Button {} label: { Text(localized: message) }
             .disabled(true)
     }
 
     private var separator: some View {
-        palette.border.frame(height: 1).padding(.horizontal, 8).padding(.vertical, 4)
+        let _ = DiagnosticActivity.shared.count("FileBreadcrumbMenu.separator")
+        return palette.border.frame(height: 1).padding(.horizontal, 8).padding(.vertical, 4)
     }
 }
 
@@ -1155,6 +1183,7 @@ private struct FileOpenInButton: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FileOpenInButton.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 0) {
             Button { open(preferred) } label: { icon(preferred, size: 14) }
@@ -1182,7 +1211,8 @@ private struct FileOpenInButton: View {
     }
 
     private var menu: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("FileOpenInButton.menu")
+        return VStack(alignment: .leading, spacing: 0) {
             ForEach(choices, id: \.self) { choice in
                 Button {
                     preference = choice.rawValue
@@ -1206,6 +1236,7 @@ private struct FileOpenInButton: View {
 
     @ViewBuilder
     private func icon(_ choice: FileOpenInChoice, size: CGFloat) -> some View {
+        let _ = DiagnosticActivity.shared.count("FileOpenInButton.icon")
         if let image = choice == .defaultApp ? apps?.defaultIcon : apps?.finderIcon {
             Image(nsImage: image).resizable().interpolation(.high).frame(width: size, height: size)
         } else {
@@ -1250,6 +1281,7 @@ private struct FileSplitSegmentStyle: ButtonStyle {
     let width: CGFloat?
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("FileSplitSegmentStyle.makeBody")
         Chrome(configuration: configuration, width: width)
     }
 
@@ -1262,6 +1294,7 @@ private struct FileSplitSegmentStyle: ButtonStyle {
         @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             let palette = T3Palette(colorScheme, t3Themes)
             configuration.label
                 .foregroundStyle(hovering ? palette.foreground : palette.mutedForeground)
@@ -1279,6 +1312,7 @@ private struct FileSplitSegmentStyle: ButtonStyle {
 /// Outline "Try again" under a file error (FileSurfaceFailure).
 private struct FileRetryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("FileRetryButtonStyle.makeBody")
         Chrome(configuration: configuration)
     }
 
@@ -1289,6 +1323,7 @@ private struct FileRetryButtonStyle: ButtonStyle {
         @Environment(\.t3Themes) private var t3Themes
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             let palette = T3Palette(colorScheme, t3Themes)
             configuration.label
                 .t3Font(size: 12)
@@ -1367,6 +1402,7 @@ private struct WorkspaceFilePreviewView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilePreviewView.body")
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 FileSurfaceHeader { breadcrumbs } actions: { headerActions }
@@ -1421,6 +1457,7 @@ private struct WorkspaceFilePreviewView: View {
     /// Open in, rendered/source, word wrap, copy and the explorer toggle (FilePreviewPanel.tsx).
     @ViewBuilder
     private var headerActions: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilePreviewView.headerActions")
         FileOpenInButton(location: target.location, path: target.path, isFolder: false,
                          canAct: { activeTarget() == target }, failed: { actionError = $0 })
         if let renderFormat {
@@ -1473,6 +1510,7 @@ private struct WorkspaceFilePreviewView: View {
 
     @ViewBuilder
     private var notices: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilePreviewView.notices")
         if session?.isReadOnly == true {
             FileSurfaceNotice(message: String(localized: "Read-only connection. Unsaved edits are kept until write access returns."),
                               tone: .muted, id: "files-read-only") { discardButton }
@@ -1485,6 +1523,7 @@ private struct WorkspaceFilePreviewView: View {
     /// Unsaved edits that cannot be written stay until they are saved or discarded here.
     @ViewBuilder
     private var discardButton: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilePreviewView.discardButton")
         if draft != nil {
             Button { confirmDiscard = true } label: {
                 Text("Discard Edits…").t3Font(size: 11, weight: .medium)
@@ -1496,6 +1535,7 @@ private struct WorkspaceFilePreviewView: View {
 
     @ViewBuilder
     private var content: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilePreviewView.content")
         if let session, let source = session.editorSource {
             let text = draft?.text ?? source.text
             if let renderFormat, isRendering(renderFormat) {
@@ -1590,7 +1630,8 @@ private struct WorkspaceFilePreviewView: View {
     }
 
     private func status(_ message: String, id: String) -> some View {
-        Text(verbatim: message)
+        let _ = DiagnosticActivity.shared.count("WorkspaceFilePreviewView.status")
+        return Text(verbatim: message)
             .t3Font(size: 12)
             .foregroundStyle(palette.mutedForeground)
             .padding(.horizontal, 12)
@@ -1641,6 +1682,7 @@ private struct WorkspaceLargeTextView: View {
     @State private var readError: String?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceLargeTextView.body")
         let load = Load(fileID: file.id, request: request)
         let visible = display.flatMap { $0.load.fileID == file.id ? $0 : nil }
         let reading = load != completed
@@ -1732,7 +1774,8 @@ private struct WorkspaceLargeTextView: View {
 
 func fileButton(_ label: String, _ symbol: String, id: String,
                 action: @escaping () -> Void) -> some View {
-    Button(action: action) { Image(systemName: symbol).frame(width: 18, height: 18) }
+    let _ = DiagnosticActivity.shared.count("fileButton")
+    return Button(action: action) { Image(systemName: symbol).frame(width: 18, height: 18) }
         .buttonStyle(.plain)
         .help(Text(localized: label))
         .accessibilityLabel(Text(localized: label))
@@ -1750,6 +1793,7 @@ struct FileTextView: NSViewRepresentable {
     var edit: ((String) -> Void)?
 
     func makeNSView(context: Context) -> NSScrollView {
+        DiagnosticActivity.shared.count("FileTextView.makeNSView")
         let scroll = NSTextView.scrollableTextView()
         guard let textView = scroll.documentView as? NSTextView else { return scroll }
         textView.delegate = context.coordinator
@@ -1818,6 +1862,7 @@ struct FileTextView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        DiagnosticActivity.shared.count("FileTextView.dismantleNSView")
         coordinator.edit = nil
         coordinator.saveSession = nil
     }

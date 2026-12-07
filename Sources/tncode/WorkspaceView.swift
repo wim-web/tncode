@@ -158,6 +158,7 @@ struct WorkspaceView: View {
     private struct ComposerModelAnchor: PreferenceKey {
         static var defaultValue: Anchor<CGRect>? { nil }
         static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+            DiagnosticActivity.shared.count("ComposerModelAnchor.reduce")
             value = nextValue() ?? value
         }
     }
@@ -165,6 +166,7 @@ struct WorkspaceView: View {
     private struct ComposerWorkspaceAnchor: PreferenceKey {
         static var defaultValue: DraftProjectScope? { nil }
         static func reduce(value: inout DraftProjectScope?, nextValue: () -> DraftProjectScope?) {
+            DiagnosticActivity.shared.count("ComposerWorkspaceAnchor.reduce")
             value = nextValue() ?? value
         }
     }
@@ -177,6 +179,7 @@ struct WorkspaceView: View {
     private struct SidebarProjectsAnchor: PreferenceKey {
         static var defaultValue: Anchor<CGRect>? { nil }
         static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+            DiagnosticActivity.shared.count("SidebarProjectsAnchor.reduce")
             value = nextValue() ?? value
         }
     }
@@ -340,7 +343,8 @@ struct WorkspaceView: View {
     }
 
     private var commandPaletteOverlay: some View {
-        GeometryReader { viewport in
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.commandPaletteOverlay")
+        return GeometryReader { viewport in
             ZStack(alignment: .top) {
                 Button { dismissCommandPalette(nil) } label: {
                     palette.backdrop.contentShape(Rectangle())
@@ -374,7 +378,8 @@ struct WorkspaceView: View {
 
     /// Add project in T3 Code's command dialog, at the command palette's place over the dimmed window.
     private func addProjectOverlay(_ request: ProjectPickerRequest) -> some View {
-        GeometryReader { viewport in
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.addProjectOverlay")
+        return GeometryReader { viewport in
             ZStack(alignment: .top) {
                 Button {
                     // A clone keeps the dialog until it finishes or Escape stops it.
@@ -433,6 +438,7 @@ struct WorkspaceView: View {
 
     private func workspaceSurface(images: [ChatImagePreview.ImageItem], imageIndex: Int?,
                                   fileContent: FilePreviewContent?) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.workspaceSurface")
         let blocked = model.showingWelcome || imageIndex != nil || fileContent != nil || deletingSideChat != nil
         let saveRequest = fileSavePanelRequest
         let shelves = SidebarShelves(model: model, grouped: grouped)
@@ -620,6 +626,7 @@ struct WorkspaceView: View {
     }
 
     private var workspaceContent: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.workspaceContent")
         let findRequest = model.activeThreadFind?.request
         let images = imagePreview.map { previewImages(for: $0.opener.owner) } ?? []
         let imageIndex = imagePreview?.index(in: images)
@@ -704,6 +711,7 @@ struct WorkspaceView: View {
     }
 
     private var workspaceBody: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.workspaceBody")
         let branchRequest = copyBranchReadRequest
         return AnyView(workspaceContent)
         .task(id: branchRequest) {
@@ -821,6 +829,7 @@ struct WorkspaceView: View {
     }
 
     private var welcome: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.welcome")
         let defaultModel = model.selectableModel(model.workspace.model)
         let ready = model.hasCredential(for: defaultModel)
         let returning = model.workspace.welcomeCompleted == true || !model.workspace.projects.isEmpty
@@ -868,6 +877,7 @@ struct WorkspaceView: View {
     }
 
     private func sidebar(shelves: SidebarShelves) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sidebar")
         // On a Dev build's artwork the brand and its buttons turn white, as in T3 Code's SidebarChromeHeader.
         let onBackdrop = identification.artwork != nil
         let scrollTarget = model.conversation.map { thread in
@@ -1020,7 +1030,8 @@ struct WorkspaceView: View {
     /// T3 Code's SidebarChromeFooter: Settings, Pull requests, Issues and Usage, or Back while a utility page is open,
     /// then the update button at the end.
     private var sidebarFooter: some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sidebarFooter")
+        return HStack(spacing: 4) {
             if utilityPage != nil {
                 Button { utilityPage = nil } label: {
                     HStack(spacing: 8) {
@@ -1061,6 +1072,7 @@ struct WorkspaceView: View {
 
     /// SidebarThreadUndoNotice: "Snoozed," with an Undo link, at the end of the footer row.
     private var snoozeUndoNotice: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.snoozeUndoNotice")
         let count = model.snoozeUndoCount
         return HStack(spacing: 4) {
             Text(count == 1 ? "Snoozed," : "Snoozed \(count),")
@@ -1078,7 +1090,8 @@ struct WorkspaceView: View {
 
     private func sidebarUtilityButton(_ label: String, icon: LucideGlyph, id: String,
                                       action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sidebarUtilityButton")
+        return Button(action: action) {
             LucideIcon(icon)
         }
         .buttonStyle(T3SidebarIconButtonStyle(size: 32))
@@ -1089,7 +1102,8 @@ struct WorkspaceView: View {
 
     /// AppSidebarLayout's SidebarTrigger: fixed past the traffic lights whether or not the sidebar shows.
     private var sidebarToggle: some View {
-        Button(action: toggleSidebar) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sidebarToggle")
+        return Button(action: toggleSidebar) {
             LucideIcon(sidebarHidden ? .panelLeft : .panelLeftClose)
         }
         .buttonStyle(T3IconButtonStyle(size: WorkspaceLayout.titlebarControlSize, hoverFill: palette.sidebarAccent,
@@ -1114,6 +1128,7 @@ struct WorkspaceView: View {
     }
 
     private func navigationButton(_ direction: WorkspaceModel.NavigationDirection, onBackdrop: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.navigationButton")
         let back = direction == .back
         let label = back ? "Go back" : "Go forward"
         return Button { model.navigate(direction) } label: {
@@ -1129,6 +1144,7 @@ struct WorkspaceView: View {
     /// T3 Code's message when the scope leaves no pinned, active or snoozed rows to show.
     @ViewBuilder
     private func sidebarNoThreads(_ shelves: SidebarShelves) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sidebarNoThreads")
         let shown = shelves.drafts.count + shelves.pinned.count + shelves.active.count + shelves.snoozed.count
         let scoped = orderedProjects.filter { projectFilter.selection.contains($0.id) }
         if !model.showArchive, shelves.groups.isEmpty, shown == 0, shelves.settled.isEmpty || !scoped.isEmpty {
@@ -1161,7 +1177,8 @@ struct WorkspaceView: View {
     }
 
     private var sidebarEmptyState: some View {
-        VStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sidebarEmptyState")
+        return VStack(spacing: 8) {
             Text("No projects yet")
                 .t3Font(size: 12)
                 .foregroundStyle(palette.mutedForeground.opacity(0.6))
@@ -1211,7 +1228,8 @@ struct WorkspaceView: View {
 
     /// SidebarThreadHeader: the project scope button and New thread, side by side with no gap.
     private var sidebarControls: some View {
-        HStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sidebarControls")
+        return HStack(spacing: 0) {
             Spacer(minLength: 0)
             if !orderedProjects.isEmpty { sidebarOptions }
             Button {
@@ -1248,6 +1266,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func threadShelves(_ shelves: SidebarShelves) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.threadShelves")
         let dragging = canReorderThreads && sidebarThreadDrag.isDragging
         if !shelves.drafts.isEmpty {
             ForEach(shelves.drafts) { link in threadRow(link, variant: .card) }
@@ -1300,6 +1319,7 @@ struct WorkspaceView: View {
     /// headers exist even when a long list pushes them below the fold.
     @ViewBuilder
     private func bottomShelves(_ shelves: SidebarShelves) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.bottomShelves")
         if !shelves.snoozed.isEmpty {
             let expanded = model.workspace.snoozedShelfExpanded == true
             Button {
@@ -1332,7 +1352,8 @@ struct WorkspaceView: View {
     }
 
     private func shelfHeader(_ title: String, count: Int, expanded: Bool) -> some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.shelfHeader")
+        return HStack(spacing: 8) {
             Text(localized: title).fontWeight(.medium)
             Spacer(minLength: 0)
             Text(count.formatted())
@@ -1351,6 +1372,7 @@ struct WorkspaceView: View {
     /// A project group's heading in the grouped sidebar: a click opens or closes it, and a closed one keeps the
     /// most urgent state of the threads under it in view.
     private func groupSectionHeader(_ section: SidebarGroupSection, first: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.groupSectionHeader")
         let groupID: UUID? = if case .group(let id) = section.kind { id } else { nil }
         let identifier = groupID.map { "project-group-section-\($0)" } ?? "project-group-section-ungrouped"
         return Button {
@@ -1400,7 +1422,8 @@ struct WorkspaceView: View {
     }
 
     private func shelfDropTarget(_ placement: SidebarThreadPlacement, label: String? = nil, id: String) -> some View {
-        Group {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.shelfDropTarget")
+        return Group {
             if let label {
                 Text(localized: label).t3Font(size: 12, weight: .medium).foregroundStyle(palette.sidebarMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1427,6 +1450,7 @@ struct WorkspaceView: View {
 
     /// The project filter. T3 Code shows a folder here; tncode shows a filter, or the name of the group it shows.
     private var sidebarOptions: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sidebarOptions")
         let selected = orderedProjects.filter { projectFilter.selection.contains($0.id) }
         let group = model.activeProjectGroup
         let label = if let group {
@@ -1469,6 +1493,7 @@ struct WorkspaceView: View {
     }
 
     private func sidebarProjectPicker(anchoredAt button: CGRect, viewport: CGSize) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sidebarProjectPicker")
         let width = min(288, viewport.width)
         let x = min(button.minX, viewport.width - width)
         let y = button.maxY + 4
@@ -1503,6 +1528,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func projectRowLabel(_ project: Project) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.projectRowLabel")
         ProjectIconView(icon: project.icon, fallback: "bubble.left",
                         projectName: project.isScratch ? nil : project.title)
             .accessibilityHidden(true)
@@ -1512,7 +1538,8 @@ struct WorkspaceView: View {
     }
 
     private func emptyProjectRow(_ project: Project) -> some View {
-        Button { startThread(in: project.id) } label: {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.emptyProjectRow")
+        return Button { startThread(in: project.id) } label: {
             HStack(spacing: 10) {
                 projectRowLabel(project)
                 Spacer(minLength: 0)
@@ -1531,6 +1558,7 @@ struct WorkspaceView: View {
 
     private func projectGroup(_ project: Project, items: [SidebarThread], hidden: [SidebarThread] = [],
                               first: Bool = false) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.projectGroup")
         let expanded = project.sidebarFolderCollapsed != true
         return VStack(alignment: .leading, spacing: 1) {
             SidebarRowHover { hovering in
@@ -1582,6 +1610,7 @@ struct WorkspaceView: View {
     }
 
     private func threadRow(_ link: SidebarThread, variant: SidebarRowVariant, reorder: Bool = false) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.threadRow")
         let thread = link.thread
         let project = link.project
         let selected = model.conversation?.id == link.id
@@ -1715,6 +1744,7 @@ struct WorkspaceView: View {
     /// T3 Code's project folder menu: New thread, Copy path, Pin project and Project settings. Renaming,
     /// relinking and removing the project live in Project settings.
     private func projectActions(_ project: Project) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.projectActions")
         Button("New thread") { startThread(in: project.id) }
             .disabled(model.blocksLeavingThread)
         projectFolderActions(project)
@@ -1722,6 +1752,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func projectFolderActions(_ project: Project) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.projectFolderActions")
         if !project.isScratch {
             Button("Copy path") { copyProjectPath(project.id) }
             .accessibilityIdentifier("project-copy-path")
@@ -1768,6 +1799,7 @@ struct WorkspaceView: View {
     /// sidebar offers the project filter instead.
     @ViewBuilder
     private func threadActions(_ thread: Conversation, project: Project, fromSidebar: Bool = false) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.threadActions")
         if thread.isDraft == true && !thread.archived {
             draftActions(thread, project: project)
         } else {
@@ -1787,6 +1819,7 @@ struct WorkspaceView: View {
     /// T3 Code's draft menu: Copy ▸ Path / Branch, Project settings, then Discard draft.
     @ViewBuilder
     private func draftActions(_ thread: Conversation, project: Project) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.draftActions")
         threadCopyMenu(thread, project: project)
         if !project.isScratch {
             Button("Project settings") { openProjectSettings(project.id) }
@@ -1840,6 +1873,7 @@ struct WorkspaceView: View {
     }
 
     private func threadCopyMenu(_ thread: Conversation, project: Project) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.threadCopyMenu")
         let target = ThreadCopyTarget(project: project, thread: thread)
         let hasBranch = target.branchReadPath.map { checkoutBranches[$0] != nil } ?? (target.draftBase?.isEmpty == false)
         let prefix = target.isDraft ? "draft-copy" : "thread-copy"
@@ -1867,7 +1901,8 @@ struct WorkspaceView: View {
     }
 
     private func turnIntoProject(_ thread: Conversation, project: Project) -> some View {
-        Button("Turn into project") {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.turnIntoProject")
+        return Button("Turn into project") {
             if model.convertScratchThread(thread.id, in: project.id) {
                 model.toasts.add(.success, title: String(localized: "Project created"), description: thread.title)
             }
@@ -1878,6 +1913,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func submittedThreadActions(_ thread: Conversation, project: Project, fromSidebar: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.submittedThreadActions")
         if !thread.archived {
             Button(thread.threadShelf == .pinned ? "Unpin thread" : "Pin thread") {
                 model.moveConversation(thread.id, in: project.id,
@@ -1949,6 +1985,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func threadSnoozeMenu(_ thread: Conversation, project: Project, fromSidebar: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.threadSnoozeMenu")
         let target = ThreadSnoozeTarget(projectID: project.id, threadID: thread.id)
         let request = SnoozeRequest(target: target, fromSidebar: fromSidebar)
         if case let .snoozed(until: deadline) = thread.snoozeStatus(at: model.snoozeClock) {
@@ -1963,6 +2000,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func snoozeMenuItems(_ request: SnoozeRequest) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.snoozeMenuItems")
         let presets = model.snoozePresets
         ForEach(presets) { preset in
             let time = ThreadSnoozeSchedule.deadlineLabel(preset.shownDeadline, after: model.snoozeClock)
@@ -2043,6 +2081,7 @@ struct WorkspaceView: View {
     }
 
     private func detail(viewport: CGSize) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detail")
         let limits = TerminalDrawerHeight(viewport: viewport.height,
                                           reserved: WorkspaceLayout.headerHeight + terminalDrawerReservedHeight)
         return GeometryReader { area in
@@ -2138,6 +2177,7 @@ struct WorkspaceView: View {
     /// The right panel runs the full height of the window, its tab strip level with the chat header, and carries
     /// the window's panel controls at its top right.
     private func rightPanelColumn(_ placement: RightPanelPlacement) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.rightPanelColumn")
         let thread = placement.thread
         let browser = browserPanel(for: thread.id)
         return HStack(spacing: 0) {
@@ -2166,6 +2206,7 @@ struct WorkspaceView: View {
 
     private func threadWorkspace(_ project: Project, _ thread: Conversation, viewportWidth: CGFloat, size: CGSize,
                                  panelOpen: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.threadWorkspace")
         let browser = browserPanel(for: thread.id)
         let inlineDetailsOpen = detailsVisibility.isOpen(thread.id, .inline)
         // The column already leaves room for a side-by-side panel, so the layout only places the chat in it.
@@ -2243,7 +2284,8 @@ struct WorkspaceView: View {
 
     private func rightPanel(_ project: Project, _ thread: Conversation, panel: WorkspaceRightPanelState,
                             browser: Binding<ThreadBrowserPreview>) -> some View {
-        VStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.rightPanel")
+        return VStack(spacing: 0) {
             WorkspacePanelTabs(panel: panel, select: { tab in
                 rightPanels[thread.id]?.show(tab)
             }, close: { tabs in
@@ -2327,6 +2369,7 @@ struct WorkspaceView: View {
     /// The Linked items surface: the thread's pull requests and issues, and linking new ones.
     @ViewBuilder
     private func linkedItemsPanel(_ thread: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.linkedItemsPanel")
         if let scope = model.gitHubScope, scope.threadID == thread.id {
             let revision = model.threadSelectionRevision
             ThreadLinkedItemsView(workspace: model, scope: scope, reader: model.linkedGitHubReader(in: scope),
@@ -2353,6 +2396,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func sideChatPanel(_ scope: SideChatScope, parent: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sideChatPanel")
         if let child = model.sideChat(scope) {
             Group {
                 if let session = model.sideChatSession(scope) {
@@ -2376,6 +2420,7 @@ struct WorkspaceView: View {
     /// A thread in a right panel tab: its conversation, or a note once it no longer exists.
     @ViewBuilder
     private func threadPanel(_ id: UUID, in host: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.threadPanel")
         if let (project, child) = model.panelThread(id) {
             Group {
                 if let session = model.threadPanelSession(id) {
@@ -2479,6 +2524,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func filesPanel(_ project: Project, _ thread: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.filesPanel")
         if let location = WorkspaceFilesLocation(thread: thread, project: project) {
             WorkspaceFilesView(location: location, saves: model.fileSaves, pasteboard: workspacePasteboard,
                                activeLocation: { rightPanels[thread.id]?.visibleTab == .files ? selectedFilesLocation : nil },
@@ -2506,6 +2552,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private var readyScreen: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.readyScreen")
         if let project = model.project {
             VStack(spacing: 12) {
                 if let error = model.error {
@@ -2534,6 +2581,7 @@ struct WorkspaceView: View {
     }
 
     private var emptyHome: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.emptyHome")
         let description: LocalizedStringKey = model.canStartScratchThread
             ? "Add a project, or start without one."
             : "Add a project to start your first thread."
@@ -2568,6 +2616,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private var emptyHomeActions: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.emptyHomeActions")
         Button {
             model.openFolder()
         } label: {
@@ -2585,7 +2634,8 @@ struct WorkspaceView: View {
     }
 
     private func emptyHomeActionLabel(_ title: LocalizedStringKey, icon: String, muted: Bool = false) -> some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.emptyHomeActionLabel")
+        return HStack(spacing: 4) {
             Image(systemName: icon)
                 .t3Font(size: 13)
                 .foregroundStyle(muted ? palette.mutedForeground : palette.primaryForeground)
@@ -2598,7 +2648,8 @@ struct WorkspaceView: View {
     /// ChatHeader: the project and thread breadcrumb, then the thread details toggle. While the right panel is
     /// closed the terminal and right panel toggles follow it; an open panel carries them in its own top strip.
     private func header(_ project: Project, _ thread: Conversation, panelOpen: Bool) -> some View {
-        HStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.header")
+        return HStack(spacing: 0) {
             HStack(spacing: 12) {
                 Button { startThread(in: project.id) } label: {
                     HStack(spacing: 6) {
@@ -2660,6 +2711,7 @@ struct WorkspaceView: View {
     /// The thread title opens the thread menu, with a chevron that shows on hover; a draft's title is plain text.
     @ViewBuilder
     private func headerTitle(_ project: Project, _ thread: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.headerTitle")
         if let rename = inlineRename, rename.inHeader, rename.threadID == thread.id {
             inlineRenameField(rename)
         } else if thread.isDraft == true && !thread.archived {
@@ -2694,6 +2746,7 @@ struct WorkspaceView: View {
 
     /// PanelLayoutControls' thread panel toggle: pressed while the card in its current presentation is open.
     private func threadDetailsToggle(_ thread: UUID) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.threadDetailsToggle")
         let open = detailsVisibility.isOpen(thread, detailsPresentation)
         return Button { toggleThreadDetails(thread) } label: {
             LucideIcon(.squareMenu)
@@ -2727,6 +2780,7 @@ struct WorkspaceView: View {
     }
 
     private func terminalToggle(_ thread: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.terminalToggle")
         let available = !thread.workingLocation.needsWorktree
         return Button(action: toggleTerminal) {
             LucideIcon(.panelBottom)
@@ -2741,7 +2795,8 @@ struct WorkspaceView: View {
     }
 
     private func rightPanelToggle(_ thread: Conversation, open: Bool) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.rightPanelToggle")
+        return Button {
             rightPanels[thread.id, default: .init()].isOpen.toggle()
         } label: {
             LucideIcon(.panelRight)
@@ -2756,6 +2811,7 @@ struct WorkspaceView: View {
     /// WorkspaceTitlebarControls over an open right panel: maximize (beside a side-by-side panel), terminal and
     /// right panel toggles.
     private func panelWindowControls(_ thread: Conversation, maximizable: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.panelWindowControls")
         let maximized = maximizedPanels.contains(thread.id)
         return HStack(spacing: 4) {
             if maximizable {
@@ -2777,6 +2833,7 @@ struct WorkspaceView: View {
     }
 
     private func conversation(_ project: Project, _ thread: Conversation, layout: WorkspaceLayout) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.conversation")
         let find = model.activeThreadFind
         let legacyDraft = (model.phase == .ready || model.isReopeningForSettings) && model.messages.isEmpty &&
             thread.worktreeLaunch == nil
@@ -2822,6 +2879,7 @@ struct WorkspaceView: View {
     }
 
     private func draftHeadline(_ project: Project, thread: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.draftHeadline")
         let heading = typography.font(size: 30)
         return VStack(spacing: 8) {
             if canChooseDraftProject(thread.id) {
@@ -2885,7 +2943,8 @@ struct WorkspaceView: View {
     }
 
     private func draftProjectTrigger(_ project: Project, thread: Conversation) -> some View {
-        Button { openDraftProjectPicker(for: thread.id) } label: {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.draftProjectTrigger")
+        return Button { openDraftProjectPicker(for: thread.id) } label: {
             Text(project.displayTitle).lineLimit(1)
         }
         .buttonStyle(T3TextLinkStyle(color: palette.foreground, underline: true))
@@ -2911,7 +2970,8 @@ struct WorkspaceView: View {
     /// top-right corner; as a popover it hangs 8pt under the header's right end.
     private func detailsCard(_ project: Project, _ thread: Conversation, presentation: ThreadDetailsVisibility.Presentation,
                              maxHeight: CGFloat) -> some View {
-        inspector(project, thread, width: WorkspaceLayout.detailsWidth, maxHeight: maxHeight)
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsCard")
+        return inspector(project, thread, width: WorkspaceLayout.detailsWidth, maxHeight: maxHeight)
             .anchorPreference(key: BrowserMiniPlayerObstacles.self, value: .bounds) { [.details: $0] }
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -2958,6 +3018,7 @@ struct WorkspaceView: View {
     /// then Lineage and Side chats, then Usage limits and the context window. The card drops rows as it gets shorter,
     /// and scrolls once nothing more can go.
     private func inspector(_ project: Project, _ thread: Conversation, width: CGFloat, maxHeight: CGFloat) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.inspector")
         let items = ThreadDetailsItems(stored: hiddenDetailsItems)
         let key = "\(thread.id):\(items.stored)"
         let density = detailsDensity(key: key, height: maxHeight)
@@ -3015,6 +3076,7 @@ struct WorkspaceView: View {
     @ViewBuilder
     private func detailsContent(_ project: Project, _ thread: Conversation, items: ThreadDetailsItems,
                                 density: DetailsDensity, key: String) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsContent")
         let path = thread.workingLocation.directory(in: project)
         let branch = branchDisplay
         let isRepo = branch != nil
@@ -3204,6 +3266,7 @@ struct WorkspaceView: View {
     /// button opens Settings › Scheduled tasks, in a list that scrolls past 216pt.
     @ViewBuilder
     private func detailsAutomations(_ tasks: [AutomationTask], key: String, density: DetailsDensity) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsAutomations")
         ThreadDetailsHeading(title: String(localized: "Automations"), actions: AnyView(
             Button { model.openSettings(.automation) } label: { LucideIcon(.settings2, size: 14) }
                 .buttonStyle(T3IconButtonStyle(size: 24))
@@ -3242,6 +3305,7 @@ struct WorkspaceView: View {
     /// Before the first message it opens the Workspace choices; afterwards the row is fixed.
     @ViewBuilder
     private func detailsRunContext(_ project: Project, _ thread: Conversation, path: String, isRepo: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsRunContext")
         let location = thread.workingLocation
         // T3 Code locks the row once the thread has a message (envLocked).
         let unlocked = model.canChangeWorkspace && isRepo && model.messages.isEmpty
@@ -3283,6 +3347,7 @@ struct WorkspaceView: View {
 
     private func workspaceMenu(_ project: Project, _ thread: Conversation, scope: DraftProjectScope,
                                composerStyle: T3Menu.Style? = nil) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.workspaceMenu")
         let location = thread.workingLocation
         let prefix = composerStyle == nil ? "details-workspace" : "composer-workspace"
         let previous = project.previousWorktreePath(for: thread)
@@ -3338,7 +3403,8 @@ struct WorkspaceView: View {
 
     /// OpenInPicker in the panel: opens the folder in the preferred editor; the chevron picks another one.
     private func detailsOpenIn(_ editor: ExternalEditor, app: URL, path: String) -> some View {
-        ThreadDetailsSplitRow(menuOpen: detailsMenu == .editor, secondaryLabel: "Choose editor",
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsOpenIn")
+        return ThreadDetailsSplitRow(menuOpen: detailsMenu == .editor, secondaryLabel: "Choose editor",
                               primaryAction: {
                                   preferredEditor = editor.id
                                   editor.open(path, with: app)
@@ -3363,6 +3429,7 @@ struct WorkspaceView: View {
 
     /// BranchToolbarBranchSelector in the panel: a select row whose picker opens under it.
     private func detailsBranchRow(_ branch: (branch: String?, label: String?)) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsBranchRow")
         let title = branch.label ?? branch.branch ?? String(localized: "Select ref")
         return ThreadDetailsSelectRow(open: branchPickerInDetails && choosingBranch != nil, action: {
             if openBranchPicker() { branchPickerInDetails = true }
@@ -3396,6 +3463,7 @@ struct WorkspaceView: View {
     /// ThreadDetailsThreadPrRows: the first linked pull request, the others behind Show N more.
     @ViewBuilder
     private func detailsPullRequests(_ thread: Conversation, key: String, density: DetailsDensity) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsPullRequests")
         let links = thread.pullRequestLinks
         let expandedKey = "\(thread.id):pull-requests"
         let expanded = detailsExpanded.contains(expandedKey)
@@ -3423,6 +3491,7 @@ struct WorkspaceView: View {
     }
 
     private func detailsPullRequestRow(_ link: ThreadPullRequestLink) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsPullRequestRow")
         let status = model.pullRequestStatus(for: link)
         let title = status.snapshot?.title ?? link.title
         let watching = model.gitHubScope.map { model.isWatchingPullRequest(link.reference, in: $0) } ?? false
@@ -3441,6 +3510,7 @@ struct WorkspaceView: View {
     /// ThreadDetailsIssueRows: the first linked issue as a two-line title over its key, the others behind Show N more.
     @ViewBuilder
     private func detailsIssues(_ thread: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsIssues")
         let links = thread.issueLinks
         let expandedKey = "\(thread.id):issues"
         let expanded = detailsExpanded.contains(expandedKey)
@@ -3502,6 +3572,7 @@ struct WorkspaceView: View {
     @ViewBuilder
     private func detailsLineage(_ lineage: ThreadLineage, project: Project, thread: Conversation, key: String,
                                 density: DetailsDensity, liveSession: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsLineage")
         if lineage.showsHeading(liveSession: liveSession) {
             ThreadDetailsHeading(title: lineage.runningCount > 0
                                  ? String(localized: "Lineage · \(lineage.runningCount) running")
@@ -3550,7 +3621,8 @@ struct WorkspaceView: View {
     /// The Lineage heading's More thread actions: a 24pt ghost button with a 14pt ellipsis that opens a menu, at
     /// least 240pt wide and aligned to its end, with Disconnect agent session.
     private var detailsLineageActions: some View {
-        Button { detailsMenu = .lineageActions } label: {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsLineageActions")
+        return Button { detailsMenu = .lineageActions } label: {
             LucideIcon(.ellipsis, size: 14)
         }
         .buttonStyle(T3IconButtonStyle(size: 24))
@@ -3570,6 +3642,7 @@ struct WorkspaceView: View {
     /// The thread on a linked environment whose agent delegated this one. It opens there once the link confirms
     /// the thread still exists; without the environment linked here it only says where it came from.
     private func detailsDelegatedFromRow(_ row: ThreadLineage.Row, thread: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsDelegatedFromRow")
         let label = row.environmentLabel
         let hint = label.map { String(localized: "Open parent agent on \($0)") }
             ?? String(localized: "Delegated from a linked environment. Connect to it to open the parent thread.")
@@ -3597,6 +3670,7 @@ struct WorkspaceView: View {
     /// A fork's parent row, split as T3 Code splits its merge target: the row opens the parent in the main view,
     /// and the button beside it merges this conversation back into the parent and opens it.
     private func detailsMergeBackRow(_ row: ThreadLineage.Row) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsMergeBackRow")
         let finished = model.mergeBackSource != nil
         return ThreadLineageMergeRow(
             row: row, hint: String(localized: "Open parent thread in this chat"),
@@ -3611,6 +3685,7 @@ struct WorkspaceView: View {
     }
 
     private func detailsLineageRow(_ row: ThreadLineage.Row, project: Project, thread: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsLineageRow")
         let task = row.task
         let remoteProvider = task.flatMap {
             ThreadLineage.remoteProvider(driverKind: $0.remoteSnapshot?.driverKind ?? $0.remoteRequest?.driverKind,
@@ -3803,6 +3878,7 @@ struct WorkspaceView: View {
         _ rows: [Row], key listKey: String, measure key: String, density: DetailsDensity,
         @ViewBuilder row: @escaping (Row) -> Content
     ) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsRowList")
         let limit = detailsListLimits[listKey] ?? 6
         let hidden = max(0, rows.count - limit)
         return VStack(alignment: .leading, spacing: 0) {
@@ -3890,7 +3966,8 @@ struct WorkspaceView: View {
     }
 
     private func detailsSection<Content: View>(separated: Bool = true, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 0) { content() }
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.detailsSection")
+        return VStack(alignment: .leading, spacing: 0) { content() }
             .padding(.horizontal, 8)
             .padding(.top, 8)
             .padding(.bottom, 10)
@@ -3925,7 +4002,8 @@ struct WorkspaceView: View {
     }
 
     private func terminalDrawer(limits: TerminalDrawerHeight) -> some View {
-        VStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.terminalDrawer")
+        return VStack(spacing: 0) {
             ForEach($openTerminals) { $drawer in
                 let location = drawer.id
                 let session = drawer.sessionID
@@ -3941,7 +4019,8 @@ struct WorkspaceView: View {
 
     /// RightPanelTabs' + button: 24pt ghost-muted with a 14pt icon and no tooltip.
     private func addPanelSurfaceButton(_ thread: Conversation) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.addPanelSurfaceButton")
+        return Button {
             rightPanels[thread.id, default: .init()].isOpen = true
             addingPanelSurface = thread.id
         } label: {
@@ -3958,7 +4037,8 @@ struct WorkspaceView: View {
     }
 
     private func panelSurfaceMenu(_ thread: Conversation) -> some View {
-        panelSurfaceActions(thread, identifierPrefix: "add-panel", launcher: false)
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.panelSurfaceMenu")
+        return panelSurfaceActions(thread, identifierPrefix: "add-panel", launcher: false)
             .buttonStyle(T3MenuRowStyle())
             .frame(minWidth: 160)
             .fixedSize()
@@ -3967,7 +4047,8 @@ struct WorkspaceView: View {
 
     /// Surfaces that can be added to the right panel, shared by the "+" menu and the empty-panel launcher.
     private func panelSurfaceActions(_ thread: Conversation, identifierPrefix: String, launcher: Bool) -> some View {
-        VStack(alignment: .leading, spacing: launcher ? T3PanelLauncherRowStyle.spacing : 0) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.panelSurfaceActions")
+        return VStack(alignment: .leading, spacing: launcher ? T3PanelLauncherRowStyle.spacing : 0) {
             panelSurfaceButton(.browser, shortcut: "B", prefix: identifierPrefix, launcher: launcher) {
                 browserPanel(for: thread.id).wrappedValue.addTab(profile: .standard)
                 rightPanels[thread.id, default: .init()].show(.browser)
@@ -4010,7 +4091,8 @@ struct WorkspaceView: View {
 
     private func panelSurfaceButton(_ tab: WorkspacePanelTab, shortcut: String, prefix: String, launcher: Bool,
                                     action: @escaping () -> Void) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.panelSurfaceButton")
+        return Button {
             addingPanelSurface = nil
             action()
         } label: {
@@ -4022,6 +4104,7 @@ struct WorkspaceView: View {
     /// The + menu uses menu rows with a trailing letter; the empty panel's launcher uses key caps.
     @ViewBuilder
     private func surfaceLabel(_ title: String, glyph: LucideGlyph, shortcut: String, launcher: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.surfaceLabel")
         if launcher {
             T3PanelLauncherRowLabel(title: title, glyph: glyph, shortcut: shortcut)
         } else {
@@ -4031,7 +4114,8 @@ struct WorkspaceView: View {
 
     /// Empty right panel: "Open a surface" launcher.
     private func panelLauncher(_ thread: Conversation) -> some View {
-        VStack(spacing: 12) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.panelLauncher")
+        return VStack(spacing: 12) {
             Text("Open a surface")
                 .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(palette.foreground)
@@ -4055,12 +4139,14 @@ struct WorkspaceView: View {
     /// The right panel's terminal tab: WorkspaceTerminalGroupView draws the terminals and their chrome here.
     private func rightTerminalSurface(_ group: WorkspaceRightPanelState.TerminalGroup,
                                       tab: WorkspacePanelTab, thread: UUID) -> some View {
-        Color.clear
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.rightTerminalSurface")
+        return Color.clear
             .anchorPreference(key: RightPanelBounds.self, value: .bounds) { .init(terminal: $0) }
     }
 
     private func rightTerminalGroups(in bounds: CGRect?) -> some View {
-        ZStack {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.rightTerminalGroups")
+        return ZStack {
             // Keep the PTY views mounted when the panel or its thread is out of sight.
             ForEach(rightPanels.keys.sorted(), id: \.self) { thread in
                 if let panel = rightPanels[thread], let location = panel.location {
@@ -4420,6 +4506,7 @@ struct WorkspaceView: View {
     }
 
     private func transcriptFind(_ find: ThreadFindSession) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.transcriptFind")
         let noMatches = if case .matches(let matches, _) = find.status { matches.isEmpty } else { false }
         return HStack(spacing: 4) {
             TextField("Find in thread", text: Binding(get: { model.activeThreadFind?.query ?? "" }, set: { text in
@@ -4469,7 +4556,8 @@ struct WorkspaceView: View {
     }
 
     private func findBarButton(_ symbol: String, label: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.findBarButton")
+        return Button(action: action) {
             Image(systemName: symbol).t3Font(size: 12, weight: .medium)
         }
         .buttonStyle(T3RoundGhostButtonStyle())
@@ -4479,7 +4567,8 @@ struct WorkspaceView: View {
 
     /// TimelineSystemDivider: a centered pill on a hairline that opens the fork or its source.
     private func forkHistoryLink(_ help: LocalizedStringKey, threadID: UUID, source: Bool, canOpen: Bool) -> some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.forkHistoryLink")
+        return HStack(spacing: 8) {
             Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1)
             Button { model.openForkLink(threadID) } label: {
                 HStack(spacing: 6) {
@@ -4582,6 +4671,7 @@ struct WorkspaceView: View {
     }
 
     private func filePreviewDialog(_ opener: ChatAttachment.Opener, content: FilePreviewContent) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.filePreviewDialog")
         let revision = model.threadSelectionRevision
         let origin: String
         var remove: (() -> Void)?
@@ -4615,6 +4705,7 @@ struct WorkspaceView: View {
     }
 
     private func sentFileCard(_ file: SentAttachment, owner: ChatAttachment.Owner) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.sentFileCard")
         let opener = ChatAttachment.Opener(owner: owner, attachmentID: file.id)
         let label = Label(file.name, systemImage: "doc.text").lineLimit(1).truncationMode(.middle)
         return HStack {
@@ -4689,6 +4780,7 @@ struct WorkspaceView: View {
 
     /// WorkingTimelineRow: "Working for 12s" (or "Compacting for …") over a hairline, without a spinner.
     private var workingRow: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.workingRow")
         let since = model.conversation.flatMap { model.workingSince($0.id) }
         let awaited = model.conversation.map { model.subagentsAwaited(in: $0.id) } ?? 0
         let background = model.conversation.map { model.backgroundTasks(of: $0.id) } ?? []
@@ -4761,6 +4853,7 @@ struct WorkspaceView: View {
                             attachmentOwner: ChatAttachment.Owner? = nil,
                             selection: ThreadFindSession.Selection? = nil, laneWidth: CGFloat = 736,
                             automationTaskID: UUID? = nil, meta: MessageMeta? = nil) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.messageRow")
         let text = TranscriptText.displaySource(source, role: role, format: .markdownBlocks)
         let images = role == .user ? attachments.filter { $0.hasImage == true } : []
         let files = attachments.filter { role != .user || $0.hasImage != true }
@@ -4859,6 +4952,7 @@ struct WorkspaceView: View {
 
     /// TimelineAssistantRows' footer: the reply's state, then copy and fork.
     private func assistantMeta(_ meta: MessageMeta, text: String) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.assistantMeta")
         let message = meta.message
         return HStack(spacing: 8) {
             if let incomplete = message.incompleteReply {
@@ -4901,6 +4995,7 @@ struct WorkspaceView: View {
     /// after the turn, an extension's status text and the fresh session `/clear` armed.
     @ViewBuilder
     private func composerBanners(_ thread: Conversation) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.composerBanners")
         let subagents = model.backgroundSubagents(of: thread.id)
         let tasks = model.phase.isRunning ? [] : model.backgroundTasks(of: thread.id)
         if !subagents.isEmpty || !tasks.isEmpty {
@@ -4933,6 +5028,7 @@ struct WorkspaceView: View {
     @ViewBuilder
     private func backgroundWorkActions(_ thread: Conversation, subagents: [Conversation],
                                        tasks: [AgentBackgroundTask]) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.backgroundWorkActions")
         let start = subagents.count + tasks.count == 1
             ? subagents.first?.providerSubagent?.startedAt ?? tasks.first?.startedAt : nil
         if let start {
@@ -5018,6 +5114,7 @@ struct WorkspaceView: View {
     /// and the forks made from it.
     @ViewBuilder
     private func transcriptRowContent(_ row: TranscriptRowInputs) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.transcriptRowContent")
         let message = row.message
         let isMatch = row.selection != nil
         VStack(alignment: .leading, spacing: 0) {
@@ -5067,7 +5164,8 @@ struct WorkspaceView: View {
     }
 
     private func noticeRow(_ notice: PiNotice) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.noticeRow")
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Group {
                 switch (notice.code, notice.level) {
                 case (.secretSaved, _): LucideIcon(.check, size: 14).foregroundStyle(palette.mutedForeground)
@@ -5096,6 +5194,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func composerError(for threadID: UUID) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.composerError")
         if let notice = model.errorNotice, notice.threadID == threadID {
             let canReconnect = model.phase == .closed && !model.canRetryWorktree
             if !notice.isDismissed || canReconnect {
@@ -5126,6 +5225,7 @@ struct WorkspaceView: View {
     /// The context strip under the composer belongs to a new thread, as in T3 Code; a started thread keeps only
     /// the composer.
     private func composer(_ project: Project, _ thread: Conversation, width: CGFloat, drafting: Bool = false) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.composer")
         let canCompose = !thread.archived && thread.importedPiSessionID == nil && thread.providerSubagent?.nativeID == nil &&
             (thread.worktreeLaunch == nil || model.phase.isRunning)
         let question = model.pendingAgentQuestion
@@ -5268,6 +5368,7 @@ struct WorkspaceView: View {
 
     private func composerContextStrip(_ project: Project, _ thread: Conversation, width: CGFloat,
                                       showsPermissions: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.composerContextStrip")
         let branch = branchDisplay
         let compact = width < 576
         let branchButton = branch.map {
@@ -5336,6 +5437,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func composerWorkspaceControl(_ project: Project, _ thread: Conversation, isRepo: Bool, compact: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.composerWorkspaceControl")
         let location = thread.workingLocation
         let unlocked = model.canChangeWorkspace && model.messages.isEmpty
         let title = isRepo ? location.workspaceLabel(unlocked: unlocked) : location.label
@@ -5373,6 +5475,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func snoozeConversationStatus(_ thread: Conversation, project: Project) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.snoozeConversationStatus")
         let target = ThreadSnoozeTarget(projectID: project.id, threadID: thread.id)
         switch thread.snoozeStatus(at: model.snoozeClock) {
         case let .snoozed(until: deadline):
@@ -5427,6 +5530,7 @@ struct WorkspaceView: View {
     }
 
     private func inputCard(threadID: UUID, width: CGFloat) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.inputCard")
         let target = model.attachmentTarget(for: threadID)
         func ownsComposer() -> Bool {
             model.conversation?.id == threadID && model.attachmentTarget(for: threadID) == target
@@ -5550,6 +5654,7 @@ struct WorkspaceView: View {
     }
 
     private var composerModelButton: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.composerModelButton")
         let settings = model.effectiveModel
         let provider = settings.provider
         let accountName = provider.instanceTitle(displayName: model.workspace.preferences(for: provider).displayName)
@@ -5605,7 +5710,8 @@ struct WorkspaceView: View {
     }
 
     private func composerModelOverlay(_ picker: ComposerModelPresentation, anchoredAt anchor: Anchor<CGRect>) -> some View {
-        GeometryReader { geometry in
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.composerModelOverlay")
+        return GeometryReader { geometry in
             let box = geometry[anchor]
             let width = min(ComposerModelPicker.width, max(0, geometry.size.width - 16))
             let height = min(ComposerModelPicker.height, max(0, geometry.size.height - 8))
@@ -5670,7 +5776,8 @@ struct WorkspaceView: View {
     /// (⌘ swaps the two), and Stop replaces it when nothing is typed. A paused queue offers Resume thread. In a Claude
     /// thread that sat idle past its prompt cache, Compact before sending sits beside Send.
     private func composerActions(width: CGFloat) -> some View {
-        HStack(spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.composerActions")
+        return HStack(spacing: 6) {
             if model.editingQueuedMessageID != nil {
                 Button(action: model.updateQueuedMessage) {
                     Image(systemName: "checkmark").t3Font(size: 13, weight: .semibold)
@@ -5746,6 +5853,7 @@ struct WorkspaceView: View {
     /// T3 Code's compact toggle beside Send: pressed, the next message compacts the thread's history first; Keep sends
     /// it with the full history. The word drops on a composer 480pt or narrower.
     private func compactBeforeSendToggle(tokens: Int, showsLabel: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.compactBeforeSendToggle")
         let keep = model.keepsFullHistory
         let count = ThreadContextUsage.compact(tokens)
         return Button(action: model.toggleKeepFullHistory) {
@@ -6220,6 +6328,7 @@ private struct CommandKeyMonitor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
+        DiagnosticActivity.shared.count("CommandKeyMonitor.makeNSView")
         let binding = $held
         context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
             let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
@@ -6234,6 +6343,7 @@ private struct CommandKeyMonitor: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        DiagnosticActivity.shared.count("CommandKeyMonitor.dismantleNSView")
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
     }
 }
@@ -6241,20 +6351,25 @@ private struct CommandKeyMonitor: NSViewRepresentable {
 /// The right panel's + button in the detail area, so its menu can open under it like T3 Code's.
 private struct PanelAddButtonFrame: PreferenceKey {
     static let defaultValue: CGRect? = nil
-    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) { value = nextValue() ?? value }
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+        DiagnosticActivity.shared.count("PanelAddButtonFrame.reduce")
+        value = nextValue() ?? value
+    }
 }
 
 private struct TerminalDrawerReservedHeight: PreferenceKey {
     static let defaultValue: CGFloat = 0
 
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        DiagnosticActivity.shared.count("TerminalDrawerReservedHeight.reduce")
         value += nextValue()
     }
 }
 
 private extension View {
     func reservesRoomAboveTerminal(_ terminalVisible: Bool, inset: CGFloat = 0) -> some View {
-        fixedSize(horizontal: false, vertical: terminalVisible)
+        let _ = DiagnosticActivity.shared.count("View.reservesRoomAboveTerminal")
+        return fixedSize(horizontal: false, vertical: terminalVisible)
             .background {
                 GeometryReader { geometry in
                     Color.clear.preference(key: TerminalDrawerReservedHeight.self, value: geometry.size.height + inset)
@@ -6272,6 +6387,7 @@ private struct WorkspaceDivider: View {
     let onResize: (CGFloat) -> Void
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceDivider.body")
         Group {
             if let color {
                 color
@@ -6312,6 +6428,7 @@ private struct SidebarFolderActionGlyph: View {
     @Environment(\.isFocused) private var focused
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarFolderActionGlyph.body")
         LucideIcon(.squarePen, size: 14)
             .opacity(hovering || focused ? 1 : 0)
     }
@@ -6326,6 +6443,7 @@ private struct TranscriptHoverRow<Content: View, Actions: View>: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("TranscriptHoverRow.body")
         VStack(alignment: alignment, spacing: spacing) {
             content
             actions
@@ -6348,6 +6466,7 @@ private struct DetailsChangesRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("DetailsChangesRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 10) {
             ThreadDetailsIcon(glyph: .fileDiff).frame(width: 16)
@@ -6377,6 +6496,7 @@ private struct HoverChevron: ViewModifier {
     @State private var hovering = false
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("HoverChevron.body")
         content
             .overlay(alignment: .trailing) {
                 Image(systemName: "chevron.down")
@@ -6402,6 +6522,7 @@ private struct CopyMessageButton: View {
     @State private var copied = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("CopyMessageButton.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Button {
             guard !copied else { return }
@@ -6431,6 +6552,7 @@ private struct CollapsibleUserText<Content: View>: View {
     @State private var expanded = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("CollapsibleUserText.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let collapsible = height >= 352
         let folded = collapsible && !expanded
@@ -6466,6 +6588,7 @@ private struct SentImageCollage<Tile: View>: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SentImageCollage.body")
         Group {
             switch images.count {
             case 1:
@@ -6504,6 +6627,7 @@ private struct SentImageTile: View {
     @State private var raster: NSImage?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SentImageTile.body")
         Group {
             if let raster {
                 Image(nsImage: raster).resizable().scaledToFill()

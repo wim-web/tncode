@@ -11,6 +11,7 @@ struct PullRequestMarkdownTable: View {
     @State private var viewportWidth: CGFloat = 0
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdownTable.body")
         VStack(alignment: .trailing, spacing: 2) {
             ScrollView(.horizontal) {
                 Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
@@ -41,6 +42,7 @@ struct PullRequestMarkdownTable: View {
     }
 
     private func cell(_ row: PullRequestMarkdownBlock.TableRow, column: Int) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdownTable.cell")
         let alignment: Alignment = switch columns[column] {
         case .left: .leading
         case .center: .center

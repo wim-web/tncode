@@ -13,6 +13,7 @@ struct AutomationDestinationField: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AutomationDestinationField.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 6) {
             Text("Destination")
@@ -104,6 +105,7 @@ struct AutomationThreadPicker: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AutomationThreadPicker.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let rows = rows
         let selected = highlight.flatMap { rows.contains($0) ? $0 : nil } ?? rows.first
@@ -200,6 +202,7 @@ struct AutomationThreadPicker: View {
     }
 
     private func row(_ row: Row, selected: Row?, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("AutomationThreadPicker.row")
         let isCurrent: Bool = if case .thread(let id) = row { id == current?.id } else { current == nil }
         let fill: Color = row == selected ? palette.itemHighlight : isCurrent ? palette.itemSelected : .clear
         return Button { choose(row) } label: {

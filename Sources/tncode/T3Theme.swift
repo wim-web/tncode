@@ -253,6 +253,7 @@ struct T3IconButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3IconButtonStyle.makeBody")
         T3HoverChrome(configuration: configuration, size: size, active: active,
                       foreground: onBackdrop ? nil : foreground, hoverFill: onBackdrop ? .white.opacity(0.1) : hoverFill,
                       onBackdrop: onBackdrop, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
@@ -270,6 +271,7 @@ struct T3IconButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("T3HoverChrome.body")
             let lit = hovering || active
             configuration.label
                 .t3Font(size: 15, weight: .regular)
@@ -296,6 +298,7 @@ struct T3ToggleButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3ToggleButtonStyle.makeBody")
         Chrome(configuration: configuration, pressed: pressed, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
 
@@ -307,6 +310,7 @@ struct T3ToggleButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .t3Font(size: 15, weight: .regular)
                 .foregroundStyle(isEnabled ? palette.foreground.opacity(0.8) : palette.mutedForeground)
@@ -327,6 +331,7 @@ struct T3RoundGhostButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3RoundGhostButtonStyle.makeBody")
         Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
 
@@ -337,6 +342,7 @@ struct T3RoundGhostButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .foregroundStyle(hovering ? palette.foreground : palette.mutedForeground)
                 .frame(width: 24, height: 24)
@@ -360,6 +366,7 @@ struct T3ChipButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3ChipButtonStyle.makeBody")
         Chrome(configuration: configuration, height: height, horizontalPadding: horizontalPadding,
                foreground: foreground, active: active, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
@@ -375,6 +382,7 @@ struct T3ChipButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .foregroundStyle(hovering || active ? palette.foreground : (foreground ?? palette.mutedForeground))
                 .padding(.horizontal, horizontalPadding)
@@ -399,6 +407,7 @@ struct T3ButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3ButtonStyle.makeBody")
         Chrome(configuration: configuration, kind: kind, height: height, palette: T3Palette(colorScheme, t3Themes),
                isEnabled: isEnabled)
     }
@@ -412,6 +421,7 @@ struct T3ButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(kind == .primary ? palette.primaryForeground : palette.foreground)
@@ -455,12 +465,16 @@ struct AnyButtonStyle: ButtonStyle {
         make = { AnyView(style.makeBody(configuration: $0)) }
     }
 
-    func makeBody(configuration: Configuration) -> some View { make(configuration) }
+    func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("AnyButtonStyle.makeBody")
+        make(configuration)
+    }
 }
 
 /// Up arrow drawn like the original 14×14 send glyph (stroke 1.8, round caps).
 struct T3SendGlyph: View {
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3SendGlyph.body")
         Image(systemName: "arrow.up").t3Font(size: 14, weight: .semibold)
     }
 }
@@ -474,6 +488,7 @@ struct T3SendButtonStyle: ButtonStyle {
     @Environment(\.environmentIdentification) private var identification
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3SendButtonStyle.makeBody")
         Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled,
                artwork: identification.artwork)
     }
@@ -486,6 +501,7 @@ struct T3SendButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             if let artwork {
                 configuration.label
                     .foregroundStyle(.white)
@@ -515,6 +531,7 @@ struct T3SendButtonStyle: ButtonStyle {
         @Binding var hovering: Bool
 
         func body(content: Content) -> some View {
+            let _ = DiagnosticActivity.shared.count("Finish.body")
             content
                 .overlay {
                     if isEnabled {
@@ -539,6 +556,7 @@ struct T3StopButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3StopButtonStyle.makeBody")
         Chrome(configuration: configuration, size: size, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
 
@@ -550,6 +568,7 @@ struct T3StopButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .foregroundStyle(.white)
                 .frame(width: size, height: size)
@@ -570,6 +589,7 @@ struct T3TextLinkStyle: ButtonStyle {
     @Environment(\.t3Themes) private var t3Themes
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3TextLinkStyle.makeBody")
         Chrome(configuration: configuration, color: color, underline: underline, palette: T3Palette(colorScheme, t3Themes))
     }
 
@@ -581,6 +601,7 @@ struct T3TextLinkStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .foregroundStyle(hovering ? palette.foreground : color)
                 .underline(underline && hovering)
@@ -602,6 +623,7 @@ struct T3SidebarIconButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3SidebarIconButtonStyle.makeBody")
         Chrome(configuration: configuration, size: size, active: active, fitsLabel: fitsLabel,
                palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
@@ -616,6 +638,7 @@ struct T3SidebarIconButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .t3Font(size: 14, weight: .regular)
                 .foregroundStyle(hovering || active ? palette.sidebarForeground : palette.sidebarIcon)
@@ -638,6 +661,7 @@ struct T3SidebarOutlineButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3SidebarOutlineButtonStyle.makeBody")
         Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
 
@@ -648,6 +672,7 @@ struct T3SidebarOutlineButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .t3Font(size: 11, weight: .medium)
                 .foregroundStyle(hovering ? palette.sidebarForeground : palette.sidebarMuted)
@@ -670,6 +695,7 @@ struct T3SidebarRowButtonStyle: ButtonStyle {
     @Environment(\.t3Themes) private var t3Themes
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3SidebarRowButtonStyle.makeBody")
         Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes))
     }
 
@@ -679,6 +705,7 @@ struct T3SidebarRowButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .background(configuration.isPressed ? palette.rowActive : hovering ? palette.rowHover : .clear,
                             in: RoundedRectangle(cornerRadius: 8))
@@ -698,6 +725,7 @@ struct T3SidebarRowBackground: ViewModifier {
     @State private var hovering = false
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3SidebarRowBackground.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let fill: Color = targeted ? palette.primary.opacity(0.18)
             : selected ? palette.rowActive

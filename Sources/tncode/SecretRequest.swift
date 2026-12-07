@@ -168,6 +168,7 @@ struct SecretRequestCard: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SecretRequestCard.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let inputs = request.inputs
         let multiple = request.fields != nil
@@ -252,7 +253,8 @@ struct SecretRequestCard: View {
     }
 
     private var saveButton: some View {
-        Button("Save securely", action: submit)
+        let _ = DiagnosticActivity.shared.count("SecretRequestCard.saveButton")
+        return Button("Save securely", action: submit)
             .buttonStyle(T3ButtonStyle(kind: .primary, height: 32))
             .disabled(submitting || request.answer(values) == nil)
             .accessibilityIdentifier("secret-request-save")
@@ -269,6 +271,7 @@ struct SecretRequestCard: View {
     }
 
     private func field(_ input: SecretRequest.Input, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("SecretRequestCard.field")
         let text = Binding(get: { values[input.id] ?? "" }, set: { values[input.id] = $0 })
         let masked = input.secret && !revealed.contains(input.id)
         let prompt = input.placeholder.isEmpty ? nil : Text(verbatim: input.placeholder)

@@ -12,6 +12,7 @@ struct ComposerPermissionsPopover: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerPermissionsPopover.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let shown = preview ?? selection
         VStack(alignment: .leading, spacing: 6) {
@@ -50,6 +51,7 @@ struct ComposerPermissionsPopover: View {
     }
 
     private func segment(_ permission: ToolPermission, first: Bool, last: Bool, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerPermissionsPopover.segment")
         let checked = permission == selection
         let shape = UnevenRoundedRectangle(topLeadingRadius: first ? 6 : 0, bottomLeadingRadius: first ? 6 : 0,
                                            bottomTrailingRadius: last ? 6 : 0, topTrailingRadius: last ? 6 : 0)
@@ -77,6 +79,7 @@ struct ComposerPermissionsPopover: View {
         let palette: T3Palette
 
         func makeBody(configuration: Configuration) -> some View {
+            let _ = DiagnosticActivity.shared.count("Segment.makeBody")
             Chrome(configuration: configuration, checked: checked, shape: shape, palette: palette)
         }
 
@@ -88,6 +91,7 @@ struct ComposerPermissionsPopover: View {
             @State private var hovering = false
 
             var body: some View {
+                let _ = DiagnosticActivity.shared.count("Chrome.body")
                 configuration.label
                     .foregroundStyle(checked || hovering ? palette.foreground : palette.mutedForeground)
                     .background(checked ? palette.input.opacity(0.72) : hovering ? palette.accentFill : .clear, in: shape)

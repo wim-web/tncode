@@ -883,7 +883,6 @@ final class WorkspaceModel: ObservableObject {
     /// keybindings.json, merged with the default keybindings (Settings › Keybindings).
     let keybindings: KeybindingStore
     private var keybindingChanges: AnyCancellable?
-    private var countedChanges: AnyCancellable?
     private let readCredential: (String) throws -> String?
     private let credentialExists: (String) throws -> Bool
     /// Starts Pi's helper: (config, working folder, the thread it works for).
@@ -1014,8 +1013,7 @@ final class WorkspaceModel: ObservableObject {
         openWorkspace()
         // Shortcut hints across the window follow changed keybindings.
         keybindingChanges = keybindings.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
-        // Every change redraws what reads the model: a change that keeps causing itself shows in the log by its count.
-        countedChanges = objectWillChange.sink { _ in DiagnosticActivity.shared.count("WorkspaceModel change") }
+        countChanges(as: "WorkspaceModel change")
         appUpdater.toasts = toasts
     }
 

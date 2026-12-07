@@ -85,6 +85,7 @@ struct ComposerModelPicker: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.body")
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
         let rows = rows(searching: searching)
         let selectable = rows.filter { $0.unavailableReason == nil && !disabled }
@@ -204,7 +205,8 @@ struct ComposerModelPicker: View {
     }
 
     private var providerRail: some View {
-        ScrollView(.vertical) {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.providerRail")
+        return ScrollView(.vertical) {
             VStack(spacing: 4) {
                 railButton(.favorites, help: "Favorites", identifier: "composer-model-favorites") {
                     Image(systemName: "star.fill")
@@ -246,6 +248,7 @@ struct ComposerModelPicker: View {
 
     private func railButton(_ target: Tab, help: String, identifier: String, disabled: Bool = false,
                             @ViewBuilder icon: () -> some View) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.railButton")
         let selected = tab == target
         return Button {
             tab = target
@@ -275,6 +278,7 @@ struct ComposerModelPicker: View {
     // MARK: Search and list
 
     private func claudeAccountSelect(_ provider: ComposerModelProvider) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.claudeAccountSelect")
         let accounts = claudeAccounts.filter { !$0.locked || $0.account == current.account }
         let selection = Binding(get: { provider.account }, set: { account in
             tab = .provider(account)
@@ -296,7 +300,8 @@ struct ComposerModelPicker: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.searchField")
+        return HStack(spacing: 4) {
             Image(systemName: "magnifyingglass")
                 .t3Font(size: 13)
                 .foregroundStyle(palette.mutedForeground.opacity(0.55))
@@ -321,6 +326,7 @@ struct ComposerModelPicker: View {
 
     private func modelList(_ rows: [ComposerModelOption], highlighted: ModelSettings.Identity?,
                            jumps: [ModelSettings.Identity: String], searching: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.modelList")
         let showsClaudeAccounts = (searching || tab == .favorites) && claudeAccounts.filter { !$0.locked }.count > 1
         return ScrollViewReader { reader in
             ScrollView {
@@ -346,6 +352,7 @@ struct ComposerModelPicker: View {
 
     private func row(_ option: ComposerModelOption, highlighted: Bool, jump: String?, starOnHover: Bool,
                      accountName: String?) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.row")
         let favorite = favorites.contains(option.id)
         let selected = option.id == current.identity
         let reason = disabled ? String(localized: "Model picker is disabled") : option.unavailableReason
@@ -416,7 +423,8 @@ struct ComposerModelPicker: View {
     }
 
     private func setupNotice(_ reason: String, provider: Provider) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.setupNotice")
+        return VStack(alignment: .leading, spacing: 4) {
             Text(localized: reason)
                 .foregroundStyle(palette.mutedForeground)
                 .lineLimit(3)
@@ -442,6 +450,7 @@ struct ComposerModelPicker: View {
     }
 
     private var effortColumn: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.effortColumn")
         let hasEffort = effort.isChoosable || options.thinking != nil
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -509,7 +518,8 @@ struct ComposerModelPicker: View {
 
     private func columnRow(_ label: String, selected: Bool, isDefault: Bool, identifier: String,
                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.columnRow")
+        return Button(action: action) {
             HStack(spacing: 8) {
                 Text(verbatim: label)
                     .lineLimit(1)
@@ -541,7 +551,8 @@ struct ComposerModelPicker: View {
 
     /// T3 Code's option label: the option's name over its value.
     private func optionLabel(_ option: ModelOptions.Option) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.optionLabel")
+        return VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: option.label)
                 .t3Font(size: 12)
                 .foregroundStyle(palette.mutedForeground)
@@ -557,7 +568,8 @@ struct ComposerModelPicker: View {
     /// An option turned on or off with a switch, under the effort levels. The whole row flips it, as T3 Code's label
     /// around the switch does.
     private func switchRow(_ option: ModelOptions.Option) -> some View {
-        Button { chooseOption(option.id, .flag(!option.isOn)) } label: {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.switchRow")
+        return Button { chooseOption(option.id, .flag(!option.isOn)) } label: {
             HStack(spacing: 8) {
                 optionLabel(option)
                 Toggle("", isOn: .constant(option.isOn))
@@ -580,7 +592,8 @@ struct ComposerModelPicker: View {
 
     /// An option with several values, under the effort levels; its values open beside the picker.
     private func selectRow(_ option: ModelOptions.Option) -> some View {
-        T3MenuButton(placement: T3PopupPlacement(side: .trailing, align: .start, sideOffset: 6), items: {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.selectRow")
+        return T3MenuButton(placement: T3PopupPlacement(side: .trailing, align: .start, sideOffset: 6), items: {
             option.choices.map { choice in
                 .radio(choice.label, verbatim: true, subtitle: choice.detail,
                        badge: choice.isDefault ? String(localized: "Default") : nil,
@@ -612,7 +625,8 @@ struct ComposerModelPicker: View {
     // MARK: Footer
 
     private var footer: some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.footer")
+        return HStack(spacing: 8) {
             if let speed = options.speed { speedControl(speed) }
             if let ultracode = options.ultracode { ultracodeToggle(ultracode) }
             Spacer(minLength: 0)
@@ -652,7 +666,8 @@ struct ComposerModelPicker: View {
 
     /// T3 Code's speed radio group: Standard and the model's faster tiers, each described in its tooltip.
     private func speedControl(_ speed: ModelSpeed) -> some View {
-        HStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.speedControl")
+        return HStack(spacing: 0) {
             ForEach(speed.tiers) { tier in
                 let checked = tier.id == speed.selected.id
                 Button { chooseOption(speed.optionID, tier.value) } label: {
@@ -685,7 +700,8 @@ struct ComposerModelPicker: View {
 
     /// T3 Code's Ultracode button beside the speeds: pressed while it is on.
     private func ultracodeToggle(_ option: ModelOptions.Option) -> some View {
-        Button { chooseOption(option.id, .flag(!option.isOn)) } label: {
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.ultracodeToggle")
+        return Button { chooseOption(option.id, .flag(!option.isOn)) } label: {
             HStack(spacing: 4) {
                 LucideIcon(.workflow, size: 12)
                 Text(verbatim: option.label).lineLimit(1)
@@ -705,7 +721,8 @@ struct ComposerModelPicker: View {
     }
 
     private func divider(vertical: Bool) -> some View {
-        Rectangle()
+        let _ = DiagnosticActivity.shared.count("ComposerModelPicker.divider")
+        return Rectangle()
             .fill(palette.border.opacity(0.7))
             .frame(width: vertical ? 1 : nil, height: vertical ? nil : 1)
             .allowsHitTesting(false)
@@ -771,6 +788,7 @@ private struct ProviderGlyph: View {
     let size: CGFloat
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderGlyph.body")
         ProviderLogoMark(provider: provider)
             .frame(width: size * 0.8, height: size * 0.8)
             .frame(width: size, height: size)
@@ -784,6 +802,7 @@ struct SpeedMark: View {
     var size: CGFloat = 12
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SpeedMark.body")
         switch mark {
         case .fast:
             bolt(outlined: true)
@@ -804,7 +823,8 @@ struct SpeedMark: View {
     }
 
     private func bolt(outlined: Bool) -> some View {
-        ZStack {
+        let _ = DiagnosticActivity.shared.count("SpeedMark.bolt")
+        return ZStack {
             LucideShape(glyph: .zap).fill()
             if outlined { LucideIcon(.zap, size: size) }
         }
@@ -822,6 +842,7 @@ private struct FooterSegmentStyle: ButtonStyle {
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("FooterSegmentStyle.makeBody")
         let shape = UnevenRoundedRectangle(topLeadingRadius: first ? 6 : 0, bottomLeadingRadius: first ? 6 : 0,
                                            bottomTrailingRadius: last ? 6 : 0, topTrailingRadius: last ? 6 : 0)
         configuration.label
@@ -836,6 +857,7 @@ private struct UnavailableBadge: View {
     let palette: T3Palette
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("UnavailableBadge.body")
         Text("Unavailable")
             .t3Font(size: 10, weight: .medium)
             .foregroundStyle(palette.foreground)
@@ -853,6 +875,7 @@ private struct RailButtonStyle: ButtonStyle {
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("RailButtonStyle.makeBody")
         configuration.label
             .background(hovering && isEnabled ? palette.foreground.opacity(0.1) : .clear,
                         in: RoundedRectangle(cornerRadius: 6))
@@ -866,6 +889,7 @@ private struct ColumnRowStyle: ButtonStyle {
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("ColumnRowStyle.makeBody")
         configuration.label
             .background(hovering && isEnabled ? palette.itemHighlight : .clear, in: RoundedRectangle(cornerRadius: 4))
             .opacity(isEnabled ? 1 : 0.64)
@@ -879,6 +903,7 @@ private struct InlineLinkButtonStyle: ButtonStyle {
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("InlineLinkButtonStyle.makeBody")
         configuration.label
             .t3Font(size: 12, weight: .medium)
             .foregroundStyle(palette.foreground)

@@ -13,6 +13,7 @@ struct WorkspaceImageView: View {
     private let toolbarHeight: CGFloat = 34
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceImageView.body")
         GeometryReader { geometry in
             let viewport = CGSize(width: geometry.size.width,
                                   height: max(0, geometry.size.height - toolbarHeight - 1))
@@ -57,7 +58,8 @@ struct WorkspaceImageView: View {
     }
 
     private func toolbar(scale: CGFloat) -> some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("WorkspaceImageView.toolbar")
+        return HStack(spacing: 4) {
             Text("\(file.bitmap.width) × \(file.bitmap.height)")
                 .accessibilityIdentifier("files-image-dimensions")
             Spacer(minLength: 0)
@@ -83,6 +85,7 @@ private struct WorkspaceImageContent: View {
     let name: String
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceImageContent.body")
         if let data = file.animation {
             AnimatedWorkspaceImage(data: data)
                 .accessibilityLabel(name)
@@ -96,6 +99,7 @@ private struct AnimatedWorkspaceImage: NSViewRepresentable {
     let data: Data
 
     func makeNSView(context: Context) -> NSImageView {
+        DiagnosticActivity.shared.count("AnimatedWorkspaceImage.makeNSView")
         let view = NSImageView()
         view.imageScaling = .scaleAxesIndependently
         view.image = NSImage(data: data)

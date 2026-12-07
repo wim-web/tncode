@@ -202,6 +202,7 @@ final class BrowserPreviewSession: NSObject, Identifiable, ObservableObject, WKN
             self?.pageURL = url
             if let url { self?.address = url.absoluteString }
         }
+        countChanges(as: "BrowserPreviewSession change")
     }
 
     var canReload: Bool { isLoading || retryURL != nil || pageURL != nil }

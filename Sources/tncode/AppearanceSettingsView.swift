@@ -16,6 +16,7 @@ struct AppearanceSettingsView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AppearanceSettingsView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 32) {
             // "Colors & themes": its title is for screen readers only.
@@ -71,6 +72,7 @@ struct AppearanceSettingsView: View {
 
     /// T3 Code's Environment identification: a Dev build's sidebar artwork, version pill, or nothing.
     private var environmentIdentificationRow: some View {
+        let _ = DiagnosticActivity.shared.count("AppearanceSettingsView.environmentIdentificationRow")
         var options = EnvironmentIdentification.options(for: settings.stage)
         if !options.contains(where: { $0.0 == settings.environmentIdentification }) {
             options.append((settings.environmentIdentification, settings.environmentIdentification.fallbackTitle))
@@ -89,6 +91,7 @@ struct AppearanceSettingsView: View {
 
     /// ThreadDetailsItemsRow: how many card items are on, opening the same menu as the card's right-click.
     private var threadDetailsRow: some View {
+        let _ = DiagnosticActivity.shared.count("AppearanceSettingsView.threadDetailsRow")
         let items = ThreadDetailsItems(stored: hiddenDetailsItems)
         let total = ThreadDetailsItem.allCases.count
         return SettingsRow("Thread details",
@@ -115,7 +118,8 @@ struct AppearanceSettingsView: View {
 
     /// Sidebar project folders, with the two-line rows switch nested under it while it is on.
     private func groupByProjectRow(_ palette: T3Palette) -> some View {
-        SettingsRow("Group sidebar by project",
+        let _ = DiagnosticActivity.shared.count("AppearanceSettingsView.groupByProjectRow")
+        return SettingsRow("Group sidebar by project",
                     description: "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.") {
             SettingsSwitch("Group sidebar by project", isOn: $groupByProject)
                 .settingsTarget(.groupByProject, focus: settingsFocus)
@@ -140,6 +144,7 @@ struct AppearanceSettingsView: View {
 
     /// Which accounts' limits show above the sidebar's footer buttons. Beyond T3 Code, after the ChatGPT app.
     private var sidebarLimitsRow: some View {
+        let _ = DiagnosticActivity.shared.count("AppearanceSettingsView.sidebarLimitsRow")
         let readings = limits.readings
         let selection = SidebarLimitsSelection(stored: sidebarLimits)
         let total = readings.count
@@ -168,7 +173,8 @@ struct AppearanceSettingsView: View {
     }
 
     private func heading(_ title: String) -> some View {
-        Text(localized: title)
+        let _ = DiagnosticActivity.shared.count("AppearanceSettingsView.heading")
+        return Text(localized: title)
             .t3Font(size: 16, weight: .semibold)
             .frame(minHeight: 28)
             .padding(.horizontal, 16)
@@ -249,6 +255,7 @@ private struct AppearanceModeTile: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AppearanceModeTile.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Button(action: select) {
             VStack(spacing: 6) {
@@ -312,6 +319,7 @@ private struct ThemeWireframe: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThemeWireframe.body")
         Canvas { context, size in
             switch mode {
             case .single(let colors):
@@ -419,6 +427,7 @@ private struct ThemeGrid: View {
     @State private var width: CGFloat = 0
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThemeGrid.body")
         let columns = max(1, Int((width + 8) / (256 + 8)))
         let themes = T3ThemeID.allCases
         let rowCount = (themes.count + columns - 1) / columns
@@ -467,6 +476,7 @@ private struct ThemeLibraryCard: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThemeLibraryCard.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
@@ -502,6 +512,7 @@ private struct ThemeLibraryCard: View {
     }
 
     private func circle(_ mode: ColorScheme, picked: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("ThemeLibraryCard.circle")
         let palette = T3Palette(colorScheme, t3Themes)
         let preview = ThemePreviewColors(theme: theme, dark: mode == .dark)
         return ThemePreviewCircle(colors: preview, dark: mode == .dark, picked: picked, palette: palette) { use(mode) }
@@ -522,6 +533,7 @@ private struct ThemePreviewCircle: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThemePreviewCircle.body")
         Button(action: action) {
             ZStack {
                 ZStack {

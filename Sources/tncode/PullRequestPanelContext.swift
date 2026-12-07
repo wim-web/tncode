@@ -62,6 +62,7 @@ final class PullRequestReviewDraft: ObservableObject {
         } catch {
             storageError = error.localizedDescription
         }
+        countChanges(as: "PullRequestReviewDraft change")
     }
 
     private func save() {

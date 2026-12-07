@@ -247,34 +247,40 @@ extension EnvironmentValues {
 extension View {
     /// Interface text in the chosen family, scaled by the interface size. `size` is at the 16pt root.
     func t3Font(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
-        modifier(T3FontModifier(size: size, weight: weight, design: design))
+        let _ = DiagnosticActivity.shared.count("View.t3Font")
+        return modifier(T3FontModifier(size: size, weight: weight, design: design))
     }
 
     /// A macOS text style (body 13, callout 12, caption 10…) as interface text.
     func t3Font(_ style: Font.TextStyle, weight: Font.Weight? = nil, design: Font.Design = .default) -> some View {
+        let _ = DiagnosticActivity.shared.count("View.t3Font")
         let mac = style.macSize
         return t3Font(size: mac.size, weight: weight ?? mac.weight, design: design)
     }
 
     /// A glyph sized to a fixed box, such as a project icon's letters: the chosen family at an unscaled size.
     func t3GlyphFont(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
-        modifier(T3GlyphFontModifier(size: size, weight: weight, design: design))
+        let _ = DiagnosticActivity.shared.count("View.t3GlyphFont")
+        return modifier(T3GlyphFontModifier(size: size, weight: weight, design: design))
     }
 
     /// Chat prose: 14pt in a 22.75pt line box (`leading-relaxed`), with CSS half-leading above the first and
     /// below the last line, all scaled by the interface size.
     func t3BodyText() -> some View {
-        modifier(T3BodyTextModifier())
+        let _ = DiagnosticActivity.shared.count("View.t3BodyText")
+        return modifier(T3BodyTextModifier())
     }
 
     /// Code blocks, diffs and file previews: the code family at the code size.
     func t3CodeFont(weight: Font.Weight = .regular) -> some View {
-        modifier(T3CodeFontModifier(weight: weight))
+        let _ = DiagnosticActivity.shared.count("View.t3CodeFont")
+        return modifier(T3CodeFontModifier(weight: weight))
     }
 
     /// The window root: the typography for every view below, and the interface font for text without its own.
     func t3Typography(_ typography: T3Typography) -> some View {
-        environment(\.t3Typography, typography)
+        let _ = DiagnosticActivity.shared.count("View.t3Typography")
+        return environment(\.t3Typography, typography)
             .font(typography.font(size: Font.TextStyle.body.macSize.size))
     }
 }
@@ -286,6 +292,7 @@ private struct T3FontModifier: ViewModifier {
     @Environment(\.t3Typography) private var typography
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3FontModifier.body")
         content.font(typography.font(size: size, weight: weight, design: design))
     }
 }
@@ -297,6 +304,7 @@ private struct T3GlyphFontModifier: ViewModifier {
     @Environment(\.t3Typography) private var typography
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3GlyphFontModifier.body")
         content.font(typography.glyphFont(size: size, weight: weight, design: design))
     }
 }
@@ -305,6 +313,7 @@ private struct T3BodyTextModifier: ViewModifier {
     @Environment(\.t3Typography) private var typography
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3BodyTextModifier.body")
         let spacing = T3Type.bodyLineSpacing * typography.scale
         content
             .font(typography.font(size: T3Type.body))
@@ -318,6 +327,7 @@ private struct T3CodeFontModifier: ViewModifier {
     @Environment(\.t3Typography) private var typography
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3CodeFontModifier.body")
         content.font(typography.codeFont(weight: weight))
     }
 }

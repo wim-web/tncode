@@ -50,7 +50,8 @@ tncode は自分のしたことを、データフォルダの `diagnostics` に�
   - `In 10.0 seconds the main thread was busy for …. Ran: <処理> <回数> times (<秒> s), …` は 10 秒ごとのまとめ。メインスレッドが 1 秒以上動いたか、同じ処理が 500 回以上走ったときだけ書く
   - `The main thread worked for … seconds without a break. Ran: …` は、メインスレッドが 0.25 秒以上休まず動いた 1 回分
   - ループしていると、`busy for 10.0` が続き、`it is still in a stretch that began … seconds ago` の秒数が伸び、同じ処理（`SelectableTranscriptText.updateNSView` など）が何万回と出る。その処理の名前が、ループの通り道
-  - `Nothing the app counts ran.` は、数えている処理を 1 つも通らずにメインスレッドが止まっている。このときは `sample.txt` のスタックを読み、通り道の処理に計測を足す
+  - `Nothing the app counts ran.` は、数えている処理を 1 つも通らずにメインスレッドが止まっている。このときは次の行を読む
+- `The main thread's call stacks, from … samples: mostly under A > B > C. Below that, most often: …. The app's own functions in them: …` は、レポートを保存したときのメインスレッドのスタックの要約。`mostly under` はサンプルの半分以上が通っていた呼び出しの並び、`Below that` はその先でよく出たフレームワークの関数、`The app's own functions` はアプリ自身の関数と、それが出たサンプル数。数えている処理を通らないループ（フレームワークの中だけで回るもの、1 つの関数から戻らないもの）も、この行で場所がわかる
 - `The run before this one … did not quit normally.` の行は、前回が強制終了かクラッシュだったことを示す。macOS のクラッシュレポートがあれば、そのパスも同じ行にある
 - 見張りはメインスレッドの外で動く。メインスレッドが止まっていてもレポートは保存される
 
@@ -58,7 +59,8 @@ tncode は自分のしたことを、データフォルダの `diagnostics` に�
 
 - 出来事（始めた、終わった、失敗した）は `DiagnosticLog.shared.note`。ヘルパーに送る指示は型名だけを書き、中身（プロンプトや鍵）は書かない
 - メインスレッドで動く処理は `DiagnosticActivity.shared.measure("<名前>") { … }`（または `begin` と `end`）で囲む。回数とかかった時間がまとめの行に出て、そこから戻らないときは見張りの行に名前が出る
-- 何度も呼ばれる短い処理（画面部品の更新、行の組み立て）は `DiagnosticActivity.shared.count("<型>.<関数>")`。1 回 0.1 マイクロ秒に満たない
+- 画面を組み立てる関数（`some View` を返すもの）は、最初の行に `let _ = DiagnosticActivity.shared.count("<型>.<名前>")` を書く。1 回 0.1 マイクロ秒に満たない
+- 変更を知らせるクラス（`ObservableObject`）は、`init` の最後で `countChanges(as: "<型> change")` を呼ぶ
 - 名前は種類ごとに固定の文字列にする。ID や本文を混ぜない（種類の数だけ行が増える）
 
 ## ルールと強制手段
@@ -71,7 +73,7 @@ tncode は自分のしたことを、データフォルダの `diagnostics` に�
 | 文字のフォントは `t3Font`・`t3CodeFont`・`t3BodyText`・`t3GlyphFont`・`T3Typography` を通し、設定の Typography（ファミリーとサイズ）に従わせる。`.font(.system(...))`、`.font(.caption)` などや `NSFont.systemFont(ofSize:)` を直接使わない | `Sources/tncode/T3Typography.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
 | チャットの遅延スタック（トランスクリプト、サイドチャット、スレッドパネル）の行では、選択できる文字を `SelectableTranscriptText` で出す。SwiftUI の `.textSelection(.enabled)` は使わない。行に重なる AppKit のテキストフィールドと遅延スタックが互いのレイアウトを無効にし続け、メインスレッドが空かずキー入力が遅れる | `Sources/tncode/SelectableTranscriptText.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI）。オフスクリーンでは `TypingLayoutTests`（`TNCODE_DESIGN_SNAPSHOTS`）が行を調べる |
 | ヘルパーの stderr と終了コード、画面に出したエラーを捨てずに診断ログへ残す。ヘルパーに送る指示は型名だけを残す | `PiJSONProcess`・`ToastCenter`・`WorkspaceModel.error` が `DiagnosticLog` に書く。`DiagnosticsTests` で検証する |
-| 画面部品の `updateNSView`・`sizeThatFits` とレイアウトの `sizeThatFits`・`placeSubviews` は、最初の行で `DiagnosticActivity.shared.count("<型>.<関数>")` を呼ぶ。SwiftUI のレイアウトが終わらないとき、呼ばれ続けるのがこれらの関数で、その回数がログでループを示す | `Sources/tncode/DiagnosticActivity.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
+| UI のフレームワークから呼ばれる関数は、最初の行で自分を数える（`DiagnosticActivity.shared.count("<型>.<名前>")`）。対象は、`some View` を返す関数とプロパティ、画面部品の `makeNSView`・`updateNSView`・`dismantleNSView`・`sizeThatFits`、レイアウトの `sizeThatFits`・`placeSubviews`、`Shape` の `path(in:)`、`PreferenceKey` の `reduce`、`NSView` の `layout()`・`viewDidMoveToWindow()`。`ObservableObject` のクラスは `countChanges(as:)` で変更を数える。画面の組み立てやレイアウトが終わらないとき、呼ばれ続けるのがこれらで、その回数がログでループと場所を示す | `Sources/tncode/DiagnosticActivity.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
 | `Localization/ja.lproj/Localizable.strings` に構文誤り・重複・書式指定子不一致・未訳キーを残さない | `scripts/check-repo.mjs`（`plutil -lint`・重複・書式・`Sources/tncode` 照合、`verify-headless.mjs` / CI） |
 | デバイス設定の変更検出とリセットは所有者ごとの単一テーブルから導く | `AppearanceSettings.defaultSettings` / `Workspace.deviceDefaultSettings` / `SettingsView.localDeviceSettings` + `AppearanceSettingsTests` |
 | 編集中の下書きは開いた時点のサイドバー表示とタイトルを保ち、最初の送信で行を表示する | `WorkspaceModel` が `OpenDraftListing` を保持し、サイドバーの両レイアウトとキーボード移動に同じ表示判定を使う。`ComposerDraftTests` で検証する |

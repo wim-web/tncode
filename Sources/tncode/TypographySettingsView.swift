@@ -13,6 +13,7 @@ struct TypographySettingsSection: View {
     @Environment(\.settingsDestination) private var destination
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("TypographySettingsSection.body")
         SettingsSection("Typography") {
             if settings.typography.separate {
                 fontRow(.interface, anchor: .interfaceFont, title: "Interface font",
@@ -80,7 +81,8 @@ struct TypographySettingsSection: View {
     private func fontRow<Preview: View>(_ role: T3Typography.Role, anchor: SettingsAnchor, title: String,
                                         description: String, resetLabel: String,
                                         @ViewBuilder preview: () -> Preview) -> some View {
-        TypographyFontRow(role: role, anchor: anchor, title: title, description: description, resetLabel: resetLabel,
+        let _ = DiagnosticActivity.shared.count("TypographySettingsSection.fontRow")
+        return TypographyFontRow(role: role, anchor: anchor, title: title, description: description, resetLabel: resetLabel,
                           typography: $settings.typography, settingsFocus: settingsFocus, preview: preview())
     }
 }
@@ -117,6 +119,7 @@ private struct TypographyFontRow<Preview: View>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("TypographyFontRow.body")
         SettingsRow(title, description: description,
                     reset: typography.isDefault(role) ? nil :
                         SettingsResetButton(resetLabel, id: "reset-\(anchor.rawValue)") {
@@ -169,6 +172,7 @@ struct FontFamilyPicker: View {
     @State private var open = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FontFamilyPicker.body")
         Button { open.toggle() } label: {
             T3SelectTrigger(width: 176, open: open) {
                 Text(verbatim: selected.isEmpty ? defaultFamily : selected)
@@ -208,6 +212,7 @@ private struct FontFamilyMenu: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FontFamilyMenu.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let items = items
         VStack(alignment: .leading, spacing: 0) {
@@ -267,6 +272,7 @@ private struct FontFamilyMenu: View {
     }
 
     private func row(_ family: String, index: Int, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("FontFamilyMenu.row")
         let isDefault = family.isEmpty
         let shown = isDefault ? defaultFamily : family
         let chosen = family == selected
@@ -337,6 +343,7 @@ private struct FontFamilyName: View {
     @Environment(\.t3Typography) private var typography
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("FontFamilyName.body")
         let size = 14 * typography.scale
         let font = switch family {
         case T3Typography.defaultSansLabel: T3Typography.font(family: "", size: size, weight: .regular, design: .default)
@@ -362,6 +369,7 @@ private struct PromptFontPreview: View {
     @Environment(\.t3Typography) private var typography
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PromptFontPreview.body")
         let palette = T3Palette(colorScheme, t3Themes)
         TextField("", text: $prompt, axis: .vertical)
             .textFieldStyle(.plain)
@@ -397,6 +405,7 @@ private struct CodeFontPreview: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("CodeFontPreview.body")
         let palette = T3Palette(colorScheme, t3Themes)
         ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
@@ -437,6 +446,7 @@ private struct TerminalFontPreview: View {
     @Environment(\.t3Typography) private var typography
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("TerminalFontPreview.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let font = typography.terminalNSFont
         TerminalPreviewHost(font: font)
@@ -480,6 +490,7 @@ private struct TerminalPreviewHost: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> TerminalView {
+        DiagnosticActivity.shared.count("TerminalPreviewHost.makeNSView")
         let view = TerminalView(frame: NSRect(x: 0, y: 0, width: 480, height: Self.height(for: font)))
         view.font = font
         view.terminalDelegate = context.coordinator
@@ -494,6 +505,7 @@ private struct TerminalPreviewHost: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: TerminalView, coordinator: Coordinator) {
+        DiagnosticActivity.shared.count("TerminalPreviewHost.dismantleNSView")
         view.terminalDelegate = nil
     }
 

@@ -21,6 +21,7 @@ struct ChatFilePreview: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ChatFilePreview.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let text = localText ?? sentText
         let size = localText.map { $0.utf8.count } ?? sentSize
@@ -68,7 +69,8 @@ struct ChatFilePreview: View {
 
     /// FILE_SURFACE_SUBHEADER_CLASS: 40pt, bottom border, 12pt breadcrumb and 28pt ghost icon buttons.
     private func header(text: String?, size: Int?, palette: T3Palette) -> some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("ChatFilePreview.header")
+        return HStack(spacing: 8) {
             HStack(spacing: 0) {
                 Text(verbatim: origin)
                     .foregroundStyle(palette.mutedForeground)
@@ -128,7 +130,8 @@ struct ChatFilePreview: View {
 
     private func action(_ label: String, symbol: String, id: String, palette: T3Palette,
                         perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
+        let _ = DiagnosticActivity.shared.count("ChatFilePreview.action")
+        return Button(action: perform) {
             Image(systemName: symbol).t3Font(size: 12, weight: .medium)
         }
         .buttonStyle(T3IconButtonStyle(size: 28, foreground: palette.mutedForeground))
@@ -179,7 +182,10 @@ struct ChatFileSavePanel: NSViewRepresentable {
     let picker: ChatFileSavePicker
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> NSView {
+        DiagnosticActivity.shared.count("ChatFileSavePanel.makeNSView")
+        return NSView()
+    }
 
     func updateNSView(_ view: NSView, context: Context) {
         DiagnosticActivity.shared.count("ChatFileSavePanel.updateNSView")
@@ -187,6 +193,7 @@ struct ChatFileSavePanel: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        DiagnosticActivity.shared.count("ChatFileSavePanel.dismantleNSView")
         coordinator.cancel()
     }
 

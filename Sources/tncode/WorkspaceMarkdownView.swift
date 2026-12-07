@@ -9,6 +9,7 @@ struct WorkspaceMarkdownView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
+        DiagnosticActivity.shared.count("WorkspaceMarkdownView.makeNSView")
         let scroll = NSTextView.scrollableTextView()
         guard let view = scroll.documentView as? NSTextView else { return scroll }
         view.isEditable = false

@@ -8,6 +8,7 @@ struct TranscriptCompactionRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("TranscriptCompactionRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 12) {
             Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1)

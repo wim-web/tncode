@@ -34,6 +34,7 @@ struct WorkspaceArchiveView: View {
     @State private var loaded: (Destination, Result<Content, Error>)?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceArchiveView.body")
         VStack(alignment: .leading, spacing: 0) {
             toolbar
             Divider()
@@ -66,6 +67,7 @@ struct WorkspaceArchiveView: View {
     }
 
     private var toolbar: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceArchiveView.toolbar")
         let (back, label): (Destination?, String) = switch destination {
         case .folder(let folder):
             (folder.isEmpty ? nil : .folder(Array(folder.dropLast())), String(localized: "Parent Folder"))
@@ -114,6 +116,7 @@ struct WorkspaceArchiveView: View {
 
     @ViewBuilder
     private func listing(_ rows: [Row]) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceArchiveView.listing")
         if rows.isEmpty {
             let inArchive = destination == .folder([])
             notice(inArchive ? "This archive is empty." : "This folder is empty.", id: "files-archive-empty")
@@ -252,6 +255,7 @@ struct WorkspaceArchiveView: View {
     private func dateLabel(_ date: Date?) -> String { date?.formatted(date: .abbreviated, time: .omitted) ?? "—" }
 
     private func notice(_ text: String, id: String) -> some View {
-        Text(localized: text).t3Font(.callout).foregroundStyle(.secondary).padding(8).accessibilityIdentifier(id)
+        let _ = DiagnosticActivity.shared.count("WorkspaceArchiveView.notice")
+        return Text(localized: text).t3Font(.callout).foregroundStyle(.secondary).padding(8).accessibilityIdentifier(id)
     }
 }

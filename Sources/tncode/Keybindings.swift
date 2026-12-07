@@ -918,6 +918,7 @@ final class KeybindingStore: ObservableObject {
         // Picks up edits made in another app to keybindings.json.
         activation = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.reload() } }
+        countChanges(as: "KeybindingStore change")
     }
 
     func reload() {

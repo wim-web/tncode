@@ -33,6 +33,7 @@ struct SnoozeOptionsSettingsView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SnoozeOptionsSettingsView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         SettingsSection("Snooze") {
             VStack(alignment: .leading, spacing: 12) {
@@ -76,6 +77,7 @@ struct SnoozeOptionsSettingsView: View {
     }
 
     private func optionList(at now: Date) -> some View {
+        let _ = DiagnosticActivity.shared.count("SnoozeOptionsSettingsView.optionList")
         let previewTime = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / 60) * 60)
         let resolved = options.map { $0.resolve(at: previewTime) }
         let menu = ThreadSnoozeSchedule.presets(at: previewTime, options: options)
@@ -139,6 +141,7 @@ struct SnoozeOptionsSettingsView: View {
 
     /// The option's label in the foreground color and its wake time, or why it is not offered.
     private func rowPreview(_ resolved: [ThreadSnoozeSchedule.Preset?], at index: Int, now: Date) -> some View {
+        let _ = DiagnosticActivity.shared.count("SnoozeOptionsSettingsView.rowPreview")
         let palette = T3Palette(colorScheme, t3Themes)
         let message: String? = {
             guard let preset = resolved[index] else { return String(localized: "Passed for today") }
@@ -242,6 +245,7 @@ private struct SnoozeOptionFields: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SnoozeOptionFields.body")
         HStack(spacing: 8) {
             T3Select("When", selection: Binding(get: { when }, set: changeWhen),
                      options: [(When.after, String(localized: "In"))] + Schedule.Day.allCases.map { (When.at($0), $0.label) },
@@ -300,7 +304,8 @@ private struct SnoozeOptionFields: View {
 
     private func valueField(_ label: String, value: String, identifier: String, bordered: Bool = true,
                             commit: @escaping (String) -> String) -> some View {
-        SnoozeOptionTextField(label: label, identifier: identifier, value: value, bordered: bordered,
+        let _ = DiagnosticActivity.shared.count("SnoozeOptionFields.valueField")
+        return SnoozeOptionTextField(label: label, identifier: identifier, value: value, bordered: bordered,
                               commit: commit, editingChanged: editingChanged)
             .accessibilityIdentifier(identifier)
     }
@@ -342,6 +347,7 @@ private struct SnoozeOptionTextField: NSViewRepresentable {
     let editingChanged: (Bool) -> Void
 
     func makeNSView(context: Context) -> NSTextField {
+        DiagnosticActivity.shared.count("SnoozeOptionTextField.makeNSView")
         let field = NSTextField(string: value)
         field.bezelStyle = .roundedBezel
         if !bordered {
@@ -396,6 +402,7 @@ private struct SnoozeFieldChrome: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("SnoozeFieldChrome.body")
         let palette = T3Palette(colorScheme, t3Themes)
         content
             .background {

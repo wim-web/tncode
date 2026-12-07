@@ -418,6 +418,7 @@ final class ThreadServersStore: ObservableObject {
         self.scanner = scanner
         self.terminals = terminals
         self.windowShows = windowShows
+        countChanges(as: "ThreadServersStore change")
     }
 
     deinit { polling?.cancel() }

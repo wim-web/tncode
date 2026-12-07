@@ -18,6 +18,7 @@ struct ComposerStashBadge: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerStashBadge.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Button(action: toggle) {
             HStack(spacing: 4) {
@@ -63,6 +64,7 @@ struct ComposerStashView: View {
     private static let maxListHeight: CGFloat = 384
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerStashView.body")
         VStack(alignment: .leading, spacing: 0) {
             Button(action: close) {
                 HStack(spacing: 4) {
@@ -97,6 +99,7 @@ struct ComposerStashView: View {
 
     @ViewBuilder
     private var list: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerStashView.list")
         if entries.isEmpty {
             HStack(spacing: 4) {
                 Color.clear.frame(width: 24, height: 1)
@@ -132,6 +135,7 @@ struct ComposerStashView: View {
     }
 
     private func row(_ entry: StashedPrompt) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerStashView.row")
         let selected = entry.id == highlightedEntry?.id
         let snippet = Self.snippet(for: entry)
         let images = entry.attachments.filter { $0.payload?.isImage == true }
@@ -249,6 +253,7 @@ struct ComposerShoulderIcon: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerShoulderIcon.body")
         LucideIcon(glyph, size: 12)
             .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
             .frame(width: 24, height: 24)
@@ -262,6 +267,7 @@ struct ComposerShoulderRowStyle: ButtonStyle {
     @Environment(\.t3Themes) private var t3Themes
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerShoulderRowStyle.makeBody")
         Chrome(configuration: configuration, open: open, palette: T3Palette(colorScheme, t3Themes))
     }
 
@@ -272,6 +278,7 @@ struct ComposerShoulderRowStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .t3Font(size: 12)
                 .foregroundStyle(open || hovering ? palette.foreground : palette.mutedForeground)
@@ -291,6 +298,7 @@ struct ComposerShoulderSurface: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerShoulderSurface.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let shape = UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16)
         let hidden = ComposerShoulder.overlap - 1
@@ -340,6 +348,7 @@ struct ComposerBanner: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerBanner.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(alignment: .top, spacing: 0) {
             Group {

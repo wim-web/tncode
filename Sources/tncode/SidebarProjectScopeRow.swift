@@ -7,6 +7,7 @@ struct SidebarScopeIcon<Icon: View>: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarScopeIcon.body")
         let palette = T3Palette(colorScheme, t3Themes)
         icon()
             .frame(width: 16, height: 16)
@@ -40,6 +41,7 @@ struct SidebarProjectScopeRow: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarProjectScopeRow.body")
         ZStack(alignment: .trailing) {
             Button {
                 if let event = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(event.type),
@@ -96,6 +98,7 @@ private struct ProjectPinButton: View {
     @Environment(\.keybindings) private var keybindings
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProjectPinButton.body")
         Button(action: action) {
             LucideIcon(pinned && hovering ? .pinOff : .pin, size: 14)
         }
@@ -125,6 +128,7 @@ struct RightClickAction: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> Catcher {
+        DiagnosticActivity.shared.count("RightClickAction.makeNSView")
         let view = Catcher()
         view.action = action
         return view

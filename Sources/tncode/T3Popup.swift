@@ -127,7 +127,10 @@ struct T3PopupEntry: Identifiable {
 
 struct T3PopupKey: PreferenceKey {
     static let defaultValue: [T3PopupEntry] = []
-    static func reduce(value: inout [T3PopupEntry], nextValue: () -> [T3PopupEntry]) { value += nextValue() }
+    static func reduce(value: inout [T3PopupEntry], nextValue: () -> [T3PopupEntry]) {
+        DiagnosticActivity.shared.count("T3PopupKey.reduce")
+        value += nextValue()
+    }
 }
 
 private struct T3PopupHostedKey: EnvironmentKey { static let defaultValue = false }
@@ -149,7 +152,10 @@ extension EnvironmentValues {
 
 extension View {
     /// Shows the T3 popups opened below this view, over it. Put it on a window's root view and on each sheet's root.
-    func t3PopupHost() -> some View { modifier(T3PopupHost()) }
+    func t3PopupHost() -> some View {
+        let _ = DiagnosticActivity.shared.count("View.t3PopupHost")
+        return modifier(T3PopupHost())
+    }
 
     /// Shows `content` beside this view while `isPresented` is true. Escape and, with `backdrop`, a click
     /// outside set it back to false, unless `dismissDisabled` (work in the popup is under way).
@@ -157,7 +163,8 @@ extension View {
     func t3Popup<Popup: View>(isPresented: Binding<Bool>, placement: T3PopupPlacement = T3PopupPlacement(),
                               backdrop: Bool = true, dismissDisabled: Bool = false,
                               @ViewBuilder content: @escaping () -> Popup) -> some View {
-        modifier(T3PopupModifier(isPresented: isPresented, placement: placement, backdrop: backdrop,
+        let _ = DiagnosticActivity.shared.count("View.t3Popup")
+        return modifier(T3PopupModifier(isPresented: isPresented, placement: placement, backdrop: backdrop,
                                  dismissDisabled: dismissDisabled, popup: content))
     }
 
@@ -165,21 +172,26 @@ extension View {
     func t3Popup<Item, Popup: View>(item: Binding<Item?>, placement: T3PopupPlacement = T3PopupPlacement(),
                                     backdrop: Bool = true, dismissDisabled: Bool = false,
                                     @ViewBuilder content: @escaping (Item) -> Popup) -> some View {
-        t3Popup(isPresented: Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } }),
+        let _ = DiagnosticActivity.shared.count("View.t3Popup")
+        return t3Popup(isPresented: Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } }),
                 placement: placement, backdrop: backdrop, dismissDisabled: dismissDisabled) {
             if let current = item.wrappedValue { content(current) }
         }
     }
 
     /// The floating surface of T3 Code's popups: glass fill, hairline border, radius 8 and the dropdown shadow.
-    func t3PopupSurface(radius: CGFloat = 8) -> some View { modifier(T3PopupSurface(radius: radius)) }
+    func t3PopupSurface(radius: CGFloat = 8) -> some View {
+        let _ = DiagnosticActivity.shared.count("View.t3PopupSurface")
+        return modifier(T3PopupSurface(radius: radius))
+    }
 
     /// T3 Code's hover cards (a glass Tooltip or a PreviewCard): `content` shows beside this view once the pointer
     /// has rested on it for `delay`, and goes when the pointer leaves. The card takes no clicks or keys and draws
     /// its own surface. Without a `t3PopupHost()` above, nothing shows.
     func t3HoverCard<Card: View>(placement: T3PopupPlacement, delay: Duration = .milliseconds(200),
                                  @ViewBuilder content: @escaping () -> Card) -> some View {
-        modifier(T3HoverCardModifier(placement: placement, delay: delay, card: content))
+        let _ = DiagnosticActivity.shared.count("View.t3HoverCard")
+        return modifier(T3HoverCardModifier(placement: placement, delay: delay, card: content))
     }
 }
 
@@ -193,6 +205,7 @@ private struct T3HoverCardModifier<Card: View>: ViewModifier {
     @Environment(\.t3PopupHosted) private var hosted
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3HoverCardModifier.body")
         content
             .onHover { inside in
                 hovering = inside
@@ -213,6 +226,7 @@ private struct T3HoverCardModifier<Card: View>: ViewModifier {
 
 private struct T3PopupHost: ViewModifier {
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3PopupHost.body")
         content
             .environment(\.t3PopupHosted, true)
             .overlayPreferenceValue(T3PopupKey.self) { entries in
@@ -233,6 +247,7 @@ private struct T3PopupModifier<Popup: View>: ViewModifier {
     @Environment(\.t3PopupHosted) private var hosted
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3PopupModifier.body")
         if hosted {
             content.transformAnchorPreference(key: T3PopupKey.self, value: .bounds) { entries, anchor in
                 guard isPresented else { return }
@@ -253,6 +268,7 @@ private struct T3PopupLayers: View {
     @Environment(\.t3PopupDepth) private var depth
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3PopupLayers.body")
         GeometryReader { proxy in
             ZStack(alignment: .topLeading) {
                 ForEach(entries) { entry in
@@ -322,6 +338,7 @@ private struct T3PopupMarker: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(escape: escape) }
 
     func makeNSView(context: Context) -> T3PopupMarkerView {
+        DiagnosticActivity.shared.count("T3PopupMarker.makeNSView")
         let view = T3PopupMarkerView()
         view.depth = depth
         T3PopupStack.register(view)
@@ -343,6 +360,7 @@ private struct T3PopupMarker: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: T3PopupMarkerView, coordinator: Coordinator) {
+        DiagnosticActivity.shared.count("T3PopupMarker.dismantleNSView")
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
     }
 }
@@ -371,6 +389,7 @@ struct T3PopupSurface: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3PopupSurface.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let shape = RoundedRectangle(cornerRadius: radius)
         content
@@ -399,6 +418,7 @@ struct T3PopupShadowMask: Shape {
     let radius: CGFloat
 
     func path(in rect: CGRect) -> Path {
+        DiagnosticActivity.shared.count("T3PopupShadowMask.path")
         var path = Path(rect.insetBy(dx: -120, dy: -120))
         path.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius))
         return path
@@ -543,6 +563,7 @@ struct T3Menu: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3Menu.body")
         VStack(alignment: .leading, spacing: 0) {
             if let searchPrompt { searchField(searchPrompt) }
             if items.isEmpty, searchPrompt != nil {
@@ -577,7 +598,8 @@ struct T3Menu: View {
     }
 
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("T3Menu.rows")
+        return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 switch item.role {
                 case .separator:
@@ -605,6 +627,7 @@ struct T3Menu: View {
 
     /// `ComboboxSearchInput`: a 16pt magnifier and a borderless 14pt field over a hairline.
     private func searchField(_ prompt: String) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3Menu.searchField")
         let palette = T3Palette(colorScheme, t3Themes)
         return HStack(spacing: 4) {
             LucideIcon(.search, size: 16).foregroundStyle(palette.mutedForeground.opacity(0.55))
@@ -711,6 +734,7 @@ private struct T3MenuRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3MenuRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let ink = item.isDestructive ? palette.destructiveForeground : palette.foreground
         HStack(spacing: 8) {
@@ -734,6 +758,7 @@ private struct T3MenuRow: View {
 
     @ViewBuilder
     private func standard(_ palette: T3Palette, ink: Color) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3MenuRow.standard")
             if case .checkbox(let checked) = item.mark {
                 T3MenuCheck()
                     .opacity(checked ? 1 : 0)
@@ -809,6 +834,7 @@ private extension T3MenuItem.Mark {
 /// The check T3 Code draws in MenuCheckboxItem: M5.252 12.7 10.2 18.63 18.748 5.37 on 24×24, stroke 1.75.
 private struct T3MenuCheck: View {
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3MenuCheck.body")
         Path { path in
             path.move(to: CGPoint(x: 5.252, y: 12.7))
             path.addLine(to: CGPoint(x: 10.2, y: 18.63))
@@ -828,6 +854,7 @@ struct T3OutlineBadge: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3OutlineBadge.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Text(localized: title)
             .t3Font(size: 10, weight: .medium)
@@ -846,6 +873,7 @@ struct T3MenuSeparator: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3MenuSeparator.body")
         Rectangle()
             .fill(T3Palette(colorScheme, t3Themes).border)
             .frame(height: 1)
@@ -862,6 +890,7 @@ struct T3MenuGroupLabel: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3MenuGroupLabel.body")
         Text(localized: title)
             .t3Font(size: 12, weight: .medium)
             .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
@@ -901,6 +930,7 @@ struct T3MenuButton<Label: View>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3MenuButton.body")
         Button { open.toggle() } label: { label(open) }
             .t3Popup(isPresented: $open, placement: placement) {
                 let items = items()

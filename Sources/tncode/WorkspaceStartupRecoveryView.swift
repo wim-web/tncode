@@ -7,6 +7,7 @@ struct WorkspaceStartupRecoveryView: View {
     let pasteboard: NSPasteboard
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceStartupRecoveryView.body")
         VStack(alignment: .leading, spacing: 16) {
             Text("Could Not Open Workspace")
                 .t3Font(.title, weight: .semibold)

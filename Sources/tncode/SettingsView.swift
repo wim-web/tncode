@@ -67,6 +67,7 @@ struct SettingsView: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsView.body")
         HStack(spacing: 0) {
             // Usage is its own route modal in T3 Code, without the settings navigation.
             if page != .usage {
@@ -155,7 +156,8 @@ struct SettingsView: View {
 
     /// 48pt bar: "Settings / Page" breadcrumb, page actions and the close button.
     private var header: some View {
-        HStack(spacing: 12) {
+        let _ = DiagnosticActivity.shared.count("SettingsView.header")
+        return HStack(spacing: 12) {
             HStack(spacing: 12) {
                 if page != .usage {
                     Text("Settings").foregroundStyle(palette.mutedForeground)
@@ -202,6 +204,7 @@ struct SettingsView: View {
     }
 
     private var navigation: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsView.navigation")
         let rows = results
         let selected = search.selected(in: rows)?.id
         return VStack(alignment: .leading, spacing: 8) {
@@ -287,7 +290,8 @@ struct SettingsView: View {
 
     private func navigationRow(title: String, page: SettingsPage, selected: Bool,
                                subtitle: String? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("SettingsView.navigationRow")
+        return Button(action: action) {
             SettingsNavigationRow(title: title, icon: page.icon, subtitle: subtitle, selected: selected)
         }
         .buttonStyle(.plain)
@@ -298,6 +302,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var detail: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsView.detail")
         switch page {
         case .general:
             if let deviceRestoreError { SettingsMessage(deviceRestoreError).accessibilityIdentifier("restore-device-defaults-error") }
@@ -390,7 +395,8 @@ struct SettingsView: View {
     }
 
     private var projectUnavailable: some View {
-        Text("This project is no longer available.")
+        let _ = DiagnosticActivity.shared.count("SettingsView.projectUnavailable")
+        return Text("This project is no longer available.")
             .t3Font(size: 14)
             .foregroundStyle(palette.mutedForeground)
             .accessibilityIdentifier("settings-project-unavailable")
@@ -455,7 +461,8 @@ struct SettingsView: View {
     }
 
     private var chatSettings: some View {
-        VStack(alignment: .leading, spacing: 32) {
+        let _ = DiagnosticActivity.shared.count("SettingsView.chatSettings")
+        return VStack(alignment: .leading, spacing: 32) {
             SettingsSection("Composer") {
                 SettingsRow("Send shortcut",
                             description: "Choose when Enter sends a prompt or inserts a new line",
@@ -497,7 +504,8 @@ struct SettingsView: View {
     }
 
     private var archiveConfirmationSetting: some View {
-        SettingsRow("Archive confirmation", description: "Ask before archiving a thread.",
+        let _ = DiagnosticActivity.shared.count("SettingsView.archiveConfirmationSetting")
+        return SettingsRow("Archive confirmation", description: "Ask before archiving a thread.",
                     status: nil,
                     reset: model.confirmsThreadArchive ?
                         SettingsResetButton("Reset archive confirmation to default", id: "reset-archive-confirmation") {
@@ -523,7 +531,8 @@ struct SettingsView: View {
     }
 
     private var languageSetting: some View {
-        SettingsRow("Language", description: "System default follows your OS language.",
+        let _ = DiagnosticActivity.shared.count("SettingsView.languageSetting")
+        return SettingsRow("Language", description: "System default follows your OS language.",
                     status: language.isRunning ? nil : String(localized: "Restart tncode to use this language."),
                     reset: language == .system ? nil :
                         SettingsResetButton("Reset language to default", id: "reset-language") {
@@ -543,7 +552,8 @@ struct SettingsView: View {
     }
 
     private var terminalCloseConfirmationSetting: some View {
-        SettingsRow("Terminal close confirmation",
+        let _ = DiagnosticActivity.shared.count("SettingsView.terminalCloseConfirmationSetting")
+        return SettingsRow("Terminal close confirmation",
                     description: "Ask before closing terminals and stopping their running processes.",
                     reset: confirmTerminalClose == TerminalPreference.defaultConfirmClose ? nil :
                         SettingsResetButton("Reset terminal close confirmation to default",
@@ -557,7 +567,8 @@ struct SettingsView: View {
     }
 
     private var worktreeDirectorySetting: some View {
-        SettingsRow("Worktree location",
+        let _ = DiagnosticActivity.shared.count("SettingsView.worktreeDirectorySetting")
+        return SettingsRow("Worktree location",
                     description: "Folder where new worktrees are created, on any drive, such as ~/worktrees. Existing worktrees stay where they are. Leave empty to use the tncode home folder.",
                     reset: model.workspace.worktreesDirectory?.isEmpty == false ?
                         SettingsResetButton("Reset worktree location to default", id: "reset-worktree-location") {
@@ -592,7 +603,8 @@ struct SettingsView: View {
     }
 
     private var startFromRemoteSetting: some View {
-        SettingsRow("Start from remote",
+        let _ = DiagnosticActivity.shared.count("SettingsView.startFromRemoteSetting")
+        return SettingsRow("Start from remote",
                     description: "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
                     reset: model.workspace.startNewWorktreesFromRemote ? nil :
                         SettingsResetButton("Reset new worktrees start from remote to default", id: "reset-start-from-origin") {
@@ -703,6 +715,7 @@ private struct SettingsTarget: ViewModifier {
     let focus: FocusState<SettingsFocus?>.Binding
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("SettingsTarget.body")
         content
             .focused(focus, equals: .anchor(anchor))
             .background {
@@ -721,7 +734,8 @@ private struct SettingsTarget: ViewModifier {
 
 extension View {
     func settingsTarget(_ anchor: SettingsAnchor, focus: FocusState<SettingsFocus?>.Binding) -> some View {
-        modifier(SettingsTarget(anchor: anchor, focus: focus))
+        let _ = DiagnosticActivity.shared.count("View.settingsTarget")
+        return modifier(SettingsTarget(anchor: anchor, focus: focus))
     }
 }
 
@@ -770,6 +784,7 @@ struct SettingsNavigationRow: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsNavigationRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let emphasized = selected || hovering
         HStack(alignment: subtitle == nil ? .center : .top, spacing: 8) {
@@ -810,6 +825,7 @@ struct SettingsHitRing: View {
     @State private var visible = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsHitRing.body")
         RoundedRectangle(cornerRadius: 12)
             .strokeBorder(T3Palette(colorScheme, t3Themes).primary.opacity(visible ? 0.7 : 0.2), lineWidth: 2)
             .padding(-6)
@@ -824,7 +840,8 @@ extension View {
     /// Centered settings page column (WorkspacePageContainer, readable): 896 wide including its 24 side
     /// padding, 24 top, 48 bottom.
     func settingsPageContainer(maxWidth: CGFloat = 896) -> some View {
-        frame(maxWidth: .infinity, alignment: .leading)
+        let _ = DiagnosticActivity.shared.count("View.settingsPageContainer")
+        return frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24)
             .padding(.top, 24)
             .padding(.bottom, 48)

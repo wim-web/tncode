@@ -23,6 +23,7 @@ struct WelcomeProjectsSection: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WelcomeProjectsSection.body")
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Projects")
@@ -97,7 +98,8 @@ struct WelcomeProjectsSection: View {
     }
 
     private func scanButton(_ label: LocalizedStringKey, id: String) -> some View {
-        Button(label) {
+        let _ = DiagnosticActivity.shared.count("WelcomeProjectsSection.scanButton")
+        return Button(label) {
             actionStatus = nil
             scanState = .scanning
             scanRequest += 1
@@ -107,11 +109,13 @@ struct WelcomeProjectsSection: View {
     }
 
     private func status(_ message: LocalizedStringKey) -> some View {
-        Text(message).foregroundStyle(.secondary).accessibilityIdentifier("welcome-pi-scan-status")
+        let _ = DiagnosticActivity.shared.count("WelcomeProjectsSection.status")
+        return Text(message).foregroundStyle(.secondary).accessibilityIdentifier("welcome-pi-scan-status")
     }
 
     @ViewBuilder
     private func results(_ result: PiHistoryDiscovery.Result) -> some View {
+        let _ = DiagnosticActivity.shared.count("WelcomeProjectsSection.results")
         if result.candidates.isEmpty {
             status("No projects found in local Pi history.")
         } else {
@@ -173,6 +177,7 @@ struct WelcomeProjectsSection: View {
     }
 
     private func projectRow(_ candidate: PiHistoryDiscovery.Candidate, registered: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("WelcomeProjectsSection.projectRow")
         let count = candidate.sessions.count
         let history = count == 1 ? String(localized: "1 session") : String(localized: "\(count) sessions")
         return HStack(alignment: .top, spacing: 8) {
@@ -236,6 +241,7 @@ private struct HistoryDisclosureStyle: DisclosureGroupStyle {
     let identifier: String
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("HistoryDisclosureStyle.makeBody")
         VStack(alignment: .leading, spacing: 4) {
             Button {
                 configuration.isExpanded.toggle()

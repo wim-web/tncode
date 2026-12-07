@@ -26,6 +26,7 @@ final class PullRequestActivitySession: ObservableObject {
     func activity(for details: GitHubPullRequestDetails) -> GitHubPullRequestActivity? {
         guard reference == details.reference, head == details.headOID, updatedAt == details.updatedAt else { return nil }
         return snapshot
+        countChanges(as: "PullRequestActivitySession change")
     }
 
     func invalidateRead() {
@@ -183,6 +184,7 @@ struct PullRequestReviewComposer: View {
     private var hasStaleComments: Bool { draft.comments.contains { $0.headOID != details.headOID } }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestReviewComposer.body")
         VStack(alignment: .leading, spacing: 12) {
             if hasStaleComments {
                 Text("The pull request head changed. Refresh and review your line comments before submitting.")
@@ -273,6 +275,7 @@ struct PullRequestMarkdownEditor: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdownEditor.body")
         VStack(alignment: .leading, spacing: 6) {
             if placeholder == nil {
                 HStack {

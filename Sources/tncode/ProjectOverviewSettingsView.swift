@@ -13,6 +13,7 @@ struct ProjectOverviewSettingsView: View {
     @FocusState private var editingName: Bool
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProjectOverviewSettingsView.body")
         VStack(alignment: .leading, spacing: 24) {
             SettingsInfoAlert("Can't find a setting? Keep this project picked above and hop to any other settings page.")
             // "Project": its title is for screen readers only.
@@ -73,7 +74,8 @@ struct ProjectOverviewSettingsView: View {
     }
 
     private var projectIconSetting: some View {
-        SettingsRow("Project icon", description: project.icon?.summary ?? String(localized: "Automatic"),
+        let _ = DiagnosticActivity.shared.count("ProjectOverviewSettingsView.projectIconSetting")
+        return SettingsRow("Project icon", description: project.icon?.summary ?? String(localized: "Automatic"),
                     reset: project.icon == nil ? nil :
                         SettingsResetButton("Reset project icon to default", id: "project-settings-reset-icon") {
                             updateIcon { nil }
@@ -133,6 +135,7 @@ struct ProjectChooserView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProjectChooserView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         if model.projects.isEmpty {
             Text("Add a project from the sidebar to configure it here.")
@@ -167,6 +170,7 @@ private struct ProjectChooserRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProjectChooserRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Button(action: action) {
             HStack(spacing: 12) {
@@ -208,6 +212,7 @@ struct SettingsInfoAlert: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsInfoAlert.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: "info.circle")

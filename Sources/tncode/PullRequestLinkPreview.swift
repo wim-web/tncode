@@ -83,6 +83,7 @@ struct PullRequestLinkPreview: View {
     @Environment(\.t3Themes) private var themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestLinkPreview.body")
         let palette = T3Palette(colorScheme, themes)
         let pullRequest = preview.pullRequest
         VStack(alignment: .leading, spacing: 6) {

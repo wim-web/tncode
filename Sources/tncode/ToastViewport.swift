@@ -69,6 +69,7 @@ struct ToastViewport: View {
     static func inset(windowWidth: CGFloat) -> CGFloat { windowWidth >= 640 ? 32 : 16 }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ToastViewport.body")
         GeometryReader { window in
             let inset = Self.inset(windowWidth: window.size.width)
             stack(width: max(0, min(Self.maxWidth, window.size.width - inset * 2)), inset: inset)
@@ -82,6 +83,7 @@ struct ToastViewport: View {
     }
 
     private func stack(width: CGFloat, inset: CGFloat) -> some View {
+        let _ = DiagnosticActivity.shared.count("ToastViewport.stack")
         let toasts = center.visible(in: threadID)
         let layout = ToastStackLayout(heights: toasts.map { heights[$0.id] ?? 0 }, expanded: expanded)
         let slide = width + inset
@@ -138,6 +140,7 @@ private struct ToastCard: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ToastCard.body")
         content
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0) }
@@ -163,6 +166,7 @@ private struct ToastCard: View {
     /// `flex items-center justify-between gap-1.5 py-3 pl-3.5`, with room for the trailing controls or the close
     /// button on the right.
     private var content: some View {
+        let _ = DiagnosticActivity.shared.count("ToastCard.content")
         let copyable = toast.copyableError
         return HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
@@ -228,6 +232,7 @@ private struct ToastIcon: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ToastIcon.body")
         let palette = T3Palette(colorScheme, t3Themes)
         switch kind {
         case .error: LucideIcon(.circleAlert).foregroundStyle(palette.destructive)
@@ -243,6 +248,7 @@ private struct ToastSpinner: View {
     @State private var turned = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ToastSpinner.body")
         LucideIcon(.loaderCircle)
             .rotationEffect(.degrees(turned ? 360 : 0))
             .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: turned)
@@ -259,6 +265,7 @@ private struct ToastCloseButton: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ToastCloseButton.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Button(action: action) {
             LucideShape(glyph: .x)
@@ -291,6 +298,7 @@ private struct ToastCopyErrorButton: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ToastCopyErrorButton.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let label = copied ? String(localized: "Copied error") : String(localized: "Copy error")
         Button(action: copy) {
@@ -334,6 +342,7 @@ private struct ToastSurface: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("ToastSurface.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let shape = RoundedRectangle(cornerRadius: 8)
         content

@@ -100,6 +100,7 @@ final class PullRequestPanelSession: ObservableObject {
         let code = PullRequestCodeSession()
         self.code = code
         activity = PullRequestActivitySession(didWrite: code.invalidateAnnotations)
+        countChanges(as: "PullRequestPanelSession change")
     }
 
     func presented() { presentations += 1 }

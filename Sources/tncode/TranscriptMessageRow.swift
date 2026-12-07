@@ -47,7 +47,10 @@ struct TranscriptMessageRow<Content: View>: View, Equatable {
     let inputs: TranscriptRowInputs
     @ViewBuilder let content: (TranscriptRowInputs) -> Content
 
-    var body: some View { content(inputs) }
+    var body: some View {
+        let _ = DiagnosticActivity.shared.count("TranscriptMessageRow.body")
+        content(inputs)
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.inputs == rhs.inputs }
 }

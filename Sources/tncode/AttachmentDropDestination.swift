@@ -5,7 +5,8 @@ extension View {
                                    threadDrop: SidebarThreadDrag.Destination? = nil,
                                    perform: @escaping ([NSPasteboardItem]) -> Bool,
                                    isTargeted: @escaping (Bool) -> Void) -> some View {
-        background {
+        let _ = DiagnosticActivity.shared.count("View.attachmentDropDestination")
+        return background {
             AttachmentDropDestination(canDrop: canDrop, perform: perform, isTargeted: isTargeted,
                                       threadSource: threadSource, threadDrop: threadDrop)
                 .id(threadDrop?.placement)
@@ -82,6 +83,7 @@ struct AttachmentDropDestination: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> Destination {
+        DiagnosticActivity.shared.count("AttachmentDropDestination.makeNSView")
         let view = Destination()
         view.setAccessibilityElement(false)
         return view
@@ -103,6 +105,7 @@ struct AttachmentDropDestination: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: Destination, coordinator: ()) {
+        DiagnosticActivity.shared.count("AttachmentDropDestination.dismantleNSView")
         view.source?.drag.removeSource(view)
         view.target = nil
     }

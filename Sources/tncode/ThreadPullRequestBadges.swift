@@ -5,6 +5,7 @@ struct ThreadPullRequestBadges: View {
     var watching = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadPullRequestBadges.body")
         HStack(spacing: 4) {
             if let snapshot = status.snapshot, !snapshot.state.isTerminal {
                 checkBadge(snapshot.checks)
@@ -20,6 +21,7 @@ struct ThreadPullRequestBadges: View {
     }
 
     var stateIcon: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadPullRequestBadges.stateIcon")
         let glyph: LucideGlyph
         let color: Color
         let label: String
@@ -36,6 +38,7 @@ struct ThreadPullRequestBadges: View {
 
     @ViewBuilder
     private func checkBadge(_ checks: ThreadPullRequestSnapshot.Checks) -> some View {
+        let _ = DiagnosticActivity.shared.count("ThreadPullRequestBadges.checkBadge")
         switch checks {
         case .pending: badge(.clock, label: String(localized: "Checks pending"), color: .orange)
         case .failed: badge(.circleX, label: String(localized: "Checks failing"), color: .red)
@@ -46,7 +49,8 @@ struct ThreadPullRequestBadges: View {
     }
 
     private func badge(_ glyph: LucideGlyph, label: String, color: Color = .secondary, size: CGFloat = 13) -> some View {
-        LucideIcon(glyph, size: size)
+        let _ = DiagnosticActivity.shared.count("ThreadPullRequestBadges.badge")
+        return LucideIcon(glyph, size: size)
             .foregroundStyle(color)
             .help(label)
             .accessibilityElement(children: .ignore)

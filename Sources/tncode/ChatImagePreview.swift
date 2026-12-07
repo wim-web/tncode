@@ -68,6 +68,7 @@ struct ChatAttachmentPreviewButton<Label: View>: View {
     @ViewBuilder let label: () -> Label
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ChatAttachmentPreviewButton.body")
         Button { open(opener) } label: { label() }
             .focusable()
             .focused(focus, equals: opener)
@@ -84,6 +85,7 @@ struct SentImageThumbnail: View {
     @State private var raster: NSImage?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SentImageThumbnail.body")
         HStack(spacing: 6) {
             Group {
                 if let raster {
@@ -114,6 +116,7 @@ struct ChatImagePreviewDialog: View {
     @FocusState private var closeFocused: Bool
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ChatImagePreviewDialog.body")
         GeometryReader { window in
             let size = window.size
             // The popup takes 92% of the window; the image fits 96pt narrower and under 86% (or 160pt less) high.
@@ -170,7 +173,8 @@ struct ChatImagePreviewDialog: View {
     }
 
     private func navigationButton(_ step: Int, symbol: String, label: LocalizedStringKey, id: String) -> some View {
-        Button { navigate(step) } label: {
+        let _ = DiagnosticActivity.shared.count("ChatImagePreviewDialog.navigationButton")
+        return Button { navigate(step) } label: {
             Image(systemName: symbol)
                 .t3Font(size: 16, weight: .medium)
                 .frame(width: 20, height: 20)
@@ -183,13 +187,17 @@ struct ChatImagePreviewDialog: View {
 
 /// ui/button.tsx `variant="media-close"`: 32pt, black 65% (80% on hover), white 20% ring, radius 8.
 private struct MediaCloseStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Chrome(configuration: configuration) }
+    func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("MediaCloseStyle.makeBody")
+        Chrome(configuration: configuration)
+    }
 
     private struct Chrome: View {
         let configuration: ButtonStyleConfiguration
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .foregroundStyle(.white)
                 .frame(width: 32, height: 32)
@@ -206,13 +214,17 @@ private struct MediaCloseStyle: ButtonStyle {
 
 /// `variant="media-navigation"`: a transparent 32pt button, white 90% glyph, white 10% fill on hover.
 private struct MediaNavigationStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Chrome(configuration: configuration) }
+    func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("MediaNavigationStyle.makeBody")
+        Chrome(configuration: configuration)
+    }
 
     private struct Chrome: View {
         let configuration: ButtonStyleConfiguration
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .foregroundStyle(.white.opacity(hovering ? 1 : 0.9))
                 .frame(width: 32, height: 32)
@@ -255,6 +267,7 @@ private struct ChatImagePreviewContent<Caption: View>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ChatImagePreviewContent.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(spacing: 8) {
             Group {

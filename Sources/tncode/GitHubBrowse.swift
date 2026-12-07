@@ -452,6 +452,7 @@ final class GitHubBrowserModel: ObservableObject {
         self.reader = reader
         query = GitHubListQuery(kind)
         refresh()
+        countChanges(as: "GitHubBrowserModel change")
     }
 
     func applySearch(filter: GitHubStateFilter) {

@@ -174,6 +174,7 @@ struct AgentQuestionCard: View {
     @State private var draft = AgentQuestionDraft()
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AgentQuestionCard.body")
         let question = request.questions[draft.index]
         let answer = draft.answers[question.id, default: .init()]
         let last = draft.index == request.questions.count - 1

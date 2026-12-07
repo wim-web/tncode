@@ -19,6 +19,7 @@ struct WorkspaceSQLiteView: View {
     @State private var load: Load?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceSQLiteView.body")
         VStack(alignment: .leading, spacing: 0) {
             Text("Read-only SQLite preview")
                 .t3Font(.caption)
@@ -34,6 +35,7 @@ struct WorkspaceSQLiteView: View {
     }
 
     private var tablePreview: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceSQLiteView.tablePreview")
         let selection = selection
         let table = file.tables[selection.table]
         let pageSize = Int64(WorkspaceSQLite.rowsPerPage)
@@ -107,7 +109,8 @@ struct WorkspaceSQLiteView: View {
     }
 
     private func notice(_ message: String, id: String) -> some View {
-        Text(localized: message).t3Font(.callout).foregroundStyle(.secondary).padding(8)
+        let _ = DiagnosticActivity.shared.count("WorkspaceSQLiteView.notice")
+        return Text(localized: message).t3Font(.callout).foregroundStyle(.secondary).padding(8)
             .accessibilityIdentifier(id)
     }
 }

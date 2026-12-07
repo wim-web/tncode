@@ -9,6 +9,7 @@ struct ProviderLimitsSection: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderLimitsSection.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 32) {
             if providers.isEmpty {
@@ -26,6 +27,7 @@ struct ProviderLimitsSection: View {
     }
 
     private func section(_ provider: Provider, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("ProviderLimitsSection.section")
         let reading = store.limits[provider]
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
@@ -75,6 +77,7 @@ private struct LimitWindowCard: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("LimitWindowCard.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 24) {
             VStack(alignment: .leading, spacing: 4) {
@@ -124,6 +127,7 @@ struct LimitPaceIcon: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("LimitPaceIcon.body")
         Group {
             switch pace {
             case .ahead: Image(systemName: "chart.line.uptrend.xyaxis").t3Font(size: 11, weight: .medium)
@@ -149,6 +153,7 @@ struct LimitBar: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("LimitBar.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let radius = height >= 24 ? 6 : height / 2
         GeometryReader { geometry in
@@ -196,6 +201,7 @@ struct ComposerLimitsBadge: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerLimitsBadge.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let windows = store.limits[provider].flatMap { $0.failure == nil ? $0.windows : nil } ?? []
         Button(action: toggle) {
@@ -242,6 +248,7 @@ struct ComposerLimitsPanel: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerLimitsPanel.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let reading = store.limits[provider]
         VStack(alignment: .leading, spacing: 2) {
@@ -278,6 +285,7 @@ struct ComposerLimitsPanel: View {
 
     @ViewBuilder
     private func content(_ reading: ProviderLimits?, now: Date, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerLimitsPanel.content")
         if let reading, reading.failure == nil, !reading.windows.isEmpty {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
                 ForEach(reading.windows) { window in
@@ -338,6 +346,7 @@ struct DetailsUsageLimits: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("DetailsUsageLimits.body")
         let palette = T3Palette(colorScheme, t3Themes)
         if let reading = store.limits[provider], reading.failure != nil || !reading.windows.isEmpty {
             TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -378,6 +387,7 @@ struct DetailsContextWindow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("DetailsContextWindow.body")
         DetailsMeterRow(label: String(localized: "Context", comment: "Context window row label"),
                         fill: usage.usedPercent.map(Double.init), tone: usage.tone, tick: usage.autoCompactTick,
                         muted: true, value: usage.value, accessibilityValue: usage.accessibilityValue,
@@ -404,6 +414,7 @@ private struct DetailsMeterSection: ViewModifier {
     let palette: T3Palette
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("DetailsMeterSection.body")
         content
             .padding(.horizontal, 8)
             .padding(.top, 8)
@@ -417,7 +428,10 @@ private struct DetailsMeterSection: ViewModifier {
 /// The widest label in a section, so the rows' bars start together as in T3 Code's subgrid.
 struct DetailsMeterLabelWidth: PreferenceKey {
     static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        DiagnosticActivity.shared.count("DetailsMeterLabelWidth.reduce")
+        value = max(value, nextValue())
+    }
 }
 
 /// The usage and context meter row (T3 Code's ThreadDetailsMeterRow): a muted label of up to 112pt, a 3pt bar filled
@@ -442,6 +456,7 @@ struct DetailsMeterRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("DetailsMeterRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let fillColor = switch tone {
         case .error: palette.destructive
@@ -498,6 +513,7 @@ private struct DetailsMeterBar: View {
     let palette: T3Palette
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("DetailsMeterBar.body")
         // The 3pt track and fill sit in the middle of the tick's 9pt, so the tick reaches 3pt past each edge.
         GeometryReader { geometry in
             let width = geometry.size.width
@@ -528,6 +544,7 @@ private struct DetailsMeterHover: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("DetailsMeterHover.body")
         content
             .background(hovering ? T3Palette(colorScheme, t3Themes).detailsRowFill : .clear,
                         in: RoundedRectangle(cornerRadius: 8))
@@ -537,7 +554,10 @@ private struct DetailsMeterHover: ViewModifier {
 
 /// `hover:bg-black/[0.035]` and a darker fill while pressed, without the details rows' shrink.
 private struct DetailsMeterRowStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { RowBody(configuration: configuration) }
+    func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("DetailsMeterRowStyle.makeBody")
+        RowBody(configuration: configuration)
+    }
 
     private struct RowBody: View {
         let configuration: ButtonStyleConfiguration
@@ -546,6 +566,7 @@ private struct DetailsMeterRowStyle: ButtonStyle {
         @Environment(\.t3Themes) private var t3Themes
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("RowBody.body")
             let palette = T3Palette(colorScheme, t3Themes)
             let pressed = palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.06)
             configuration.label

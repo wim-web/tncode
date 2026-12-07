@@ -19,6 +19,7 @@ struct PullRequestGuideView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.body")
         Group {
             if let guide = state?.guide {
                 tour(guide)
@@ -32,7 +33,8 @@ struct PullRequestGuideView: View {
     }
 
     private var emptyState: some View {
-        ScrollView {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.emptyState")
+        return ScrollView {
             VStack(spacing: 10) {
                 Image(systemName: "doc.text.magnifyingglass")
                     .t3GlyphFont(size: 24)
@@ -68,6 +70,7 @@ struct PullRequestGuideView: View {
     }
 
     private func tour(_ guide: PullRequestGuide) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.tour")
         let stop = guide.stops[guide.position]
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
@@ -124,7 +127,8 @@ struct PullRequestGuideView: View {
     }
 
     private func stopsMenu(_ guide: PullRequestGuide) -> some View {
-        Menu {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.stopsMenu")
+        return Menu {
             ForEach(guide.stops.indices, id: \.self) { index in
                 Button {
                     model.setPullRequestGuidePosition(index, for: guide)
@@ -142,11 +146,13 @@ struct PullRequestGuideView: View {
     }
 
     private func prose(_ text: String) -> some View {
-        PullRequestMarkdown(text: text, baseURL: details.url)
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.prose")
+        return PullRequestMarkdown(text: text, baseURL: details.url)
     }
 
     private func decision(_ attention: PullRequestGuide.Attention) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.decision")
+        return VStack(alignment: .leading, spacing: 6) {
             Label(attention.kind.label, systemImage: "eye")
                 .t3Font(.caption, weight: .semibold)
             prose(attention.note)
@@ -157,6 +163,7 @@ struct PullRequestGuideView: View {
     }
 
     private func excerpt(_ excerpt: PullRequestGuide.Excerpt) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.excerpt")
         let anchor = excerpt.anchor
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
@@ -199,7 +206,8 @@ struct PullRequestGuideView: View {
     }
 
     private func notes(_ notes: [PullRequestGuide.Note]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.notes")
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Reading notes").t3Font(.caption, weight: .semibold)
             ForEach(notes.indices, id: \.self) { index in
                 let note = notes[index]
@@ -213,7 +221,8 @@ struct PullRequestGuideView: View {
     }
 
     private func files(_ files: [PullRequestGuide.File]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.files")
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Files in this stop").t3Font(.caption, weight: .semibold)
             ForEach(files.indices, id: \.self) { index in
                 let file = files[index]
@@ -235,6 +244,7 @@ struct PullRequestGuideView: View {
 
     @ViewBuilder
     private func questions(_ questions: [String], guide: PullRequestGuide) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.questions")
         if !questions.isEmpty || actions.addToChat != nil {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Questions to consider").t3Font(.caption, weight: .semibold)
@@ -264,7 +274,8 @@ struct PullRequestGuideView: View {
     }
 
     private func navigation(_ guide: PullRequestGuide) -> some View {
-        HStack {
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.navigation")
+        return HStack {
             Button("Previous stop") { model.setPullRequestGuidePosition(guide.position - 1, for: guide) }
                 .disabled(guide.position == 0)
             Spacer(minLength: 4)
@@ -281,7 +292,8 @@ struct PullRequestGuideView: View {
     }
 
     private func writeButton(_ label: LocalizedStringKey) -> some View {
-        Button(label) { Task { await model.writePullRequestGuide(reader: reader, details: details) } }
+        let _ = DiagnosticActivity.shared.count("PullRequestGuideView.writeButton")
+        return Button(label) { Task { await model.writePullRequestGuide(reader: reader, details: details) } }
             .accessibilityIdentifier("pr-guide-write")
     }
 }

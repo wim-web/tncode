@@ -45,6 +45,7 @@ struct UsageSettingsView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("UsageSettingsView.body")
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Local workspace").t3Font(size: 16, weight: .semibold)
@@ -124,7 +125,8 @@ struct UsageSettingsView: View {
     }
 
     private var limitsResults: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let _ = DiagnosticActivity.shared.count("UsageSettingsView.limitsResults")
+        return VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Spacer()
                 if limits.refreshing {
@@ -156,7 +158,8 @@ struct UsageSettingsView: View {
     }
 
     private var filters: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("UsageSettingsView.filters")
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 T3SegmentedControl("Usage period", selection: $period,
                                    options: UsagePeriod.allCases.map { ($0, $0.title, nil) }, nativeAccessibility: true)
@@ -236,7 +239,8 @@ struct UsageSettingsView: View {
     }
 
     private func results(_ snapshot: WorkspaceUsage) -> some View {
-        ScrollViewReader { reader in
+        let _ = DiagnosticActivity.shared.count("UsageSettingsView.results")
+        return ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if snapshot.incompleteHistories(in: project) > 0 {
@@ -259,6 +263,7 @@ struct UsageSettingsView: View {
 
     @ViewBuilder
     private func overview(_ snapshot: WorkspaceUsage) -> some View {
+        let _ = DiagnosticActivity.shared.count("UsageSettingsView.overview")
         let readout = snapshot.readout(period: period, project: project, hiddenProviders: hiddenProviders)
         if readout.total.responses == 0 {
             Text("No saved assistant messages for these filters and period.")
@@ -311,6 +316,7 @@ struct UsageSettingsView: View {
     }
 
     private func modelDetail(_ model: UsageModel, snapshot: WorkspaceUsage) -> some View {
+        let _ = DiagnosticActivity.shared.count("UsageSettingsView.modelDetail")
         let readout = snapshot.readout(period: period, project: project, hiddenProviders: hiddenProviders, model: model)
         return VStack(alignment: .leading, spacing: 12) {
             Button { selectedModel = nil } label: {
@@ -351,7 +357,8 @@ struct UsageSettingsView: View {
     }
 
     private func summary(_ totals: UsageTotals, id: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("UsageSettingsView.summary")
+        return VStack(alignment: .leading, spacing: 4) {
             Text(metric.formatted(totals))
                 .t3Font(size: 36, weight: .semibold)
                 .monospacedDigit()
@@ -375,6 +382,7 @@ struct UsageSettingsView: View {
 
     @ViewBuilder
     private func timelineChart(_ readout: UsageReadout, snapshot: WorkspaceUsage) -> some View {
+        let _ = DiagnosticActivity.shared.count("UsageSettingsView.timelineChart")
         if metric.amount(in: readout.total).sum > 0 {
             let unit: Calendar.Component = period == .pastDay ? .hour : .day
             let window = period.window(at: snapshot.readAt, calendar: snapshot.calendar)
@@ -394,7 +402,8 @@ struct UsageSettingsView: View {
     }
 
     private func timelineRows(_ readout: UsageReadout) -> some View {
-        VStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("UsageSettingsView.timelineRows")
+        return VStack(spacing: 0) {
             ForEach(readout.times.sorted { $0.key > $1.key }, id: \.key) { row in
                 let date = period == .pastDay
                     ? row.key.formatted(.dateTime.month(.abbreviated).day().hour().minute().timeZone())
@@ -407,7 +416,8 @@ struct UsageSettingsView: View {
     }
 
     private func detailRow(_ label: String, value: String, id: String) -> some View {
-        VStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("UsageSettingsView.detailRow")
+        return VStack(spacing: 0) {
             HStack {
                 Text(label)
                 Spacer()
@@ -464,6 +474,7 @@ private struct UsageInlineTrigger: View {
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("UsageInlineTrigger.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 2) {
             Text(verbatim: title)

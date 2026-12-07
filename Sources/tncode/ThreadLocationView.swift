@@ -15,6 +15,7 @@ struct ThreadLocationView: View {
     @FocusState private var branchFocused: Bool
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLocationView.body")
         VStack(alignment: .leading, spacing: 14) {
             Text("Thread workspace").t3Font(.title3, weight: .semibold)
             Button {

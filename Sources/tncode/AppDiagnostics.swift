@@ -453,8 +453,12 @@ final class AppDiagnostics: @unchecked Sendable {
     private func fill(_ folder: URL, with report: Report, seconds: Int) throws {
         try save(report, in: folder)
         try? Data(Self.format(processes(pid)).utf8).write(to: folder.appendingPathComponent(Self.processesFileName))
-        if let failure = sample(pid, seconds, folder.appendingPathComponent(Self.sampleFileName)) {
+        let stacks = folder.appendingPathComponent(Self.sampleFileName)
+        if let failure = sample(pid, seconds, stacks) {
             log.note(.watchdog, "Could not sample the app: \(failure)")
+        } else if let text = try? String(contentsOf: stacks, encoding: .utf8), let summary = SampleSummary(sample: text) {
+            // Where the main thread was, in the log itself: it names the loop when none of the counted work ran.
+            log.note(.watchdog, summary.line)
         }
         for old in reportFolders().dropFirst(keptReports) { try? FileManager.default.removeItem(at: old) }
         log.note(.watchdog, "Saved a diagnostic report: \(folder.path)")

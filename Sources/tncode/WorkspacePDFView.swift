@@ -23,6 +23,7 @@ struct WorkspacePDFView: View {
     @FocusState private var finding: Bool
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspacePDFView.body")
         VStack(spacing: 0) {
             if failed {
                 Text(WorkspaceMediaError.pdf.localizedDescription)
@@ -70,7 +71,8 @@ struct WorkspacePDFView: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("WorkspacePDFView.toolbar")
+        return HStack(spacing: 4) {
             Text(verbatim: "\(reader.page + 1) / \(reader.pageCount) "
                  + (reader.pageCount == 1 ? String(localized: "page") : String(localized: "pages")))
                 .accessibilityIdentifier("files-pdf-page")
@@ -95,7 +97,8 @@ struct WorkspacePDFView: View {
     }
 
     private var findBar: some View {
-        HStack(spacing: 5) {
+        let _ = DiagnosticActivity.shared.count("WorkspacePDFView.findBar")
+        return HStack(spacing: 5) {
             TextField("Find in PDF", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("files-pdf-find")
@@ -262,6 +265,7 @@ final class WorkspacePDFCanvas: PDFView {
     }
 
     override func layout() {
+        DiagnosticActivity.shared.count("WorkspacePDFCanvas.layout")
         super.layout()
         applyScale()
     }
@@ -294,7 +298,10 @@ private struct PDFCanvasHost: NSViewRepresentable {
     let canvas: WorkspacePDFCanvas
     let name: String
 
-    func makeNSView(context: Context) -> WorkspacePDFCanvas { canvas }
+    func makeNSView(context: Context) -> WorkspacePDFCanvas {
+        DiagnosticActivity.shared.count("PDFCanvasHost.makeNSView")
+        return canvas
+    }
     func updateNSView(_ view: WorkspacePDFCanvas, context: Context) {
         DiagnosticActivity.shared.count("PDFCanvasHost.updateNSView")
         view.setAccessibilityLabel(name)

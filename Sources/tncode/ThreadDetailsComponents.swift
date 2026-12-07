@@ -127,6 +127,7 @@ struct ThisMacIcon: View {
     var kind = ThisMac.kind
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThisMacIcon.body")
         Group {
             switch kind {
             case .laptop: LucideIcon(.laptop, size: 18)
@@ -154,6 +155,7 @@ struct ThisMacIcon: View {
         let dots: (CGFloat) -> [CGPoint]
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("MacGlyph.body")
             Canvas { context, size in
                 let unit = 18.0 / 24
                 let origin = CGPoint(x: (size.width - 18) / 2, y: (size.height - 18) / 2)
@@ -258,6 +260,7 @@ struct ExternalEditorIcon: View {
     let app: URL
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ExternalEditorIcon.body")
         Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
             .resizable()
             .interpolation(.high)
@@ -283,6 +286,7 @@ struct ThreadDetailsRowStyle: ButtonStyle {
     var multiline = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("ThreadDetailsRowStyle.makeBody")
         ThreadDetailsRowBody(configuration: configuration, muted: muted, multiline: multiline)
     }
 }
@@ -297,6 +301,7 @@ private struct ThreadDetailsRowBody: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadDetailsRowBody.body")
         let palette = T3Palette(colorScheme, t3Themes)
         configuration.label
             .t3Font(size: 13, weight: .medium)
@@ -321,6 +326,7 @@ struct ThreadDetailsRowLabel<Icon: View>: View {
     @ViewBuilder let icon: () -> Icon
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadDetailsRowLabel.body")
         HStack(spacing: 10) {
             icon().frame(width: 16)
             Group { if verbatim { Text(verbatim: title) } else { Text(localized: title) } }
@@ -346,6 +352,7 @@ struct ThreadDetailsIcon: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadDetailsIcon.body")
         LucideIcon(glyph).foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
     }
 }
@@ -358,6 +365,7 @@ struct ThreadDetailsLockedRow<Content: View>: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadDetailsLockedRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 10) { content() }
             .t3Font(size: 13, weight: .medium)
@@ -382,6 +390,7 @@ struct ThreadDetailsSelectRow<Content: View>: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadDetailsSelectRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let fill = palette.detailsRowFill
         Button(action: action) {
@@ -434,6 +443,7 @@ struct ThreadDetailsSplitRow<Primary: View>: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadDetailsSplitRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let fill = palette.detailsRowFill
         HStack(spacing: 0) {
@@ -476,6 +486,7 @@ struct ThreadDetailsSplitRow<Primary: View>: View {
 /// The 97% press of ThreadDetailsControl, for halves that draw their own fill.
 struct ThreadDetailsPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("ThreadDetailsPressStyle.makeBody")
         configuration.label.scaleEffect(configuration.isPressed ? 0.97 : 1)
     }
 }
@@ -487,6 +498,7 @@ struct ThreadDetailsMoreButton: View {
     let toggle: () -> Void
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadDetailsMoreButton.body")
         Button(action: toggle) {
             HStack(spacing: 10) {
                 LucideIcon(expanded ? .chevronUp : .chevronDown)
@@ -507,6 +519,7 @@ struct ThreadDetailsHeading: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadDetailsHeading.body")
         HStack(spacing: 8) {
             Text(verbatim: title)
                 .t3Font(size: 11, weight: .medium)
@@ -531,6 +544,7 @@ struct ThreadLineageShowMore: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLineageShowMore.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Button(action: action) {
             HStack(spacing: 10) {

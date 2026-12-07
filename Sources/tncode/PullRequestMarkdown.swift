@@ -13,6 +13,7 @@ struct PullRequestMarkdown: View {
     @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdown.body")
         let blocks = document.blocks(for: .init(text: text, baseURL: baseURL, revision: revision, dark: colorScheme == .dark))
         let openLink = openWorkspaceContentLink
         rows(blocks)
@@ -30,7 +31,8 @@ struct PullRequestMarkdown: View {
     private var palette: T3Palette { T3Palette(colorScheme, themes) }
 
     private func rows(_ blocks: [PullRequestMarkdownBlock]) -> some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdown.rows")
+        return LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(blocks.indices, id: \.self) { index in
                 let block = blocks[index]
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -89,6 +91,7 @@ struct PullRequestMarkdown: View {
 
     @ViewBuilder
     private func content(_ kind: PullRequestMarkdownBlock.Kind) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdown.content")
         switch kind {
         case .paragraph(let text):
             PullRequestMarkdownInline(value: text, expandsImages: true, repository: repository, reader: reader)
@@ -161,6 +164,7 @@ private struct PullRequestMarkdownDisclosureView<Content: View, Label: View>: Vi
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMarkdownDisclosureView.body")
         DisclosureGroup(isExpanded: $expanded, content: content, label: label)
     }
 }

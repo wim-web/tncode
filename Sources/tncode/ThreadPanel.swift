@@ -25,6 +25,7 @@ final class ThreadPanelSession: ObservableObject {
 
     init(threadID: UUID) {
         self.threadID = threadID
+        countChanges(as: "ThreadPanelSession change")
     }
 
     /// Publishes only what changed, so a streamed chunk redraws the reply rather than every message.
@@ -83,6 +84,7 @@ struct ThreadPanelPane: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadPanelPane.body")
         VStack(spacing: 0) {
             PanelTranscript(threadID: thread.id, messages: session.messages, partial: session.partial,
                             pasteboard: pasteboard, identifier: "thread-panel") {
@@ -110,6 +112,7 @@ struct ThreadPanelPane: View {
 
     @ViewBuilder
     private var footer: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadPanelPane.footer")
         VStack(alignment: .leading, spacing: 8) {
             if let error = session.error {
                 Text(verbatim: error)
@@ -150,7 +153,8 @@ struct ThreadPanelPane: View {
     }
 
     private var composerCard: some View {
-        PanelComposerCard(target: .init(threadID: thread.id),
+        let _ = DiagnosticActivity.shared.count("ThreadPanelPane.composerCard")
+        return PanelComposerCard(target: .init(threadID: thread.id),
                           text: Binding(get: { model.panelThread(thread.id)?.thread.composerText ?? "" },
                                         set: { model.editThreadPanelDraft($0, in: thread.id) }),
                           pasteboard: pasteboard, focus: focus, focusID: thread.id, identifier: "thread-panel",
@@ -186,6 +190,7 @@ struct ThreadPanelReadOnlyBar: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadPanelReadOnlyBar.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let shape = RoundedRectangle(cornerRadius: 16)
         HStack(spacing: 8) {
@@ -247,6 +252,7 @@ private struct PanelWorkingRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PanelWorkingRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         // As the main transcript's working row: a fixed size with the text over it, so the time's change every
         // second does not have the transcript laid out again.
@@ -287,6 +293,7 @@ struct ThreadPanelMissingPane: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadPanelMissingPane.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Text("This thread is no longer available.")
             .t3Font(size: 14)

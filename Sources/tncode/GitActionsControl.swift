@@ -19,6 +19,7 @@ struct ThreadGitActionsControl: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadGitActionsControl.body")
         if status?.isRepo == false {
             initializeRow
         } else {
@@ -31,6 +32,7 @@ struct ThreadGitActionsControl: View {
     // MARK: Split control
 
     private var group: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadGitActionsControl.group")
         let palette = T3Palette(colorScheme, t3Themes)
         let fill = palette.detailsRowFill
         let directory = context.directory
@@ -171,6 +173,7 @@ struct ThreadGitActionsControl: View {
     // MARK: Initialize Git
 
     private var initializeRow: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadGitActionsControl.initializeRow")
         let initializing = store.initializing.contains(context.directory)
         return Button { store.initialize(context: context, model: model) } label: {
             HStack(spacing: 10) {
@@ -194,6 +197,7 @@ private struct GitActionsPrimaryChrome: ViewModifier {
     let multiline: Bool
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("GitActionsPrimaryChrome.body")
         content
             .padding(.horizontal, 10)
             .padding(.vertical, multiline ? 6 : 0)
@@ -203,6 +207,7 @@ private struct GitActionsPrimaryChrome: ViewModifier {
 
 private struct GitActionsPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("GitActionsPressStyle.makeBody")
         configuration.label.scaleEffect(configuration.isPressed ? 0.97 : 1)
     }
 }
@@ -212,6 +217,7 @@ private struct GitActionsQuickLabel: View {
     let action: GitQuickAction
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitActionsQuickLabel.body")
         HStack(spacing: 10) {
             GitActionsGlyph(icon: action.icon).frame(width: 16)
             Text(verbatim: action.label)
@@ -229,6 +235,7 @@ struct GitActionsGlyph: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitActionsGlyph.body")
         Group {
             switch icon {
             case .commit: LucideIcon(.gitCommitHorizontal, size: size)
@@ -251,6 +258,7 @@ private struct GitActionsMenuGlyph: View {
     let id: GitActionMenuItem.ID
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitActionsMenuGlyph.body")
         switch id {
         case .commit: GitActionsGlyph(icon: .commit)
         case .push: GitActionsGlyph(icon: .push)
@@ -268,6 +276,7 @@ private struct GitActionsMenuLine: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitActionsMenuLine.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Text(verbatim: text)
             .t3Font(size: 12)
@@ -285,6 +294,7 @@ private struct GitActionsRunningContent: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitActionsRunningContent.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let progress = run.progress
         HStack(alignment: .top, spacing: 12) {
@@ -325,6 +335,7 @@ private struct GitActionsSuccessContent: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitActionsSuccessContent.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(alignment: .top, spacing: 12) {
             LucideIcon(.circleCheck, size: 14)
@@ -357,6 +368,7 @@ private struct GitActionsSpinner: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitActionsSpinner.body")
         LucideIcon(.loaderCircle)
             .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
             .rotationEffect(.degrees(turned ? 360 : 0))

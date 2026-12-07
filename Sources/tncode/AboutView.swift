@@ -17,6 +17,7 @@ struct AboutView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AboutView.body")
         Group {
             if showingLicenses {
                 // The Open source licenses detail page; the header breadcrumb names it.
@@ -57,7 +58,8 @@ struct AboutView: View {
     }
 
     private var appInformation: some View {
-        VStack(alignment: .leading, spacing: 32) {
+        let _ = DiagnosticActivity.shared.count("AboutView.appInformation")
+        return VStack(alignment: .leading, spacing: 32) {
             SettingsSection("App") {
                 versionRow
                 if let openWelcome, let settingsFocus {
@@ -87,6 +89,7 @@ struct AboutView: View {
     /// the update button: Check for Updates, then Download and Install.
     @ViewBuilder
     private var versionRow: some View {
+        let _ = DiagnosticActivity.shared.count("AboutView.versionRow")
         let palette = T3Palette(colorScheme, t3Themes)
         let update = AboutUpdatePresentation(state: updater.state)
         let row = HStack(spacing: 16) {
@@ -143,6 +146,7 @@ private struct AboutVersionLabel: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AboutVersionLabel.body")
         let palette = T3Palette(colorScheme, t3Themes)
         // Selectable text keeps the version readable by VoiceOver as its value; a click copies it.
         Text(verbatim: version)
@@ -185,6 +189,7 @@ private struct LicensesView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("LicensesView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let filtered = filteredNotices
         SettingsSection("Third-party notices") {
@@ -249,6 +254,7 @@ private struct LicenseSearchTarget: ViewModifier {
     let focus: FocusState<SettingsFocus?>.Binding?
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("LicenseSearchTarget.body")
         if let focus { content.settingsTarget(.licenses, focus: focus) } else { content.accessibilityIdentifier("licenses-search") }
     }
 }
@@ -262,6 +268,7 @@ private struct LicenseRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("LicenseRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
@@ -330,6 +337,7 @@ struct AboutWindow: View {
     @State private var showingLicenses = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AboutWindow.body")
         AboutView(showingLicenses: $showingLicenses, updater: updater)
             .modifier(AppUpdateInstallDialog(updater: updater, origin: .aboutWindow))
             .frame(minWidth: 660, minHeight: 420)

@@ -8,6 +8,7 @@ struct BrowserSettingsView: View {
     var settingsFocus: FocusState<SettingsFocus?>.Binding
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserSettingsView.body")
         SettingsSection("Browsing") {
             SettingsRow("Search engine", description: "What the address bar searches when you type something that isn't a URL.",
                         reset: draft == BrowserSearchSettings() ? nil :

@@ -75,6 +75,7 @@ struct PullRequestFileDiffView: View {
     @State private var contextFailure: (Error, ContextIntent)?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.body")
         VStack(alignment: .leading, spacing: 8) {
             switch patch {
             case .text(_, let partial):
@@ -113,7 +114,8 @@ struct PullRequestFileDiffView: View {
     }
 
     private func status(_ title: LocalizedStringKey, id: String, canRetry: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.status")
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title).foregroundStyle(.secondary).accessibilityIdentifier(id)
             if canRetry { Button("Try loading full diff", action: retry).accessibilityIdentifier("pr-file-load-patch") }
         }
@@ -121,6 +123,7 @@ struct PullRequestFileDiffView: View {
     }
 
     private func diffContent(_ diff: PullRequestDiff) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.diffContent")
         let gaps = context?.gaps ?? diff.contextGaps() ?? [:]
         let sections = (0...diff.hunks.count).map { context?.sections(before: $0) ?? [] }
         let expandedLines = sections.flatMap { $0 }.flatMap { section -> [PullRequestDiff.Line] in
@@ -245,7 +248,8 @@ struct PullRequestFileDiffView: View {
 
     private func annotatedRow(_ row: PullRequestDiff.Row, diff: PullRequestDiff, annotations: Annotations,
                               contentWidth: CGFloat, viewportWidth: CGFloat, gutterWidth: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.annotatedRow")
+        return VStack(alignment: .leading, spacing: 0) {
             codeRow(row, columnWidth: (contentWidth - 1) / 2, gutterWidth: gutterWidth, diff: diff)
             ForEach(row.addresses, id: \.self) { address in
                 ForEach(annotations.threads[address, default: []]) { thread in
@@ -268,7 +272,8 @@ struct PullRequestFileDiffView: View {
 
     private func contextControl(before index: Int, hunkCount: Int, gap: PullRequestDiffContext.Gap?,
                                 range: Range<Int>?, width: CGFloat) -> some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.contextControl")
+        return HStack(spacing: 8) {
             if index > 0 || range?.lowerBound != gap?.new.lowerBound {
                 Button {
                     requestContext(.expand(beforeHunk: index, range: range, edge: .start))
@@ -336,7 +341,8 @@ struct PullRequestFileDiffView: View {
     }
 
     private func hunkHeader(_ hunk: PullRequestDiff.Hunk) -> some View {
-        Text(verbatim: hunk.header)
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.hunkHeader")
+        return Text(verbatim: hunk.header)
             .t3CodeFont()
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -348,6 +354,7 @@ struct PullRequestFileDiffView: View {
     @ViewBuilder
     private func codeRow(_ row: PullRequestDiff.Row, columnWidth: CGFloat, gutterWidth: CGFloat,
                          diff: PullRequestDiff) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.codeRow")
         if split {
             HStack(alignment: .top, spacing: 0) {
                 splitCell(row.old, side: .left, width: columnWidth, gutterWidth: gutterWidth, diff: diff)
@@ -369,7 +376,8 @@ struct PullRequestFileDiffView: View {
 
     private func splitCell(_ line: PullRequestDiff.Line?, side: PullRequestLineComment.Side,
                            width: CGFloat, gutterWidth: CGFloat, diff: PullRequestDiff) -> some View {
-        HStack(alignment: .top, spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.splitCell")
+        return HStack(alignment: .top, spacing: 0) {
             gutter(line?.address(on: side), width: gutterWidth, diff: diff)
             if let line {
                 lineText(line)
@@ -382,7 +390,8 @@ struct PullRequestFileDiffView: View {
     }
 
     private func lineText(_ line: PullRequestDiff.Line) -> some View {
-        PullRequestSyntaxText(code: line.text.isEmpty ? " " : line.text.replacingOccurrences(of: "\t", with: "    "),
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.lineText")
+        return PullRequestSyntaxText(code: line.text.isEmpty ? " " : line.text.replacingOccurrences(of: "\t", with: "    "),
                               language: (file.path as NSString).pathExtension, palette: palette)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
@@ -395,6 +404,7 @@ struct PullRequestFileDiffView: View {
 
     @ViewBuilder
     private func gutter(_ address: Address?, width: CGFloat, diff: PullRequestDiff) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.gutter")
         if let address {
             Button {
                 select(address, extending: NSEvent.modifierFlags.contains(.shift), in: diff)
@@ -459,7 +469,8 @@ struct PullRequestFileDiffView: View {
     }
 
     private func selectionActions(_ selection: PullRequestDiff.Selection) -> some View {
-        HStack {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.selectionActions")
+        return HStack {
             if canStageNotes, commit == nil,
                let original = diff?.selection(from: selection.start, to: selection.end) {
                 Button("Add review note") {
@@ -499,7 +510,8 @@ struct PullRequestFileDiffView: View {
     }
 
     private func noteEditor(_ editor: NoteEditor) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.noteEditor")
+        return VStack(alignment: .leading, spacing: 6) {
             Text(editor.existing == nil ? "Add review note" : "Edit review note").t3Font(.caption, weight: .semibold)
             TextEditor(text: Binding(get: { self.editor?.text ?? "" }, set: { self.editor?.text = $0 }))
                 .t3Font(.body)
@@ -531,7 +543,8 @@ struct PullRequestFileDiffView: View {
     }
 
     private func noteAnnotation(_ note: PullRequestLineComment) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.noteAnnotation")
+        return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(note.headOID == head ? "Staged review note" : "Staged review note on an earlier revision")
                     .t3Font(.caption, weight: .semibold)
@@ -554,7 +567,8 @@ struct PullRequestFileDiffView: View {
     }
 
     private func threadAnnotation(_ thread: GitHubPullRequestCodeThread) -> some View {
-        DisclosureGroup {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.threadAnnotation")
+        return DisclosureGroup {
             ForEach(thread.comments.nodes.compactMap { $0 }) { comment in
                 VStack(alignment: .leading, spacing: 4) {
                     if let author = comment.author { Text(verbatim: "@\(author.login)").t3Font(.caption, weight: .semibold) }
@@ -592,6 +606,7 @@ struct PullRequestFileDiffView: View {
 
     @ViewBuilder
     private func unplacedAnnotations(_ threads: [GitHubPullRequestCodeThread], _ notes: [PullRequestLineComment]) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFileDiffView.unplacedAnnotations")
         if !threads.isEmpty || !notes.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Review notes outside the displayed lines").t3Font(.caption, weight: .semibold)

@@ -790,6 +790,121 @@ final class DiagnosticsTests: XCTestCase {
                       "\(lines)")
     }
 
+    // MARK: The call stacks in the log
+
+    /// From the sample taken of the hang of 2026-12-07 03:21: its main thread's heaviest calls and the app's own.
+    private static let hangSample = """
+Analysis of sampling tncode (pid 30774) every 1 millisecond
+Process:         tncode [30774]
+Path:            /Applications/tncode.app/Contents/MacOS/tncode
+Analysis Tool:   /usr/bin/sample
+----
+
+Call graph:
+    3877 Thread_74927439   DispatchQueue_1: com.apple.main-thread  (serial)
+    + 3877 start  (in dyld) + 7184
+    +   3877 main  (in tncode) + 64
+    +     3877 static App.main()  (in SwiftUI) + 224
+    +       3877 runApp<A>(_:)  (in SwiftUI) + 112
+    +         3877 specialized runApp(_:)  (in SwiftUI) + 168
+    +           3877 NSApplicationMain  (in AppKit) + 880
+    +             3877 -[NSApplication run]  (in AppKit) + 368
+    +               3877 -[NSApplication(NSEventRouting) nextEventMatchingMask:untilDate:inMode:dequeue:]  (in AppKit) + 72
+    +                 3877 -[NSApplication(NSEventRouting) _nextEventMatchingEventMask:untilDate:inMode:dequeue:]  (in AppKit) + 688
+    +                   3877 _DPSNextEvent  (in AppKit) + 588
+    +                     3877 _DPSBlockUntilNextEventMatchingListInMode  (in AppKit) + 236
+    +                       3877 _BlockUntilNextEventMatchingListInMode  (in HIToolbox) + 48
+    +                         3877 ReceiveNextEventCommon  (in HIToolbox) + 488
+    +                           3877 RunCurrentEventLoopInMode  (in HIToolbox) + 316
+    +                             3877 _CFRunLoopRunSpecificWithOptions  (in CoreFoundation) + 588
+    +                               3877 __CFRunLoopDoObservers  (in CoreFoundation) + 648
+    +                                 3877 __CFRUNLOOP_IS_CALLING_OUT_TO_AN_OBSERVER_CALLBACK_FUNCTION__  (in CoreFoundation) + 36
+    +                                   3877 @objc closure #1 in static NSRunLoop.addObserver(_:)  (in SwiftUICore) + 28
+    +                                     3845 specialized static NSRunLoop.flushObservers()  (in SwiftUICore) + 364
+    +                                     ! 3845 <deduplicated_symbol>  (in SwiftUICore) + 28
+    +                                     !   3845 partial apply for closure #1 in closure #1 in NSHostingView.beginTransaction()  (in SwiftUI) + 80
+    +                                     !     3845 static Update.ensure<A>(_:)  (in SwiftUICore) + 100
+    +                                     !       3845 closure #1 in static Update.ensure<A>(_:)  (in SwiftUICore) + 56
+    +                                     !         3845 partial apply for closure #1 in closure #1 in closure #1 in NSHostingView.beginTransaction()  (in SwiftUI) + 24
+    +                                     !           3845 closure #1 in closure #1 in closure #1 in NSHostingView.beginTransaction()  (in SwiftUI) + 172
+    +                                     !             3845 ViewGraphRootValueUpdater.updateGraph<A>(body:)  (in SwiftUICore) + 180
+    +                                     !               3844 ViewGraphRootValueUpdater._updateViewGraph<A>(body:)  (in SwiftUICore) + 232
+    +                                     !               : 3844 partial apply for closure #1 in ViewGraphRootValueUpdater.updateGraph<A>(body:)  (in SwiftUICore) + 28
+    +                                     !               :   3844 closure #1 in closure #1 in closure #1 in closure #1 in NSHostingView.beginTransaction()  (in SwiftUI) + 24
+    +                                     !               :     3838 GraphHost.flushTransactions()  (in SwiftUICore) + 184
+    +                                     !               :     | 3598 specialized GraphHost.runTransaction(_:do:id:)  (in SwiftUICore) + 388
+    +                                     !               :     | + 3311 AG::Subgraph::update(unsigned int)  (in AttributeGraph) + 960
+    +                                     !               :     | + ! 3058 AG::Graph::UpdateStack::update()  (in AttributeGraph) + 500
+    +                                     !               :     | + ! : 1461 partial apply for implicit closure #1 in closure #1 in closure #1 in Attribute.init<A>(_:)  (in SwiftUICore) + 32
+    +                                     !               :     | + ! : | 518 closure #1 in PlatformViewChild.updateValue()  (in SwiftUICore) + 5364
+    +                                     !               :     | + ! : | + 501 closure #1 in closure #7 in closure #1 in PlatformViewChild.updateValue()  (in SwiftUICore) + 764
+    +                                     !               :     | + ! : | + ! : | + 89 SelectableTranscriptText.updateNSView(_:context:)  (in tncode) + 1992
+    +                                     !               :     | + ! : | + ! : | + ! 80 specialized static SelectableTranscriptText.RenderInput.__derived_struct_equals(_:_:)  (in tncode) + 100
+    +                                     !               :     | + ! : | + ! : | + 82 SelectableTranscriptText.updateNSView(_:context:)  (in tncode) + 740
+    +                                     !               :     | + ! : | + ! : | + 20 SelectableTranscriptText.updateNSView(_:context:)  (in tncode) + 704
+    +                                     !               :     | + ! : | + ! : | + 20 SelectableTranscriptText.updateNSView(_:context:)  (in tncode) + 2440
+    +                                     !               :     | + ! : | + ! : | + 16 SelectableTranscriptText.updateNSView(_:context:)  (in tncode) + 656
+    +                                     !               :     | + ! : | + ! : | + ! 16 specialized Collection.subscript.getter  (in tncode) + 556
+    +                                     !               :     | + ! : | + ! : | + 9 SelectableTranscriptText.updateNSView(_:context:)  (in tncode) + 2424
+    +                                     !               :     | + ! : | + ! : | + 8 SelectableTranscriptText.updateNSView(_:context:)  (in tncode) + 2416
+    +                                     !               :     | + ! : 534 specialized implicit closure #1 in closure #1 in closure #1 in Attribute.init<A>(_:)  (in SwiftUICore) + 24
+    +                                     !               :     | + ! : | 352 specialized LazySubviewPlacements.updateValue()  (in SwiftUICore) + 2616
+    +                                     !               :     | + ! : | + 334 specialized LazySubviewPlacements.placeSubviews(placementContext:in:nearestVisibleRect:containingVisibleRect:)  (in SwiftUICore) + 620
+    +                                     !               :     | + ! : | + ! :     331 partial apply for specialized closure #1 in LazySubviewPlacements.placeSubviews(placementContext:in:nearestVisibleRect:containingVisibleRect:)  (in SwiftUICore) + 52
+    +                                     !               :     | + ! : | + ! :       328 specialized closure #1 in LazySubviewPlacements.placeSubviews(placementContext:in:nearestVisibleRect:containingVisibleRect:)  (in SwiftUICore) + 224
+    3877 Thread_74927528: com.apple.NSEventThread
+    + 3877 thread_start  (in libsystem_pthread.dylib) + 8
+    +   3877 _pthread_start  (in libsystem_pthread.dylib) + 136
+    +     3877 _NSEventThread  (in AppKit) + 184
+
+Total number in stack (recursive counted multiple, when >=5):
+
+"""
+
+    func testAHangsCallStacksAreSummedUpForTheLog() throws {
+        let summary = try XCTUnwrap(SampleSummary(sample: Self.hangSample))
+        XCTAssertEqual(summary.samples, 3877)
+        // The loop: SwiftUI flushing transactions without end, laying the lazy stack out again each time.
+        XCTAssertEqual(summary.under.suffix(4), [
+            "GraphHost.flushTransactions()", "specialized GraphHost.runTransaction(_:do:id:)",
+            "AG::Subgraph::update(unsigned int)", "AG::Graph::UpdateStack::update()",
+        ])
+        XCTAssertEqual(summary.below.first?.name, "specialized LazySubviewPlacements.updateValue()")
+        // And where it ran through the app's own code.
+        XCTAssertEqual(summary.own.first, .init(name: "SelectableTranscriptText.updateNSView(_:context:)", samples: 244))
+        XCTAssertFalse(summary.own.contains { $0.name == "main" })
+        XCTAssertTrue(summary.line.hasPrefix("The main thread's call stacks, from 3877 samples: mostly under "), summary.line)
+        XCTAssertTrue(summary.line.contains("The app's own functions in them: SelectableTranscriptText.updateNSView(_:context:) in 244"),
+                      summary.line)
+
+        XCTAssertNil(SampleSummary(sample: "Call graph:\n"))
+        XCTAssertNil(SampleSummary(sample: ""))
+    }
+
+    func testAReportPutsWhereTheMainThreadWasInTheLog() throws {
+        let system = System()
+        let log = DiagnosticLog()
+        let diagnostics = AppDiagnostics(
+            root: folder, app: "tncode 2026.12.07-test", log: log,
+            activity: DiagnosticActivity(log: log, uptime: { system.time }, later: { _, _ in }),
+            pid: 4242, now: { system.date }, uptime: { system.time }, cpuSeconds: { system.cpu },
+            mainCPUSeconds: { system.mainCPU }, ping: { _ in },
+            sample: { _, _, file in
+                try? Data(Self.hangSample.utf8).write(to: file)
+                return nil
+            },
+            processes: { _ in [] }, isRunning: { _ in false }, crashReports: nil)
+        // Nothing the app counts ran, so the counts name nothing. The stacks do.
+        tick(diagnostics, system, times: 6, cpu: 1)
+        let lines = log.recent.map(\.message)
+        XCTAssertTrue(lines.contains { $0.hasPrefix("The main thread has not answered for 5 seconds.") }, "\(lines)")
+        XCTAssertTrue(lines.contains {
+            $0.hasPrefix("The main thread's call stacks, from 3877 samples: mostly under ")
+                && $0.contains("GraphHost.flushTransactions()")
+                && $0.contains("SelectableTranscriptText.updateNSView(_:context:) in 244")
+        }, "\(lines)")
+    }
+
     // MARK: The real system
 
     func testSampleWritesTheCallStacksOfEveryThreadOfThisProcess() throws {
@@ -799,6 +914,10 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(text.contains("Call graph:"), String(text.prefix(400)))
         XCTAssertTrue(text.contains("com.apple.main-thread"))
         XCTAssertGreaterThan(text.components(separatedBy: " Thread_").count, 2)
+        // What `sample` writes today is what the summary for the log reads: this thread, waiting for `sample`.
+        let summary = try XCTUnwrap(SampleSummary(sample: text))
+        XCTAssertGreaterThan(summary.samples, 100)
+        XCTAssertFalse(summary.under.isEmpty)
 
         XCTAssertNotNil(AppDiagnostics.takeSample(0, seconds: 1, to: folder.appendingPathComponent("none.txt")))
     }

@@ -33,6 +33,7 @@ struct SideChatPane: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SideChatPane.body")
         VStack(spacing: 0) {
             // The model refuses to delete a side chat while it connects or answers, so the button waits too.
             SideChatHeader(title: child.displayTitle, canAddToChat: model.canAddSideChatToParent(scope),
@@ -58,7 +59,8 @@ struct SideChatPane: View {
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("SideChatPane.composer")
+        return VStack(alignment: .leading, spacing: 8) {
             if let error = session.error {
                 Text(error)
                     .t3Font(size: 12)
@@ -97,7 +99,8 @@ struct SideChatPane: View {
     }
 
     private var composerCard: some View {
-        PanelComposerCard(target: .init(threadID: child.id),
+        let _ = DiagnosticActivity.shared.count("SideChatPane.composerCard")
+        return PanelComposerCard(target: .init(threadID: child.id),
                           text: Binding(get: { model.sideChat(scope)?.draft ?? "" },
                                         set: { model.editSideChat($0, in: scope) }),
                           pasteboard: pasteboard, focus: focus, focusID: scope.id, identifier: "side-chat",
@@ -156,6 +159,7 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
     private var bottom: String { "\(identifier)-bottom" }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PanelTranscript.body")
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -203,6 +207,7 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
     /// The main transcript's look: the user's words in a right-aligned bubble, replies as plain Markdown.
     @ViewBuilder
     private func messageRow(_ source: String, role: ChatMessage.Role, attachments: [SentAttachment] = []) -> some View {
+        let _ = DiagnosticActivity.shared.count("PanelTranscript.messageRow")
         let text = TranscriptText.displaySource(source, role: role, format: .markdownBlocks)
         let body = VStack(alignment: .leading, spacing: 6) {
             if !text.isEmpty {
@@ -288,6 +293,7 @@ struct PanelComposerCard<Attachments: View>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PanelComposerCard.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let shape = RoundedRectangle(cornerRadius: 16)
         return VStack(alignment: .leading, spacing: 4) {
@@ -360,6 +366,7 @@ private struct SideChatHeader: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SideChatHeader.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 4) {
             Text(verbatim: title)
@@ -385,7 +392,8 @@ private struct SideChatHeader: View {
 
     private func iconButton(_ glyph: LucideGlyph, _ title: String, id: String,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("SideChatHeader.iconButton")
+        return Button(action: action) {
             LucideIcon(glyph, size: 14)
         }
         .buttonStyle(T3IconButtonStyle(size: 24))
@@ -408,6 +416,7 @@ struct PanelParentDivider: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PanelParentDivider.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 8) {
             palette.border.opacity(0.7).frame(height: 1)
@@ -442,7 +451,8 @@ struct PanelParentDivider: View {
     }
 
     private var content: some View {
-        HStack(spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("PanelParentDivider.content")
+        return HStack(spacing: 6) {
             HStack(spacing: 6) {
                 LucideIcon(glyph, size: 12)
                 Text(label)
@@ -484,6 +494,7 @@ struct SideChatMissingPane: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SideChatMissingPane.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 0) {
             SideChatHeader(title: String(localized: "Side chat"), canAddToChat: false, addToChat: {},
@@ -516,6 +527,7 @@ struct SideChatDeleteConfirmation: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SideChatDeleteConfirmation.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let shape = RoundedRectangle(cornerRadius: 16)
         VStack(alignment: .leading, spacing: 0) {
@@ -573,6 +585,7 @@ private struct SideChatDestructiveButtonStyle: ButtonStyle {
     @Environment(\.t3Themes) private var t3Themes
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("SideChatDestructiveButtonStyle.makeBody")
         Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes))
     }
 
@@ -582,6 +595,7 @@ private struct SideChatDestructiveButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(.white)

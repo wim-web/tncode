@@ -65,6 +65,7 @@ struct ChatVisualizationPreview: View {
     @Environment(\.chatVisualizationDirectory) private var directory
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ChatVisualizationPreview.body")
         Content(reference: reference, directory: directory)
             .id([directory, reference.path])
     }
@@ -76,6 +77,7 @@ struct ChatVisualizationPreview: View {
         @State private var state = LoadState.loading
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Content.body")
             Group {
                 switch state {
                 case .ready(let html): ChatVisualizationWebView(html: html)

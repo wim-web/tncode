@@ -7,7 +7,8 @@ struct BrowserFloatingWindow: NSViewRepresentable {
     let dismiss: () -> Void
 
     func makeNSView(context: Context) -> Anchor {
-        Anchor(panel: BrowserFloatingPanel(session: session, dock: dock, dismiss: dismiss,
+        DiagnosticActivity.shared.count("BrowserFloatingWindow.makeNSView")
+        return Anchor(panel: BrowserFloatingPanel(session: session, dock: dock, dismiss: dismiss,
                                            keybindings: context.environment.keybindings))
     }
 
@@ -17,6 +18,7 @@ struct BrowserFloatingWindow: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: Anchor, coordinator: ()) {
+        DiagnosticActivity.shared.count("BrowserFloatingWindow.dismantleNSView")
         view.panel?.detach()
         view.panel = nil
     }
@@ -32,6 +34,7 @@ struct BrowserFloatingWindow: NSViewRepresentable {
         required init?(coder: NSCoder) { nil }
 
         override func viewDidMoveToWindow() {
+            DiagnosticActivity.shared.count("Anchor.viewDidMoveToWindow")
             super.viewDidMoveToWindow()
             guard let window else {
                 panel?.detach()
@@ -52,6 +55,7 @@ private struct BrowserFloatingRoot: View {
     let keybindings: KeybindingConfig
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BrowserFloatingRoot.body")
         BrowserSessionView(session: session, location: .window(dock: dock))
             .t3PopupHost()
             .environment(\.keybindings, keybindings)

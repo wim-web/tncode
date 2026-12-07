@@ -15,6 +15,7 @@ struct GitHubIssueMemberPicker: View {
     @State private var loading = true
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitHubIssueMemberPicker.body")
         VStack(alignment: .leading, spacing: 8) {
             TextField(collection == .labels ? "Search labels" : "Search assignees", text: $query)
                 .textFieldStyle(T3TextFieldStyle())

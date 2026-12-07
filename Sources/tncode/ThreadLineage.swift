@@ -384,6 +384,7 @@ struct ThreadRelationshipIcon: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadRelationshipIcon.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Group {
             switch mark {
@@ -421,6 +422,7 @@ struct ThreadLineageRowView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLineageRowView.body")
         if let hoverCard {
             // Opens to the left after 200 ms, as SubagentHoverCard's PreviewCard does.
             content.t3HoverCard(placement: T3PopupPlacement(side: .leading), content: hoverCard)
@@ -430,6 +432,7 @@ struct ThreadLineageRowView: View {
     }
 
     private var content: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLineageRowView.content")
         let palette = T3Palette(colorScheme, t3Themes)
         let stoppable = stop != nil
         return Button(action: open) {
@@ -483,6 +486,7 @@ struct ThreadLineageRowView: View {
 
     @ViewBuilder
     private func trailing(_ palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLineageRowView.trailing")
         let failed = row.status == .failed
         HStack(spacing: 4) {
             if row.kind == .remoteSubagent, let label = row.environmentLabel {
@@ -524,6 +528,7 @@ struct ThreadLineageMergeRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLineageMergeRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let fill = palette.detailsRowFill
         HStack(spacing: 0) {
@@ -601,6 +606,7 @@ struct SubagentHoverCard: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SubagentHoverCard.body")
         let palette = T3Palette(colorScheme, t3Themes)
         TimelineView(.periodic(from: .now, by: 1)) { context in
             VStack(alignment: .leading, spacing: 8) {
@@ -682,6 +688,7 @@ struct ThreadLineageGroupHeader: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadLineageGroupHeader.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Button(action: toggle) {
             HStack(spacing: 10) {

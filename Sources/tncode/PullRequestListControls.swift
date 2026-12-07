@@ -18,6 +18,7 @@ struct PullRequestListFiltersView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestListFiltersView.body")
         Button { isPresented.toggle() } label: {
             Label("Filters and sort", systemImage: "line.3.horizontal.decrease")
                 .labelStyle(.iconOnly)
@@ -35,7 +36,8 @@ struct PullRequestListFiltersView: View {
     }
 
     private var filters: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestListFiltersView.filters")
+        return VStack(alignment: .leading, spacing: 8) {
             control("Project") {
                 T3Select("Project", selection: Binding(
                     get: { preferences.projectID },
@@ -92,7 +94,8 @@ struct PullRequestListFiltersView: View {
     }
 
     private func control<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("PullRequestListFiltersView.control")
+        return HStack(spacing: 6) {
             Text(localized: title)
             Spacer(minLength: 0)
             content()
@@ -102,13 +105,15 @@ struct PullRequestListFiltersView: View {
     private func optionalChoice<Value: Hashable>(
         _ title: String, values: [(Value, String)], selection: Value?, id: String, change: @escaping (Value?) -> Void
     ) -> some View {
-        T3Select(title, selection: Binding(get: { selection }, set: change),
+        let _ = DiagnosticActivity.shared.count("PullRequestListFiltersView.optionalChoice")
+        return T3Select(title, selection: Binding(get: { selection }, set: change),
                  options: [(nil, String(localized: "Any"))] + values.map { (Optional($0.0), $0.1) }, verbatim: true)
         .accessibilityIdentifier(id)
     }
 
     private func facet(_ kind: PullRequestListFacet, selection: [String]) -> some View {
-        PullRequestFacetPicker(kind: kind, selected: selection, scope: model.scopedSources,
+        let _ = DiagnosticActivity.shared.count("PullRequestListFiltersView.facet")
+        return PullRequestFacetPicker(kind: kind, selected: selection, scope: model.scopedSources,
                                load: { try await model.filterOptions(kind, matching: $0) }) { choice in
             switch kind {
             case .author:
@@ -157,6 +162,7 @@ private struct PullRequestFacetPicker: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFacetPicker.body")
         HStack {
             Text(kind.title)
             Spacer()
@@ -180,6 +186,7 @@ private struct PullRequestFacetPicker: View {
     }
 
     private var choices: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFacetPicker.choices")
         let request = Request(scope: scope, text: String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100)))
         let typed = request.text
         let ownAccount = kind == .label ? [] : ["@me"]
@@ -231,6 +238,7 @@ private struct PullRequestFacetPicker: View {
     }
 
     private func option(_ title: String, value: String?) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFacetPicker.option")
         let active = value.map { candidate in
             selected.contains { $0.caseInsensitiveCompare(candidate) == .orderedSame }
         } ?? selected.isEmpty
@@ -260,6 +268,7 @@ struct PullRequestSavedViewsMenu: View {
     @State private var invalidName = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestSavedViewsMenu.body")
         Menu {
             ForEach(model.views) { view in
                 Button { model.applyView(view) } label: {

@@ -236,6 +236,7 @@ final class ProviderLimitsStore: ObservableObject {
         self.makePiHelper = { try makeHelper(loginDirectory) }
         self.makeAgentHelper = makeAgentHelper
         self.now = now
+        countChanges(as: "ProviderLimitsStore change")
     }
 
     func refresh(_ piProviders: [Provider], agents: [AgentProbeRequest.Agent] = [], automatic: Bool) {

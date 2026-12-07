@@ -19,6 +19,7 @@ struct QueuedMessagesView: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("QueuedMessagesView.body")
         let items = model.queuedMessages
         let collapsible = items.count > Self.visibleRows
         let visible = Array(items.prefix(collapsible && !expanded ? Self.visibleRows - 1 : items.count))
@@ -47,6 +48,7 @@ struct QueuedMessagesView: View {
     }
 
     private func row(_ item: QueuedMessage, position: Int, total: Int) -> some View {
+        let _ = DiagnosticActivity.shared.count("QueuedMessagesView.row")
         let editing = model.editingQueuedMessageID == item.id
         return VStack(alignment: .trailing, spacing: 4) {
             FractionWidthLayout(fraction: 0.8) { bubble(item, editing: editing) }
@@ -59,6 +61,7 @@ struct QueuedMessagesView: View {
     }
 
     private func bubble(_ item: QueuedMessage, editing: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("QueuedMessagesView.bubble")
         let attachments = item.attachments ?? []
         return VStack(alignment: .leading, spacing: 8) {
             if !attachments.isEmpty {
@@ -90,7 +93,8 @@ struct QueuedMessagesView: View {
     }
 
     private func thumbnailRow(_ attachments: [ComposerAttachment], message: UUID) -> some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("QueuedMessagesView.thumbnailRow")
+        return HStack(spacing: 4) {
             ForEach(attachments) { attachment in
                 thumbnail(attachment, message: message)
             }
@@ -100,6 +104,7 @@ struct QueuedMessagesView: View {
 
     @ViewBuilder
     private func thumbnail(_ attachment: ComposerAttachment, message: UUID) -> some View {
+        let _ = DiagnosticActivity.shared.count("QueuedMessagesView.thumbnail")
         let shape = RoundedRectangle(cornerRadius: 6)
         if let payload = attachment.payload {
             let isImage = payload.isImage
@@ -136,6 +141,7 @@ struct QueuedMessagesView: View {
 
     @ViewBuilder
     private func actions(_ item: QueuedMessage, editing: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("QueuedMessagesView.actions")
         HStack(spacing: 2) {
             if editing {
                 Text("Editing in the composer")
@@ -199,7 +205,8 @@ struct QueuedMessagesView: View {
     }
 
     private func toggle(count: Int) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("QueuedMessagesView.toggle")
+        return Button {
             expanded.toggle()
         } label: {
             HStack(spacing: 2) {

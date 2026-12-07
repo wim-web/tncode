@@ -28,6 +28,7 @@ struct SettingsSection<Content: View, Trailing: View, Icon: View, TitleAction: V
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsSection.body")
         let palette = T3Palette(colorScheme, t3Themes)
         SettingsColumnLayout(spacing: 10) {
             if let title {
@@ -138,6 +139,7 @@ struct T3RoundedSurface: View {
     var shadowOpacity: Double = 0
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3RoundedSurface.body")
         if shadowOpacity > 0 {
             RoundedRectangle(cornerRadius: radius)
                 .fill(base ?? fill)
@@ -157,6 +159,7 @@ private struct OptionalDropShadow: ViewModifier {
     let opacity: Double
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("OptionalDropShadow.body")
         if opacity > 0 {
             content.shadow(color: .black.opacity(opacity), radius: 1, y: 1)
         } else {
@@ -183,6 +186,7 @@ struct SettingsDivider: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsDivider.body")
         Rectangle().fill(T3Palette(colorScheme, t3Themes).border.opacity(0.5)).frame(height: 1)
     }
 }
@@ -219,6 +223,7 @@ struct SettingsRow<Control: View, Detail: View>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
                              : AnyLayout(HStackLayout(alignment: .center, spacing: 32))
@@ -276,6 +281,7 @@ struct SettingsResetButton: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsResetButton.body")
         Button(action: action) {
             Image(systemName: "arrow.uturn.backward").t3Font(size: 10, weight: .medium)
         }
@@ -299,6 +305,7 @@ struct SettingsMessage: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsMessage.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Text(localized: text)
             .t3Font(size: 12)
@@ -317,6 +324,7 @@ struct T3FieldChrome: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3FieldChrome.body")
         let palette = T3Palette(colorScheme, t3Themes)
         content
             .padding(.horizontal, height >= 32 ? 11 : 9)
@@ -340,6 +348,7 @@ struct T3TextFieldStyle: TextFieldStyle {
 
     // swiftlint:disable:next identifier_name
     func _body(configuration: TextField<Self._Label>) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3TextFieldStyle._body")
         configuration
             .textFieldStyle(.plain)
             .t3Font(size: 14)
@@ -420,6 +429,7 @@ struct T3Select<Value: Hashable>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3Select.body")
         let current = options.first { $0.value == selection }?.label ?? ""
         Button {
             guard !hosted else { return open.toggle() }
@@ -456,6 +466,7 @@ private struct T3SelectAccessibility<Value: Hashable>: ViewModifier {
     let options: [T3Select<Value>.Option]
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3SelectAccessibility.body")
         if native {
             content.accessibilityRepresentation {
                 Picker(LocalizedStringKey(title), selection: $selection) {
@@ -489,6 +500,7 @@ struct T3SelectTrigger<Value: View>: View {
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3SelectTrigger.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let inset: CGFloat = height >= 32 ? 11 : 9
         HStack(spacing: height >= 32 ? 8 : 6) {
@@ -546,6 +558,7 @@ struct T3MenuAnchorView: NSViewRepresentable {
     let anchor: T3MenuAnchor
 
     func makeNSView(context: Context) -> NSView {
+        DiagnosticActivity.shared.count("T3MenuAnchorView.makeNSView")
         let view = NSView()
         anchor.view = view
         return view
@@ -575,6 +588,7 @@ struct T3SegmentedControl<Value: Hashable>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3SegmentedControl.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 2) {
             ForEach(options, id: \.value) { option in
@@ -615,6 +629,7 @@ private struct SegmentedAccessibility<Value: Hashable>: ViewModifier {
     let options: [(Value, String)]
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("SegmentedAccessibility.body")
         if native {
             content.accessibilityRepresentation {
                 Picker(LocalizedStringKey(title), selection: $selection) {
@@ -639,6 +654,7 @@ struct T3Kbd: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3Kbd.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Text(localized: text)
             .t3Font(size: 12, weight: .medium)
@@ -659,6 +675,7 @@ struct T3SmallButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3SmallButtonStyle.makeBody")
         Chrome(configuration: configuration, kind: kind, height: height, palette: T3Palette(colorScheme, t3Themes),
                isEnabled: isEnabled)
     }
@@ -672,6 +689,7 @@ struct T3SmallButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .t3Font(size: height <= 24 ? 12 : 14, weight: .medium)
                 .lineLimit(1)
@@ -720,6 +738,7 @@ private struct SelectableWhenIdentified: ViewModifier {
     let identified: Bool
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("SelectableWhenIdentified.body")
         if identified { content.textSelection(.enabled) } else { content }
     }
 }
@@ -736,6 +755,7 @@ struct SettingsSwitch: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsSwitch.body")
         Toggle("", isOn: $isOn)
             .toggleStyle(T3SwitchStyle())
             .accessibilityLabel(Text(localized: title))
@@ -749,6 +769,7 @@ struct T3SwitchStyle: ToggleStyle {
     var small = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3SwitchStyle.makeBody")
         T3Switch(configuration: configuration, thumbSize: small ? 14 : 16)
     }
 }
@@ -764,6 +785,7 @@ private struct T3Switch: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3Switch.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let on = configuration.isOn
         ZStack(alignment: on ? .trailing : .leading) {
@@ -821,6 +843,7 @@ struct SettingsAdvancedGroup<Content: View>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsAdvancedGroup.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 0) {
             Button {

@@ -71,6 +71,7 @@ struct EnvironmentMachineIcon: View {
     var size: CGFloat = 14
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("EnvironmentMachineIcon.body")
         switch machine {
         case .laptop: LucideIcon(.laptop, size: size)
         case .desktop: LucideIcon(.monitor, size: size)
@@ -96,6 +97,7 @@ private struct MacMachineShape: Shape {
     let part: Part
 
     func path(in rect: CGRect) -> Path {
+        DiagnosticActivity.shared.count("MacMachineShape.path")
         let scale = min(rect.width, rect.height) / 24
         var path = Path()
         switch (part, studio) {
@@ -152,6 +154,10 @@ enum SidebarRunningWork {
 final class TerminalActivity: ObservableObject {
     static let shared = TerminalActivity()
 
+    init() {
+        countChanges(as: "TerminalActivity change")
+    }
+
     @Published private(set) var runningByThread: [UUID: Int] = [:]
     private var timer: Timer?
 
@@ -180,6 +186,7 @@ struct SidebarTerminalPulse: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarTerminalPulse.body")
         if reduceMotion {
             LucideIcon(.terminal, size: 14)
         } else {

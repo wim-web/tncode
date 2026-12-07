@@ -27,6 +27,7 @@ struct PullRequestPromptLinkView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestPromptLinkView.body")
         if let (request, remote) = clone {
             GhqCloneView(remote: remote, loadCatalog: model.ghqCatalog) {
                 try await model.openProject(.ghq(remote), request: request)
@@ -73,6 +74,7 @@ struct PullRequestPromptLinkView: View {
 
     @ViewBuilder
     private var details: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestPromptLinkView.details")
         switch target {
         case let .checkout(checkout):
             Text(verbatim: checkout.details.pullRequest.title)
@@ -108,6 +110,7 @@ struct PullRequestPromptLinkView: View {
 
     @ViewBuilder
     private var actions: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestPromptLinkView.actions")
         if alreadyOpened {
             Button("Open It Again", action: refresh)
                 .accessibilityIdentifier("reopen-prompt-link")

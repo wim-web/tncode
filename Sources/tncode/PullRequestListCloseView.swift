@@ -27,6 +27,7 @@ struct PullRequestListCloseView: View {
     @State private var running = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestListCloseView.body")
         VStack(alignment: .leading, spacing: 12) {
             Text("Close pull requests on GitHub").t3Font(.headline)
             Text("Choose the pull requests to close, then confirm.").foregroundStyle(.secondary)

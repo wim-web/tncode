@@ -391,25 +391,46 @@ function checkLazyRowTextSelection(root, errors) {
   }
 }
 
-// The views' own update and layout code counts itself in the diagnostic log (DiagnosticActivity). When SwiftUI keeps
-// laying a view out without end, these are the functions it keeps calling: their counts are how the log shows the
-// loop, and which view it runs through.
+// The code the UI frameworks call into counts itself in the diagnostic log (DiagnosticActivity): what builds a view,
+// updates and lays out a view, draws a shape, combines a preference, and each change a model announces. When views
+// are built or laid out without end, these are what keeps being called. Their counts are how the log shows the
+// loop and names where it runs.
 function checkCountedViewWork(root, errors) {
   const dir = join(root, "Sources/tncode");
   if (!existsSync(dir)) return;
+  const counts = /^\s*(?:let\s+_\s*=\s*)?DiagnosticActivity\.shared\.count\(/;
+  const callbacks = [
+    // Anything declared to return `some View`: bodies, modifiers, styles and the functions that build parts.
+    { pattern: /(?::|->)\s*some\s+View\s*\{/g, name: () => "<member>", form: "let _ = " },
+    { pattern: /\bfunc\s+(updateNSView|updateNSViewController|makeNSView|makeNSViewController|dismantleNSView|dismantleNSViewController|sizeThatFits|placeSubviews)\s*\([^{]*\{/g },
+    { pattern: /\bfunc\s+(path)\s*\(\s*in\b[^{]*\{/g },
+    { pattern: /\bstatic\s+func\s+(reduce)\s*\(\s*value\b[^{]*\{/g },
+    { pattern: /\boverride\s+func\s+(layout|viewDidMoveToWindow)\s*\(\s*\)\s*\{/g },
+  ];
   const files = readdirSync(dir).filter(name => name.endsWith(".swift")).sort();
   for (const file of files) {
     const fullPath = join(dir, file);
     const relPath = relative(root, fullPath);
     const cleaned = stripSwiftCommentsAndStrings(readFileSync(fullPath, "utf8"));
-    for (const match of cleaned.matchAll(/\bfunc\s+(updateNSView|updateNSViewController|sizeThatFits|placeSubviews)\s*\(/g)) {
-      const open = cleaned.indexOf("{", match.index);
-      if (open < 0) continue;
-      if (/^\s*DiagnosticActivity\.shared\.count\(/.test(cleaned.slice(open + 1))) continue;
+    for (const { pattern, name, form } of callbacks) {
+      for (const match of cleaned.matchAll(pattern)) {
+        const body = cleaned.slice(match.index + match[0].length);
+        // A protocol's requirement has no body to count in.
+        if (/^\s*get\b/.test(body) || counts.test(body)) continue;
+        const member = name ? name() : match[1];
+        errors.push(
+          `${relPath}:${lineAt(cleaned, match.index)}: this does not count itself; begin it with ` +
+          `\`${form ?? ""}DiagnosticActivity.shared.count("<Type>.${member}")\` so that being called without end ` +
+          `shows in the diagnostic log (Sources/tncode/DiagnosticActivity.swift).`
+        );
+      }
+    }
+    const models = [...cleaned.matchAll(/\bclass\s+\w+[^{]*\bObservableObject\b[^{]*\{/g)].length;
+    const counted = [...cleaned.matchAll(/\bcountChanges\s*\(\s*as\s*:/g)].length;
+    if (models > counted && file !== "DiagnosticActivity.swift") {
       errors.push(
-        `${relPath}:${lineAt(cleaned, match.index)}: \`${match[1]}\` does not count itself; begin it with ` +
-        `\`DiagnosticActivity.shared.count("<Type>.${match[1]}")\` so a layout that never settles shows in the ` +
-        `diagnostic log (Sources/tncode/DiagnosticActivity.swift).`
+        `${relPath}: ${models} ObservableObject classes and ${counted} that count their changes; end each one's ` +
+        `\`init\` with \`countChanges(as: "<Type> change")\` (Sources/tncode/DiagnosticActivity.swift).`
       );
     }
   }

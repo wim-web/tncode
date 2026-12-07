@@ -28,6 +28,7 @@ struct T3Calendar: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3Calendar.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let weeks = T3CalendarMonth.weeks(of: month, in: calendar)
         VStack(spacing: 4) {
@@ -64,7 +65,8 @@ struct T3Calendar: View {
     }
 
     private func step(_ months: Int, glyph: LucideGlyph, label: String, palette: T3Palette) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("T3Calendar.step")
+        return Button {
             if let next = calendar.date(byAdding: .month, value: months, to: month) { month = next }
         } label: {
             LucideIcon(glyph, size: 16).opacity(0.8)
@@ -74,6 +76,7 @@ struct T3Calendar: View {
     }
 
     private func dayCell(_ day: Date, palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3Calendar.dayCell")
         let selected = calendar.isDate(day, inSameDayAs: selection)
         let outside = !calendar.isDate(day, equalTo: month, toGranularity: .month)
         let disabled = minimum.map { day < calendar.startOfDay(for: $0) } ?? false
@@ -110,6 +113,7 @@ private struct T3CalendarCellStyle: ButtonStyle {
     let selected: Bool
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3CalendarCellStyle.makeBody")
         Chrome(configuration: configuration, palette: palette, selected: selected)
     }
 
@@ -121,6 +125,7 @@ private struct T3CalendarCellStyle: ButtonStyle {
         @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .foregroundStyle(palette.foreground)
                 .frame(width: T3Calendar.cell, height: T3Calendar.cell)

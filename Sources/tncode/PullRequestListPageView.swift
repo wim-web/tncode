@@ -42,6 +42,7 @@ struct PullRequestListPageView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let discovery = Discovery(revision: workspace.repositoryRevision, refreshID: refreshID, sources: projects)
         let request = model.request
@@ -119,7 +120,8 @@ struct PullRequestListPageView: View {
     }
 
     private func header(_ palette: T3Palette) -> some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.header")
+        return HStack(spacing: 8) {
             Text("Pull requests")
                 .t3Font(size: 14, weight: .medium)
                 .foregroundStyle(palette.foreground)
@@ -149,6 +151,7 @@ struct PullRequestListPageView: View {
     }
 
     private func tabButton(_ tab: PullRequestListModel.Tab) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.tabButton")
         let reference = tab.reference
         let current = tab == model.selected
         return HStack(spacing: 4) {
@@ -177,7 +180,8 @@ struct PullRequestListPageView: View {
     }
 
     private var listing: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.listing")
+        return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     TextField("Search pull requests", text: Binding(
@@ -230,7 +234,8 @@ struct PullRequestListPageView: View {
     }
 
     private var rows: some View {
-        ScrollView {
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.rows")
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
                 ForEach(model.groups) { group in
                     if model.preferences.involvement == .all {
@@ -269,7 +274,8 @@ struct PullRequestListPageView: View {
     }
 
     private func detail(_ tab: PullRequestListModel.Tab) -> some View {
-        PullRequestDetailsView(reader: model.reader(for: tab.source), reference: tab.reference, context: .page,
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.detail")
+        return PullRequestDetailsView(reader: model.reader(for: tab.source), reference: tab.reference, context: .page,
                                panel: workspace.pullRequestPanels.session(for: tab.reference, project: tab.source.project.projectID,
                                                                          thread: nil),
                                onBack: model.hideDetails, onClose: { model.close(tab) })
@@ -301,6 +307,7 @@ struct PullRequestListPageView: View {
     }
 
     private func row(_ entry: PullRequestListEntry) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.row")
         let selected = model.selected?.reference == entry.reference
         let node = entry.details
         return Button { model.show(entry.reference) } label: {
@@ -367,6 +374,7 @@ struct PullRequestListPageView: View {
     }
 
     private func stateGlyph(_ node: GitHubPullRequestListNode) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.stateGlyph")
         let appearance: (LucideGlyph, Color)
         switch node.state {
         case "MERGED": appearance = (.gitMerge, .purple)
@@ -382,6 +390,7 @@ struct PullRequestListPageView: View {
 
     @ViewBuilder
     private func status(_ node: GitHubPullRequestListNode) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.status")
         if node.hasConflict { badge("exclamationmark.triangle", "Merge conflict", color: .orange) }
         if let decision = node.review {
             switch decision {
@@ -400,7 +409,8 @@ struct PullRequestListPageView: View {
     }
 
     private func badge(_ systemName: String, _ title: String, color: Color) -> some View {
-        Image(systemName: systemName)
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.badge")
+        return Image(systemName: systemName)
             .foregroundStyle(color)
             .help(Text(localized: title))
             .accessibilityLabel(Text(localized: title))
@@ -408,6 +418,7 @@ struct PullRequestListPageView: View {
 
     @ViewBuilder
     private func referenceActions(_ reference: GitHubPullRequestReference) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.referenceActions")
         Button("Copy link") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(reference.url.absoluteString, forType: .string)
@@ -424,7 +435,8 @@ struct PullRequestListPageView: View {
     }
 
     private func iconButton(_ systemName: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: systemName) }
+        let _ = DiagnosticActivity.shared.count("PullRequestListPageView.iconButton")
+        return Button(action: action) { Image(systemName: systemName) }
             .buttonStyle(T3SmallButtonStyle())
             .help(Text(localized: title))
             .accessibilityLabel(Text(localized: title))

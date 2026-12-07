@@ -13,6 +13,7 @@ struct PullRequestOverviewTitle: View {
     private var title: String { metadata?.title ?? details.pullRequest.title }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewTitle.body")
         VStack(alignment: .leading, spacing: 6) {
             if let draft {
                 TextField("Pull request title", text: Binding(
@@ -105,6 +106,7 @@ struct PullRequestOverviewView: View {
     private var description: String { metadata?.body ?? details.body }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewView.body")
         VStack(alignment: .leading, spacing: 0) {
             if let metadata {
                 VStack(alignment: .leading, spacing: 8) {
@@ -150,7 +152,8 @@ struct PullRequestOverviewView: View {
     }
 
     private func reviewerRow(_ metadata: GitHubPullRequestMetadata) -> some View {
-        metadataRow("Reviewers", icon: "person.2") {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewView.reviewerRow")
+        return metadataRow("Reviewers", icon: "person.2") {
             HStack(spacing: 5) {
                 if metadata.reviewers.isEmpty && metadata.reviews.isEmpty {
                     Text("None").foregroundStyle(palette.mutedForeground)
@@ -179,7 +182,8 @@ struct PullRequestOverviewView: View {
     }
 
     private func labelRow(_ metadata: GitHubPullRequestMetadata) -> some View {
-        metadataRow("Labels", icon: "tag") {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewView.labelRow")
+        return metadataRow("Labels", icon: "tag") {
             HStack(spacing: 5) {
                 if metadata.labels.isEmpty {
                     Text("None").foregroundStyle(palette.mutedForeground)
@@ -202,7 +206,8 @@ struct PullRequestOverviewView: View {
     private func metadataRow<Content: View>(
         _ label: LocalizedStringKey, icon: String, @ViewBuilder content: () -> Content
     ) -> some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewView.metadataRow")
+        return HStack(spacing: 8) {
             Label(label, systemImage: icon)
                 .foregroundStyle(palette.mutedForeground)
                 .frame(minWidth: 96, alignment: .leading)
@@ -215,6 +220,7 @@ struct PullRequestOverviewView: View {
     }
 
     private func reviewBadge(_ outcome: GitHubPullRequestMetadata.Review.Outcome, login: String) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewView.reviewBadge")
         let presentation: (LucideGlyph, Color, String) = switch outcome {
         case .approved: (.circleCheck, palette.success, String(localized: "Approved"))
         case .changesRequested: (.circleAlert, palette.destructiveForeground, String(localized: "Changes requested"))
@@ -235,6 +241,7 @@ struct PullRequestOverviewView: View {
     }
 
     @ViewBuilder private func editPicker(_ kind: GitHubPullRequestMetadataPicker, label: LocalizedStringKey) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewView.editPicker")
         if let metadata {
             PullRequestMetadataPickerButton(reader: reader, details: details, kind: kind, metadata: metadata,
                                             label: label, refresh: refresh)
@@ -243,7 +250,8 @@ struct PullRequestOverviewView: View {
     }
 
     private func renderedDescription(_ text: String, canToggleTasks: Bool = false) -> some View {
-        Group {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewView.renderedDescription")
+        return Group {
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("No description").italic().t3Font(size: 12).foregroundStyle(palette.mutedForeground)
             } else {
@@ -258,7 +266,8 @@ struct PullRequestOverviewView: View {
     }
 
     private var descriptionEditor: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewView.descriptionEditor")
+        return VStack(alignment: .leading, spacing: 8) {
             T3SegmentedControl("Markdown editor mode", selection: $preview,
                                options: [(false, "Write", nil), (true, "Preview", nil)], nativeAccessibility: true)
                 .accessibilityIdentifier("pr-description-mode")
@@ -334,6 +343,7 @@ private struct PullRequestOverviewEditButton: View {
     let action: () -> Void
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewEditButton.body")
         Button(action: action) { LucideIcon(.pencil, size: 12) }
             .buttonStyle(T3IconButtonStyle(size: 20))
             .help(Text(label))
@@ -355,6 +365,7 @@ struct PullRequestMetadataPickerButton: View {
     @Environment(\.toasts) private var toasts
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestMetadataPickerButton.body")
         Button { presented = true } label: {
             LucideIcon(kind == .base ? .pencil : .plus, size: 12)
         }
@@ -403,6 +414,7 @@ struct PullRequestSummarySection<Content: View>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestSummarySection.body")
         VStack(alignment: .leading, spacing: 0) {
             Button { isExpanded.toggle() } label: {
                 HStack(spacing: 6) {
@@ -433,6 +445,7 @@ struct PullRequestAvatar: View {
     @Environment(\.t3Themes) private var themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestAvatar.body")
         let palette = T3Palette(colorScheme, themes)
         Text(verbatim: String(login.prefix(1)).uppercased())
             .t3Font(size: 9, weight: .semibold)
@@ -468,6 +481,7 @@ private struct PullRequestOverviewPicker: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewPicker.body")
         let query = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
         let request = Request(search: query, retry: retry)
         let result = loaded?.0 == request ? loaded?.1 : nil
@@ -531,6 +545,7 @@ private struct PullRequestOverviewPicker: View {
     }
 
     private func option(_ candidate: GitHubPullRequestMetadataCandidate) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestOverviewPicker.option")
         let selected: Bool
         let change: GitHubPullRequestMetadataChange
         switch candidate {
@@ -591,6 +606,7 @@ struct GitHubLabelBadge: View {
     @Environment(\.t3Themes) private var themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitHubLabelBadge.body")
         let color = label.displayColor ?? T3Palette(colorScheme, themes).mutedForeground
         Text(verbatim: label.name)
             .lineLimit(1)

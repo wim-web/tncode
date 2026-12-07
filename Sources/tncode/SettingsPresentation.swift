@@ -36,6 +36,7 @@ struct SettingsPresentation: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("SettingsPresentation.body")
         content
             .blur(radius: model.settingsRequest == nil ? 0 : 2)
             .onChange(of: model.settingsRequest?.id) { previous, current in
@@ -98,6 +99,7 @@ struct T3ModalBackdrop: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3ModalBackdrop.body")
         T3Palette(colorScheme, t3Themes).backdrop
             .ignoresSafeArea()
             .contentShape(Rectangle())
@@ -133,6 +135,7 @@ struct T3ModalCard: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3ModalCard.body")
         let palette = T3Palette(colorScheme, t3Themes)
         content
             .clipShape(RoundedRectangle(cornerRadius: radius))

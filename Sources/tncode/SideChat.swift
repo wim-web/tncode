@@ -84,6 +84,7 @@ final class SideChatSession: ObservableObject {
 
     init(scope: SideChatScope) {
         self.scope = scope
+        countChanges(as: "SideChatSession change")
     }
 
     func disconnect() {

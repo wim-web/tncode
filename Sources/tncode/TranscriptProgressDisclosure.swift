@@ -5,6 +5,7 @@ struct TranscriptProgressDisclosure: ViewModifier {
     @Binding var expanded: Set<String>
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("TranscriptProgressDisclosure.body")
         if let id {
             DisclosureGroup(isExpanded: Binding(get: { expanded.contains(id) }, set: { open in
                 if open { expanded.insert(id) } else { expanded.remove(id) }

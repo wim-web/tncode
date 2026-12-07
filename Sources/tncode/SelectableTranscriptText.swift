@@ -56,6 +56,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> View {
+        DiagnosticActivity.shared.count("SelectableTranscriptText.makeNSView")
         let view = View()
         view.isEditable = false
         view.isSelectable = true

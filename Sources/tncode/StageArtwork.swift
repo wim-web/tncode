@@ -281,6 +281,7 @@ struct StageArtworkView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("StageArtworkView.body")
         let dark = colorScheme == .dark
         let colors = StageArtColors(theme: t3Themes.theme(dark: dark), dark: dark)
         let artwork = artwork
@@ -303,6 +304,7 @@ struct SidebarStageBackdrop: View {
     let fade: Color
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarStageBackdrop.body")
         StageArtworkView(artwork: artwork)
             .overlay {
                 LinearGradient(stops: [
@@ -559,6 +561,7 @@ struct EnvironmentPill: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("EnvironmentPill.body")
         let palette = T3Palette(colorScheme, t3Themes)
         // T3 Code's --secondary: zinc-50 in light, white at 3% in dark; built-in themes use their accent surface.
         let fill = palette.isDefaultTheme ? (palette.isDark ? Color.white.opacity(0.03) : Color(hex: 0xFAFAFA))

@@ -65,6 +65,7 @@ final class ToastCenter: ObservableObject {
     init(now: @escaping () -> Date = Date.init, schedulesWakeups: Bool = true) {
         self.now = now
         self.schedulesWakeups = schedulesWakeups
+        countChanges(as: "ToastCenter change")
     }
 
     private var paused: Bool { hovering || !windowActive }

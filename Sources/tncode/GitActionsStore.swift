@@ -22,6 +22,7 @@ final class GitActionRun: ObservableObject {
         progress.label = label
         progress.phaseStartedAt = Date()
         progress.lastOutputLine = nil
+        countChanges(as: "GitActionRun change")
     }
 
     func output(_ text: String) {
@@ -52,6 +53,10 @@ struct GitConfirmationRequest: Identifiable {
 /// going (and keeps showing) when the card shrinks or the thread changes.
 @MainActor
 final class GitActionsStore: ObservableObject {
+    init() {
+        countChanges(as: "GitActionsStore change")
+    }
+
     struct Read: Equatable {
         var status: GitActionsStatus?
         var error: String?

@@ -10,6 +10,7 @@ struct AutomationSettingsView: View {
     @State private var deleteTarget: AutomationTask?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AutomationSettingsView.body")
         SettingsSection("Scheduled tasks", plain: true) {
             if model.automationTasks.isEmpty {
                 SettingsRow("No scheduled tasks", description: "Tasks run while tncode is open.") { EmptyView() }
@@ -44,6 +45,7 @@ struct AutomationSettingsView: View {
     }
 
     private func taskRow(_ task: AutomationTask) -> some View {
+        let _ = DiagnosticActivity.shared.count("AutomationSettingsView.taskRow")
         let project = model.projects.first { $0.id == task.projectID }
         return SettingsRow(task.title, description: task.prompt) {
             HStack(spacing: 12) {
@@ -172,6 +174,7 @@ private struct AutomationEditor: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AutomationEditor.body")
         VStack(alignment: .leading, spacing: 16) {
             Text(isNew ? "New task" : "Edit task").t3Font(.title3, weight: .semibold)
             ScrollView {
@@ -255,6 +258,7 @@ private struct AutomationEditor: View {
 
     @ViewBuilder
     private var triggerFields: some View {
+        let _ = DiagnosticActivity.shared.count("AutomationEditor.triggerFields")
         switch kind {
         case .once:
             DatePicker("Run at", selection: $date)
@@ -280,7 +284,8 @@ private struct AutomationEditor: View {
     }
 
     private func promptEditor(_ title: LocalizedStringKey, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("AutomationEditor.promptEditor")
+        return VStack(alignment: .leading, spacing: 4) {
             Text(title)
             TextEditor(text: text)
                 .accessibilityLabel(Text(title))

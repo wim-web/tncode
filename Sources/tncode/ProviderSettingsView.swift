@@ -30,6 +30,7 @@ struct ProviderSettingsView: View {
     private var sideBySide: Bool { width >= 768 }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderSettingsView.body")
         SettingsSection("Providers", plain: true) {
             card
         } trailing: {
@@ -48,7 +49,8 @@ struct ProviderSettingsView: View {
     }
 
     private var refreshButton: some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("ProviderSettingsView.refreshButton")
+        return Button {
             refreshing = true
             model.refreshProviders()
             Task { @MainActor in
@@ -83,6 +85,7 @@ struct ProviderSettingsView: View {
     }
 
     private var card: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderSettingsView.card")
         let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         return layout {
             instanceList
@@ -120,6 +123,7 @@ struct ProviderSettingsView: View {
     /// heading. Add provider closes the Pi list, as T3 Code's Add provider follows its instances.
     @ViewBuilder
     private var instanceList: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderSettingsView.instanceList")
         let namedClaudeAccounts = model.workspace.namedClaudeAccounts
         let groups: [(title: String, providers: [Provider])] = [
             (String(localized: "Agents"), Provider.agentInstances), ("Pi", model.piInstances),
@@ -171,7 +175,8 @@ struct ProviderSettingsView: View {
     }
 
     private var editor: some View {
-        ProviderInstanceEditor(model: model, provider: selected, settingsFocus: settingsFocus,
+        let _ = DiagnosticActivity.shared.count("ProviderSettingsView.editor")
+        return ProviderInstanceEditor(model: model, provider: selected, settingsFocus: settingsFocus,
                                onAddClaudeAccount: { addingClaudeAccount = true },
                                onRemove: {
                                    selected = selected.isNamedClaudeAccount ? .claude
@@ -191,6 +196,7 @@ private struct AddClaudeAccountSheet: View {
     @State private var error: String?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AddClaudeAccountSheet.body")
         VStack(alignment: .leading, spacing: 12) {
             Text("Add Claude account").t3Font(size: 16, weight: .semibold)
             TextField("Display name", text: $name, prompt: Text("Display name"))
@@ -260,6 +266,7 @@ private struct ProviderInstanceListRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderInstanceListRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let preferences = model.workspace.preferences(for: provider)
         let status = model.providerStatus(provider)
@@ -343,6 +350,7 @@ private struct AddPiProviderRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AddPiProviderRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Button { open = true } label: {
             HStack(spacing: 12) {
@@ -412,6 +420,7 @@ private struct AddPiProviderMenu: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AddPiProviderMenu.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let sections = sections
         let items = sections.flatMap(\.items)
@@ -483,7 +492,8 @@ private struct AddPiProviderMenu: View {
     }
 
     private func row(_ item: Item, index: Int, added: Bool, palette: T3Palette) -> some View {
-        Button { pick(item.provider) } label: {
+        let _ = DiagnosticActivity.shared.count("AddPiProviderMenu.row")
+        return Button { pick(item.provider) } label: {
             HStack(spacing: 8) {
                 ProviderInstanceIcon(provider: item.provider)
                 Text(verbatim: item.name)
@@ -544,6 +554,7 @@ struct ProviderStatusDot: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderStatusDot.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let color: Color = switch key {
         case .ready: palette.success
@@ -564,6 +575,7 @@ struct ProviderInstanceIcon: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderInstanceIcon.body")
         let palette = T3Palette(colorScheme, t3Themes)
         ProviderLogoMark(provider: provider)
             .foregroundStyle(palette.foreground.opacity(0.8))
@@ -605,6 +617,7 @@ private struct ProviderInstanceEditor: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderInstanceEditor.body")
         let status = model.providerStatus(provider)
         VStack(alignment: .leading, spacing: 24) {
             SettingsSection(provider.instanceTitle(displayName: preferences.displayName)) {
@@ -659,6 +672,7 @@ private struct ProviderInstanceEditor: View {
 
     /// Takes a Pi row out of the list, with its settings and saved API key. A default model's row stays.
     private var removePiSection: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderInstanceEditor.removePiSection")
         let inUse = model.defaultModelUses(provider)
         return SettingsSection("Remove") {
             SettingsRow("Remove provider", description: inUse
@@ -683,6 +697,7 @@ private struct ProviderInstanceEditor: View {
 
     @ViewBuilder
     private var setup: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderInstanceEditor.setup")
         switch provider.authKind {
         case .piSignIn:
             SettingsSection("Setup") {
@@ -721,6 +736,7 @@ private struct ProviderInstanceEditor: View {
 
     @ViewBuilder
     private var runtime: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderInstanceEditor.runtime")
         switch provider.authKind {
         case .customEndpoint:
             let local = model.instanceModel(.local, id: "model") ?? ModelSettings(provider: .local)
@@ -768,7 +784,8 @@ private struct ProviderInstanceEditor: View {
 
     /// T3 Code's Pi "Launch arguments". Arguments tncode cannot pass are not saved.
     private var launchArgumentsRow: some View {
-        SettingsRow("Launch arguments", description: "Additional CLI arguments passed to Pi on session start.") {
+        let _ = DiagnosticActivity.shared.count("ProviderInstanceEditor.launchArgumentsRow")
+        return SettingsRow("Launch arguments", description: "Additional CLI arguments passed to Pi on session start.") {
             SettingsDraftField("Launch arguments", value: preferences.launchArgs ?? "",
                                placeholder: String(localized: "e.g. --approve")) { value in
                 if case .failure(let problem) = PiLaunchArguments.resolve(value) {
@@ -789,6 +806,7 @@ struct ProviderAdvancedSettingsView: View {
     var settingsFocus: FocusState<SettingsFocus?>.Binding
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderAdvancedSettingsView.body")
         let mode = model.workspace.idleCompaction ?? .standard
         SettingsSection("Advanced") {
             SettingsRow("Compact idle threads",
@@ -841,6 +859,7 @@ private struct AgentRuntimeSection: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AgentRuntimeSection.body")
         SettingsSection("Runtime") {
             SettingsRow("Binary path", description: binaryDescription) {
                 SettingsDraftField("Binary path", value: preferences.binaryPath ?? "", placeholder: binaryPlaceholder,
@@ -921,6 +940,7 @@ private struct AgentServerPasswordRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("AgentServerPasswordRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let saved = model.hasServerPassword(provider)
         SettingsRow("Server password", description: String(localized: "Stored separately in Keychain.")) {
@@ -965,6 +985,7 @@ struct SettingsStatusRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsStatusRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 4) {
             Text("Status")
@@ -1017,6 +1038,7 @@ private struct ProviderAccountRow: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderAccountRow.body")
         SettingsRow("Account", description: description) {
             if signIn.instructions == nil && supportsCode {
                 T3Select("Sign-in method", selection: $method,
@@ -1084,6 +1106,7 @@ private struct ProviderAPIKeyRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderAPIKeyRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let saved = model.hasProviderKey(provider)
         SettingsRow("API key", description: saved ? "Saved in Keychain. Projects using this provider share it."
@@ -1133,6 +1156,7 @@ private struct ProviderLoginSteps: View {
     @Binding var answer: String
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderLoginSteps.body")
         if let instructions = signIn.instructions {
             ForEach(Array(instructions.notes.enumerated()), id: \.offset) { _, note in
                 VStack(alignment: .leading, spacing: 4) {
@@ -1148,7 +1172,8 @@ private struct ProviderLoginSteps: View {
     }
 
     private func promptView(_ prompt: ProviderLoginPrompt) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("ProviderLoginSteps.promptView")
+        return VStack(alignment: .leading, spacing: 8) {
             Text(prompt.kind == .manual_code
                  ? String(localized: "If the final localhost page does not load, paste its full URL here.")
                  : prompt.message)
@@ -1193,6 +1218,7 @@ private struct ProviderGuidedKeyRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderGuidedKeyRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let saved = model.hasProviderKey(provider)
         SettingsRow("Credentials", description: saved ? "Saved in Keychain. Projects using this provider share it."
@@ -1270,6 +1296,7 @@ private struct ProviderModelsSection: View {
     private enum Group { case favorite, visible, hidden }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderModelsSection.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let preferences = model.workspace.preferences(for: provider)
         let entries = orderedEntries(preferences)
@@ -1383,7 +1410,8 @@ private struct ProviderModelsSection: View {
     }
 
     private func groupLabel(_ title: String, first: Bool) -> some View {
-        Text(localized: title)
+        let _ = DiagnosticActivity.shared.count("ProviderModelsSection.groupLabel")
+        return Text(localized: title)
             .t3Font(size: 11)
             .foregroundStyle(T3Palette(colorScheme, t3Themes).mutedForeground)
             .padding(.horizontal, 8)
@@ -1483,6 +1511,7 @@ private struct ProviderModelRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderModelRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 8) {
             Button(action: toggleFavorite) {
@@ -1542,7 +1571,8 @@ private struct ProviderModelRow: View {
 
     private func iconButton(_ symbol: String, help: LocalizedStringKey, label: Text,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("ProviderModelRow.iconButton")
+        return Button(action: action) {
             Image(systemName: symbol).t3Font(size: 10, weight: .medium)
         }
         .buttonStyle(T3IconButtonStyle(size: 20))
@@ -1561,6 +1591,7 @@ private struct ProviderAccentColorButton: View {
     @State private var open = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderAccentColorButton.body")
         let color = value.flatMap(Color.init(hexString:))
         Button { open.toggle() } label: {
             ZStack {
@@ -1606,6 +1637,7 @@ private struct ProviderAccentColorPanel: View {
     private var current: String { HSV(h: hue, s: saturation, v: brightness).hex }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProviderAccentColorPanel.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(spacing: 0) {
             GeometryReader { geometry in

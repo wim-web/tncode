@@ -121,6 +121,7 @@ struct SubagentTimelineView: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SubagentTimelineView.body")
         Group {
             if items.count == 1, let item = items.first {
                 SubagentTimelineRow(item: item)
@@ -132,6 +133,7 @@ struct SubagentTimelineView: View {
     }
 
     private var group: some View {
+        let _ = DiagnosticActivity.shared.count("SubagentTimelineView.group")
         let palette = T3Palette(colorScheme, t3Themes)
         let statuses = items.map(\.status)
         let active = SubagentTimeline.isActive(statuses)
@@ -202,6 +204,7 @@ struct SubagentTimelineRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SubagentTimelineRow.body")
         if let card = item.hoverCard {
             row.t3HoverCard(placement: T3PopupPlacement(side: .leading), content: card)
         } else {
@@ -211,6 +214,7 @@ struct SubagentTimelineRow: View {
 
     @ViewBuilder
     private var row: some View {
+        let _ = DiagnosticActivity.shared.count("SubagentTimelineRow.row")
         if let open = item.open {
             Button { open(SideThreadOpenTarget.flips(NSApp.currentEvent)) } label: { content }
                 .buttonStyle(.plain)
@@ -226,6 +230,7 @@ struct SubagentTimelineRow: View {
     }
 
     private var content: some View {
+        let _ = DiagnosticActivity.shared.count("SubagentTimelineRow.content")
         let palette = T3Palette(colorScheme, t3Themes)
         let failed = item.status == .failed
         let tone = failed ? palette.destructive : palette.mutedForeground
@@ -287,6 +292,7 @@ struct SubagentAvatar: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SubagentAvatar.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Group {
             if let provider {
@@ -321,6 +327,7 @@ private struct SubagentElapsedText: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SubagentElapsedText.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Group {
             if active {

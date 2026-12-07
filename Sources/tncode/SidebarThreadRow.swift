@@ -95,6 +95,7 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.body")
         SidebarRowHover { hovering in
             Button(action: open) {
                 rowLabel(hovering: hovering)
@@ -133,6 +134,7 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
 
     @ViewBuilder
     private func rowLabel(hovering: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowLabel")
         switch row.variant {
         case .card where row.isDraft:
             VStack(alignment: .leading, spacing: 0) {
@@ -235,7 +237,8 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
 
     /// A folder row's title line: the whole row, or its first line when folder rows take two.
     private func folderTitleLine(hovering: Bool) -> some View {
-        HStack(spacing: 10) {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.folderTitleLine")
+        return HStack(spacing: 10) {
             if row.unsent { unsentPen }
             rowTitle(hovering: hovering)
             Spacer(minLength: 0)
@@ -262,7 +265,8 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     /// T3 Code's line under the title in its default layout: the machine, then what still runs in the thread, its
     /// pull requests and issues, and its agent.
     private func rowDetailsLine() -> some View {
-        HStack(spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowDetailsLine")
+        return HStack(spacing: 6) {
             rowEnvironment()
             Spacer(minLength: 0)
             if row.runningTerminals > 0 { rowTerminalButton() }
@@ -278,13 +282,15 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     /// A one-line row's items after the title, as T3 Code's: running terminals and linked issues.
     @ViewBuilder
     private func rowInlineItems() -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowInlineItems")
         if row.runningTerminals > 0 { rowTerminalButton() }
         if let issues = row.issues { rowIssueBadge(issues) }
     }
 
     /// The environment item's wide form: the machine's icon and name.
     private func rowEnvironment() -> some View {
-        HStack(spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowEnvironment")
+        return HStack(spacing: 6) {
             EnvironmentMachineIcon(machine: row.environment.machine)
                 .foregroundStyle(palette.sidebarIcon)
             Text(verbatim: row.environment.label)
@@ -298,6 +304,7 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
 
     /// ThreadTerminalStatusButton: a pulsing teal terminal that opens the thread's terminal.
     private func rowTerminalButton() -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowTerminalButton")
         let label = SidebarRunningWork.terminalsLabel(row.runningTerminals)
         return Button(action: revealTerminal) {
             SidebarTerminalPulse()
@@ -313,6 +320,7 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
 
     /// The running subagents item: a bot and how many work.
     private func rowSubagentsBadge() -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowSubagentsBadge")
         let label = SidebarRunningWork.subagentsLabel(row.runningSubagents)
         return HStack(spacing: 4) {
             LucideIcon(.bot, size: 14)
@@ -331,14 +339,16 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
 
     /// ThreadPullRequestBadgeControl: the state's icon and the number (or `+count`) in the state's color.
     private func rowPullRequestBadge(_ badge: SidebarPullRequestBadge) -> some View {
-        SidebarLinkBadge(glyph: badge.state?.glyph ?? .gitPullRequestArrow, text: badge.text,
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowPullRequestBadge")
+        return SidebarLinkBadge(glyph: badge.state?.glyph ?? .gitPullRequestArrow, text: badge.text,
                          color: badge.state?.color ?? palette.secondaryLabel, label: badge.label,
                          identifier: "thread-row-pull-request-\(row.threadID)", action: openPullRequest)
     }
 
     /// The issue badge: the issue glyph and the number (or `+count`), muted.
     private func rowIssueBadge(_ badge: SidebarIssueBadge) -> some View {
-        SidebarLinkBadge(glyph: .circleDot, text: badge.text, color: palette.mutedForeground, label: badge.label,
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowIssueBadge")
+        return SidebarLinkBadge(glyph: .circleDot, text: badge.text, color: palette.mutedForeground, label: badge.label,
                          identifier: "thread-row-issues-\(row.threadID)", action: openLinkedItems)
     }
 
@@ -346,6 +356,7 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     /// it by `rowControls`.
     @ViewBuilder
     private func cardStatusSlot(hovering: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.cardStatusSlot")
         Group {
             if hovering {
                 HStack(spacing: 0) {
@@ -365,6 +376,7 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     }
 
     private func rowTitle(hovering: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowTitle")
         let recedes = row.recedes
         let color: Color
         switch row.variant {
@@ -397,7 +409,8 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     }
 
     private func rowTime() -> some View {
-        Text(row.time)
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowTime")
+        return Text(row.time)
             .t3Font(size: 12)
             .monospacedDigit()
             .foregroundStyle(palette.secondaryLabel)
@@ -406,7 +419,8 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     }
 
     private func rowProjectIcon(dimmed: Bool = false) -> some View {
-        ProjectIconView(icon: row.projectIcon, fallback: row.isScratch ? "doc" : "folder", projectName: row.projectName)
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowProjectIcon")
+        return ProjectIconView(icon: row.projectIcon, fallback: row.isScratch ? "doc" : "folder", projectName: row.projectName)
             .foregroundStyle(palette.sidebarIcon)
             .grayscale(dimmed ? 1 : 0)
             .opacity(dimmed ? 0.4 : 1)
@@ -415,31 +429,38 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
 
     /// The thread's provider, at the end of the title line as T3 Code shows it when the row has no details line.
     private func rowProviderIcon() -> some View {
-        ProviderLogoMark(provider: row.provider)
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowProviderIcon")
+        return ProviderLogoMark(provider: row.provider)
             .frame(width: 14, height: 14)
             .opacity(0.6)
             .accessibilityHidden(true)
     }
 
     private var penImage: some View {
-        Image(systemName: "square.and.pencil")
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.penImage")
+        return Image(systemName: "square.and.pencil")
             .t3Font(size: 10, weight: .medium)
             .foregroundStyle(palette.warning)
             .frame(width: 12, height: 12)
     }
 
-    private var draftPen: some View { penImage.accessibilityHidden(true) }
+    private var draftPen: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.draftPen")
+        return penImage.accessibilityHidden(true)
+    }
 
     /// A sent thread with a message typed and left unsent.
     private var unsentPen: some View {
-        penImage
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.unsentPen")
+        return penImage
             .help("Unsent draft")
             .accessibilityLabel("Unsent draft")
     }
 
     /// SidebarThreadRow's pin: a button that turns into PinOff on hover and unpins the thread.
     private func pinMark() -> some View {
-        SidebarPinMark {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.pinMark")
+        return SidebarPinMark {
             model.moveConversation(row.threadID, in: row.projectID, to: .active)
         }
         .disabled(row.operationsInProgress)
@@ -452,6 +473,7 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     /// At rest the revealed controls sit invisible over the status so they keep their place for assistive apps.
     @ViewBuilder
     private func rowControls(hovering: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.rowControls")
         switch row.variant {
         case .card where row.isDraft:
             draftControls()
@@ -527,7 +549,8 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
 
     /// Discard draft, Snooze and Settle, as T3 Code reveals them on a card.
     private func cardControls() -> some View {
-        HStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.cardControls")
+        return HStack(spacing: 0) {
             if row.unsent {
                 Button {
                     model.discardUnsentMessage(row.threadID, in: row.projectID)
@@ -568,7 +591,8 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     }
 
     private func settleButton(compact: Bool) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.settleButton")
+        return Button {
             model.moveConversation(row.threadID, in: row.projectID, to: .settled)
         } label: {
             SidebarRowControlLabel {
@@ -590,7 +614,8 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     }
 
     private func draftControls() -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.draftControls")
+        return Button {
             model.discardDraft(row.threadID, in: row.projectID)
         } label: {
             SidebarRowControlLabel {
@@ -607,7 +632,8 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     }
 
     private func wokeButton(at deadline: Date, compact: Bool) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("SidebarThreadRow.wokeButton")
+        return Button {
             model.dismissWoke(row.target, at: deadline)
         } label: {
             HStack(spacing: 4) {
@@ -641,6 +667,7 @@ struct InlineRenameField: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("InlineRenameField.body")
         let palette = T3Palette(colorScheme, t3Themes)
         TextField("Thread title", text: $text)
             .textFieldStyle(.plain)
@@ -672,6 +699,7 @@ private struct SidebarPinMark: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarPinMark.body")
         let palette = T3Palette(colorScheme, t3Themes)
         Button(action: unpin) {
             LucideIcon(hovering ? .pinOff : .pin, size: 12)
@@ -697,6 +725,7 @@ private struct SidebarLinkBadge: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarLinkBadge.body")
         Button(action: action) {
             HStack(spacing: 2) {
                 LucideIcon(glyph, size: 12)

@@ -9,6 +9,7 @@ struct SidebarUpdateButton: View {
     @State private var showingNotes = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarUpdateButton.body")
         let state = updater.state
         let presentation = SidebarUpdatePresentation(state: state)
         Button { act(state, presentation) } label: {
@@ -62,6 +63,7 @@ struct AppUpdateHelp: ViewModifier {
     let text: String?
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("AppUpdateHelp.body")
         if let text { content.help(Text(verbatim: text)) } else { content }
     }
 }
@@ -75,6 +77,7 @@ private struct SidebarUpdateButtonStyle: ButtonStyle {
     @Environment(\.t3Themes) private var t3Themes
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("SidebarUpdateButtonStyle.makeBody")
         Chrome(configuration: configuration, filled: filled, disabled: disabled, palette: T3Palette(colorScheme, t3Themes))
     }
 
@@ -86,6 +89,7 @@ private struct SidebarUpdateButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             let hovered = hovering && !disabled
             configuration.label
                 .foregroundStyle(filled || hovered ? palette.sidebarForeground : palette.sidebarIcon)
@@ -107,6 +111,7 @@ private struct SidebarUpdateIcon: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarUpdateIcon.body")
         let palette = T3Palette(colorScheme, t3Themes)
         switch icon {
         case .idle:
@@ -155,6 +160,7 @@ private struct SidebarUpdateCheckingGlyph: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarUpdateCheckingGlyph.body")
         LucideIcon(.refreshCw)
             .rotationEffect(.degrees(angle))
             .onAppear {
@@ -172,6 +178,7 @@ private struct SidebarUpdateReleaseNotes: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarUpdateReleaseNotes.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 0) {
             Group {
@@ -229,6 +236,7 @@ private struct SidebarUpdateReleaseLink: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SidebarUpdateReleaseLink.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let omitted = offer.omittedChangeCount
         Button {
@@ -257,6 +265,7 @@ struct AppUpdateInstallDialog: ViewModifier {
     let origin: AppUpdater.InstallRequest.Origin
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("AppUpdateInstallDialog.body")
         content.t3ConfirmDialog(
             item: Binding(get: { updater.installRequest?.origin == origin ? updater.installRequest : nil },
                           set: { if $0 == nil { updater.installRequest = nil } }),

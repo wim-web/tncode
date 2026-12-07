@@ -139,6 +139,7 @@ struct CommandPaletteView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.body")
         let search = self.search
         let groups = groups(for: search)
         let rows = groups.flatMap(\.rows)
@@ -257,6 +258,7 @@ struct CommandPaletteView: View {
 
     /// CommandPaletteResults' empty state, or the file picker's and content search's.
     private func emptyState(mode: WorkspaceFileSearch.Mode?, searching: Bool, searchFailed: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.emptyState")
         let (message, identifier): (String, String) = switch mode {
         case .files: (fileEmptyMessage, "command-palette-file-status")
         case .contents:
@@ -286,7 +288,8 @@ struct CommandPaletteView: View {
 
     /// The 36pt bar over content search results: progress, the count, or what went wrong.
     private func contentStatusBar(_ status: FileStatus) -> some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.contentStatusBar")
+        return HStack(spacing: 8) {
             switch status {
             case .searching:
                 ProgressView().controlSize(.mini)
@@ -309,7 +312,8 @@ struct CommandPaletteView: View {
 
     /// CommandFooter: key hints in 14pt medium, with message search progress at the trailing edge.
     private func footer(mode: WorkspaceFileSearch.Mode?, searching: Bool, rowsShown: Bool) -> some View {
-        HStack(spacing: 12) {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.footer")
+        return HStack(spacing: 12) {
             HStack(spacing: 4) {
                 paletteKey(Image(systemName: "arrow.up"))
                 paletteKey(Image(systemName: "arrow.down"))
@@ -335,6 +339,7 @@ struct CommandPaletteView: View {
     }
 
     private func resultList(_ groups: [CommandPaletteGroup], selected: CommandPaletteAction?, showsFileStatus: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.resultList")
         let rows = groups.flatMap(\.rows)
         let rowHeight = rows.reduce(0) { $0 + ($1.project == nil && !isTwoLine($1) ? 32 : 48) }
         let height = min(showsFileStatus ? 303 : 331, rowHeight + groups.count * 34 + 16)
@@ -382,6 +387,7 @@ struct CommandPaletteView: View {
     }
 
     private func projectChoiceRow(_ row: CommandPaletteRow, selected: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.projectChoiceRow")
         let shortcut = row.projectShortcut?.shortcutLabel(in: keybindings)
         return ZStack(alignment: .trailing) {
             Button {
@@ -438,6 +444,7 @@ struct CommandPaletteView: View {
     }
 
     private func resultRow(_ row: CommandPaletteRow, selected: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.resultRow")
         let identifier = switch row.action {
         case .newThread(let id): "new-thread-in-context-\(id)"
         case .newScratchThread: "new-thread-without-project"
@@ -509,6 +516,7 @@ struct CommandPaletteView: View {
 
     /// The row title, with "New thread in" naming its project in semibold.
     private func rowTitle(_ row: CommandPaletteRow) -> some View {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.rowTitle")
         var title = AttributedString(NSLocalizedString(row.title, comment: ""))
         title.font = typography.font(size: 14)
         if let emphasis = row.titleEmphasis, let range = title.range(of: emphasis, options: .backwards) {
@@ -522,6 +530,7 @@ struct CommandPaletteView: View {
     /// The 12pt second line: a thread's project with its icon, a match snippet, a path or a setting's section.
     @ViewBuilder
     private func rowSubtitle(_ row: CommandPaletteRow) -> some View {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.rowSubtitle")
         let color = palette.mutedForeground.opacity(0.7)
         if !row.action.isMessage, let project = row.contextProject {
             HStack(spacing: 4) {
@@ -540,7 +549,8 @@ struct CommandPaletteView: View {
     }
 
     private func paletteKey<Content: View>(_ content: Content) -> some View {
-        content
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.paletteKey")
+        return content
             .t3Font(size: 12, weight: .medium)
             .imageScale(.small)
             .foregroundStyle(palette.foreground)
@@ -550,7 +560,8 @@ struct CommandPaletteView: View {
     }
 
     private func paletteHint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.paletteHint")
+        return HStack(spacing: 4) {
             paletteKey(Text(verbatim: key))
             Text(localized: label)
         }
@@ -558,7 +569,8 @@ struct CommandPaletteView: View {
 
     /// Aa, ab and .* in one bordered group, as T3 Code's segmented search options.
     private var searchOptions: some View {
-        HStack(spacing: 2) {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.searchOptions")
+        return HStack(spacing: 2) {
             searchOption(Text(verbatim: "Aa"), label: "Match case", id: "match-case", value: $session.fileOptions.caseSensitive)
             searchOption(Text(verbatim: "ab").underline(), label: "Match whole word", id: "whole-word",
                          value: $session.fileOptions.wholeWord)
@@ -570,7 +582,8 @@ struct CommandPaletteView: View {
     }
 
     private func searchOption(_ title: Text, label: String, id: String, value: Binding<Bool>) -> some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("CommandPaletteView.searchOption")
+        return Button {
             value.wrappedValue.toggle()
             focusedField = searchField
         } label: {
@@ -629,6 +642,7 @@ private struct SearchOptionStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("SearchOptionStyle.makeBody")
         Chrome(configuration: configuration, on: on, palette: palette, isEnabled: isEnabled)
     }
 
@@ -640,6 +654,7 @@ private struct SearchOptionStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .foregroundStyle(on || hovering ? palette.foreground : palette.mutedForeground)
                 .padding(.horizontal, 10)

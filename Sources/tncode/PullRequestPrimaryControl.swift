@@ -111,6 +111,7 @@ struct PullRequestPrimaryButton: View {
     private var armed: Bool { enabled && confirmation.deadline != nil }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestPrimaryButton.body")
         PullRequestPrimaryActionButton(control: control, compact: compact, armed: armed,
                                        writing: writing, blockedReason: blockedReason) {
             if enabled && confirmation.activate(control) { perform() }
@@ -154,6 +155,7 @@ struct PullRequestPrimaryActionButton: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestPrimaryActionButton.body")
         Button(action: activate) {
             HStack(spacing: 4) {
                 LucideIcon(armed ? .check : control.glyph, size: 14)
@@ -187,6 +189,7 @@ private struct PullRequestPrimaryButtonStyle: ButtonStyle {
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestPrimaryButtonStyle.makeBody")
         let palette = T3Palette(scheme, themes)
         let shape = RoundedRectangle(cornerRadius: 8, style: .circular)
         let pressed = configuration.isPressed
@@ -231,6 +234,7 @@ struct PullRequestPrimaryBadge: View {
     @Environment(\.t3Themes) private var themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestPrimaryBadge.body")
         let palette = T3Palette(scheme, themes)
         let auto = control != .merged && control != .closed
         let shape = RoundedRectangle(cornerRadius: 8, style: .circular)
@@ -271,6 +275,7 @@ private struct PullRequestConfirmationDismiss: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
+        DiagnosticActivity.shared.count("PullRequestConfirmationDismiss.makeNSView")
         let anchor = Anchor()
         context.coordinator.mouse = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
             [weak anchor] event in
@@ -295,6 +300,7 @@ private struct PullRequestConfirmationDismiss: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        DiagnosticActivity.shared.count("PullRequestConfirmationDismiss.dismantleNSView")
         if let mouse = coordinator.mouse { NSEvent.removeMonitor(mouse) }
         if let blur = coordinator.blur { NotificationCenter.default.removeObserver(blur) }
     }

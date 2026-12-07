@@ -50,6 +50,7 @@ final class AppUpdater: ObservableObject {
         self.client = client
         self.quit = quit
         state = build == nil ? .disabled : AppUpdateState(status: .idle)
+        countChanges(as: "AppUpdater change")
     }
 
     private var marker: URL { directory.appendingPathComponent("install.json") }

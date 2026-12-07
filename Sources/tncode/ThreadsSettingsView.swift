@@ -12,6 +12,7 @@ struct ThreadsSettingsView: View {
     private var project: Project? { model.projects.first { $0.id == request.projectID } }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadsSettingsView.body")
         VStack(alignment: .leading, spacing: 32) {
             if project == nil {
                 SettingsSection("New projects") {
@@ -75,6 +76,7 @@ private struct ThreadPullRequestSettingsView: View {
     private var preferences: ThreadPullRequestPreferences { model.workspace.threadPullRequests }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadPullRequestSettingsView.body")
         SettingsSection("Pull requests") {
             toggle(String(localized: "Proactive pull request panels"),
                    description: String(localized: "Open the right panel when a thread gets a linked pull request."),
@@ -116,6 +118,7 @@ private struct ThreadPullRequestSettingsView: View {
 
     private func toggle(_ title: String, description: String, key: WritableKeyPath<ThreadPullRequestPreferences, Bool>,
                         anchor: SettingsAnchor) -> some View {
+        let _ = DiagnosticActivity.shared.count("ThreadPullRequestSettingsView.toggle")
         let initial = ThreadPullRequestPreferences.defaults[keyPath: key]
         return SettingsRow(title, description: description,
                            reset: preferences[keyPath: key] == initial ? nil :
@@ -145,6 +148,7 @@ private struct ToolApprovalSettingsView: View {
     @State private var error: String?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ToolApprovalSettingsView.body")
         SettingsSection("Tool approvals", plain: true) {
             SettingsSection {
                 ForEach(AppToolApproval.allCases) { tool in
@@ -160,6 +164,7 @@ private struct ToolApprovalSettingsView: View {
     }
 
     private func row(_ tool: AppToolApproval) -> some View {
+        let _ = DiagnosticActivity.shared.count("ToolApprovalSettingsView.row")
         let asks = model.workspace.asksApproval(forTool: tool.rawValue)
         return SettingsRow(tool.title, description: tool.rawValue,
                            reset: asks ? nil :
@@ -192,6 +197,7 @@ struct DefaultModelRow: View {
     private var scope: ModelSettingsScope { project.map { .project($0.id) } ?? .workspace }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("DefaultModelRow.body")
         let options = model.defaultModelOptions(current: current)
         let selected = options.first { $0.id == current.identity }
         let status = statusLine(selected)
@@ -272,6 +278,7 @@ struct ThinkingLevelPicker: View {
     private var level: ModelSettings.ThinkingLevel { effort.selected }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThinkingLevelPicker.body")
         // TraitsMenuContent: the group label, then one radio row per level with a "Default" badge.
         T3MenuButton(placement: T3PopupPlacement(align: .start), items: {
             [.label("Effort")] + effort.levels.map { option in
@@ -307,6 +314,7 @@ private struct DefaultPermissionsRow: View {
     private var value: ToolPermission { project?.toolPermission ?? model.workspace.defaultToolPermission ?? .fullAccess }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("DefaultPermissionsRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         SettingsRow("Permissions",
                     description: project == nil ? "Default permissions for new projects. Projects can override them."
@@ -374,6 +382,7 @@ private struct NewThreadModelPriorityRow: View {
     private var value: NewThreadModelPriority { model.workspace.newThreadModelPriority ?? .initial }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("NewThreadModelPriorityRow.body")
         SettingsRow("Start new threads with", description: value.summary,
                     reset: model.workspace.newThreadModelPriority == nil ? nil :
                         SettingsResetButton("Reset new thread model to default", id: "reset-new-thread-model") {
@@ -412,6 +421,7 @@ private struct ResponseStreamingRow: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ResponseStreamingRow.body")
         SettingsRow("Response streaming", description: value.summary,
                     reset: !canReset ? nil :
                         SettingsResetButton("Reset response streaming to default", id: "reset-response-streaming") {
@@ -455,6 +465,7 @@ private struct DefaultWorkspaceRow: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("DefaultWorkspaceRow.body")
         SettingsRow("Workspace",
                     description: project == nil ? "Where new threads start. Projects can override it."
                                                 : "Where new threads in this project start.",
@@ -504,6 +515,7 @@ struct SettingsPickerTriggerChrome: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("SettingsPickerTriggerChrome.body")
         let palette = T3Palette(colorScheme, t3Themes)
         content
             .t3Font(size: 14)
@@ -520,6 +532,7 @@ struct SettingsPickerTriggerChrome: ViewModifier {
 
 struct SettingsPickerTriggerStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("SettingsPickerTriggerStyle.makeBody")
         configuration.label
             .modifier(SettingsPickerTriggerChrome())
             .opacity(configuration.isPressed ? 0.85 : 1)
@@ -553,6 +566,7 @@ struct SettingsDraftField: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsDraftField.body")
         let text = Binding(get: { draft ?? value }, set: { draft = $0 })
         let prompt = placeholder.isEmpty ? nil : Text(verbatim: placeholder)
         Group {
@@ -595,6 +609,7 @@ struct SettingsModelPickerButton: View {
     @Environment(\.closeSettings) private var closeSettings
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("SettingsModelPickerButton.body")
         let name = model.modelName(current)
         Button { picking.toggle() } label: {
             HStack(spacing: 6) {
@@ -633,6 +648,7 @@ private struct OptionalSettingsTarget: ViewModifier {
     let target: (anchor: SettingsAnchor, focus: FocusState<SettingsFocus?>.Binding)?
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("OptionalSettingsTarget.body")
         if let target { content.settingsTarget(target.anchor, focus: target.focus) } else { content }
     }
 }

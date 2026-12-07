@@ -87,6 +87,7 @@ final class ProviderSignIn: ObservableObject {
          }, openBrowser: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
         self.makeHelper = makeHelper
         self.openBrowser = openBrowser
+        countChanges(as: "ProviderSignIn change")
     }
 
     func start(_ provider: Provider, logins: PiSavedLogins, useCode: Bool = false,

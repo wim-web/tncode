@@ -216,6 +216,7 @@ struct RightPanelBounds: PreferenceKey {
 
     static let defaultValue = Bounds()
     static func reduce(value: inout Bounds, nextValue: () -> Bounds) {
+        DiagnosticActivity.shared.count("RightPanelBounds.reduce")
         let next = nextValue()
         value.panel = next.panel ?? value.panel
         value.terminal = next.terminal ?? value.terminal
@@ -238,6 +239,7 @@ struct WorkspaceTerminalGroupView: View {
     @State private var lastBounds = CGRect(x: 0, y: 0, width: 360, height: TerminalDrawerHeight.defaultContent)
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceTerminalGroupView.body")
         let frame = bounds ?? lastBounds
         let visible = bounds != nil
         let layout = group.direction == .horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
@@ -336,6 +338,7 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspacePanelTabs.body")
         HStack(spacing: 0) {
             ScrollViewReader { scroll in
                 HStack(spacing: 4) {
@@ -359,7 +362,8 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
     }
 
     private var strip: some View {
-        ScrollView(.horizontal) {
+        let _ = DiagnosticActivity.shared.count("WorkspacePanelTabs.strip")
+        return ScrollView(.horizontal) {
             HStack(spacing: 4) {
                 ForEach(panel.tabs) { tab in
                     tabButton(tab).id(tab)
@@ -397,7 +401,8 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
 
     /// `scrollFade`: each edge fades over up to 24pt while tabs are scrolled past it.
     private var fadeMask: some View {
-        HStack(spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("WorkspacePanelTabs.fadeMask")
+        return HStack(spacing: 0) {
             LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
                 .frame(width: min(24, metrics.hiddenLeading))
             Rectangle()
@@ -407,6 +412,7 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
     }
 
     private func scrollButtons(_ scroll: ScrollViewProxy) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspacePanelTabs.scrollButtons")
         let palette = T3Palette(colorScheme, t3Themes)
         return HStack(spacing: 2) {
             scrollButton("Scroll tabs left", glyph: .chevronLeft, id: "scroll-right-panel-tabs-left") {
@@ -425,7 +431,8 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
 
     private func scrollButton(_ title: String, glyph: LucideGlyph, id: String,
                               action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("WorkspacePanelTabs.scrollButton")
+        return Button(action: action) {
             LucideIcon(glyph, size: 14)
         }
         .help(Text(localized: title))
@@ -454,6 +461,7 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
     }
 
     private func tabButton(_ tab: WorkspacePanelTab) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspacePanelTabs.tabButton")
         let active = panel.selected == tab
         let title = panel.terminals[tab].map { WorkspacePanelTab.terminal($0.selectedPane).title } ?? titleForTab(tab)
         let index = panel.tabs.firstIndex(of: tab) ?? 0
@@ -517,18 +525,25 @@ struct WorkspacePanelTabs<AddButton: View, Trailing: View>: View {
     private struct TabFrames: PreferenceKey {
         static var defaultValue: [WorkspacePanelTab: CGRect] { [:] }
         static func reduce(value: inout [WorkspacePanelTab: CGRect], nextValue: () -> [WorkspacePanelTab: CGRect]) {
+            DiagnosticActivity.shared.count("TabFrames.reduce")
             value.merge(nextValue(), uniquingKeysWith: { _, next in next })
         }
     }
 
     private struct TabContentFrame: PreferenceKey {
         static var defaultValue: CGRect { .zero }
-        static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
+        static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+            DiagnosticActivity.shared.count("TabContentFrame.reduce")
+            value = nextValue()
+        }
     }
 
     private struct TabViewportWidth: PreferenceKey {
         static var defaultValue: CGFloat { 0 }
-        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+            DiagnosticActivity.shared.count("TabViewportWidth.reduce")
+            value = nextValue()
+        }
     }
 }
 
@@ -549,6 +564,7 @@ struct MiddleClickArea: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
+        DiagnosticActivity.shared.count("MiddleClickArea.makeNSView")
         let anchor = Anchor()
         let coordinator = context.coordinator
         coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .otherMouseUp) {
@@ -569,6 +585,7 @@ struct MiddleClickArea: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        DiagnosticActivity.shared.count("MiddleClickArea.dismantleNSView")
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
     }
 }
@@ -578,6 +595,7 @@ extension View {
     /// alone.
     @ViewBuilder
     func onMiddleClick(perform action: (() -> Void)?) -> some View {
+        let _ = DiagnosticActivity.shared.count("View.onMiddleClick")
         if let action {
             background(MiddleClickArea { _ in
                 action()
@@ -591,7 +609,8 @@ extension View {
 }
 
 func panelIcon(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
+    let _ = DiagnosticActivity.shared.count("panelIcon")
+    return Button(action: action) {
         Image(systemName: icon)
     }
     .buttonStyle(T3IconButtonStyle())
@@ -617,6 +636,7 @@ private struct PanelTabChip: View {
     @State private var hoveringClose = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PanelTabChip.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 2) {
             Button(action: close) {
@@ -672,6 +692,7 @@ struct T3PanelLauncherRowStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3PanelLauncherRowStyle.makeBody")
         Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
 
@@ -682,6 +703,7 @@ struct T3PanelLauncherRowStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .t3Font(size: 14)
                 .foregroundStyle(palette.foreground)
@@ -704,6 +726,7 @@ struct T3PanelLauncherRowLabel: View {
     let shortcut: String
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3PanelLauncherRowLabel.body")
         HStack(spacing: 10) {
             LucideIcon(glyph, size: 16)
             Text(localized: title)
@@ -721,6 +744,7 @@ struct T3MenuRowStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3MenuRowStyle.makeBody")
         Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
     }
 
@@ -731,6 +755,7 @@ struct T3MenuRowStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .t3Font(size: 14)
                 .foregroundStyle(palette.foreground)
@@ -773,6 +798,7 @@ struct T3MenuRowLabel: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3MenuRowLabel.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 8) {
             Group {
@@ -800,6 +826,7 @@ struct T3MenuRowLabel: View {
 /// Dropdown surface: glass fill, hairline border, radius 8, padding 4.
 struct T3DropdownSurface: ViewModifier {
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("T3DropdownSurface.body")
         content
             .padding(4)
             .t3PopupSurface()

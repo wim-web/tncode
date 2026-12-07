@@ -21,6 +21,7 @@ struct GitHubUtilityPageView: View {
     var closePullRequest: PullRequestListCloseOperation?
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitHubUtilityPageView.body")
         switch page {
         case .pullRequests(let scope):
             PullRequestListPageView(workspace: workspace, openingScope: scope, leadingInset: leadingInset,
@@ -54,6 +55,7 @@ private struct GitHubIssuesPageView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitHubIssuesPageView.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let threadRevision = workspace.threadSelectionRevision
         let repositoryRevision = workspace.repositoryRevision
@@ -146,6 +148,7 @@ struct GitHubBrowserView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitHubBrowserView.body")
         let threadRevision = workspace.threadSelectionRevision
         let repositoryRevision = workspace.repositoryRevision
         let scopeIsCurrent = {
@@ -210,7 +213,8 @@ struct GitHubBrowserView: View {
     }
 
     private func tabButton(_ title: String, for destination: Tab, id: String) -> some View {
-        Button { tab = destination } label: {
+        let _ = DiagnosticActivity.shared.count("GitHubBrowserView.tabButton")
+        return Button { tab = destination } label: {
             Text(localized: title)
                 .fontWeight(tab == destination ? .semibold : .regular)
                 .padding(.horizontal, 12)
@@ -237,6 +241,7 @@ private struct GitHubListView: View {
     private var itemName: String { model.kind.itemName }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitHubListView.body")
         let request = model.request
         VStack(alignment: .leading, spacing: 0) {
             controls
@@ -273,7 +278,8 @@ private struct GitHubListView: View {
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("GitHubListView.controls")
+        return VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: reader.directory)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -312,6 +318,7 @@ private struct GitHubListView: View {
 
     @ViewBuilder
     private var details: some View {
+        let _ = DiagnosticActivity.shared.count("GitHubListView.details")
         if let selection = model.selection {
             Group {
                 switch model.kind {
@@ -339,7 +346,8 @@ private struct GitHubListView: View {
     }
 
     private func listColumn(_ list: GitHubListPage, paging: GitHubBrowserModel.Paging) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("GitHubListView.listColumn")
+        return VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: list.repository.slug)
                 .t3Font(.subheadline, weight: .semibold)
                 .lineLimit(1)
@@ -382,6 +390,7 @@ private struct GitHubListView: View {
     }
 
     private func row(_ item: GitHubListItem, repository: GitHubRepository) -> some View {
+        let _ = DiagnosticActivity.shared.count("GitHubListView.row")
         let selected = model.selection?.repository == repository && model.selection?.number == item.number
         let title = model.kind == .issues
             ? GitHubIssueReference(repository: repository, number: item.number).flatMap { issueSessions.editedTitles[$0] }
@@ -421,6 +430,7 @@ private struct GitHubListView: View {
 
     @ViewBuilder
     private func pageControls(_ paging: GitHubBrowserModel.Paging) -> some View {
+        let _ = DiagnosticActivity.shared.count("GitHubListView.pageControls")
         switch paging {
         case .idle:
             Button("Load more \(itemName)s") { model.loadMore() }
@@ -459,6 +469,7 @@ private struct PullRequestFilterButton: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFilterButton.body")
         Button { isPresented.toggle() } label: {
             HStack(spacing: 6) {
                 Text(title)
@@ -512,6 +523,7 @@ private struct PullRequestFilterChoices: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFilterChoices.body")
         let request = Request(text: String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100)), retry: retry)
         let options = answer?.0 == request ? answer?.1 : nil
         let values = choices(options, matching: request.text)
@@ -591,6 +603,7 @@ private struct PullRequestFilterChoices: View {
     }
 
     private func option(_ value: String) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestFilterChoices.option")
         let selected = isSelected(value)
         return Button {
             switch kind {
@@ -606,7 +619,8 @@ private struct PullRequestFilterChoices: View {
     }
 
     private func choice(_ title: String, selected: Bool) -> some View {
-        HStack(spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("PullRequestFilterChoices.choice")
+        return HStack(spacing: 8) {
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .foregroundStyle(selected ? Color.accentColor : .secondary)
                 .accessibilityHidden(true)

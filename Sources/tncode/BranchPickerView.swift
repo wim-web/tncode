@@ -13,6 +13,7 @@ struct ThreadBranchButton: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ThreadBranchButton.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let title = label ?? branch ?? fallback
         Button(action: open) {
@@ -115,6 +116,7 @@ struct BranchPickerView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("BranchPickerView.body")
         VStack(alignment: .leading, spacing: 0) {
             searchField
             list
@@ -143,7 +145,8 @@ struct BranchPickerView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("BranchPickerView.searchField")
+        return HStack(spacing: 4) {
             LucideIcon(.search, size: 16)
                 .foregroundStyle(palette.mutedForeground.opacity(0.55))
             TextField("Search refs...", text: $query)
@@ -166,6 +169,7 @@ struct BranchPickerView: View {
 
     @ViewBuilder
     private var list: some View {
+        let _ = DiagnosticActivity.shared.count("BranchPickerView.list")
         let items = items
         if loading {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 64)
@@ -199,6 +203,7 @@ struct BranchPickerView: View {
 
     @ViewBuilder
     private func row(_ item: Item) -> some View {
+        let _ = DiagnosticActivity.shared.count("BranchPickerView.row")
         switch item {
         case .create:
             rowButton(item, isCurrent: false) {
@@ -235,6 +240,7 @@ struct BranchPickerView: View {
     }
 
     private func rowButton<Label: View>(_ item: Item, isCurrent: Bool, @ViewBuilder label: () -> Label) -> some View {
+        let _ = DiagnosticActivity.shared.count("BranchPickerView.rowButton")
         let highlighted = item == selectedItem
         return Button {
             select(item)
@@ -271,6 +277,7 @@ struct BranchPickerView: View {
     }
 
     private var startFromRemote: some View {
+        let _ = DiagnosticActivity.shared.count("BranchPickerView.startFromRemote")
         let isOn = Binding(
             get: { model.conversation?.worktreeStartsFromRemote == true },
             set: updateStartFromRemote
@@ -299,7 +306,8 @@ struct BranchPickerView: View {
     }
 
     private func status(_ text: String, color: Color) -> some View {
-        Text(verbatim: text)
+        let _ = DiagnosticActivity.shared.count("BranchPickerView.status")
+        return Text(verbatim: text)
             .t3Font(size: 12, weight: .medium)
             .foregroundStyle(color)
             .fixedSize(horizontal: false, vertical: true)

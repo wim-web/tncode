@@ -239,6 +239,7 @@ struct ChatMarkdownView: View {
     var emphasis: Double = 0.9
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ChatMarkdownView.body")
         let blocks = ChatMarkdownBlock.parse(text)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
@@ -284,12 +285,16 @@ private struct ChatMarkdownBlockView: View, Equatable {
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
-    var body: some View { view(for: block) }
+    var body: some View {
+        let _ = DiagnosticActivity.shared.count("ChatMarkdownBlockView.body")
+        view(for: block)
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.block == rhs.block && lhs.emphasis == rhs.emphasis }
 
     @ViewBuilder
     private func view(for block: ChatMarkdownBlock) -> some View {
+        let _ = DiagnosticActivity.shared.count("ChatMarkdownBlockView.view")
         switch block {
         case .visualization(let reference):
             VStack(alignment: .leading, spacing: 4) {
@@ -354,6 +359,7 @@ private struct ChatMarkdownBlockView: View, Equatable {
 
     /// 14/22.75: CSS half-leading appears above the first and below the last line.
     private func inline(_ text: String, line: Int = 0, cell: Int = 0) -> some View {
+        let _ = DiagnosticActivity.shared.count("ChatMarkdownBlockView.inline")
         let spacing = T3Type.bodyLineSpacing * typography.scale
         return SelectableTranscriptText(ChatMarkdownBlock.inline(text), color: palette.foreground.opacity(emphasis),
                                         spacing: spacing, line: line, cell: cell)
@@ -371,6 +377,7 @@ private struct ChatCodeBlock: View {
     @State private var wraps = true
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ChatCodeBlock.body")
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 2) {
                 Text(language ?? "text")
@@ -423,7 +430,8 @@ private struct ChatCodeBlock: View {
 
     /// The code size in a `leading-snug` (1.375) line box; SF Mono's own line is 15.5 at 13pt.
     private var codeText: some View {
-        SelectableTranscriptText(AttributedString(code), color: palette.foreground,
+        let _ = DiagnosticActivity.shared.count("ChatCodeBlock.codeText")
+        return SelectableTranscriptText(AttributedString(code), color: palette.foreground,
                                  spacing: CGFloat(typography.codeSize) * (1.375 - 15.5 / 13), code: true)
             .padding(.horizontal, 14.4)
             .padding(.top, 6)
@@ -439,6 +447,7 @@ private struct ChatMarkdownTable: View {
     let emphasis: Double
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ChatMarkdownTable.body")
         ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
@@ -469,6 +478,7 @@ private struct ChatMarkdownTable: View {
     }
 
     private var separator: some View {
-        Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+        let _ = DiagnosticActivity.shared.count("ChatMarkdownTable.separator")
+        return Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1).gridCellUnsizedAxes(.horizontal)
     }
 }

@@ -30,6 +30,7 @@ struct GitCommitDialog: View {
     private var included: [GitActionsStatus.File] { files.filter { !excluded.contains($0.path) } }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitCommitDialog.body")
         let palette = T3Palette(colorScheme, t3Themes)
         let allIncluded = included.count == files.count
         let noneIncluded = included.isEmpty
@@ -160,7 +161,8 @@ struct GitCommitDialog: View {
     }
 
     private func fileList(_ palette: T3Palette) -> some View {
-        ScrollView {
+        let _ = DiagnosticActivity.shared.count("GitCommitDialog.fileList")
+        return ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(files, id: \.path) { file in
                     GitCommitDialogFileRow(file: file, excluded: excluded.contains(file.path), editing: editing,
@@ -222,6 +224,7 @@ private struct GitCommitDialogFileRow: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitCommitDialogFileRow.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 8) {
             if editing {
@@ -275,6 +278,7 @@ struct GitDefaultBranchDialog: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitDefaultBranchDialog.body")
         let confirmation = request.confirmation
         let blocker = confirmation.featureBranchBlocker
         VStack(alignment: .leading, spacing: 0) {
@@ -350,6 +354,7 @@ struct GitPublishDialog: View {
     private var canPublish: Bool { viewer != nil && !pending && !parts.owner.isEmpty && !parts.name.isEmpty }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitPublishDialog.body")
         let palette = T3Palette(colorScheme, t3Themes)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
@@ -422,7 +427,8 @@ struct GitPublishDialog: View {
     }
 
     private func providerStep(_ palette: T3Palette) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = DiagnosticActivity.shared.count("GitPublishDialog.providerStep")
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Provider").t3Font(size: 12, weight: .medium).foregroundStyle(palette.foreground)
             HStack(spacing: 8) {
                 HStack(spacing: 12) {
@@ -458,7 +464,8 @@ struct GitPublishDialog: View {
     }
 
     private func repositoryStep(_ palette: T3Palette) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
+        let _ = DiagnosticActivity.shared.count("GitPublishDialog.repositoryStep")
+        return VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Repository").t3Font(size: 12, weight: .medium).foregroundStyle(palette.foreground)
                 HStack(spacing: 0) {
@@ -572,7 +579,8 @@ struct GitPublishDialog: View {
 
     private func visibility(_ value: Bool, glyph: LucideGlyph, title: String, description: String,
                             palette: T3Palette) -> some View {
-        Button { isPrivate = value } label: {
+        let _ = DiagnosticActivity.shared.count("GitPublishDialog.visibility")
+        return Button { isPrivate = value } label: {
             HStack(spacing: 12) {
                 LucideIcon(glyph).foregroundStyle(palette.mutedForeground)
                 VStack(alignment: .leading, spacing: 0) {
@@ -592,6 +600,7 @@ struct GitPublishDialog: View {
 
     @ViewBuilder
     private func summaryStep(_ palette: T3Palette) -> some View {
+        let _ = DiagnosticActivity.shared.count("GitPublishDialog.summaryStep")
         if let result {
             VStack(spacing: 16) {
                 VStack(spacing: 8) {
@@ -669,6 +678,7 @@ private struct GitPublishCard: ViewModifier {
     @Environment(\.t3Themes) private var t3Themes
 
     func body(content: Content) -> some View {
+        let _ = DiagnosticActivity.shared.count("GitPublishCard.body")
         let palette = T3Palette(colorScheme, t3Themes)
         content
             .background(selected && palette.isDark ? palette.primary.opacity(0.1)
@@ -693,6 +703,7 @@ private struct GitPublishSteps: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitPublishSteps.body")
         let palette = T3Palette(colorScheme, t3Themes)
         HStack(spacing: 8) {
             ForEach(Array(steps.enumerated()), id: \.offset) { index, title in
@@ -733,6 +744,7 @@ private struct GitActionsDialogSpinner: View {
     @State private var turned = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("GitActionsDialogSpinner.body")
         LucideIcon(.loaderCircle, size: 14)
             .rotationEffect(.degrees(turned ? 360 : 0))
             .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: turned)

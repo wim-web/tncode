@@ -314,6 +314,7 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         @objc func didLiveScroll(_ notification: Notification) {
+            DiagnosticActivity.shared.count("TranscriptSelectionSurface.didLiveScroll")
             guard let scroll = notification.object as? NSScrollView, scroll === enclosingScrollView,
                   let document = scroll.documentView else { return }
             let visible = scroll.documentVisibleRect
@@ -336,6 +337,7 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> View {
+        DiagnosticActivity.shared.count("TranscriptSelectionSurface.makeNSView")
         let view = View()
         // A live scroll comes from the user. Layout changes as a reply grows must keep the current follow mode.
         NotificationCenter.default.addObserver(view, selector: #selector(View.didLiveScroll(_:)),
@@ -357,6 +359,7 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: View, coordinator: ()) {
+        DiagnosticActivity.shared.count("TranscriptSelectionSurface.dismantleNSView")
         NotificationCenter.default.removeObserver(view, name: NSScrollView.didLiveScrollNotification, object: nil)
         if let owner = view.owner, owner.surface === view {
             owner.clear()

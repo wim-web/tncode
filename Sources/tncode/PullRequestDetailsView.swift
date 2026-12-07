@@ -49,6 +49,7 @@ struct PullRequestDetailsView: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailsView.body")
         let session = panel ?? workspace.flatMap { model in
             reference.flatMap { ref in model.gitHubScope.map { model.pullRequestPanels.session(for: ref, in: $0) } }
         } ?? localPanel
@@ -223,6 +224,7 @@ private struct PullRequestDetailContent: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.body")
         GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 0) {
                 header(width: geometry.size.width)
@@ -304,6 +306,7 @@ private struct PullRequestDetailContent: View {
 
     @ViewBuilder
     private func headerControls(width: CGFloat) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.headerControls")
         if let workspace {
             PullRequestThreadActionsView(actions: .init(
                 model: workspace, details: details, currentThread: workspace.draftProjectScope,
@@ -324,7 +327,8 @@ private struct PullRequestDetailContent: View {
     private func headerRow<CheckoutControl: View, OverflowItems: View>(
         width: CGFloat, @ViewBuilder checkoutControl: () -> CheckoutControl, @ViewBuilder overflowItems: () -> OverflowItems
     ) -> some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.headerRow")
+        return HStack(spacing: 4) {
             crumbs
             Spacer(minLength: 4)
             PullRequestStackView(reader: reader, details: details, refresh: refresh,
@@ -346,7 +350,8 @@ private struct PullRequestDetailContent: View {
     }
 
     private func header(width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.header")
+        return VStack(alignment: .leading, spacing: 0) {
             headerControls(width: width)
                 .padding(.horizontal, 16)
 
@@ -400,7 +405,8 @@ private struct PullRequestDetailContent: View {
     }
 
     private var crumbs: some View {
-        HStack(spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.crumbs")
+        return HStack(spacing: 4) {
             if let onBack {
                 Button(action: onBack) { LucideIcon(.arrowLeft, size: 14) }
                     .buttonStyle(T3IconButtonStyle(size: 20))
@@ -451,7 +457,8 @@ private struct PullRequestDetailContent: View {
     }
 
     private func attribution(compact: Bool) -> some View {
-        HStack(spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.attribution")
+        return HStack(spacing: 6) {
             if let author = metadata?.author ?? details.pullRequest.author?.login, !author.isEmpty {
                 PullRequestAvatar(login: author).help(author)
                 if !compact {
@@ -481,7 +488,8 @@ private struct PullRequestDetailContent: View {
     }
 
     private func branches(compact: Bool) -> some View {
-        HStack(spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.branches")
+        return HStack(spacing: 6) {
             let base = metadata?.baseRef ?? details.baseRef
             Text(verbatim: base)
                 .lineLimit(1)
@@ -513,6 +521,7 @@ private struct PullRequestDetailContent: View {
     }
 
     @ViewBuilder private func stats(compact: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.stats")
         if let count = metadata?.changedFiles ?? details.changedFiles {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
@@ -544,10 +553,12 @@ private struct PullRequestDetailContent: View {
     }
 
     private var rule: some View {
-        Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1).accessibilityHidden(true)
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.rule")
+        return Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1).accessibilityHidden(true)
     }
 
     private func tabBar(width: CGFloat) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.tabBar")
         let tight = width < 380 && tabs.count > 3
         let segments = HStack(spacing: 2) {
             ForEach(tabs, id: \.self) { tab in
@@ -610,6 +621,7 @@ private struct PullRequestDetailContent: View {
     }
 
     private var timelineTools: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.timelineTools")
         let known = activity.activity(for: details) != nil
         return HStack(spacing: 8) {
             HStack(spacing: 3) {
@@ -635,13 +647,15 @@ private struct PullRequestDetailContent: View {
     }
 
     @ViewBuilder private var composerControl: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.composerControl")
         if reviewTarget?.canDiscuss != false {
             reviewButton
         }
     }
 
     private var reviewButton: some View {
-        Button {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.reviewButton")
+        return Button {
             if !composerPresented { reviewing = !draft.comments.isEmpty }
             composerPresented.toggle()
         } label: {
@@ -675,6 +689,7 @@ private struct PullRequestDetailContent: View {
     }
 
     private var scrollTrackedTabContent: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.scrollTrackedTabContent")
         let tab = session.tab
         return tabContent.onPreferenceChange(PullRequestScrollOffset.self) { offset in
             guard let offset else { return }
@@ -687,6 +702,7 @@ private struct PullRequestDetailContent: View {
     }
 
     @ViewBuilder private var tabContent: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestDetailContent.tabContent")
         switch session.tab {
         case .summary:
             ScrollViewReader { proxy in
@@ -781,13 +797,15 @@ private struct PullRequestDetailContent: View {
 private struct PullRequestScrollOffset: PreferenceKey {
     static let defaultValue: CGFloat? = nil
     static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        DiagnosticActivity.shared.count("PullRequestScrollOffset.reduce")
         if let next = nextValue() { value = next }
     }
 }
 
 extension View {
     func reportPullRequestScrollOffset() -> some View {
-        background {
+        let _ = DiagnosticActivity.shared.count("View.reportPullRequestScrollOffset")
+        return background {
             GeometryReader { content in
                 Color.clear.preference(key: PullRequestScrollOffset.self,
                                        value: -content.frame(in: .scrollView(axis: .vertical)).minY)

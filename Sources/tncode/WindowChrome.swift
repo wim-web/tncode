@@ -11,7 +11,10 @@ struct WindowChrome: NSViewRepresentable {
     static let trafficLightOrigin = CGPoint(x: 16, y: 19)
     static let bandHeight: CGFloat = 52
 
-    func makeNSView(context: Context) -> Probe { Probe() }
+    func makeNSView(context: Context) -> Probe {
+        DiagnosticActivity.shared.count("WindowChrome.makeNSView")
+        return Probe()
+    }
 
     func updateNSView(_ view: Probe, context: Context) {
         DiagnosticActivity.shared.count("WindowChrome.updateNSView")
@@ -30,6 +33,7 @@ struct WindowChrome: NSViewRepresentable {
         private var layingOutTrafficLights = false
 
         override func viewDidMoveToWindow() {
+            DiagnosticActivity.shared.count("Probe.viewDidMoveToWindow")
             super.viewDidMoveToWindow()
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
@@ -97,6 +101,9 @@ struct WindowChrome: NSViewRepresentable {
         }
 
         func apply() {
+            // Called for the window's notifications, and writes to the window: counted, so one waking the other
+            // without end shows in the log.
+            DiagnosticActivity.shared.count("WindowChrome.apply")
             guard let window, window.styleMask.contains(.titled) else { return }
             // Only write values that differ, so the observers above do not wake themselves up.
             if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
@@ -110,6 +117,7 @@ struct WindowChrome: NSViewRepresentable {
         }
 
         override func layout() {
+            DiagnosticActivity.shared.count("Probe.layout")
             super.layout()
             layoutTrafficLights()
         }
@@ -130,6 +138,7 @@ struct WindowChrome: NSViewRepresentable {
         }()
 
         func layoutTrafficLights() {
+            DiagnosticActivity.shared.count("WindowChrome.layoutTrafficLights")
             guard !layingOutTrafficLights else { return }
             layingOutTrafficLights = true
             defer { layingOutTrafficLights = false }
@@ -158,7 +167,10 @@ struct WindowChrome: NSViewRepresentable {
 
 /// Lets a transparent region of the 52pt band drag the window, as `-webkit-app-region: drag` does.
 struct WindowDragArea: NSViewRepresentable {
-    func makeNSView(context: Context) -> DragView { DragView() }
+    func makeNSView(context: Context) -> DragView {
+        DiagnosticActivity.shared.count("WindowDragArea.makeNSView")
+        return DragView()
+    }
     func updateNSView(_ view: DragView, context: Context) {
         DiagnosticActivity.shared.count("WindowDragArea.updateNSView")
     }

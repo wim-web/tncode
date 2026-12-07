@@ -9,6 +9,7 @@ struct WorktreeLaunchView: View {
     @State private var detailsExpanded = false
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorktreeLaunchView.body")
         VStack(alignment: .leading, spacing: 8) {
             Text(localized: status.title)
                 .t3Font(.callout, weight: .semibold)
@@ -95,7 +96,8 @@ struct WorktreeLaunchView: View {
     }
 
     private var details: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
+        let _ = DiagnosticActivity.shared.count("WorktreeLaunchView.details")
+        return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
             detailRow(status.stepLabel, launch.stage.label, id: "worktree-launch-stage")
             if let branch = checkout.branch {
                 detailRow("Branch", branch, id: "worktree-launch-branch")
@@ -114,7 +116,8 @@ struct WorktreeLaunchView: View {
     }
 
     private func detailRow(_ label: String, _ value: String, id: String) -> some View {
-        GridRow {
+        let _ = DiagnosticActivity.shared.count("WorktreeLaunchView.detailRow")
+        return GridRow {
             Text(localized: label)
                 .foregroundStyle(.secondary)
             Text(value)
@@ -124,7 +127,8 @@ struct WorktreeLaunchView: View {
     }
 
     private func diagnostic(_ failure: String) -> some View {
-        Text(failure)
+        let _ = DiagnosticActivity.shared.count("WorktreeLaunchView.diagnostic")
+        return Text(failure)
             .t3Font(.callout)
             .foregroundStyle(.red)
             .textSelection(.enabled)
@@ -133,7 +137,8 @@ struct WorktreeLaunchView: View {
     }
 
     private var prompt: some View {
-        Text(launch.prompt)
+        let _ = DiagnosticActivity.shared.count("WorktreeLaunchView.prompt")
+        return Text(launch.prompt)
             .t3Font(size: 14)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)

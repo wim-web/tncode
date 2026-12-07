@@ -102,6 +102,7 @@ final class PullRequestListModel: ObservableObject {
         let state = store.read()
         preferences = state.preferences
         views = state.views
+        countChanges(as: "PullRequestListModel change")
     }
 
     func discover(_ projects: [PullRequestProjectSource]) async {

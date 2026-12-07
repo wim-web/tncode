@@ -4,7 +4,10 @@ struct PullRequestThreadActionsView<Content: View>: View {
     var actions: PullRequestThreadActions
     @ViewBuilder let content: (PullRequestThreadActions) -> Content
 
-    var body: some View { actions.present(in: content(actions)) }
+    var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestThreadActionsView.body")
+        actions.present(in: content(actions))
+    }
 }
 
 @MainActor
@@ -53,7 +56,8 @@ struct PullRequestThreadActions: DynamicProperty {
     }
 
     func checkoutMenu(compact: Bool) -> some View {
-        Menu {
+        let _ = DiagnosticActivity.shared.count("PullRequestThreadActions.checkoutMenu")
+        return Menu {
             DeferredMenuContent { checkoutItems(in: targets) }
         } label: {
             HStack(spacing: 4) {
@@ -74,14 +78,16 @@ struct PullRequestThreadActions: DynamicProperty {
     }
 
     func overflowItems(includesCheckout: Bool) -> some View {
-        DeferredMenuContent {
+        let _ = DiagnosticActivity.shared.count("PullRequestThreadActions.overflowItems")
+        return DeferredMenuContent {
             threadActions(includesCheckout: includesCheckout)
                 .disabled(busy || model.blocksLeavingThread)
         }
     }
 
     fileprivate func present<Content: View>(in content: Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let _ = DiagnosticActivity.shared.count("PullRequestThreadActions.present")
+        return VStack(alignment: .leading, spacing: 6) {
             content
             if let error, checkout == nil {
                 Text(error)
@@ -112,6 +118,7 @@ struct PullRequestThreadActions: DynamicProperty {
 
     @ViewBuilder
     private func threadActions(includesCheckout: Bool) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestThreadActions.threadActions")
         let current = model.currentPullRequestThread(currentThread, for: details.reference)
         let canAttach = model.canAddPullRequestContext(to: currentThread)
         let targets = self.targets
@@ -183,6 +190,7 @@ struct PullRequestThreadActions: DynamicProperty {
 
     @ViewBuilder
     private func checkoutItems(in targets: [PullRequestThreadTarget]) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestThreadActions.checkoutItems")
         let eligibleDrafts = targets.filter { target in
             projects.contains { $0.id == target.scope.projectID } && model.canCheckOutPullRequest(in: target)
         }
@@ -208,6 +216,7 @@ struct PullRequestThreadActions: DynamicProperty {
 
     @ViewBuilder
     private func handoff(_ title: LocalizedStringKey, prompt: String) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestThreadActions.handoff")
         let prompt = prompt + "\n\nVerify the review repository and head before making changes."
         if let currentThread, model.canAddPullRequestContext(to: currentThread) {
             Button(title) { perform { try model.addPullRequestContext(prompt, details: details, to: currentThread) } }
@@ -247,6 +256,7 @@ struct PullRequestThreadActions: DynamicProperty {
     }
 
     private func checkoutConfirmation(_ request: PullRequestThreadCheckout) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestThreadActions.checkoutConfirmation")
         let target = request.target
         return VStack(alignment: .leading, spacing: 12) {
             Text("Check out pull request?").t3Font(.title3, weight: .semibold)

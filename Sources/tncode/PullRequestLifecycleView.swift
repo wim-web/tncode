@@ -94,6 +94,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestLifecycleView.body")
         HStack(spacing: 4) {
             if let snapshot {
                 primaryControl(for: snapshot)
@@ -157,6 +158,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
     }
 
     @ViewBuilder private func primaryControl(for snapshot: GitHubPullRequestLifecycle) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestLifecycleView.primaryControl")
         let primary = primary(for: snapshot)
         if let autoMerge = snapshot.pullRequest.autoMergeRequest, snapshot.pullRequest.isOpen,
            primary != .autoMergeEnabled(autoMerge.mergeMethod) {
@@ -194,7 +196,8 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
     }
 
     private var actionsMenu: some View {
-        Menu {
+        let _ = DiagnosticActivity.shared.count("PullRequestLifecycleView.actionsMenu")
+        return Menu {
             if isWriting { Text("Saving pull request action…") }
             if let snapshot {
                 Text(verbatim: status(for: snapshot)).accessibilityIdentifier("pr-lifecycle-status")
@@ -267,7 +270,8 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
         _ action: GitHubPullRequestAction, on snapshot: GitHubPullRequestLifecycle,
         runs: [GitHubWorkflowApprovalRun] = []
     ) -> some View {
-        Button(action.label) {
+        let _ = DiagnosticActivity.shared.count("PullRequestLifecycleView.actionButton")
+        return Button(action.label) {
             confirmation = Confirmation(action: action, snapshot: snapshot, workflowRuns: runs)
         }
         .disabled(isWriting)
@@ -296,6 +300,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
 
     @ViewBuilder
     private func actionFeedback(_ result: Result<GitHubPullRequestActionResult, Error>) -> some View {
+        let _ = DiagnosticActivity.shared.count("PullRequestLifecycleView.actionFeedback")
         switch result {
         case .success(.reverted(let reference)):
             Link("Open revert pull request #\(reference.number)", destination: reference.url)

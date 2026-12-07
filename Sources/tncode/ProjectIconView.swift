@@ -9,6 +9,7 @@ struct ProjectIconView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProjectIconView.body")
         artwork
             .frame(width: size, height: size)
             .accessibilityElement(children: .ignore)
@@ -18,6 +19,7 @@ struct ProjectIconView: View {
 
     @ViewBuilder
     private var artwork: some View {
+        let _ = DiagnosticActivity.shared.count("ProjectIconView.artwork")
         switch icon {
         case .symbol(let symbol, let tint):
             Image(systemName: symbol.rawValue)
@@ -51,7 +53,8 @@ struct ProjectIconView: View {
     }
 
     private var fallbackImage: some View {
-        Image(systemName: fallback).t3GlyphFont(size: size * 0.78, weight: .medium)
+        let _ = DiagnosticActivity.shared.count("ProjectIconView.fallbackImage")
+        return Image(systemName: fallback).t3GlyphFont(size: size * 0.78, weight: .medium)
     }
 }
 
@@ -122,6 +125,7 @@ struct ProjectIconPicker: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ProjectIconPicker.body")
         VStack(alignment: .leading, spacing: 14) {
             Text("Choose project icon").t3Font(.headline).accessibilityAddTraits(.isHeader)
             T3SegmentedControl("Icon type", selection: $mode,
@@ -176,6 +180,7 @@ struct ProjectIconPicker: View {
 
     @ViewBuilder
     private var choices: some View {
+        let _ = DiagnosticActivity.shared.count("ProjectIconPicker.choices")
         switch mode {
         case .icons:
             grid(ProjectIcon.Symbol.allCases) { option in
@@ -214,14 +219,16 @@ struct ProjectIconPicker: View {
     }
 
     private func grid<Item: Hashable, Content: View>(_ items: [Item], @ViewBuilder content: @escaping (Item) -> Content) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 8), spacing: 4) {
+        let _ = DiagnosticActivity.shared.count("ProjectIconPicker.grid")
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 8), spacing: 4) {
             ForEach(items, id: \.self, content: content)
         }
     }
 
     private func optionButton(_ icon: ProjectIcon, label: String, id: String,
                               isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let _ = DiagnosticActivity.shared.count("ProjectIconPicker.optionButton")
+        return Button(action: action) {
             ProjectIconView(icon: icon, size: 24)
                 .accessibilityHidden(true)
                 .frame(maxWidth: .infinity, minHeight: 32)
@@ -285,6 +292,7 @@ struct T3ProjectMonogram: View {
     }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("T3ProjectMonogram.body")
         let pair = Self.colors[Self.colorIndex(for: name)]
         let tint = Color(hex: dark ? pair.dark : pair.light)
         let text = Self.letters(for: name)

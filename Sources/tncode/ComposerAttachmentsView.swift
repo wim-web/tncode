@@ -27,6 +27,7 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerAttachmentsView.body")
         // 13 + 53.5 editor + 4 + 32 footer + 9 = the measured 111.5pt empty card.
         VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 6) {
@@ -84,6 +85,7 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
 
     /// T3 Code's media row (64pt tiles that wrap) above its file list, each block 12pt above the next.
     private var attachments: some View {
+        let _ = DiagnosticActivity.shared.count("ComposerAttachmentsView.attachments")
         let images = model.composerAttachments.filter { $0.payload?.isImage == true }
         let files = model.composerAttachments.filter { $0.payload?.isImage != true }
         return VStack(alignment: .leading, spacing: 12) {
@@ -114,6 +116,7 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
     }
 
     private func imageTile(_ attachment: ComposerAttachment) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerAttachmentsView.imageTile")
         let owner = target
         let shape = RoundedRectangle(cornerRadius: 8)
         return ZStack(alignment: .topTrailing) {
@@ -151,6 +154,7 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
     }
 
     private func fileRow(_ attachment: ComposerAttachment) -> some View {
+        let _ = DiagnosticActivity.shared.count("ComposerAttachmentsView.fileRow")
         let owner = target
         return HStack(spacing: 8) {
             LucideIcon(attachment.payload?.text != nil ? .fileText : .file, size: 16)
@@ -213,6 +217,7 @@ private struct MediaCloseButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let _ = DiagnosticActivity.shared.count("MediaCloseButtonStyle.makeBody")
         Chrome(configuration: configuration, isEnabled: isEnabled)
     }
 
@@ -222,6 +227,7 @@ private struct MediaCloseButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
+            let _ = DiagnosticActivity.shared.count("Chrome.body")
             configuration.label
                 .foregroundStyle(.white)
                 .frame(width: 24, height: 24)
