@@ -161,6 +161,70 @@ final class ComposerCommandMenuTests: XCTestCase {
         XCTAssertEqual(menu.items.first?.description, "")
     }
 
+    func testAtWordRunsOnPastSpacesWhileAThreadTitleMatches() throws {
+        let menu = ComposerCommandMenu()
+        let thread = ComposerThreadMention(id: UUID(), projectID: UUID(), title: "cl switchで切り替えたのに反応しない",
+                                           lastActive: nil)
+        menu.context.threads = [thread, ComposerThreadMention(id: UUID(), projectID: UUID(), title: "Fix login", lastActive: nil)]
+        func type(_ text: String) { menu.update(text: text, selection: NSRange(location: text.utf16.count, length: 0)) }
+
+        type("see @cl")
+        XCTAssertEqual(menu.items.map(\.label), [thread.title])
+        type("see @cl switch")
+        XCTAssertEqual(menu.trigger, ComposerTrigger(kind: .path, query: "cl switch", range: NSRange(location: 4, length: 10)))
+        XCTAssertEqual(menu.items.map(\.label), [thread.title])
+        // A full-width space too, and the words need not sit together in the title.
+        type("see @cl switch　反応")
+        XCTAssertEqual(menu.items.map(\.label), [thread.title])
+        // Moving the caret back inside the phrase keeps it; before the `@` closes it.
+        menu.update(text: "see @cl switch　反応", selection: NSRange(location: 9, length: 0))
+        XCTAssertEqual(menu.trigger?.query, "cl s")
+        menu.update(text: "see @cl switch　反応", selection: NSRange(location: 2, length: 0))
+        XCTAssertFalse(menu.isOpen)
+
+        // Once nothing matches the menu closes, and the phrase does not reopen it.
+        type("see @cl switch")
+        XCTAssertFalse(menu.isOpen, "A phrase runs on only from an open menu.")
+        type("@cl")
+        type("@cl switch x")
+        XCTAssertFalse(menu.isOpen)
+        type("@cl switch ")
+        XCTAssertFalse(menu.isOpen)
+
+        // A line break ends the phrase.
+        type("@cl")
+        type("@cl\nswitch")
+        XCTAssertFalse(menu.isOpen)
+
+        // Escape closes the phrase for good.
+        type("@cl")
+        type("@cl sw")
+        XCTAssertTrue(menu.handleKey(try key(kVK_Escape)))
+        type("@cl swi")
+        XCTAssertFalse(menu.isOpen)
+
+        // Without a thread to name, a space ends the word as before.
+        type("@src")
+        XCTAssertTrue(menu.isOpen)
+        type("@src ")
+        XCTAssertFalse(menu.isOpen)
+    }
+
+    func testAPhraseListsOnlyThreadsAndSearchesNoFiles() async throws {
+        let fixture = try await Checkout()
+        defer { fixture.remove() }
+        let menu = ComposerCommandMenu()
+        menu.context.location = fixture.location
+        menu.context.threads = [ComposerThreadMention(id: UUID(), projectID: UUID(), title: "Read me first", lastActive: nil)]
+
+        menu.update(text: "@read", selection: NSRange(location: 5, length: 0))
+        try await settle(menu)
+        XCTAssertEqual(menu.items.map(\.label), ["Read me first", "README.md"])
+        menu.update(text: "@read me", selection: NSRange(location: 8, length: 0))
+        XCTAssertFalse(menu.isLoading)
+        XCTAssertEqual(menu.items.map(\.label), ["Read me first"])
+    }
+
     func testChoosingRowsReplacesTheWordInTheFieldEditor() async throws {
         try requireTestDesktop()
         let fixture = try await Checkout()
