@@ -172,6 +172,7 @@ final class AppearanceSettingsTests: XCTestCase {
             ("settleOnMerge", { $0.threadPullRequestPreferences = .init(settleOnMerge: false) }),
             ("inactivityDays", { $0.threadPullRequestPreferences = .init(inactivityDays: 7) }),
             ("keepPullRequests", { $0.threadPullRequestPreferences = .init(keepPullRequests: true) }),
+            ("toolsWithoutApproval", { $0.toolsWithoutApproval = [AppToolApproval.createPullRequest.rawValue] }),
         ]
         for (label, mutate) in mutations {
             var workspace = clean

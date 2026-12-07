@@ -3615,6 +3615,17 @@ final class WorkspaceModel: ObservableObject {
         try persist(updated)
     }
 
+    /// Settings → Threads → Tool approvals: whether an agent's call to `tool` stops for approval. A call already
+    /// waiting keeps its card.
+    func updateToolApproval(_ tool: AppToolApproval, asks: Bool) throws {
+        guard workspace.asksApproval(forTool: tool.rawValue) != asks else { return }
+        var unasked = (workspace.toolsWithoutApproval ?? []).filter { $0 != tool.rawValue }
+        if !asks { unasked.append(tool.rawValue) }
+        var updated = workspace
+        updated.toolsWithoutApproval = unasked.isEmpty ? nil : unasked
+        try persist(updated)
+    }
+
     /// Settings → Threads → Response streaming for All projects. A turn already running keeps the mode it started with.
     func updateResponseStreamingMode(_ mode: ResponseStreamingMode) throws {
         let stored: ResponseStreamingMode? = mode == .initial ? nil : mode
@@ -7082,7 +7093,7 @@ extension WorkspaceModel {
                 throw WorkspaceError("This tool requires Default interaction mode.")
             }
             try validateTurn()
-            if permission != .fullAccess {
+            if permission != .fullAccess, workspace.asksApproval(forTool: tool.rawValue) {
                 let target = stack.map { stack in
                     stack.mergeLayers.map { "#\($0.number) at \($0.headOID ?? "")" }.joined(separator: "\n")
                         + "\n" + stack.reference.url.absoluteString
@@ -7226,7 +7237,8 @@ extension WorkspaceModel {
             guard owner.thread.delegatedInteractionMode != .plan else {
                 throw WorkspaceError("This tool requires Default interaction mode.")
             }
-            if permission != .fullAccess || project.toolPermission != .fullAccess || targetPermission != .fullAccess {
+            if permission != .fullAccess || project.toolPermission != .fullAccess || targetPermission != .fullAccess,
+               workspace.asksApproval(forTool: tool.rawValue) {
                 var approvalTarget = reference?.url.absoluteString ?? repository?.cliName ?? directory
                 if tool == .link || tool == .unlink {
                     approvalTarget += "\n" + target.thread.title + " (\(target.thread.id.uuidString))"
@@ -9362,6 +9374,9 @@ extension WorkspaceModel {
 
     private func requireAutomationToolApproval(_ approval: ToolApproval, for existing: AutomationTask?,
                                                key: ThreadKey, worker: any PiConnection) async throws {
+        // Settings → Threads → Tool approvals can let the tool run without asking; nothing has waited, so the
+        // task cannot have changed since the caller read it.
+        guard workspace.asksApproval(forTool: approval.tool) else { return }
         guard await approveAppTool(approval, key: key, worker: worker),
               !Task.isCancelled, appToolTurnIsRunning(key, turnID: approval.turnID, worker: worker) else {
             throw WorkspaceError("The scheduled task change was not approved.")

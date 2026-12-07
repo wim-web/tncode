@@ -46,6 +46,7 @@ struct ThreadsSettingsView: View {
             }
             if project == nil {
                 ThreadPullRequestSettingsView(model: model, settingsFocus: settingsFocus)
+                ToolApprovalSettingsView(model: model, settingsFocus: settingsFocus)
                 SnoozeOptionsSettingsView(model: model, settingsFocus: settingsFocus)
             }
             // T3 Code's section also has the text generation model and thread title instructions, which tncode does
@@ -129,6 +130,51 @@ private struct ThreadPullRequestSettingsView: View {
         updated[keyPath: key] = value
         do {
             try model.updateThreadPullRequestPreferences(updated)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// "Tool approvals": which of tncode's own tools (`AppToolApproval`) stop for approval when an agent calls them.
+/// tncode's addition; T3 Code asks before none of them.
+private struct ToolApprovalSettingsView: View {
+    @ObservedObject var model: WorkspaceModel
+    let settingsFocus: FocusState<SettingsFocus?>.Binding
+    @State private var error: String?
+
+    var body: some View {
+        SettingsSection("Tool approvals", plain: true) {
+            SettingsSection {
+                ForEach(AppToolApproval.allCases) { tool in
+                    if tool != AppToolApproval.allCases.first { SettingsDivider() }
+                    row(tool)
+                }
+            }
+            SettingsMessage(String(localized: "Agents ask before using the tools turned on here, except pull request and issue tools in Full access. A tool turned off runs without asking in every permission mode."),
+                            isError: false)
+                .padding(.horizontal, 16)
+            if let error { SettingsMessage(error).padding(.horizontal, 16) }
+        }
+    }
+
+    private func row(_ tool: AppToolApproval) -> some View {
+        let asks = model.workspace.asksApproval(forTool: tool.rawValue)
+        return SettingsRow(tool.title, description: tool.rawValue,
+                           reset: asks ? nil :
+                            SettingsResetButton("Reset to default", id: "reset-tool-approval-\(tool.rawValue)") {
+                                set(tool, asks: true)
+                            }) {
+            SettingsSwitch(tool.title, isOn: Binding(get: { asks }, set: { set(tool, asks: $0) }))
+                .modifier(OptionalSettingsTarget(target: tool == AppToolApproval.allCases.first
+                                                    ? (.toolApprovals, settingsFocus) : nil))
+        }
+    }
+
+    private func set(_ tool: AppToolApproval, asks: Bool) {
+        do {
+            try model.updateToolApproval(tool, asks: asks)
             error = nil
         } catch {
             self.error = error.localizedDescription

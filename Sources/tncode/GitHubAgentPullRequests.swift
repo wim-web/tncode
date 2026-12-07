@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-enum PullRequestTool: String, Decodable {
+enum PullRequestTool: String, Decodable, CaseIterable {
     case list = "pull_request_list"
     case read = "pull_request_read"
     case create = "pull_request_create"
