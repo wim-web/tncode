@@ -186,6 +186,8 @@ final class WorkspaceModel: ObservableObject {
     private var idleCompactionTimers: [UUID: Task<Void, Never>] = [:]
     /// Background threads whose worker starts for a compaction before the cache expires.
     private var idleCompactionStarts: Set<UUID> = []
+    /// Background threads whose worker starts to send their next queued message, by the message it sends.
+    private var queueBackgroundStarts: [UUID: UUID] = [:]
     /// Threads whose running turn is an idle compaction: T3 Code's silent run, which the sidebar does not show as work
     /// and which leaves no Done behind unless it fails.
     @Published private(set) var silentCompactionThreads: Set<UUID> = []
@@ -587,11 +589,15 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func attachmentSendError(for attachments: [ComposerAttachment]) -> String? {
+        attachmentSendError(for: attachments, supportsImages: !(phase == .ready || phase.isRunning) || supportsImageInput)
+    }
+
+    /// Why `attachments` cannot go out on a model that takes images or not, or nil.
+    private func attachmentSendError(for attachments: [ComposerAttachment], supportsImages: Bool) -> String? {
         if attachments.contains(where: { $0.payload == nil }) {
             return String(localized: "Attach the unavailable files again or remove them to send.")
         }
-        if (phase == .ready || phase.isRunning) && !supportsImageInput &&
-            attachments.contains(where: { $0.payload?.isImage == true }) {
+        if !supportsImages && attachments.contains(where: { $0.payload?.isImage == true }) {
             return String(localized: "This model does not support image input. Choose an image-capable model or remove the images.")
         }
         return nil
@@ -4815,7 +4821,6 @@ final class WorkspaceModel: ObservableObject {
             return
         }
         do {
-            if queuedMessages.isEmpty { queueDelivery.paused = false }
             try beginTurn(text, using: process, submissionID: submissionID, attachments: attachments)
         } catch {
             self.error = String(localized: "Pi is unavailable. Reconnect to send your message.")
@@ -4972,6 +4977,90 @@ final class WorkspaceModel: ObservableObject {
         guard let selected, queueEdit?.id != selected.id else { return }
         queueDelivery.skipAfterTurn = nil
         startQueuedMessage(selected)
+    }
+
+    /// How a turn started in the background treats the thread's queue when it ends: a queue already waiting stays
+    /// paused, and messages the user queues after opening the thread go out after it, as in `beginTurn`.
+    private func backgroundQueueDelivery(_ key: ThreadKey) -> QueueDelivery {
+        QueueDelivery(paused: !(pullRequestThread(key)?.thread.queuedMessages ?? []).isEmpty)
+    }
+
+    /// Drops the queued messages a background turn recorded, as `reconcileQueue` does for the open thread, so the
+    /// thread does not read as having work waiting.
+    private func reconcileBackgroundQueue(_ recorded: Set<UUID>, thread key: ThreadKey) {
+        guard pullRequestThread(key)?.thread.queuedMessages?.contains(where: { recorded.contains($0.id) }) == true else { return }
+        try? savePullRequestThread(key) { thread in
+            let queue = (thread.queuedMessages ?? []).filter { !recorded.contains($0.id) }
+            thread.queuedMessages = queue.isEmpty ? nil : queue
+        }
+    }
+
+    /// After a turn that ended in the background, sends the thread's next queued message there, as `drainQueue` does
+    /// once the open thread's turn ends: T3 Code sends a thread's queue wherever the user is, so a message queued
+    /// behind a compaction or a long turn does not wait for the thread to be opened. A paused queue waits.
+    private func drainBackgroundQueue(_ key: ThreadKey, history: [ChatMessage], delivery: QueueDelivery) {
+        guard !delivery.paused, openThreadKey != key, connectedThread != key, parkedTurns[key.threadID] == nil,
+              let store, let state = pullRequestThread(key), state.thread.composerSubmission == nil else { return }
+        let recorded = Set(history.compactMap(\.queuedID))
+        let queue = (state.thread.queuedMessages ?? []).filter { !recorded.contains($0.id) }
+        guard let item = queue.first(where: { $0.id == delivery.skipAfterTurn }) ?? queue.first else { return }
+        do {
+            if let reason = attachmentSendError(for: item.attachments ?? [], supportsImages: true) {
+                throw WorkspaceError(reason)
+            }
+            try checkBackgroundPrompt(item.text, on: modelSettings(for: state.thread, in: state.project).validated())
+            let command = try openCommand(project: state.project, thread: state.thread, store: store)
+            queueBackgroundStarts[key.threadID] = item.id
+            try startBackgroundTurn(key, command: command, store: store,
+                                    queueDelivery: QueueDelivery(paused: false, skipAfterTurn: item.id))
+        } catch {
+            // The message waits in the paused queue, and the thread shows why once opened.
+            queueBackgroundStarts[key.threadID] = nil
+            parkedErrors[key.threadID] = error.localizedDescription
+            syncThreadPanel(key.threadID)
+        }
+    }
+
+    /// Sends the queued message a background worker opened for, as `startQueuedMessage` does in the open thread. If
+    /// the thread changed meanwhile, the message waits in the queue for the thread to be opened.
+    private func deliverParkedQueuedMessage(_ turn: ParkedTurn, queuedID: UUID, history: [ChatMessage],
+                                            supportsImages: Bool) {
+        let id = turn.thread.threadID
+        guard turn.phase == .connecting else { return }
+        guard let state = pullRequestThread(turn.thread), state.thread.composerSubmission == nil,
+              let item = state.thread.queuedMessages?.first(where: { $0.id == queuedID }),
+              !history.contains(where: { $0.queuedID == queuedID }),
+              (try? modelSettings(for: state.thread, in: state.project).validated()) == turn.model else {
+            endParkedTurn(id, error: nil)
+            return
+        }
+        do {
+            if let reason = attachmentSendError(for: item.attachments ?? [], supportsImages: supportsImages) {
+                throw WorkspaceError(reason)
+            }
+            if state.thread.historyModel != turn.model {
+                try savePullRequestThread(turn.thread) { $0.historyModel = turn.model }
+            }
+            // A /clear armed before the message was queued goes with it, as in `beginTurn`.
+            let fresh = freshSessionThreads.contains(id)
+            let mentioned = threadContexts(in: item.text)
+            try sendPrompt(SendPrompt(turnID: turn.turnID, text: item.text, queuedID: item.id,
+                                      skipCompaction: item.skipCompaction == true ? true : nil,
+                                      attachments: item.attachments, freshContext: fresh ? true : nil,
+                                      threadContexts: mentioned.isEmpty ? nil : mentioned),
+                           to: turn.worker, in: turn.thread)
+            if fresh { freshSessionThreads.remove(id) }
+            turn.phase = .running
+            turn.messages = history
+            turn.supportsImages = supportsImages
+            turn.queueDelivery.inFlight.insert(item.id)
+            turn.queueDelivery.skipAfterTurn = nil
+            turnStartTimes[id] = now()
+            backgroundTurns[id] = turn.status
+        } catch {
+            parkedErrors[id] = error.localizedDescription
+            endParkedTurn(id, error: nil)
+        }
     }
 
     func retryWorktree(threadID: UUID, launchID: UUID?) {
@@ -5193,6 +5282,9 @@ final class WorkspaceModel: ObservableObject {
             cancelIdleCompaction(thread)
             if idleCompaction != nil { silentCompactionThreads.insert(thread) } else { silentCompactionThreads.remove(thread) }
         }
+        // A turn that starts with nothing queued, the user's or one the app sends such as a compaction, sends what is
+        // queued during it once it ends. A queue left paused before it stays paused.
+        if queuedMessages.isEmpty { queueDelivery.paused = false }
         activeTurnID = turnID
         if let thread = connectedThread?.threadID ?? conversation?.id { turnStartTimes[thread] = now() }
         setPartial("")
@@ -5630,6 +5722,8 @@ final class WorkspaceModel: ObservableObject {
         if turn.phase == .connecting, idleCompactionStarts.remove(turn.thread.threadID) != nil {
             silentCompactionThreads.remove(turn.thread.threadID)
         }
+        // A queued message that has not gone out yet goes from the opened thread's own queue.
+        if turn.phase == .connecting { queueBackgroundStarts[turn.thread.threadID] = nil }
         backgroundTurns[turn.thread.threadID] = nil
         bind(turn.worker, config: turn.model, permission: turn.permission)
         messages = turn.messages
@@ -5666,6 +5760,8 @@ final class WorkspaceModel: ObservableObject {
         case let .ready(history, supportsImages, _):
             if delegationBackgroundStarts.remove(id) != nil {
                 deliverParkedDelegation(turn, history: history, supportsImages: supportsImages)
+            } else if let queuedID = queueBackgroundStarts.removeValue(forKey: id) {
+                deliverParkedQueuedMessage(turn, queuedID: queuedID, history: history, supportsImages: supportsImages)
             } else if automationState(turn.thread)?.thread.automationRun?.stage.isQueued == true {
                 deliverParkedAutomation(turn, history: history, supportsImages: supportsImages)
             } else if threadPanelPrompts[id] != nil {
@@ -5752,21 +5848,43 @@ final class WorkspaceModel: ObservableObject {
         case let .queueRejected(turnID, queuedID, _):
             guard turnID == turn.turnID, turn.queueDelivery.inFlight.remove(queuedID) != nil else { return }
             turn.queueDelivery.paused = true
+        case let .compactionSkipped(turnID, queuedID):
+            // Skip compaction chosen just before the user left: the chosen message goes next, as in the open thread.
+            guard turnID == turn.turnID, turn.phase == .running, turn.queueDelivery.inFlight.contains(queuedID) else { return }
+            do {
+                try savePullRequestThread(turn.thread) { thread in
+                    if let index = thread.queuedMessages?.firstIndex(where: { $0.id == queuedID }) {
+                        thread.queuedMessages?[index].skipCompaction = true
+                    }
+                }
+                turn.queueDelivery.skipAfterTurn = queuedID
+                turn.queueDelivery.paused = false
+            } catch {
+                turn.queueDelivery.paused = true
+            }
         case let .finished(turnID, history, error, _):
             guard turnID == turn.turnID else { return }
             let completed = turn.phase == .running
+            let recorded = Set(history.compactMap(\.queuedID))
+            var undelivered = turn.queueDelivery.inFlight.subtracting(recorded)
+            if let skipped = turn.queueDelivery.skipAfterTurn { undelivered.remove(skipped) }
             reconcileDelegationDelivery(history, thread: turn.thread)
             finishAutomationTurn(turn.thread, turnID: turnID, failure: error, completed: completed)
             reconcilePullRequestWakes(history, thread: turn.thread)
+            reconcileBackgroundQueue(recorded, thread: turn.thread)
             saveTranscriptSnapshot(history, of: turn.thread)
             endParkedTurn(id, error: error, finalHistory: history)
             armIdleCompaction(turn.thread, history: history, completed: completed && error == nil,
                               provider: turn.model?.provider)
+            // As in the open thread, a turn that failed, stopped or left a message unsent pauses the queue.
+            if completed, error == nil, undelivered.isEmpty {
+                drainBackgroundQueue(turn.thread, history: history, delivery: turn.queueDelivery)
+            }
         case let .fatal(error):
             endParkedTurn(id, error: error)
         case .resumeCompactionDismissed:
             dismissResumeCompaction(for: turn.model?.provider)
-        case .sentAttachment, .compactionSkipped, .forked, .commitMessage, .reviewGuide, .pullRequestContent,
+        case .sentAttachment, .forked, .commitMessage, .reviewGuide, .pullRequestContent,
              .extensionStatus, .agentStatus, .statusDone:
             break
         }
@@ -5778,6 +5896,7 @@ final class WorkspaceModel: ObservableObject {
         cancelDelegationCalls(for: threadID)
         guard let turn = parkedTurns.removeValue(forKey: threadID) else { return }
         delegationBackgroundStarts.remove(threadID)
+        queueBackgroundStarts[threadID] = nil
         cancelAutomationCalls(for: threadID)
         if let error { failAutomation(turn.thread, message: error) }
         turn.worker.close()
@@ -8401,7 +8520,7 @@ extension WorkspaceModel {
         let worker = try conversationWorker(store, command: command)
         let turn = ParkedTurn(thread: key, worker: worker, model: command.config, permission: command.toolPermission, turnID: UUID(), phase: .connecting,
                               messages: [], partial: "", activity: "", approval: nil, question: nil,
-                              queueDelivery: .init(), supportsImages: false)
+                              queueDelivery: backgroundQueueDelivery(key), supportsImages: false)
         delegationBackgroundStarts.insert(key.threadID)
         installParkedTurn(turn)
         do { try worker.send(command) }
@@ -9023,13 +9142,15 @@ extension WorkspaceModel {
         }
     }
 
-    private func startBackgroundTurn(_ key: ThreadKey, command: OpenConversation, store: WorkspaceStore) throws {
+    private func startBackgroundTurn(_ key: ThreadKey, command: OpenConversation, store: WorkspaceStore,
+                                     queueDelivery: QueueDelivery? = nil) throws {
         // Only a compaction before the cache expires runs without showing as work.
         if !idleCompactionStarts.contains(key.threadID) { silentCompactionThreads.remove(key.threadID) }
         let worker = try conversationWorker(store, command: command)
         let turn = ParkedTurn(thread: key, worker: worker, model: command.config, permission: command.toolPermission, turnID: UUID(),
                               phase: .connecting, messages: [], partial: "", activity: "", approval: nil,
-                              question: nil, queueDelivery: .init(), supportsImages: false)
+                              question: nil, queueDelivery: queueDelivery ?? backgroundQueueDelivery(key),
+                              supportsImages: false)
         installParkedTurn(turn)
         do { try worker.send(command) }
         catch { endParkedTurn(key.threadID, error: error.localizedDescription) }
@@ -9378,16 +9499,7 @@ extension WorkspaceModel {
         let text = (thread.composerText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         parkedErrors[threadID] = nil
         do {
-            let settings = try modelSettings(for: thread, in: project).validated()
-            if settings.provider.isAgent {
-                if let reason = agentUnavailableReason(settings.provider) { throw WorkspaceError(reason) }
-            } else if let secret = try readCredential(settings.account) {
-                if !secret.isEmpty, text.contains(secret) {
-                    throw WorkspaceError("Enter your API key in Settings › Providers.")
-                }
-            } else if settings.provider.piProviderID == nil || !hasCredential(for: settings) {
-                throw WorkspaceError(settings.provider.missingCredentialMessage)
-            }
+            try checkBackgroundPrompt(text, on: modelSettings(for: thread, in: project).validated())
             let command = try openCommand(project: project, thread: thread, store: store)
             threadPanelPrompts[threadID] = text
             try savePullRequestThread(key) {
@@ -9401,6 +9513,20 @@ extension WorkspaceModel {
             parkedErrors[threadID] = error.localizedDescription
         }
         syncThreadPanel(threadID)
+    }
+
+    /// Throws why a message cannot go out in a background turn on `settings`, where no composer can ask: the agent
+    /// is unavailable, the provider has no key, or the message holds the key.
+    private func checkBackgroundPrompt(_ text: String, on settings: ModelSettings) throws {
+        if settings.provider.isAgent {
+            if let reason = agentUnavailableReason(settings.provider) { throw WorkspaceError(reason) }
+        } else if let secret = try readCredential(settings.account) {
+            if !secret.isEmpty, text.contains(secret) {
+                throw WorkspaceError("Enter your API key in Settings › Providers.")
+            }
+        } else if settings.provider.piProviderID == nil || !hasCredential(for: settings) {
+            throw WorkspaceError(settings.provider.missingCredentialMessage)
+        }
     }
 
     private func deliverParkedPanelPrompt(_ turn: ParkedTurn, history: [ChatMessage], supportsImages: Bool) {

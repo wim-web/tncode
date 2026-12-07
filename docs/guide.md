@@ -53,7 +53,7 @@ Choose **Add project** from a draft's project picker to register another folder.
 
 By default, Return sends a message. When Pi accepts steering during a turn, Return steers Pi and ⌘Return queues a follow-up. **Settings → Chat** lets you change the send shortcut and choose **Queue** or **Steer** as the usual follow-up action. Shift-Return inserts a new line.
 
-Queued messages wait at the end of the conversation. Use a queued message's **Send now**, edit or remove buttons. While a turn runs, the round send button steers or queues the typed message; hold ⌘ to take the other action. You can update a paused queue before signing in to the provider. **Stop** and relaunch leave outstanding messages paused until you send one or select **Resume thread**.
+Queued messages wait at the end of the conversation and go out in order as each turn ends, also after a compaction and while you work in another thread. Use a queued message's **Send now**, edit or remove buttons. While a turn runs, the round send button steers or queues the typed message; hold ⌘ to take the other action. You can update a paused queue before signing in to the provider. **Stop** and relaunch leave outstanding messages paused until you send one or select **Resume thread**.
 
 **Attach Files** accepts UTF-8 text files and PNG and JPEG images. You can paste an image or drop files onto the composer or a thread in the sidebar. Select an image thumbnail to preview it. For a local Pi model that accepts images, turn on **Image input** under **Settings → Providers → Local OpenAI-compatible → Runtime**.
 

@@ -664,6 +664,92 @@ final class QueuedMessageTests: XCTestCase {
         XCTAssertNil(model.unseenTurnEnd(of: fixture.thread))
     }
 
+    /// T3 Code sends a thread's queue wherever the user is: a turn that ends while another thread is open goes on to
+    /// the next queued message, each on a worker opened for it, until the queue is empty.
+    @MainActor
+    func testTheQueueGoesOnWhileAnotherThreadIsOpen() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let first = fixture.worker
+        let active = try first.start("Active", in: model)
+        fixture.append(["First", "Second"], in: model)
+        let ids = model.queuedMessages.map(\.id)
+        model.selectConversation(fixture.other, in: fixture.project)
+        let other = fixture.worker
+        other.emit(.ready([]))
+        first.finish(active)
+        XCTAssertTrue(first.closed)
+        let background = fixture.worker
+        XCTAssertFalse(background === other)
+        XCTAssertEqual(model.turnStatus(of: fixture.thread), .working)
+        background.emit(.ready([]))
+        XCTAssertEqual(background.prompts.map(\.text), ["First"])
+        XCTAssertEqual(background.prompts.map(\.queuedID), [ids[0]])
+        background.finish(try XCTUnwrap(background.prompts.first))
+
+        let last = fixture.worker
+        XCTAssertFalse(last === background)
+        last.emit(.ready([]))
+        XCTAssertEqual(last.prompts.map(\.text), ["Second"])
+        XCTAssertEqual(last.prompts.map(\.queuedID), [ids[1]])
+        last.finish(try XCTUnwrap(last.prompts.first))
+        XCTAssertTrue(fixture.worker === last)
+        XCTAssertNil(model.turnStatus(of: fixture.thread))
+        XCTAssertEqual(model.unseenTurnEnd(of: fixture.thread), .done)
+        XCTAssertEqual(model.conversation?.id, fixture.other)
+        let index = fixture.root.appendingPathComponent("workspace.json")
+        let saved = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: index))
+        XCTAssertNil(saved.activeProject?.conversations.first { $0.id == fixture.thread }?.queuedMessages)
+    }
+
+    /// The queue goes on in the background only where the open thread's would: a failure or Stop leaves it paused for
+    /// the thread, and opening the thread while a worker opens for the queue sends from the thread itself.
+    @MainActor
+    func testTheBackgroundQueueWaitsWhereTheOpenThreadWouldPause() throws {
+        for ending in ["failure", "stop"] {
+            let fixture = try QueueFixture()
+            defer { fixture.cleanUp() }
+            let model = fixture.open()
+            defer { model.shutdown() }
+            let first = fixture.worker
+            let active = try first.start("Active", in: model)
+            fixture.append(["Waiting"], in: model)
+            if ending == "stop" { model.cancel() }
+            model.selectConversation(fixture.other, in: fixture.project)
+            let other = fixture.worker
+            other.emit(.ready([]))
+            first.finish(active, error: ending == "failure" ? "The model request failed." : nil)
+            XCTAssertTrue(fixture.worker === other, ending)
+            model.selectConversation(fixture.thread, in: fixture.project)
+            fixture.worker.emit(.ready([ChatMessage(id: active.turnID.uuidString, role: .user, text: "Active")]))
+            XCTAssertTrue(model.queuePaused, ending)
+            XCTAssertEqual(model.queuedMessages.map(\.text), ["Waiting"], ending)
+            XCTAssertTrue(fixture.worker.prompts.isEmpty, ending)
+        }
+
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let first = fixture.worker
+        let active = try first.start("Active", in: model)
+        fixture.append(["Waiting"], in: model)
+        let id = try XCTUnwrap(model.queuedMessages.first?.id)
+        model.selectConversation(fixture.other, in: fixture.project)
+        fixture.worker.emit(.ready([]))
+        first.finish(active)
+        let background = fixture.worker
+        model.selectConversation(fixture.thread, in: fixture.project)
+        XCTAssertTrue(fixture.worker === background)
+        XCTAssertEqual(model.phase, .connecting)
+        background.emit(.ready([ChatMessage(id: active.turnID.uuidString, role: .user, text: "Active")]))
+        XCTAssertEqual(background.prompts.map(\.queuedID), [id])
+        XCTAssertEqual(model.phase, .running)
+        XCTAssertTrue(model.queuedMessages.isEmpty)
+    }
+
     /// A turn that finishes while another thread is open shows Done until its thread is opened.
     @MainActor
     func testATurnThatFinishesInTheBackgroundIsDoneUntilOpened() throws {

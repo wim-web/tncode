@@ -350,6 +350,151 @@ final class IdleCompactionTests: XCTestCase {
         }
     }
 
+    // MARK: Messages queued behind a compaction
+
+    /// The message that waits for the compaction before sending, and one queued behind it, go out once the compaction
+    /// ends while another thread is open: T3 Code sends a thread's queue wherever the user is.
+    func testMessagesQueuedBehindACompactionGoOutWhileAnotherThreadIsOpen() async throws {
+        let fixture = try IdleCompactionFixture(threads: 2)
+        defer { fixture.cleanUp() }
+        var clock = start
+        let model = fixture.open(now: { clock })
+        model.connect()
+        let worker = fixture.workers[0]
+        let earlier = [ChatMessage(id: "u1", role: .user, text: "Hello"), ChatMessage(id: "a1", role: .assistant, text: "Hi")]
+        worker.emit(.ready(earlier))
+        worker.emit(.contextUsage(ThreadContextUsage(usedTokens: 250_000, maxTokens: 1_000_000, promptCacheTtlMs: 300_000)))
+        clock = clock.addingTimeInterval(3_600)
+        model.draft = "Continue"
+        model.send()
+        let compaction = try XCTUnwrap(worker.prompts.last)
+        XCTAssertEqual(compaction.idleCompaction, .onReturn)
+        let compacted = earlier + [ChatMessage(id: "c1", role: .user, text: "/compact", idleCompaction: .onReturn)]
+        worker.emit(.history(compacted))
+        worker.emit(.inputMode(turnID: compaction.turnID, .compacting))
+        model.draft = "And this"
+        model.queueDraft()
+        let queued = model.queuedMessages
+        XCTAssertEqual(queued.map(\.text), ["Continue", "And this"])
+
+        model.selectConversation(fixture.threads[1], in: fixture.project)
+        fixture.workers[1].emit(.ready([]))
+        worker.emit(.finished(turnID: compaction.turnID, compacted, error: nil))
+        XCTAssertTrue(worker.closed)
+        // A worker opens the thread again and sends the message that waited for the compaction.
+        XCTAssertEqual(fixture.workers.count, 3)
+        let next = fixture.workers[2]
+        XCTAssertEqual(next.open?.threadID, fixture.threads[0].uuidString)
+        XCTAssertEqual(model.turnStatus(of: fixture.threads[0]), .working)
+        next.emit(.ready(compacted))
+        let sent = try XCTUnwrap(next.prompts.last)
+        XCTAssertEqual(sent.text, "Continue")
+        XCTAssertEqual(sent.queuedID, queued[0].id)
+        XCTAssertNil(sent.idleCompaction)
+        let answered = compacted + [ChatMessage(id: "u2", role: .user, text: "Continue", queuedID: queued[0].id),
+                                    ChatMessage(id: "a2", role: .assistant, text: "Sure")]
+        next.emit(.finished(turnID: sent.turnID, answered, error: nil))
+
+        // Then the one queued behind it, and nothing after that.
+        XCTAssertEqual(fixture.workers.count, 4)
+        let last = fixture.workers[3]
+        last.emit(.ready(answered))
+        let second = try XCTUnwrap(last.prompts.last)
+        XCTAssertEqual(second.text, "And this")
+        XCTAssertEqual(second.queuedID, queued[1].id)
+        last.emit(.finished(turnID: second.turnID, answered + [
+            ChatMessage(id: "u3", role: .user, text: "And this", queuedID: queued[1].id),
+        ], error: nil))
+        XCTAssertEqual(fixture.workers.count, 4)
+        XCTAssertNil(model.turnStatus(of: fixture.threads[0]))
+        XCTAssertEqual(model.unseenTurnEnd(of: fixture.threads[0]), .done)
+        XCTAssertEqual(model.conversation?.id, fixture.threads[1])
+        let projects = try XCTUnwrap(fixture.savedWorkspace()?["projects"] as? [[String: Any]])
+        let threads = try XCTUnwrap(projects.first?["conversations"] as? [[String: Any]])
+        let thread = try XCTUnwrap(threads.first { $0["id"] as? String == fixture.threads[0].uuidString })
+        XCTAssertNil(thread["queuedMessages"])
+        _ = model.terminate()
+    }
+
+    /// A compaction the app starts on its own leaves no paused queue behind: what the user queues while it runs goes
+    /// out after it, whether the thread was open when it started or opened while it ran.
+    func testAMessageQueuedWhileTheAppCompactsGoesOutAfterIt() async throws {
+        // The thread was left and opened again, so its queue starts paused, before the compaction starts in it.
+        do {
+            let fixture = try IdleCompactionFixture(defaultMode: "beforeCacheExpires", threads: 2)
+            defer { fixture.cleanUp() }
+            var clock = start
+            let model = fixture.open(now: { clock })
+            model.connect()
+            let worker = fixture.workers[0]
+            worker.emit(.ready([]))
+            model.draft = "Hello"
+            model.send()
+            let first = try XCTUnwrap(worker.prompts.last)
+            // The cache ends just past the two-minute lead, so the compaction waits a moment.
+            worker.emit(.contextUsage(ThreadContextUsage(usedTokens: 250_000, promptCacheTtlMs: 300_000,
+                                                         promptCacheExpiresAt: Int(clock.addingTimeInterval(120.2).timeIntervalSince1970 * 1000))))
+            let earlier = [ChatMessage(id: "u1", role: .user, text: "Hello"), ChatMessage(id: "a1", role: .assistant, text: "Hi")]
+            worker.emit(.finished(turnID: first.turnID, earlier, error: nil))
+            model.selectConversation(fixture.threads[1], in: fixture.project)
+            fixture.workers[1].emit(.ready([]))
+            model.selectConversation(fixture.threads[0], in: fixture.project)
+            let reopened = try XCTUnwrap(fixture.workers.last)
+            reopened.emit(.ready(earlier))
+            XCTAssertTrue(model.queuePaused)
+            clock = clock.addingTimeInterval(1)
+            try await until { reopened.prompts.count == 1 }
+            let compaction = try XCTUnwrap(reopened.prompts.last)
+            XCTAssertEqual(compaction.idleCompaction, .beforeCacheExpires)
+            model.draft = "After the compaction"
+            model.queueDraft()
+            reopened.emit(.finished(turnID: compaction.turnID, earlier + [
+                ChatMessage(id: "c1", role: .user, text: "/compact", idleCompaction: .beforeCacheExpires),
+            ], error: nil))
+            XCTAssertEqual(reopened.prompts.last?.text, "After the compaction")
+            XCTAssertNotNil(reopened.prompts.last?.queuedID)
+            _ = model.terminate()
+        }
+        // The thread compacts in the background, and the user opens it while it does.
+        do {
+            let fixture = try IdleCompactionFixture(defaultMode: "beforeCacheExpires", threads: 2)
+            defer { fixture.cleanUp() }
+            let clock = start
+            let model = fixture.open(now: { clock })
+            model.connect()
+            let first = fixture.workers[0]
+            first.emit(.ready([]))
+            model.draft = "Hello"
+            model.send()
+            let prompt = try XCTUnwrap(first.prompts.last)
+            first.emit(.history([ChatMessage(id: "u1", role: .user, text: "Hello")]))
+            model.selectConversation(fixture.threads[1], in: fixture.project)
+            fixture.workers[1].emit(.ready([]))
+            first.emit(.contextUsage(ThreadContextUsage(usedTokens: 250_000, promptCacheTtlMs: 300_000,
+                                                        promptCacheExpiresAt: Int(clock.addingTimeInterval(60).timeIntervalSince1970 * 1000))))
+            first.emit(.finished(turnID: prompt.turnID, [
+                ChatMessage(id: "u1", role: .user, text: "Hello"), ChatMessage(id: "a1", role: .assistant, text: "Hi"),
+            ], error: nil))
+            try await until { fixture.workers.count == 3 }
+            let background = fixture.workers[2]
+            background.emit(.ready([]))
+            let compaction = try XCTUnwrap(background.prompts.last)
+            XCTAssertEqual(compaction.text, "/compact")
+
+            model.selectConversation(fixture.threads[0], in: fixture.project)
+            XCTAssertEqual(model.phase, .running)
+            XCTAssertFalse(model.queuePaused)
+            model.draft = "After the compaction"
+            model.queueDraft()
+            background.emit(.finished(turnID: compaction.turnID, [
+                ChatMessage(id: "c1", role: .user, text: "/compact", idleCompaction: .beforeCacheExpires),
+            ], error: nil))
+            XCTAssertEqual(background.prompts.last?.text, "After the compaction")
+            XCTAssertNotNil(background.prompts.last?.queuedID)
+            _ = model.terminate()
+        }
+    }
+
     private func until(_ condition: () -> Bool) async throws {
         for _ in 0..<200 {
             if condition() { return }
