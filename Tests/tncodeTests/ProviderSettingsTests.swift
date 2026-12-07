@@ -37,6 +37,8 @@ final class ProviderSettingsTests: XCTestCase {
     func testCustomModelsJoinThePickerAndDisabledInstancesLeaveIt() throws {
         let (model, root) = try makeModel(Workspace(model: .chatGPT, welcomeCompleted: true))
         defer { try? FileManager.default.removeItem(at: root) }
+        try model.addPiProvider(.anthropic)
+        try model.addPiProvider(.local)
         try model.updateProviderPreferences(.anthropic) {
             $0.customModels = ["claude-custom"]
             $0.displayName = "Work Anthropic"
@@ -71,6 +73,11 @@ final class ProviderSettingsTests: XCTestCase {
         let (model, root) = try makeModel(Workspace(projects: [project], model: saved, welcomeCompleted: true))
         defer { try? FileManager.default.removeItem(at: root) }
         XCTAssertEqual(model.effectiveModel, saved)
+        // Only the rows in Settings › Providers stand in: the default's, then those added.
+        XCTAssertEqual(model.piInstances, [.openai])
+        try model.addPiProvider(.anthropic)
+        try model.addPiProvider(.piCodex)
+        XCTAssertEqual(model.piInstances, [.openai, .anthropic, .piCodex])
 
         // The Anthropic key is the first provider that is ready.
         try model.updateProviderPreferences(.openai) { $0.enabled = false }
@@ -94,7 +101,7 @@ final class ProviderSettingsTests: XCTestCase {
         XCTAssertEqual(model.effectiveModel, ModelSettings(provider: .piCodex, model: "gpt-visible"))
 
         // With every provider off, the saved choice stays as it is.
-        for provider in Provider.instanceOrder { try model.updateProviderPreferences(provider) { $0.enabled = false } }
+        for provider in model.instanceOrder { try model.updateProviderPreferences(provider) { $0.enabled = false } }
         XCTAssertEqual(model.effectiveModel, saved)
 
         // Turning its provider back on restores the saved choice.
@@ -121,6 +128,7 @@ final class ProviderSettingsTests: XCTestCase {
                                    credentialExists: { $0 == Provider.anthropic.rawValue },
                                    readCredential: { _ in nil }, makeProcess: { _, _ in worker })
         XCTAssertNil(model.startupFailure)
+        try model.addPiProvider(.anthropic)
         model.connect()
         XCTAssertEqual(worker.opened.last??.provider, .openai)
 
@@ -205,8 +213,8 @@ final class ProviderSettingsTests: XCTestCase {
     func testChatGPTHasOneEntry() throws {
         let (model, root) = try makeModel(Workspace(model: .chatGPT, welcomeCompleted: true))
         defer { try? FileManager.default.removeItem(at: root) }
-        XCTAssertEqual(Provider.instanceOrder, [.codex, .claude, .copilot, .piCodex, .piAnthropic, .piCopilot, .openai,
-                                                .anthropic, .local])
+        XCTAssertEqual(Array(model.instanceOrder.prefix(3)), [.codex, .claude, .copilot])
+        XCTAssertFalse(model.instanceOrder.contains(.piOpenAI))
         let agent = root.appendingPathComponent("pi")
         try FileManager.default.createDirectory(at: agent, withIntermediateDirectories: true)
         let login = #"{"type":"oauth","access":"a","refresh":"r","expires":1}"#
@@ -214,9 +222,13 @@ final class ProviderSettingsTests: XCTestCase {
             .write(to: agent.appendingPathComponent("auth.json"))
         XCTAssertEqual(Set(model.piLogins.profiles().map(\.provider)), [.piCodex, .piOpenAI, .piAnthropic])
 
+        // A saved sign-in joins the pickers once its provider is listed in Settings › Providers.
+        XCTAssertFalse(model.defaultModelOptions(current: .chatGPT).contains { $0.settings.provider == .piAnthropic })
+        try model.addPiProvider(.piAnthropic)
         let offered = Set(model.defaultModelOptions(current: .chatGPT).map(\.settings.provider))
         XCTAssertTrue(offered.contains(.piCodex))
         XCTAssertTrue(offered.contains(.piAnthropic))
+        XCTAssertTrue(model.composerModelOptions().contains { $0.settings.provider == .piAnthropic })
         XCTAssertFalse(offered.contains(.piOpenAI))
         XCTAssertFalse(model.composerModelOptions().contains { $0.settings.provider.isRetired })
         // A default saved with Pi's second ChatGPT sign-in keeps running on it.

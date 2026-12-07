@@ -3,19 +3,26 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 
-const providers = new Map([
-  ["openai-codex", {
-    load: async () => (await import("@earendil-works/pi-ai/providers/openai-codex")).openaiCodexProvider(),
-    code: "device_code",
-  }],
-  ["anthropic", {
-    load: async () => (await import("@earendil-works/pi-ai/providers/anthropic")).anthropicProvider(),
-    code: "copy_code",
-  }],
-  ["github-copilot", {
-    load: async () => (await import("@earendil-works/pi-ai/providers/github-copilot")).githubCopilotProvider(),
-  }],
-]);
+// Pi's own choice between its browser callback and a code the user copies, answered from the app's button.
+const codeMethods = new Map([["openai-codex", "device_code"], ["anthropic", "copy_code"]]);
+const providerID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+async function builtinProvider(id) {
+  if (typeof id !== "string" || !providerID.test(id)) return;
+  const { builtinProviders } = await import("@earendil-works/pi-ai/providers/all");
+  return builtinProviders().find((provider) => provider.id === id);
+}
+
+function apiKeyCredential(credential) {
+  if (credential?.type !== "api_key") return;
+  const { key, env } = credential;
+  if (key !== undefined && (typeof key !== "string" || !key)) return;
+  if (env !== undefined && (!env || typeof env !== "object" || Array.isArray(env) ||
+      Object.entries(env).some(([name, value]) => !/^[A-Z][A-Z0-9_]{0,127}$/.test(name) || typeof value !== "string"))) return;
+  // Amazon Bedrock's "Existing AWS credential chain" saves neither: Pi resolves the AWS chain when it runs.
+  return { key, env };
+}
+
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const controller = new AbortController();
 const { signal } = controller;
@@ -73,6 +80,16 @@ function present(prompt) {
 function notify(event) {
   signal.throwIfAborted();
   switch (event.type) {
+    case "info": {
+      const links = event.links?.flatMap(({ url, label }) => {
+        try {
+          const link = new URL(url);
+          return link.protocol === "https:" && !link.username && !link.password ? [{ url: link.href, label }] : [];
+        } catch { return []; }
+      });
+      emit("info", { message: event.message, links: links?.length ? links : undefined });
+      break;
+    }
     case "auth_url":
       emit("browser", { url: event.url });
       break;
@@ -91,12 +108,17 @@ function notify(event) {
   }
 }
 
-async function login({ provider, method }) {
-  const entry = providers.get(provider);
-  if (!entry) return finish("unsupported_provider");
-  if (method !== undefined && method !== "browser" && (method !== "code" || !entry.code)) {
+async function login({ provider: id, method, auth = "oauth" }) {
+  if (auth !== "oauth" && auth !== "apiKey") return finish("invalid_request");
+  const provider = await builtinProvider(id);
+  const code = auth === "oauth" ? codeMethods.get(id) : undefined;
+  if (!(auth === "oauth" ? provider?.auth?.oauth?.login : provider?.auth?.apiKey?.login)) {
+    return finish("unsupported_provider");
+  }
+  if (method !== undefined && (auth !== "oauth" || (method !== "browser" && (method !== "code" || !code)))) {
     return finish("invalid_request");
   }
+  if (auth === "apiKey") return apiKeyLogin(provider);
   const loginDir = process.env.TNCODE_LOGIN_DIR;
   if (!loginDir || !isAbsolute(loginDir)) return finish("missing_login_directory");
   const authPath = join(loginDir, "auth.json");
@@ -107,10 +129,9 @@ async function login({ provider, method }) {
     process.env.PI_OAUTH_CALLBACK_HOST = "127.0.0.1";
     // Pi 1.6.1 keeps its file backend internal to the coding-agent package.
     const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
-    const [{ createModels }, { FileAuthStorageBackend }, sdkProvider] = await Promise.all([
+    const [{ createModels }, { FileAuthStorageBackend }] = await Promise.all([
       import("@earendil-works/pi-ai/models"),
       import(new URL("./core/auth-storage.js", sdk)),
-      entry.load(),
     ]);
     const models = createModels({
       credentials: {
@@ -138,14 +159,14 @@ async function login({ provider, method }) {
         },
       },
     });
-    models.setProvider(sdkProvider);
-    await models.login(provider, "oauth", {
+    models.setProvider(provider);
+    await models.login(id, "oauth", {
       signal,
       async prompt(prompt) {
         signal.throwIfAborted();
-        if (entry.code && prompt.type === "select" && prompt.options.length === 2 &&
-            prompt.options.some(({ id }) => id === "browser") && prompt.options.some(({ id }) => id === entry.code)) {
-          return method === "code" ? entry.code : "browser";
+        if (code && prompt.type === "select" && prompt.options.length === 2 &&
+            prompt.options.some(({ id }) => id === "browser") && prompt.options.some(({ id }) => id === code)) {
+          return method === "code" ? code : "browser";
         }
         return present(prompt);
       },
@@ -155,6 +176,37 @@ async function login({ provider, method }) {
   } catch (error) {
     const busy = error?.code === "EADDRINUSE" || /^Port \d+ is in use\b/.test(error?.message ?? "");
     finish(signal.aborted ? "cancelled" : storeFailed ? "credential_store_failed" : busy ? "callback_unavailable" : "login_failed");
+  }
+}
+
+// Pi's API-key entry asks what the provider needs (a key, or for Amazon Bedrock and others a profile or account
+// fields). The app keeps the result in the Keychain, so it goes back over IPC instead of into Pi's auth file.
+async function apiKeyLogin(provider) {
+  try {
+    const { createModels } = await import("@earendil-works/pi-ai/models");
+    const models = createModels({
+      credentials: {
+        async modify(_id, update) {
+          const credential = apiKeyCredential(await update());
+          if (!credential) throw new Error("Invalid API key credential");
+          signal.throwIfAborted();
+          emit("credential", credential);
+          return { type: "api_key", ...credential };
+        },
+      },
+    });
+    models.setProvider(provider);
+    await models.login(provider.id, "api_key", {
+      signal,
+      async prompt(prompt) {
+        signal.throwIfAborted();
+        return present(prompt);
+      },
+      notify,
+    });
+    finish();
+  } catch {
+    finish(signal.aborted ? "cancelled" : "login_failed");
   }
 }
 

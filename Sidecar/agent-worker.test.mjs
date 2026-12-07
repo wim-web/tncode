@@ -595,6 +595,23 @@ test("an agent's skills reach the composer, and only the user's own words name t
   assert.equal((await worker.next((event) => event.type === "finished")).messages.at(-1).text, "typed=mentions $review");
 });
 
+test("an agent's own commands reach the composer, and OpenCode's server settings reach the agent", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID().toUpperCase(), {
+    config: { provider: "opencode", model: "gpt-commands" },
+    runtime: { binaryPath: "", serverUrl: " http://127.0.0.1:4096 ", serverPassword: " secret " },
+  }));
+  const ready = await worker.next((event) => event.type === "ready");
+  assert.deepEqual(ready.commands, [
+    { name: "compact", source: "builtin" }, { name: "init", source: "prompt", description: "guided setup" },
+  ]);
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "server" });
+  assert.deepEqual(JSON.parse((await worker.next((event) => event.type === "finished")).messages.at(-1).text),
+    { serverUrl: "http://127.0.0.1:4096", serverPassword: " secret " });
+});
+
 test("a folder with Pi's history does not open on an agent", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -665,7 +682,7 @@ test("agent-status reports each agent's program and leaves out what the app does
 test("native agent workers pass PR tool calls to the owning app turn", { timeout: 15_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  for (const provider of ["codex", "claude", "copilot"]) {
+  for (const provider of ["codex", "claude", "copilot", "opencode"]) {
     const worker = startWorker(t, home);
     const threadID = randomUUID();
     const turnID = randomUUID();

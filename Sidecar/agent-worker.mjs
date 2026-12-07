@@ -19,9 +19,9 @@ import { createThreadReader, promptHandoff, threadContextNote, withInlineContext
 import { toolPermissions } from "./tool-approval.mjs";
 import { createWorkerOutput } from "./worker-output.mjs";
 
-// One thread on an agent's own program (Codex app-server, Claude Code, GitHub Copilot over ACP), as T3 Code runs each
-// provider. It speaks the same lines with the app as worker.mjs does for Pi, keeps tncode's own history of the thread
-// (agent-transcript.mjs) and hands the agent tncode's MCP server.
+// One thread on an agent's own program (Codex app-server, Claude Code, GitHub Copilot over ACP, OpenCode's server), as
+// T3 Code runs each provider. It speaks the same lines with the app as worker.mjs does for Pi, keeps tncode's own
+// history of the thread (agent-transcript.mjs) and hands the agent tncode's MCP server.
 //
 // An adapter module exports `open(options)` returning an AgentSession:
 //   options.cwd         the thread's folder
@@ -32,10 +32,11 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   options.permission  "supervised" | "autoAcceptEdits" | "auto" | "fullAccess" (T3 Code's runtime modes)
 //   options.session     the agent's own session id saved for this thread, or undefined for a new thread
 //   options.mcp         tncode's MCP server entry: { name: "tncode", type: "http", url, headers: { Authorization } }
-//   options.runtime     { binaryPath?, launchArgs?, home?, autoCompactWindow?, idleCompaction?, env } from Settings ›
-//                       Providers; env is the agent's environment, autoCompactWindow is Claude's "Auto-compact after",
-//                       and idleCompaction is Claude's "Compact idle threads" resolved against the default
-//                       (onReturn, beforeCacheExpires or off)
+//   options.runtime     { binaryPath?, launchArgs?, home?, autoCompactWindow?, idleCompaction?, serverUrl?,
+//                       serverPassword?, env } from Settings › Providers; env is the agent's environment,
+//                       autoCompactWindow is Claude's "Auto-compact after", idleCompaction is Claude's "Compact idle
+//                       threads" resolved against the default (onReturn, beforeCacheExpires or off), and serverUrl and
+//                       serverPassword are OpenCode's server to attach to instead of starting one
 //   options.contextWindows  { [model]: tokens }: the windows this agent reported for models earlier in the app's run,
 //                       which Claude reads for a model outside its catalog until it reports one again
 //   options.host        { saveSession(id), approve({ tool, details, title? }) → Promise<boolean>,
@@ -58,6 +59,7 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   supportsImages      whether turns accept PNG and JPEG images
 //   skills?             the agent's skills for the folder: [{ name, path?, description?, shortDescription?, scope?,
 //                       enabled?, userInvocable? }], for the composer's `$` and `/` menus
+//   commands?           the agent's own slash commands: [{ name, description?, builtin? }], for the `/` menu
 //   turn({ text, images, mentions, onText, onActivity, signal }) → Promise<{ text, progress?, error? }>
 //                       images are [{ mimeType, data (base64) }]; mentions is { from, to }, the part of `text` the
 //                       user typed, where `$name` names a skill; onText(reply so far); onActivity(short label).
@@ -82,6 +84,7 @@ const adapters = {
   codex: "./codex-agent.mjs",
   claude: "./claude-agent.mjs",
   copilot: "./copilot-agent.mjs",
+  opencode: "./opencode-agent.mjs",
 };
 
 const write = process.stdout.write.bind(process.stdout);
@@ -247,6 +250,7 @@ async function open(command) {
       autoCompactWindow: typeof runtime?.autoCompactWindow === "string" && runtime.autoCompactWindow.trim()
         ? runtime.autoCompactWindow.trim() : undefined,
       idleCompaction: idleCompactionModes.includes(runtime?.idleCompaction) ? runtime.idleCompaction : undefined,
+      ...serverSettings(runtime),
       env: process.env,
     },
     contextWindows: reportedContextWindows(command.contextWindows),
@@ -298,7 +302,7 @@ async function open(command) {
   agent = session;
   emit({
     type: "ready", messages: transcript.history(), supportsImages: agent.supportsImages === true,
-    commands: skillCommands(agent.skills),
+    commands: [...agentCommands(agent.commands), ...skillCommands(agent.skills)],
   });
 }
 
@@ -348,6 +352,22 @@ function skillCommands(skills) {
   });
 }
 
+/**
+ * The agent's own slash commands for the composer's `/` menu, such as OpenCode's (T3 Code's provider slash commands):
+ * /compact as the built-in, the rest as provider commands sent as typed.
+ */
+function agentCommands(commands) {
+  const seen = new Set();
+  return (Array.isArray(commands) ? commands : []).flatMap((command) => {
+    const name = typeof command?.name === "string" ? command.name.trim() : "";
+    if (!name || /\s/.test(name) || seen.has(name.toLowerCase())) return [];
+    seen.add(name.toLowerCase());
+    const description = typeof command.description === "string" && command.description.trim()
+      ? command.description.trim() : undefined;
+    return [{ name, source: command.builtin === true ? "builtin" : "prompt", ...(description && { description }) }];
+  });
+}
+
 const subagentTextLimit = 100_000;
 // T3 Code's IDLE_COMPACTION_MODES, and why it sends a `/compact` on its own (OrchestrationV2IdleCompaction).
 const idleCompactionModes = ["onReturn", "beforeCacheExpires", "off"];
@@ -369,6 +389,15 @@ function subagentUpdate(state) {
     if (Number.isFinite(state[key]) && state[key] > 0) update[key] = state[key];
   }
   return update;
+}
+
+/** OpenCode's Server URL and Server password, for a server the agent attaches to instead of starting one. */
+function serverSettings(runtime) {
+  const serverUrl = typeof runtime?.serverUrl === "string" && runtime.serverUrl.trim()
+    ? runtime.serverUrl.trim() : undefined;
+  const serverPassword = typeof runtime?.serverPassword === "string" && runtime.serverPassword
+    ? runtime.serverPassword : undefined;
+  return { ...(serverUrl && { serverUrl }), ...(serverPassword && { serverPassword }) };
 }
 
 /** The model options in the thread's settings: string and boolean values by option id. */
@@ -401,6 +430,7 @@ async function generateTextResponse(command) {
     runtime: {
       binaryPath: typeof runtime?.binaryPath === "string" && runtime.binaryPath.trim() ? runtime.binaryPath.trim() : undefined,
       home: typeof runtime?.home === "string" && runtime.home.trim() ? runtime.home.trim() : undefined,
+      ...serverSettings(runtime),
       env: process.env,
     },
     cwd: process.cwd(),

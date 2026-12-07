@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// Provider logos from T3 Code, drawn from their SVG paths: Icons.tsx `OpenAI`, `ClaudeAI` and
-/// `AnthropicIcon`, and the GitHub mark of source-control-github.
+/// `AnthropicIcon`, the GitHub mark of source-control-github, and provider-opencode's icon.
 enum ProviderLogo {
-    case openAI, claude, anthropic, gitHub
+    case openAI, claude, anthropic, gitHub, openCode
 
     fileprivate var viewBox: CGRect {
         switch self {
@@ -11,6 +11,7 @@ enum ProviderLogo {
         case .claude: CGRect(x: 0, y: 0, width: 256, height: 257)
         case .anthropic: CGRect(x: 0, y: 0, width: 24, height: 24)
         case .gitHub: CGRect(x: 0, y: 0, width: 16, height: 16)
+        case .openCode: CGRect(x: 0, y: 0, width: 32, height: 40)
         }
     }
 
@@ -21,13 +22,22 @@ enum ProviderLogo {
         case .claude: Self.claudeOutline
         case .anthropic: Self.anthropicOutline
         case .gitHub: Self.gitHubOutline
+        case .openCode: Self.openCodeOutline
         }
     }
+
+    /// A second, muted part of the logo: OpenCode's inner square, which T3 Code fills a lighter shade of its mark.
+    fileprivate var inset: Path? { self == .openCode ? Self.openCodeInset : nil }
+
 
     private static let openAIOutline = SVGPathData.parse(openAIPath)
     private static let claudeOutline = SVGPathData.parse(claudePath)
     private static let anthropicOutline = SVGPathData.parse(anthropicPath)
     private static let gitHubOutline = SVGPathData.parse(gitHubPath)
+    private static let openCodeOutline = SVGPathData.parse("M24 8H8V32H24V8ZM32 40H0V0H32V40Z")
+    private static let openCodeInset = SVGPathData.parse("M24 32H8V16H24V32Z")
+
+    var hasInset: Bool { inset != nil }
 
     /// Claude keeps its own color, as in T3 Code; the other marks take the text color.
     var brandColor: Color? { self == .claude ? Color(red: 0xd9 / 255, green: 0x77 / 255, blue: 0x57 / 255) : nil }
@@ -39,21 +49,30 @@ enum ProviderLogo {
 }
 
 extension Provider {
-    /// The instance's logo. The local endpoint has no brand (see `ProviderLogoMark`).
+    /// The instance's logo. The local endpoint and Pi's other providers have none (see `ProviderLogoMark`).
     var logo: ProviderLogo? {
         switch self {
         case .codex, .openai, .piOpenAI, .piCodex: .openAI
         case .claude, .piAnthropic: .claude
         case .anthropic: .anthropic
         case .copilot, .piCopilot: .gitHub
-        case .local: nil
+        case .opencode: .openCode
+        default: nil
         }
+    }
+
+    /// The letter on a Pi provider's tile without a logo: its name's initial, as T3 Code marks a custom provider.
+    var logoInitial: String? {
+        guard let id = piCatalogID else { return nil }
+        let name = PiCatalog.current.provider(id)?.name ?? id
+        return name.first.map { String($0).uppercased() }
     }
 }
 
 /// A provider's logo in its brand color or the current foreground style. The local endpoint has no brand:
 /// like T3 Code's custom endpoint icon, a bordered tile marked with the protocol it speaks, OpenAI's.
-/// (T3 Code puts the name's initial in the tile; the Japanese name's ロ would read as an empty box.)
+/// (T3 Code puts the name's initial in the tile; the Japanese name's ロ would read as an empty box.) Pi's other
+/// providers get that tile with their English name's initial.
 struct ProviderLogoMark: View {
     let provider: Provider
     @Environment(\.colorScheme) private var colorScheme
@@ -64,6 +83,11 @@ struct ProviderLogoMark: View {
             let shape = ProviderLogoShape(logo: logo)
             if let color = logo.brandColor {
                 shape.fill(color, style: FillStyle(eoFill: true))
+            } else if logo.hasInset {
+                ZStack {
+                    ProviderLogoShape(logo: logo, part: .inset).fill(.foreground.opacity(0.22))
+                    shape.fill(.foreground, style: FillStyle(eoFill: true))
+                }
             } else {
                 shape.fill(.foreground, style: FillStyle(eoFill: true))
             }
@@ -71,12 +95,20 @@ struct ProviderLogoMark: View {
             let palette = T3Palette(colorScheme, t3Themes)
             GeometryReader { geometry in
                 let radius = min(6, geometry.size.width * 0.3)
-                ProviderLogoShape(logo: .openAI)
-                    .fill(.foreground, style: FillStyle(eoFill: true))
-                    .padding(geometry.size.width * 0.22)
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .background(palette.card, in: RoundedRectangle(cornerRadius: radius))
-                    .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(palette.border) }
+                Group {
+                    if let initial = provider.logoInitial {
+                        Text(verbatim: initial)
+                            .t3Font(size: max(7, geometry.size.width * 0.55), weight: .semibold)
+                            .minimumScaleFactor(0.5)
+                    } else {
+                        ProviderLogoShape(logo: .openAI)
+                            .fill(.foreground, style: FillStyle(eoFill: true))
+                            .padding(geometry.size.width * 0.22)
+                    }
+                }
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .background(palette.card, in: RoundedRectangle(cornerRadius: radius))
+                .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(palette.border) }
             }
         }
     }
@@ -84,13 +116,17 @@ struct ProviderLogoMark: View {
 
 /// The logo in the current text color, filled even-odd, scaled into its frame.
 struct ProviderLogoShape: Shape {
+    enum Part { case outline, inset }
+
     let logo: ProviderLogo
+    var part = Part.outline
 
     func path(in rect: CGRect) -> Path {
         let box = logo.viewBox
         let scale = min(rect.width / box.width, rect.height / box.height)
         let offset = CGPoint(x: rect.midX - box.width * scale / 2, y: rect.midY - box.height * scale / 2)
-        return logo.outline.applying(CGAffineTransform(translationX: -box.minX, y: -box.minY)
+        let path = part == .inset ? logo.inset ?? Path() : logo.outline
+        return path.applying(CGAffineTransform(translationX: -box.minX, y: -box.minY)
             .concatenating(CGAffineTransform(scaleX: scale, y: scale))
             .concatenating(CGAffineTransform(translationX: offset.x, y: offset.y)))
     }

@@ -10,11 +10,12 @@ enum ProviderAuthKind: Equatable {
 }
 
 extension Provider {
-    /// Settings → Providers lists, under their own headings, the agents that run on their own program, then one
-    /// instance per account kind Pi can use. The model picker's rail keeps the same two groups.
-    static let agentInstances: [Provider] = [.codex, .claude, .copilot]
-    static let piInstances: [Provider] = [.piCodex, .piAnthropic, .piCopilot, .openai, .anthropic, .local]
-    static let instanceOrder: [Provider] = agentInstances + piInstances
+    /// Settings → Providers lists, under their own headings, the agents that run on their own program, then the Pi
+    /// providers added from Pi's catalog (`WorkspaceModel.piInstances`). The model picker's rail keeps the same groups.
+    static let agentInstances: [Provider] = agents
+    /// The Pi rows tncode listed before any Pi provider could be added. The first launch with the catalog keeps those
+    /// that were set up or in use.
+    static let legacyPiInstances: [Provider] = [.piCodex, .piAnthropic, .piCopilot, .openai, .anthropic, .local]
 
     /// The instance's name outside the Providers list, where Pi's sign-ins sit beside the agents of the same name:
     /// Pi's ChatGPT, Claude and GitHub Copilot say they run on Pi. A display name from Settings stays as typed.
@@ -29,12 +30,16 @@ extension Provider {
     var isRetired: Bool { self == .piOpenAI }
 
     var authKind: ProviderAuthKind {
-        switch self {
-        case .codex, .claude, .copilot: .agentCLI
-        case .openai, .anthropic: .apiKey
-        case .local: .customEndpoint
-        default: .piSignIn
-        }
+        if isAgent { return .agentCLI }
+        if self == .local { return .customEndpoint }
+        return piProviderID == nil ? .apiKey : .piSignIn
+    }
+
+    /// Whether Pi's API-key entry for this instance asks for only a key, which the key field takes. Amazon Bedrock,
+    /// Google Vertex and others run Pi's own questions instead.
+    var asksOnlyForKey: Bool {
+        guard authKind == .apiKey, let id = piAPIKeyProviderID else { return false }
+        return PiCatalog.current.provider(id)?.apiKey?.keyOnly ?? true
     }
 
     /// The account a sign-in instance uses, as T3 Code names an auth method.
@@ -42,7 +47,8 @@ extension Provider {
         switch self {
         case .piAnthropic, .anthropic: "Claude"
         case .piCopilot: "GitHub Copilot"
-        default: "ChatGPT"
+        case .piCodex, .piOpenAI, .openai: "ChatGPT"
+        default: label
         }
     }
 
@@ -77,6 +83,9 @@ struct ProviderPreferences: Codable, Equatable {
     /// (CODEX_HOME or CLAUDE_CONFIG_DIR). Its Launch arguments are `launchArgs`.
     var binaryPath: String?
     var homePath: String?
+    /// OpenCode's "Server URL": a running OpenCode server to use instead of one tncode starts. Its "Server password"
+    /// is in the Keychain (`AgentRuntime.serverPasswordAccount`).
+    var serverUrl: String?
     /// Claude's "Auto-compact after": the window Claude Code compacts at, 100,000 to 1,000,000 tokens, as T3 Code's
     /// Claude `autoCompactWindow` setting. Unset leaves the choice to Claude.
     var autoCompactWindow: String?
@@ -95,17 +104,17 @@ struct ProviderPreferences: Codable, Equatable {
 
     /// Values a reset returns to: everything except the switch.
     var withoutCustomizations: ProviderPreferences { ProviderPreferences(enabled: enabled) }
-    var isCustomized: Bool { withoutCustomizations != ProviderPreferences() }
+    var isCustomized: Bool { self != withoutCustomizations }
 
-    /// Keeps the stored form small: empty strings and lists are not saved.
-    var normalized: ProviderPreferences {
+    /// Keeps the stored form small: empty strings and lists are not saved, nor a switch in its default position.
+    func normalized(enabledByDefault: Bool) -> ProviderPreferences {
         func text(_ value: String?) -> String? {
             let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? nil : trimmed
         }
         func list(_ value: [String]?) -> [String]? { value?.isEmpty == false ? value : nil }
         var next = self
-        next.enabled = enabled == false ? false : nil
+        next.enabled = (enabled ?? enabledByDefault) == enabledByDefault ? nil : enabled
         next.displayName = text(displayName)
         next.accentColor = text(accentColor)
         next.hiddenModels = list(hiddenModels)
@@ -115,6 +124,7 @@ struct ProviderPreferences: Codable, Equatable {
         next.launchArgs = text(launchArgs)
         next.binaryPath = text(binaryPath)
         next.homePath = text(homePath)
+        next.serverUrl = text(serverUrl)
         next.autoCompactWindow = text(autoCompactWindow)
         return next
     }
@@ -140,11 +150,18 @@ struct AgentRuntime: Encodable, Equatable {
     var autoCompactWindow: String? = nil
     /// Claude's Compact idle threads, resolved against the default, which answers Claude Code's resume prompt.
     var idleCompaction: String? = nil
+    /// OpenCode's Server URL and, read from the Keychain when there is one, its Server password.
+    var serverUrl: String? = nil
+    var serverPassword: String? = nil
+
+    /// The Keychain item of an agent's Server password, kept apart from the workspace as T3 Code keeps it on the host.
+    static func serverPasswordAccount(_ provider: Provider) -> String { provider.rawValue + ".server-password" }
 }
 
 extension ProviderPreferences {
     var agentRuntime: AgentRuntime {
-        AgentRuntime(binaryPath: binaryPath, launchArgs: launchArgs, home: homePath, autoCompactWindow: autoCompactWindow)
+        AgentRuntime(binaryPath: binaryPath, launchArgs: launchArgs, home: homePath, autoCompactWindow: autoCompactWindow,
+                     serverUrl: serverUrl)
     }
 }
 
@@ -187,12 +204,16 @@ struct AgentProbeRequest: Encodable {
         var binaryPath: String?
         var launchArgs: String?
         var home: String?
+        var serverUrl: String?
+        var serverPassword: String?
 
         init(_ provider: Provider, runtime: AgentRuntime) {
             self.provider = provider
             binaryPath = runtime.binaryPath
             launchArgs = runtime.launchArgs
             home = runtime.home
+            serverUrl = runtime.serverUrl
+            serverPassword = runtime.serverPassword
         }
     }
 

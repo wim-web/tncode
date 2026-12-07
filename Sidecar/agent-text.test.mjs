@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { generateText } from "./agent-text.mjs";
 import { commitMessageSchema } from "./commit-message.mjs";
@@ -138,4 +138,42 @@ process.stderr.write("Error loading config.toml\\nmodel not found\\n"); process.
     systemPrompt: "S", prompt: "P", schema: commitMessageSchema }), /Codex failed: model not found/);
   await assert.rejects(generateText({ provider: "copilot", model: "m", cwd: root, runtime: { env } }),
     /GitHub Copilot can’t write commit messages/);
+});
+
+// The fake OpenCode server answers a prompt with its text, and fails one that says FAIL.
+function fakeOpenCode(t) {
+  const { root, bin, home } = setup(t);
+  const binaryPath = join(bin, "opencode");
+  copyFileSync(join(import.meta.dirname, "fixtures/opencode-server.mjs"), binaryPath);
+  chmodSync(binaryPath, 0o755);
+  const log = join(bin, "requests.jsonl");
+  const env = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, FAKE_OPENCODE_LOG: log };
+  const requests = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+  return { root, runtime: { binaryPath, env }, requests };
+}
+
+test("OpenCode writes the answer in a session of its own that may use no tools, removed afterwards", async (t) => {
+  const { root, runtime, requests } = fakeOpenCode(t);
+  const text = await generateText({
+    provider: "opencode", model: "openai/gpt-5.5", effort: "low", cwd: root, runtime,
+    systemPrompt: "SYSTEM", prompt: "PATCH", schema: commitMessageSchema,
+  });
+  assert.equal(text, "Echo: SYSTEM\n\nPATCH");
+  const created = requests().find(({ method, path }) => method === "POST" && path === "/api/session");
+  assert.deepEqual(created.body, {
+    title: "tncode text generation", location: { directory: root },
+    model: { providerID: "openai", id: "gpt-5.5", variant: "low" },
+    permissions: [{ action: "*", resource: "*", effect: "ask" }],
+  });
+  assert.equal(requests().filter(({ method, path }) => method === "DELETE" && /^\/api\/session\//.test(path)).length, 1);
+  // The server it started is gone.
+  const [{ pid }] = requests().filter((entry) => entry.pid);
+  assert.throws(() => process.kill(pid, 0));
+
+  await assert.rejects(generateText({
+    provider: "opencode", model: "opencode/big-pickle", cwd: root, runtime, systemPrompt: "FAIL", prompt: "P", schema: commitMessageSchema,
+  }), /The model provider failed the request \(HTTP 502\)\./);
+  await assert.rejects(generateText({
+    provider: "opencode", model: "big-pickle", cwd: root, runtime, systemPrompt: "S", prompt: "P", schema: commitMessageSchema,
+  }), /must use the 'provider\/model' format/);
 });

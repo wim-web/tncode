@@ -111,6 +111,11 @@ done
 ditto Sidecar/node_modules "$app/Contents/Resources/Sidecar/node_modules"
 # Also when Sidecar/node_modules came from a plain `npm ci`.
 rm -rf "$app/Contents/Resources/Sidecar/node_modules/@anthropic-ai/claude-agent-sdk-"*
+# OpenCode's client bundles everything its promise API needs. Effect (about 60 MB) and the schema packages
+# only serve its Effect API and typings, so they stay out. Loading the agent from the bundle proves nothing needs them.
+rm -rf "$app/Contents/Resources/Sidecar/node_modules/"{effect,@opencode/protocol,@opencode/schema,@standard-schema}
+"$app/Contents/Helpers/node" --input-type=module \
+  -e 'await import(process.argv[1])' "$app/Contents/Resources/Sidecar/opencode-agent.mjs"
 "$app/Contents/Helpers/node" scripts/bundle-notices.mjs "$app/Contents/Resources" "$node_binary"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

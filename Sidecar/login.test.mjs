@@ -25,7 +25,7 @@ function fixture(t) {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function start(provider, { method, env } = {}) {
+  function start(provider, { method, auth, env } = {}) {
     const child = spawn(process.execPath, ["--import", "./fixtures/login-upstream.mjs", "./login.mjs"], {
       cwd: import.meta.dirname,
       env: {
@@ -65,7 +65,7 @@ function fixture(t) {
       assert.equal(stderr, "");
       assert((await events.next()).done, "Unexpected IPC after terminal login event");
     }
-    send({ type: "login", provider, method });
+    send({ type: "login", provider, method, auth });
     return { receive, finish, send, eof: () => child.stdin.end() };
   }
 
@@ -208,9 +208,58 @@ test("Token exchange failures are sanitized and leave the existing credentials i
 
 test("Unknown providers and untrusted login paths fail before initiating OAuth", async (t) => {
   const pi = fixture(t);
-  await pi.start("radius").finish("unsupported_provider");
+  await pi.start("not-a-provider").finish("unsupported_provider");
+  await pi.start("../openai-codex").finish("unsupported_provider");
+  // OpenCode Zen has only an API key in Pi.
+  await pi.start("opencode").finish("unsupported_provider");
   await pi.start("openai-codex", { env: { TNCODE_LOGIN_DIR: "relative" } }).finish("missing_login_directory");
   await pi.start("github-copilot", { method: "code" }).finish("invalid_request");
+  await pi.start("opencode", { auth: "apiKey", method: "browser" }).finish("invalid_request");
+  await pi.start("openai-codex", { auth: "token" }).finish("invalid_request");
   assert(!existsSync(pi.loginDir));
   assert(!existsSync(pi.requests));
+});
+
+test("An API key goes back to the app for the Keychain and never into Pi's auth file", async (t) => {
+  const pi = fixture(t);
+  const child = pi.start("opencode", { auth: "apiKey" });
+  const { id, kind, message } = await child.receive("prompt");
+  assert.equal(kind, "secret");
+  assert.match(message, /OpenCode API key/);
+  child.send({ type: "answer", id, value: "fixture-opencode-key" });
+  assert.equal((await child.receive("dismissPrompt")).id, id);
+  assert.deepEqual(await child.receive("credential"), { type: "login", step: "credential", key: "fixture-opencode-key" });
+  await child.finish();
+  assert(!existsSync(pi.loginDir));
+});
+
+test("Amazon Bedrock asks Pi's own questions and returns a profile without a key", async (t) => {
+  const pi = fixture(t);
+  const child = pi.start("amazon-bedrock", { auth: "apiKey" });
+  const select = await child.receive("prompt");
+  assert.equal(select.kind, "select");
+  const profile = select.options.find(({ label }) => /profile/i.test(label));
+  assert(profile, JSON.stringify(select.options));
+  child.send({ type: "answer", id: select.id, value: profile.id });
+  await child.receive("dismissPrompt");
+  const info = await child.receive("info");
+  assert.match(info.message, /AWS profiles/);
+  assert.equal(new URL(info.links[0].url).protocol, "https:");
+  const name = await child.receive("prompt");
+  assert.equal(name.kind, "text");
+  child.send({ type: "answer", id: name.id, value: "work" });
+  await child.receive("dismissPrompt");
+  assert.deepEqual(await child.receive("credential"), { type: "login", step: "credential", env: { AWS_PROFILE: "work" } });
+  await child.finish();
+
+  const chain = pi.start("amazon-bedrock", { auth: "apiKey" });
+  const method = await chain.receive("prompt");
+  chain.send({ type: "answer", id: method.id, value: "credential-chain" });
+  await chain.receive("dismissPrompt");
+  await chain.receive("info");
+  const ready = await chain.receive("prompt");
+  chain.send({ type: "answer", id: ready.id, value: "" });
+  await chain.receive("dismissPrompt");
+  assert.deepEqual(await chain.receive("credential"), { type: "login", step: "credential" });
+  await chain.finish();
 });

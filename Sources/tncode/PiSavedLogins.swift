@@ -30,8 +30,11 @@ struct PiSavedLogins {
         guard let entries = read([String: Entry].self, from: "auth.json") else { return [] }
         let defaults = read(Defaults.self, from: "settings.json")
         var profiles: [ModelSettings] = []
-        for provider in Provider.allCases {
-            guard let id = provider.piProviderID, let entry = entries[id], entry.type == "oauth" else { continue }
+        // Every Pi provider signed in in Pi's folder, ChatGPT, Claude and GitHub Copilot first as tncode listed them.
+        let known = [Provider.piAnthropic, .piOpenAI, .piCodex, .piCopilot].compactMap(\.piProviderID)
+        let ids = known.filter { entries[$0] != nil } + entries.keys.filter { !known.contains($0) }.sorted()
+        for id in ids {
+            guard let provider = Provider.piSignIn(id), let entry = entries[id], entry.type == "oauth" else { continue }
             let preferred = id == defaults?.defaultProvider
             let model = preferred ? defaults?.defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
             let identity = Data((directory.path + "\0" + (entry.accountId ?? "")).utf8)

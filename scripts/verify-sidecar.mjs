@@ -118,9 +118,9 @@ async function open() {
       endpoint: `http://127.0.0.1:${server.address().port}/v1`,
     },
   });
+  // A local endpoint has no Pi catalog route; the app reads every Pi provider's models from pi-catalog.mjs.
   const catalog = await receive(worker, "modelCatalog");
-  assert.equal(typeof catalog.models.openai["gpt-5-mini"], "string");
-  assert(Object.keys(catalog.models.anthropic).length > 0);
+  assert.deepEqual(catalog.models, {});
   const messages = (await receive(worker, "ready")).messages;
   return { ...worker, messages };
 }
