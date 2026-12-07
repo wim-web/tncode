@@ -101,6 +101,7 @@ struct ThreadPanelPane: View {
                                     waiting: session.approval != nil || session.question != nil)
                 }
             }
+            .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
             footer
         }
         .accessibilityElement(children: .contain)

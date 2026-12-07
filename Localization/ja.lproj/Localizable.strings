@@ -3369,3 +3369,4 @@
 "View release on GitHub" = "GitHub でリリースを表示";
 "1 more change on GitHub" = "GitHub に他 1 件の変更";
 "%lld more changes on GitHub" = "GitHub に他 %lld 件の変更";
+"Unable to load this HTML preview." = "この HTML プレビューを読み込めません。";

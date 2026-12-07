@@ -4386,6 +4386,7 @@ struct WorkspaceView: View {
                     Color.black
                 }
             }
+            .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
             .accessibilityIdentifier("transcript")
             .onChange(of: target?.messageID, initial: true) { _, id in
                 if let id { reader.scrollTo(TranscriptAnchor.message(id), anchor: .center) }
@@ -4744,12 +4745,17 @@ struct WorkspaceView: View {
                             attachmentOwner: ChatAttachment.Owner? = nil,
                             selection: ThreadFindSession.Selection? = nil, laneWidth: CGFloat = 736,
                             automationTaskID: UUID? = nil, meta: MessageMeta? = nil) -> some View {
-        let text = TranscriptText.displaySource(source, role: role, forMarkdown: true)
+        let text = TranscriptText.displaySource(source, role: role, format: .markdownBlocks)
         let images = role == .user ? attachments.filter { $0.hasImage == true } : []
         let files = attachments.filter { role != .user || $0.hasImage != true }
         let textView = Group {
             if let selection {
                 FoundTranscriptText(rendered: TranscriptText.rendered(source, role: role), selection: selection)
+                if role == .assistant {
+                    ForEach(ChatVisualization.references(in: text), id: \.line) { match in
+                        ChatVisualizationPreview(reference: match.reference)
+                    }
+                }
             } else if role == .assistant {
                 ChatMarkdownView(text: text)
             } else {
