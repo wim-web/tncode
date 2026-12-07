@@ -35,6 +35,10 @@ struct ThreadsSettingsView: View {
             }
             SettingsSection("New threads") {
                 DefaultModelRow(model: model, project: project, settingsFocus: settingsFocus)
+                if project == nil {
+                    SettingsDivider()
+                    NewThreadModelPriorityRow(model: model, settingsFocus: settingsFocus)
+                }
                 SettingsDivider()
                 DefaultPermissionsRow(model: model, project: project, settingsFocus: settingsFocus)
                 SettingsDivider()
@@ -147,8 +151,7 @@ struct DefaultModelRow: View {
         let status = statusLine(selected)
         let effort = model.effort(for: current)
         SettingsRow("Model",
-                    description: project == nil ? "Default model for new threads. Projects can override it."
-                                                : "Model for new threads in this project.",
+                    description: rowDescription,
                     status: status,
                     reset: project?.modelOverride == nil ? nil :
                         SettingsResetButton("Reset default model to default", id: "reset-model-override") { reset() }) {
@@ -160,6 +163,17 @@ struct DefaultModelRow: View {
                 ThinkingLevelPicker(effort: effort) { level in chooseLevel(level, effort: effort) }
             }
         }
+    }
+
+    /// A pick in a composer comes before this model, and before a project's own one unless Start new threads with
+    /// puts projects first.
+    private var rowDescription: String {
+        guard project != nil else {
+            return String(localized: "Model for new threads until you pick one in a composer. Projects can override it.")
+        }
+        return model.workspace.newThreadModelPriority == .project
+            ? String(localized: "Model for new threads in this project.")
+            : String(localized: "Model for new threads in this project until you pick one in a composer.")
     }
 
     private func statusLine(_ option: ComposerModelOption?) -> String? {
@@ -297,6 +311,41 @@ private struct DefaultPermissionsRow: View {
             } else {
                 try model.updateDefaultToolPermission(permission)
             }
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// "Start new threads with": whether a new draft takes the model last picked in a composer or its project's own
+/// model first, for all projects.
+private struct NewThreadModelPriorityRow: View {
+    @ObservedObject var model: WorkspaceModel
+    var settingsFocus: FocusState<SettingsFocus?>.Binding
+    @State private var error: String?
+
+    private var value: NewThreadModelPriority { model.workspace.newThreadModelPriority ?? .initial }
+
+    var body: some View {
+        SettingsRow("Start new threads with", description: value.summary,
+                    reset: model.workspace.newThreadModelPriority == nil ? nil :
+                        SettingsResetButton("Reset new thread model to default", id: "reset-new-thread-model") {
+                            set(.initial)
+                        }) {
+            T3Select("Start new threads with", selection: Binding(get: { value }, set: { set($0) }),
+                     options: NewThreadModelPriority.allCases.map { ($0, $0.title) }, width: nil, minWidth: 144,
+                     optionIdentifier: { "new-thread-model-\($0.rawValue)" })
+                .settingsTarget(.newThreadModel, focus: settingsFocus)
+                .accessibilityIdentifier(SettingsAnchor.newThreadModel.rawValue)
+        } detail: {
+            if let error { SettingsMessage(error) }
+        }
+    }
+
+    private func set(_ priority: NewThreadModelPriority) {
+        do {
+            try model.updateNewThreadModelPriority(priority)
             error = nil
         } catch {
             self.error = error.localizedDescription

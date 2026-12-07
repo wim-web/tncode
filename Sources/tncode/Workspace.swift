@@ -273,6 +273,31 @@ enum ResponseStreamingMode: String, Codable, CaseIterable {
     }
 }
 
+/// Settings → Threads → Start new threads with: whether a new draft takes the model last picked in a composer (T3 Code's
+/// sticky model selection) or its project's own model first. The default model in Settings comes after both.
+enum NewThreadModelPriority: String, Codable, CaseIterable {
+    case lastPicked
+    case project
+
+    static let initial: Self = .lastPicked
+
+    var title: String {
+        switch self {
+        case .lastPicked: String(localized: "Last picked model")
+        case .project: String(localized: "Project model")
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .lastPicked:
+            String(localized: "New threads start with the model you last picked in a composer, even in projects with their own model.")
+        case .project:
+            String(localized: "New threads in a project with its own model start with it. Others start with the model you last picked.")
+        }
+    }
+}
+
 /// How a new draft in one project starts: Settings → Threads → Workspace, and Start from remote for a worktree.
 struct NewThreadWorkspace: Equatable {
     var mode: ThreadEnvMode
@@ -472,6 +497,12 @@ struct Conversation: Codable, Identifiable {
     }
     var canDiscardDraft: Bool {
         isDraft == true && !archived && worktreeLaunch == nil && composerSubmission == nil
+    }
+
+    /// A draft whose first message has not started out: it follows the model new threads start with until sending
+    /// fixes one (`Workspace.pinNewThreadModels`).
+    var awaitsFirstSend: Bool {
+        isDraft == true && historyModel == nil && worktreeLaunch == nil && composerSubmission == nil
     }
 
     var canReuseForNewThread: Bool {
@@ -681,26 +712,61 @@ struct Workspace: Codable {
     }
     /// The model the open thread runs on. `selectable` stands in for a choice whose provider is turned off.
     func effectiveModel(selectable: (ModelSettings) -> ModelSettings = { $0 }) -> ModelSettings {
-        guard let project = activeProject else { return selectable(model) }
+        guard let project = activeProject else { return selectable(newThreadModel(in: nil)) }
         let thread = project.conversations.first { $0.id == project.selectedConversation }
         return modelSettings(for: thread, in: project, selectable: selectable)
     }
 
-    /// A thread's own choice, else its project's, else the workspace default. `selectable` stands in for a choice
-    /// whose provider is turned off. A thread whose history belongs to another account stays on that account.
+    /// A thread's own choice; else, for a draft not sent yet, the model new threads start with; else its project's,
+    /// else the workspace default. `selectable` stands in for a choice whose provider is turned off. A thread whose
+    /// history belongs to another account stays on that account.
     func modelSettings(for thread: Conversation?, in project: Project,
                        selectable: (ModelSettings) -> ModelSettings = { $0 }) -> ModelSettings {
-        let choice = selectable(thread?.modelSelection ?? project.modelOverride ?? model)
+        let inherited = thread?.awaitsFirstSend == false ? project.modelOverride ?? model : newThreadModel(in: project)
+        let choice = selectable(thread?.modelSelection ?? inherited)
         if let owner = thread?.historyModel, (try? choice.validated())?.account != owner.account {
             return owner
         }
         return choice
     }
 
+    /// The model a new draft starts with: the last composer pick and the project's own model, in the order
+    /// Settings → Threads → Start new threads with sets, then the workspace default.
+    func newThreadModel(in project: Project?) -> ModelSettings {
+        let own = project?.modelOverride
+        switch newThreadModelPriority ?? .initial {
+        case .lastPicked: return lastPickedModel ?? own ?? model
+        case .project: return own ?? lastPickedModel ?? model
+        }
+    }
+
+    /// A draft's first send fixes the model it started on, as T3 Code creates the thread with the draft's model, so
+    /// a later pick elsewhere can't move it. A draft that started on its project's model keeps following it.
+    mutating func pinNewThreadModels(leaving previous: Workspace) {
+        guard previous.lastPickedModel != nil else { return }
+        for before in previous.projects {
+            let drafts = before.conversations.filter { $0.modelSelection == nil && $0.awaitsFirstSend }.map(\.id)
+            guard !drafts.isEmpty, let p = projects.firstIndex(where: { $0.id == before.id }) else { continue }
+            let started = previous.newThreadModel(in: before)
+            guard started != before.modelOverride ?? previous.model else { continue }
+            for id in drafts {
+                guard let t = projects[p].conversations.firstIndex(where: { $0.id == id }),
+                      projects[p].conversations[t].modelSelection == nil,
+                      !projects[p].conversations[t].awaitsFirstSend else { continue }
+                projects[p].conversations[t].modelSelection = started
+            }
+        }
+    }
+
     var projects: [Project] = []
     var selectedProject: UUID?
     var lastUsedProject: UUID?
     var model = ModelSettings()
+    /// The model, effort and options last picked in a composer (T3 Code's sticky model selection). Changing the
+    /// default model in Settings forgets it.
+    var lastPickedModel: ModelSettings?
+    /// Settings → Threads → Start new threads with. Nil puts the last pick first.
+    var newThreadModelPriority: NewThreadModelPriority?
     var commitWriting: CommitWritingSettings?
     var pullRequestGuide: PullRequestGuideSettings?
     var threadPullRequestPreferences: ThreadPullRequestPreferences?
@@ -764,6 +830,9 @@ struct Workspace: Codable {
         .init(name: { String(localized: "Snooze options") },
               isChanged: { $0.effectiveSnoozeOptions != ThreadSnoozeSchedule.defaultOptions },
               reset: { $0.snoozeOptions = nil }),
+        .init(name: { String(localized: "Start new threads with") },
+              isChanged: { $0.newThreadModelPriority != nil },
+              reset: { $0.newThreadModelPriority = nil }),
         .init(name: { String(localized: "New thread mode") },
               isChanged: { $0.defaultThreadEnvMode != nil },
               reset: { $0.defaultThreadEnvMode = nil }),

@@ -567,6 +567,52 @@ final class QueuedMessageTests: XCTestCase {
         XCTAssertEqual(rows(), before)
     }
 
+    /// T3 Code's sticky model selection: a pick in one thread is where the next new thread starts, its first send
+    /// keeps it there, and a new default in Settings takes over until the next pick.
+    @MainActor
+    func testNewThreadsStartWithTheLastPickedModel() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let initial = model.effectiveModel
+        func choose(_ id: String) throws -> ModelSettings {
+            var settings = model.effectiveModel
+            settings.model = id
+            XCTAssertTrue(model.chooseComposerModel(.init(settings: settings, name: id, unavailableReason: nil),
+                                                    in: try XCTUnwrap(model.draftProjectScope)))
+            fixture.worker.emit(.ready([]))
+            return settings
+        }
+
+        let picked = try choose("picked-model")
+        XCTAssertEqual(model.workspace.lastPickedModel, picked)
+        model.addConversation()
+        fixture.worker.emit(.ready([]))
+        let draft = try XCTUnwrap(model.conversation)
+        XCTAssertTrue(draft.awaitsFirstSend)
+        XCTAssertNil(draft.modelSelection)
+        XCTAssertEqual(model.effectiveModel, picked)
+        XCTAssertEqual(fixture.worker.commands.compactMap { $0 as? OpenConversation }.last?.config, try picked.validated())
+
+        fixture.worker.finish(try fixture.worker.start("First message", in: model))
+        XCTAssertEqual(model.conversation?.modelSelection, picked)
+
+        model.selectConversation(fixture.other, in: fixture.project)
+        fixture.worker.emit(.ready([]))
+        let later = try choose("later-model")
+        let project = try XCTUnwrap(model.project)
+        let sent = try XCTUnwrap(project.conversations.first { $0.id == draft.id })
+        XCTAssertEqual(model.workspace.modelSettings(for: sent, in: project), picked)
+        XCTAssertEqual(model.workspace.newThreadModel(in: project), later)
+
+        var newDefault = initial
+        newDefault.model = "new-default"
+        try model.applySettings(newDefault, in: .workspace, newKey: "", removeKey: false)
+        XCTAssertNil(model.workspace.lastPickedModel)
+        XCTAssertEqual(model.workspace.newThreadModel(in: model.project), try newDefault.validated())
+    }
+
     /// T3 Code lets you switch threads while one works; the turn keeps going and the sidebar shows it.
     @MainActor
     func testLeavingARunningThreadKeepsItsTurnGoing() throws {

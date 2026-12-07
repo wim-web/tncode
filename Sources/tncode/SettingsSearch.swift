@@ -84,6 +84,7 @@ enum SettingsAnchor: String {
     case folderRowsMultiline = "boring-sidebar-multiline"
     case language
     case defaultModel = "default-model"
+    case newThreadModel = "new-thread-model"
     case defaultPermissions = "default-permissions"
     case newThreads = "new-threads"
     case theme
@@ -406,6 +407,8 @@ struct SettingsSearch {
               keywords: "base directory folder browser path home"),
         .init(page: .threads, anchor: .defaultModel, title: "Default model",
               keywords: "new thread project provider reasoning effort"),
+        .init(page: .threads, anchor: .newThreadModel, title: "Start new threads with",
+              keywords: "model priority last picked sticky remember previous project default composer"),
         .init(page: .threads, anchor: .defaultPermissions, title: "Permissions",
               keywords: "new thread default runtime mode supervised approvals auto accept edits full access"),
         .init(page: .threads, anchor: .newThreads, title: "New threads",

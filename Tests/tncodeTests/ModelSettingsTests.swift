@@ -125,6 +125,93 @@ final class ModelSettingsTests: XCTestCase {
                    reopened.effectiveModel.thinkingLevel == .high, "Reset survives reloading")
     }
 
+    /// T3 Code's sticky model selection: drafts not sent yet start with the last composer pick, ahead of a project's
+    /// own model unless Start new threads with puts projects first. Sent threads keep following their project.
+    func testDraftsStartWithTheLastPickInTheOrderSettingsChooses() {
+        let base = ModelSettings(provider: .local, model: "default", endpoint: "http://localhost:43210/v1")
+        var own = base
+        own.model = "project"
+        var picked = base
+        picked.model = "picked"
+        picked.thinkingLevel = .high
+        let draft = Conversation(id: UUID(), title: "Draft", isDraft: true)
+        let sent = Conversation(id: UUID(), title: "Sent", isDraft: false)
+        let launching = Conversation(id: UUID(), title: "Launching", isDraft: true,
+                                     composerSubmission: .init(previousUserMessageID: nil))
+        var chosen = draft
+        chosen.modelSelection = base
+        let withOwn = Project(id: UUID(), path: "/fixture/a", title: "A", conversations: [draft, sent], modelOverride: own)
+        let inheriting = Project(id: UUID(), path: "/fixture/b", title: "B", conversations: [draft])
+        var workspace = Workspace(projects: [withOwn, inheriting], model: base)
+
+        XCTAssertEqual(workspace.modelSettings(for: draft, in: withOwn), own, "Without a pick nothing changes.")
+        XCTAssertEqual(workspace.modelSettings(for: draft, in: inheriting), base)
+
+        workspace.lastPickedModel = picked
+        XCTAssertEqual(workspace.modelSettings(for: draft, in: withOwn), picked)
+        XCTAssertEqual(workspace.modelSettings(for: draft, in: inheriting), picked)
+        XCTAssertEqual(workspace.modelSettings(for: nil, in: withOwn), picked, "A project with no thread open starts new.")
+        XCTAssertEqual(workspace.modelSettings(for: sent, in: withOwn), own)
+        XCTAssertEqual(workspace.modelSettings(for: launching, in: withOwn), own, "A first send in progress has left the draft state.")
+        XCTAssertEqual(workspace.modelSettings(for: chosen, in: withOwn), base, "A draft's own pick comes first.")
+
+        workspace.newThreadModelPriority = .project
+        XCTAssertEqual(workspace.modelSettings(for: draft, in: withOwn), own)
+        XCTAssertEqual(workspace.modelSettings(for: draft, in: inheriting), picked)
+        XCTAssertEqual(workspace.newThreadModel(in: nil), picked)
+    }
+
+    /// The first send fixes the model a draft started on, so the next pick elsewhere can't move the thread. A draft
+    /// that started on its project's model is left to follow it, as before.
+    func testFirstSendFixesALastPickThatDiffersFromTheProjectModel() throws {
+        let base = ModelSettings(provider: .local, model: "default", endpoint: "http://localhost:43210/v1")
+        var own = base
+        own.model = "project"
+        var picked = base
+        picked.model = "picked"
+        let ownDraft = Conversation(id: UUID(), title: "Own", isDraft: true)
+        let inheritedDraft = Conversation(id: UUID(), title: "Inherited", isDraft: true)
+        let idleDraft = Conversation(id: UUID(), title: "Not sent", isDraft: true)
+        let withOwn = Project(id: UUID(), path: "/fixture/a", title: "A", conversations: [ownDraft, idleDraft],
+                              modelOverride: own)
+        let inheriting = Project(id: UUID(), path: "/fixture/b", title: "B", conversations: [inheritedDraft])
+
+        func sendFirstMessages(priority: NewThreadModelPriority?) -> Workspace {
+            var previous = Workspace(projects: [withOwn, inheriting], model: base, lastPickedModel: picked)
+            previous.newThreadModelPriority = priority
+            var next = previous
+            next.projects[0].conversations[0].historyModel = picked
+            next.projects[0].conversations[0].composerSubmission = .init(previousUserMessageID: nil)
+            next.projects[1].conversations[0].recordPrompt("Sent")
+            next.projects[1].conversations[0].historyModel = picked
+            next.pinNewThreadModels(leaving: previous)
+            next.lastPickedModel = base
+            return next
+        }
+
+        let lastPickFirst = sendFirstMessages(priority: nil)
+        XCTAssertEqual(lastPickFirst.projects[0].conversations[0].modelSelection, picked)
+        XCTAssertEqual(lastPickFirst.projects[1].conversations[0].modelSelection, picked)
+        XCTAssertNil(lastPickFirst.projects[0].conversations[1].modelSelection, "An unsent draft keeps following the last pick.")
+        XCTAssertEqual(lastPickFirst.modelSettings(for: lastPickFirst.projects[0].conversations[0],
+                                                   in: lastPickFirst.projects[0]), picked)
+        XCTAssertEqual(lastPickFirst.modelSettings(for: lastPickFirst.projects[0].conversations[1],
+                                                   in: lastPickFirst.projects[0]), base)
+
+        let projectFirst = sendFirstMessages(priority: .project)
+        XCTAssertNil(projectFirst.projects[0].conversations[0].modelSelection)
+        XCTAssertEqual(projectFirst.modelSettings(for: projectFirst.projects[0].conversations[0],
+                                                  in: projectFirst.projects[0]), own)
+        XCTAssertEqual(projectFirst.projects[1].conversations[0].modelSelection, picked)
+
+        var unpicked = Workspace(projects: [withOwn, inheriting], model: base)
+        let before = unpicked
+        unpicked.projects[1].conversations[0].recordPrompt("Sent")
+        unpicked.projects[1].conversations[0].historyModel = base
+        unpicked.pinNewThreadModels(leaving: before)
+        XCTAssertNil(unpicked.projects[1].conversations[0].modelSelection, "Without a pick threads follow Settings as before.")
+    }
+
     private func expect(_ pass: @autoclosure () throws -> Bool, _ message: String) throws {
         guard try pass() else { throw WorkspaceError(message) }
     }
