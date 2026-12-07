@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-enum PullRequestTool: String, Decodable {
+enum PullRequestTool: String, Decodable, CaseIterable {
     case list = "pull_request_list"
     case read = "pull_request_read"
     case create = "pull_request_create"
@@ -204,6 +204,29 @@ struct GitHubAgentPullRequests {
         }
         guard matches.count <= 1 else { throw WorkspaceError("This branch has multiple open pull requests. Specify one by number.") }
         return try matches.first.map(identity)
+    }
+
+    struct BranchPullRequest {
+        let reference: GitHubPullRequestReference
+        let isOpen: Bool
+        let updatedAt: String
+    }
+
+    /// T3 Code's findLatestPrForHeadContext reads every state: a branch keeps its pull request after it merges.
+    func branchPullRequests(_ branch: String, from source: GitHubRepository) async throws -> [BranchPullRequest] {
+        let owner = String(source.slug.split(separator: "/")[0])
+        let items = try await objects(path: repoEndpoint + "/pulls", parameters: [
+            "state": "all", "head": "\(owner):\(branch)", "sort": "updated", "direction": "desc", "per_page": "20",
+        ])
+        return try items.filter { item in
+            guard let head = item["head"] as? [String: Any], let ref = head["ref"] as? String,
+                  ref.utf8.elementsEqual(branch.utf8),
+                  let repo = head["repo"] as? [String: Any], let slug = repo["full_name"] as? String else { return false }
+            return slug.lowercased() == source.slug
+        }.map { item in
+            BranchPullRequest(reference: try identity(item), isOpen: item["state"] as? String == "open",
+                              updatedAt: item["updated_at"] as? String ?? "")
+        }
     }
 
     private struct ListCursor: Codable {

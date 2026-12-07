@@ -364,6 +364,33 @@ function checkFonts(root, errors) {
   }
 }
 
+// The rows of the chat's lazy stacks show selectable text with SelectableTranscriptText. SwiftUI's
+// `.textSelection(.enabled)` lays an AppKit text field over the text, and in a lazy stack's row that field and the
+// stack invalidate each other's layout without end: the main thread stays busy and typing lags.
+function checkLazyRowTextSelection(root, errors) {
+  const dir = join(root, "Sources/tncode");
+  if (!existsSync(dir)) return;
+  // The files whose views are rows of the main transcript, a side chat or a thread panel.
+  const rows = ["ChatMarkdown.swift", "FoundTranscriptText.swift", "QueuedMessagesView.swift", "SecretRequest.swift",
+    "SelectableTranscriptText.swift", "SideChatPane.swift", "SubagentTimeline.swift", "ThreadPanel.swift",
+    "TranscriptMessageRow.swift", "WorkspaceView.swift"];
+
+  for (const file of rows) {
+    const fullPath = join(dir, file);
+    if (!existsSync(fullPath)) continue;
+    const relPath = relative(root, fullPath);
+    const cleaned = stripSwiftCommentsAndStrings(readFileSync(fullPath, "utf8"));
+    for (const match of cleaned.matchAll(/\.textSelection\s*\(/g)) {
+      const line = lineAt(cleaned, match.index);
+      errors.push(
+        `${relPath}:${line}: \`.textSelection\` in a file that draws rows of the chat's lazy stacks keeps the ` +
+        `main thread laying the transcript out; show selectable text with \`SelectableTranscriptText\` ` +
+        `(Sources/tncode/SelectableTranscriptText.swift).`
+      );
+    }
+  }
+}
+
 function parseStringsFile(source) {
   const entries = [];
   let i = 0;
@@ -673,6 +700,7 @@ export function checkRepo(root = resolve(import.meta.dirname, "..")) {
   checkDesktopScripts(root, errors);
   checkKeyMonitors(root, errors);
   checkFonts(root, errors);
+  checkLazyRowTextSelection(root, errors);
   checkLocalization(root, errors);
   return errors;
 }

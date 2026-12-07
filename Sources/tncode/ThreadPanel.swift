@@ -101,6 +101,7 @@ struct ThreadPanelPane: View {
                                     waiting: session.approval != nil || session.question != nil)
                 }
             }
+            .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
             footer
         }
         .accessibilityElement(children: .contain)
@@ -247,30 +248,36 @@ private struct PanelWorkingRow: View {
 
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Group {
-                    if let since {
-                        Text("Working for \(WorkspaceView.elapsedLabel(context.date.timeIntervalSince(since)))")
-                    } else {
-                        Text("Working...")
+        // As the main transcript's working row: a fixed size with the text over it, so the time's change every
+        // second does not have the transcript laid out again.
+        Color.clear
+            .frame(height: 24)
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .leading) {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Group {
+                            if let since {
+                                Text("Working for \(WorkspaceView.elapsedLabel(context.date.timeIntervalSince(since)))")
+                            } else {
+                                Text("Working...")
+                            }
+                        }
+                        .fixedSize()
+                        if !activity.isEmpty && !waiting {
+                            Text(verbatim: activity).foregroundStyle(palette.mutedForeground.opacity(0.7)).lineLimit(1)
+                        }
                     }
-                }
-                .fixedSize()
-                if !activity.isEmpty && !waiting {
-                    Text(verbatim: activity).foregroundStyle(palette.mutedForeground.opacity(0.7)).lineLimit(1)
+                    .t3Font(size: 14)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.mutedForeground)
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .t3Font(size: 14)
-            .monospacedDigit()
-            .foregroundStyle(palette.mutedForeground)
-            .padding(.horizontal, 4)
-            .frame(height: 24, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 4)
             .padding(.bottom, 8)
-        }
-        .accessibilityIdentifier("thread-panel-working")
+            .accessibilityIdentifier("thread-panel-working")
     }
 }
 

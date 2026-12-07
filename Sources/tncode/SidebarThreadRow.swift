@@ -41,6 +41,14 @@ struct SidebarRowContext: Equatable {
     let projectIcon: ProjectIcon?
     let isScratch: Bool
     let provider: Provider
+    /// The machine the thread runs on, at the start of the line under the title.
+    let environment: SidebarEnvironment
+    /// How many of the thread's terminals and of its agent's own subagents run something now.
+    let runningTerminals: Int
+    let runningSubagents: Int
+    /// The thread's linked pull requests and issues, on the line under the title.
+    let pullRequest: SidebarPullRequestBadge?
+    let issues: SidebarIssueBadge?
     let canSnooze: Bool
     let operationsInProgress: Bool
     let blocksLeavingThread: Bool
@@ -70,6 +78,11 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     let source: SidebarThreadDrag.Source?
     let drop: SidebarThreadDrag.Destination?
     let open: () -> Void
+    /// The badges' clicks: the pull request (or the Linked items list for several), the Linked items list, and the
+    /// thread's terminal. Each opens the thread first.
+    let openPullRequest: () -> Void
+    let openLinkedItems: () -> Void
+    let revealTerminal: () -> Void
     let snoozeMenu: () -> [T3MenuItem]
     let receiveDrop: ([NSPasteboardItem]) -> Bool
     let targetDrop: (Bool) -> Void
@@ -187,6 +200,7 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
                 rowTitle(hovering: hovering)
                 Spacer(minLength: 0)
                 if row.pinned { pinMark() }
+                rowInlineItems()
                 HStack(spacing: 4) {
                     Image(systemName: "alarm").t3Font(size: 10)
                     Text(row.deadline ?? "")
@@ -209,6 +223,7 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
                 rowTitle(hovering: hovering)
                 Spacer(minLength: 0)
                 if row.pinned { pinMark() }
+                rowInlineItems()
                 rowTime()
                     .frame(minWidth: 32, alignment: .trailing)
                     .opacity(hovering ? 0 : 1)
@@ -225,6 +240,7 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
             rowTitle(hovering: hovering)
             Spacer(minLength: 0)
             if row.pinned { pinMark() }
+            if !row.multilineFolders { rowInlineItems() }
             Group {
                 if let wokeAt = row.wokeAt {
                     HStack(spacing: 0) {
@@ -243,15 +259,87 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
         }
     }
 
-    /// T3 Code's details line under the title: the machine on the left, which tncode leaves out, and the agent
-    /// on the right.
+    /// T3 Code's line under the title in its default layout: the machine, then what still runs in the thread, its
+    /// pull requests and issues, and its agent.
     private func rowDetailsLine() -> some View {
         HStack(spacing: 6) {
+            rowEnvironment()
             Spacer(minLength: 0)
+            if row.runningTerminals > 0 { rowTerminalButton() }
+            if row.runningSubagents > 0 { rowSubagentsBadge() }
+            if let badge = row.pullRequest { rowPullRequestBadge(badge) }
+            if let issues = row.issues { rowIssueBadge(issues) }
             rowProviderIcon()
         }
         .frame(height: 16)
         .padding(.top, 2)
+    }
+
+    /// A one-line row's items after the title, as T3 Code's: running terminals and linked issues.
+    @ViewBuilder
+    private func rowInlineItems() -> some View {
+        if row.runningTerminals > 0 { rowTerminalButton() }
+        if let issues = row.issues { rowIssueBadge(issues) }
+    }
+
+    /// The environment item's wide form: the machine's icon and name.
+    private func rowEnvironment() -> some View {
+        HStack(spacing: 6) {
+            EnvironmentMachineIcon(machine: row.environment.machine)
+                .foregroundStyle(palette.sidebarIcon)
+            Text(verbatim: row.environment.label)
+                .t3Font(size: 12)
+                .foregroundStyle(palette.secondaryLabel)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("thread-row-environment-\(row.threadID)")
+    }
+
+    /// ThreadTerminalStatusButton: a pulsing teal terminal that opens the thread's terminal.
+    private func rowTerminalButton() -> some View {
+        let label = SidebarRunningWork.terminalsLabel(row.runningTerminals)
+        return Button(action: revealTerminal) {
+            SidebarTerminalPulse()
+                .foregroundStyle(palette.isDark ? Color(hex: 0x5EEAD4).opacity(0.9) : Color(hex: 0x0D9488))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("sidebar-terminal-status-\(row.threadID)")
+    }
+
+    /// The running subagents item: a bot and how many work.
+    private func rowSubagentsBadge() -> some View {
+        let label = SidebarRunningWork.subagentsLabel(row.runningSubagents)
+        return HStack(spacing: 4) {
+            LucideIcon(.bot, size: 14)
+                .foregroundStyle(palette.sidebarIcon)
+            Text(verbatim: "\(row.runningSubagents)")
+                .t3Font(size: 12)
+                .monospacedDigit()
+                .foregroundStyle(palette.secondaryLabel)
+        }
+        .fixedSize()
+        .help(label)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("thread-row-subagents-\(row.threadID)")
+    }
+
+    /// ThreadPullRequestBadgeControl: the state's icon and the number (or `+count`) in the state's color.
+    private func rowPullRequestBadge(_ badge: SidebarPullRequestBadge) -> some View {
+        SidebarLinkBadge(glyph: badge.state?.glyph ?? .gitPullRequestArrow, text: badge.text,
+                         color: badge.state?.color ?? palette.secondaryLabel, label: badge.label,
+                         identifier: "thread-row-pull-request-\(row.threadID)", action: openPullRequest)
+    }
+
+    /// The issue badge: the issue glyph and the number (or `+count`), muted.
+    private func rowIssueBadge(_ badge: SidebarIssueBadge) -> some View {
+        SidebarLinkBadge(glyph: .circleDot, text: badge.text, color: palette.mutedForeground, label: badge.label,
+                         identifier: "thread-row-issues-\(row.threadID)", action: openLinkedItems)
     }
 
     /// The card's status slot: the status or the time at rest; on hover it makes room for the controls drawn over
@@ -594,5 +682,38 @@ private struct SidebarPinMark: View {
         .onHover { hovering = $0 }
         .help("Unpin thread")
         .accessibilityLabel("Unpin thread")
+    }
+}
+
+/// ThreadLinkBadge in an InlineButton: the glyph and the number (or `+count`) in the tone's color, the number
+/// underlined under the pointer.
+private struct SidebarLinkBadge: View {
+    let glyph: LucideGlyph
+    let text: String
+    let color: Color
+    let label: String
+    let identifier: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 2) {
+                LucideIcon(glyph, size: 12)
+                Text(verbatim: text)
+                    .t3Font(size: 12)
+                    .monospacedDigit()
+                    .underline(hovering)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(color)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 }

@@ -6,6 +6,7 @@
     "@earendil-works/pi-ai": "1.6.1",
     "@earendil-works/pi-coding-agent": "1.6.1",
     "@earendil-works/pi-mcp": "1.6.1",
+    "@opencode/client": "2.4.5",
     "yaml": "2.9.0"
   }
 }

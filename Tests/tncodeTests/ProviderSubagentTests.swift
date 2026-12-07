@@ -276,6 +276,8 @@ final class ProviderSubagentTests: XCTestCase {
         XCTAssertTrue(model.sidebarThreads.contains { $0.id == fixture.parentID })
         XCTAssertEqual(PanelTabStatus(model.turnStatus(of: child.id)), .running)
         XCTAssertEqual(model.subagentsAwaited(in: fixture.parentID), 1)
+        XCTAssertEqual(model.runningSubagentCount(of: fixture.parentID), 1, "the parent's sidebar row counts it")
+        XCTAssertEqual(model.runningSubagentCount(of: child.id), 0)
         XCTAssertEqual(model.subagentParent(of: child.id)?.threadID, fixture.parentID)
         XCTAssertEqual(ThreadPanelFooter(child), .readOnly)
 
@@ -312,6 +314,7 @@ final class ProviderSubagentTests: XCTestCase {
         worker.emit(.subagentMessage(.init(nativeID: "task-1", id: "result:0", role: .assistant, text: "Stopped early")))
         XCTAssertNil(model.turnStatus(of: child.id))
         XCTAssertEqual(model.subagentsAwaited(in: fixture.parentID), 0)
+        XCTAssertEqual(model.runningSubagentCount(of: fixture.parentID), 0)
         XCTAssertEqual(session.phase, .ready)
         XCTAssertEqual(session.messages.last?.text, "Stopped early")
         let settledProject = try XCTUnwrap(model.projects.first)
@@ -327,6 +330,7 @@ final class ProviderSubagentTests: XCTestCase {
         XCTAssertEqual(second.title, String(localized: "Parent subagent 2"))
         worker.finish(prompt, reply: "Audit started.")
         XCTAssertEqual(model.backgroundSubagents(of: fixture.parentID).map(\.id), [second.id])
+        XCTAssertEqual(model.runningSubagentCount(of: fixture.parentID), 1, "it still runs after the parent's turn")
 
         // Opening the subagent shows its conversation without starting an agent of its own. The parent's agent stays
         // while its subagent works, so leaving the parent does not interrupt it; the agent going away does.
@@ -339,6 +343,7 @@ final class ProviderSubagentTests: XCTestCase {
         let exit = try XCTUnwrap(worker.onClose)
         exit()
         XCTAssertEqual(model.panelThread(second.id)?.thread.providerSubagent?.status, .interrupted)
+        XCTAssertEqual(model.runningSubagentCount(of: fixture.parentID), 0)
 
         // Both are saved with the workspace, with their state, and the first with its conversation.
         let data = try Data(contentsOf: fixture.root.appendingPathComponent(WorkspaceStore.indexName))

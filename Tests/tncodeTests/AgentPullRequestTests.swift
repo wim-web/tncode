@@ -34,6 +34,41 @@ final class AgentPullRequestTests: XCTestCase {
         XCTAssertEqual(fixture.writes, "merge\n")
     }
 
+    func testToolApprovalsListEveryToolThatAsks() {
+        let asking = PullRequestTool.allCases.filter(\.needsApproval).map(\.rawValue)
+            + IssueTool.allCases.filter(\.needsApproval).map(\.rawValue)
+            + [AutomationToolRequest.Name.save, .delete].map(\.rawValue)
+        XCTAssertEqual(Set(AppToolApproval.allCases.map(\.rawValue)), Set(asking))
+        XCTAssertEqual(AppToolApproval.allCases.count, asking.count)
+    }
+
+    func testToolTurnedOffInToolApprovalsRunsWithoutAskingInSupervised() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        let model = fixture.open()
+        defer { model.terminate() }
+        let worker = try XCTUnwrap(fixture.workers.last, model.error ?? "Missing worker")
+        let prompt = try worker.start(in: model)
+        let merge = ["number": 42, "expectedHeadSha": String(repeating: "a", count: 40)] as [String: Any]
+
+        try model.updateToolApproval(.mergePullRequest, asks: false)
+        XCTAssertEqual(model.workspace.toolsWithoutApproval, [PullRequestTool.merge.rawValue])
+        let unasked = try worker.invoke(.merge, arguments: merge, thread: fixture.owner, prompt: prompt)
+        try await until { worker.result(unasked) != nil }
+        XCTAssertNil(worker.result(unasked)?.error)
+        XCTAssertNil(model.pendingToolApproval)
+        XCTAssertEqual(fixture.writes, "merge\n")
+
+        try model.updateToolApproval(.mergePullRequest, asks: true)
+        XCTAssertNil(model.workspace.toolsWithoutApproval)
+        let asked = try worker.invoke(.merge, arguments: merge, thread: fixture.owner, prompt: prompt)
+        try await until { model.pendingToolApproval?.requestID == asked.uuidString }
+        model.respond(to: asked.uuidString, with: .decline)
+        try await until { worker.result(asked) != nil }
+        XCTAssertTrue(try XCTUnwrap(worker.result(asked)?.error).contains("declined"))
+        XCTAssertEqual(fixture.writes, "merge\n")
+    }
+
     func testImmediateMergeDoesNotEnrollInMergeQueue() async throws {
         let fixture = try PullRequestAgentFixture(permission: .fullAccess)
         defer { fixture.close() }

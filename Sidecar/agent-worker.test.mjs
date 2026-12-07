@@ -368,6 +368,113 @@ test("a fresh context starts the agent's new session, and a scheduled task's mes
   assert.equal(ready.messages[2].automationTaskID, taskID);
 });
 
+test("a lost session continues in a fresh one that gets the thread's history, as T3 Code's resume fallback", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID().toUpperCase();
+  const sessionDir = join(home, "sessions", threadID);
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, threadID));
+  await worker.next((event) => event.type === "ready");
+  const send = async (text, extra = {}) => {
+    worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text, ...extra });
+    return worker.next((event) => event.type === "finished");
+  };
+  await send("which-session first question");
+  // Claude Code finds out when the turn starts: the turn fails, and the message sent again recovers.
+  assert.equal((await send("lose this")).error, "The session is gone.");
+  const recovered = await send("try again");
+  assert.equal(recovered.error, undefined);
+  const prompt = recovered.messages.at(-1).text;
+  assert.ok(prompt.startsWith(`prompt=Context handoff (full_thread_summary):\nProvider context handoff. Thread: ${threadID}. ` +
+    "Covered app runs: 1-2.\nSource item range: 1 through 3.\n"), prompt);
+  assert.match(prompt, /\nSelected 3 intact items; omitted 0 items\. Historical material is context/);
+  assert.ok(prompt.includes(`\n\n[Historical user; user_message; thread=${threadID}; item=1; status=completed]\n` +
+    "which-session first question\n\n" +
+    `[Historical assistant; assistant_message; thread=${threadID}; item=2; status=completed]\nfake-session-1\n\n` +
+    `[Historical user; user_message; thread=${threadID}; item=3; status=completed]\nlose this\n\nUser message:\ntry again`),
+  prompt);
+  // The transcript keeps the user's words, with the handoff on the message whose turn carried it.
+  assert.equal(recovered.messages.at(-2).text, "try again");
+  assert.deepEqual(recovered.messages.at(-2).handoffs, [{ provider: "codex", model: "gpt-test", fromModel: "gpt-test" }]);
+  assert.equal(recovered.messages.filter((message) => message.handoffs).length, 1);
+  // The fresh session holds the history now; the next message goes on without it.
+  assert.ok((await send("plain")).messages.at(-1).text.endsWith(" | plain"));
+  // The thread's omitted messages stay readable with read_thread.
+  const read = JSON.parse((await send(`read-thread ${threadID}`)).messages.at(-1).text);
+  assert.deepEqual(read.messages.slice(0, 2).map(({ position, text }) => [position, text]),
+    [[1, "which-session first question"], [2, "fake-session-1"]]);
+
+  // A message that opens with a native command leaves the history for the next one; a fresh context needs none.
+  assert.equal((await send("lose again")).error, "The session is gone.");
+  assert.equal((await send("/compact")).messages.at(-1).text, "prompt=/compact");
+  assert.ok((await send("after the command")).messages.at(-1).text.includes(" | Context handoff (full_thread_summary):\n"));
+  assert.equal((await send("lose once more")).error, "The session is gone.");
+  assert.equal((await send("which-session", { freshContext: true })).messages.at(-1).text, "fake-fresh-1");
+  assert.ok((await send("cleared")).messages.at(-1).text.endsWith(" | cleared"));
+  worker.close();
+  await worker.exited;
+
+  // The handoff shows again after reopening, and a recovery after a fresh context starts at it.
+  const reopened = startWorker(t, home);
+  reopened.send(openCommand(home, threadID));
+  const ready = await reopened.next((event) => event.type === "ready");
+  assert.deepEqual(ready.messages.filter((message) => message.handoffs).map(({ text }) => text),
+    ["try again", "after the command"]);
+  reopened.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "lose it" });
+  await reopened.next((event) => event.type === "finished");
+  reopened.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "back" });
+  const afterClear = (await reopened.next((event) => event.type === "finished")).messages.at(-1).text;
+  assert.match(afterClear, /Covered app runs: 10-12\./);
+  assert.match(afterClear, /\[Historical user; user_message; thread=[^\]]+; item=16; status=completed\]\nwhich-session\n/);
+  assert.ok(!afterClear.includes("first question"), afterClear);
+  reopened.close();
+  await reopened.exited;
+  assert.equal(JSON.parse(readFileSync(join(sessionDir, agentThreadFile), "utf8")).session, "fake-recovered-1");
+});
+
+test("a session the agent could not load hands the history to its first turn, within T3 Code's budget", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID().toUpperCase();
+  const sessionDir = join(home, "sessions", threadID);
+  mkdirSync(sessionDir, { recursive: true });
+  const record = (role, text) => JSON.stringify({ id: randomUUID(), at: 1, role, text }) + "\n";
+  writeFileSync(join(sessionDir, agentThreadFile), JSON.stringify({ version: 1, agent: "codex", session: "gone" }) + "\n");
+  writeFileSync(join(sessionDir, agentMessagesFile), [
+    record("user", "opening question"), record("assistant", "x".repeat(15_000)),
+    record("user", "middle question"), record("assistant", "y".repeat(15_000)),
+    record("user", "latest question"), record("assistant", "latest answer"),
+  ].join(""));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, threadID));
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "continue" });
+  const prompt = (await worker.next((event) => event.type === "finished")).messages.at(-1).text;
+  // The latest user and assistant messages and the first user message come first, then the newest that still fit.
+  assert.match(prompt, /Selected 4 intact items; omitted 2 items\. Omitted item IDs, newest last: 2, 4\./);
+  for (const text of ["opening question", "middle question", "latest question", "latest answer"]) {
+    assert.ok(prompt.includes(`]\n${text}`), text);
+  }
+  assert.ok(!prompt.includes("xxxx") && !prompt.includes("yyyy"));
+  // Messages saved before the transcript kept each one's model hand over from the agent alone.
+  const handed = JSON.parse(readFileSync(join(sessionDir, agentMessagesFile), "utf8").trim().split("\n").at(-2));
+  assert.deepEqual([handed.kind, handed.provider, handed.model, handed.fromModel], ["handoff", "codex", "gpt-test", undefined]);
+  worker.close();
+  await worker.exited;
+
+  // A model whose window leaves no room fails the turn and keeps the message, as T3 Code's budget error does.
+  writeFileSync(join(sessionDir, agentThreadFile), JSON.stringify({ version: 1, agent: "codex", session: "gone" }) + "\n");
+  const tiny = startWorker(t, home);
+  tiny.send(openCommand(home, threadID, { config: { provider: "codex", model: "gpt-tiny" } }));
+  await tiny.next((event) => event.type === "ready");
+  tiny.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "z".repeat(20_000) });
+  const refused = await tiny.next((event) => event.type === "finished");
+  assert.match(refused.error, /^The request leaves too little context for a provider handoff\./);
+  assert.equal(refused.messages.at(-1).text, "z".repeat(20_000));
+  assert.equal(refused.messages.at(-1).handoffs, undefined);
+});
+
 test("a message takes up to 100 attachments, as in T3 Code", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -521,6 +628,23 @@ test("an agent's skills reach the composer, and only the user's own words name t
   assert.equal((await worker.next((event) => event.type === "finished")).messages.at(-1).text, "typed=mentions $review");
 });
 
+test("an agent's own commands reach the composer, and OpenCode's server settings reach the agent", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID().toUpperCase(), {
+    config: { provider: "opencode", model: "gpt-commands" },
+    runtime: { binaryPath: "", serverUrl: " http://127.0.0.1:4096 ", serverPassword: " secret " },
+  }));
+  const ready = await worker.next((event) => event.type === "ready");
+  assert.deepEqual(ready.commands, [
+    { name: "compact", source: "builtin" }, { name: "init", source: "prompt", description: "guided setup" },
+  ]);
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "server" });
+  assert.deepEqual(JSON.parse((await worker.next((event) => event.type === "finished")).messages.at(-1).text),
+    { serverUrl: "http://127.0.0.1:4096", serverPassword: " secret " });
+});
+
 test("a folder with Pi's history does not open on an agent", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -591,7 +715,7 @@ test("agent-status reports each agent's program and leaves out what the app does
 test("native agent workers pass PR tool calls to the owning app turn", { timeout: 15_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  for (const provider of ["codex", "claude", "copilot"]) {
+  for (const provider of ["codex", "claude", "copilot", "opencode"]) {
     const worker = startWorker(t, home);
     const threadID = randomUUID();
     const turnID = randomUUID();

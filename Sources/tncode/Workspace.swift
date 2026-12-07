@@ -2,21 +2,83 @@ import Foundation
 import CryptoKit
 import Darwin
 
-enum Provider: String, Codable, CaseIterable, Identifiable {
-    /// Agents that run on their own program, as T3 Code runs them: Codex app-server, Claude Code and the Copilot CLI.
-    case codex, claude, copilot
-    case openai, anthropic, local
-    case piAnthropic = "pi:anthropic"
-    case piOpenAI = "pi:openai"
-    case piCodex = "pi:openai-codex"
-    case piCopilot = "pi:github-copilot"
+/// Where a conversation runs: an agent on its own program, or Pi with one of its providers. Pi's providers come
+/// from Pi itself (`PiCatalog`), so any of them can be added in Settings › Providers without a change here.
+struct Provider: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
+    let rawValue: String
+
+    /// Agents that run on their own program, as T3 Code runs them: Codex app-server, Claude Code, the Copilot CLI and
+    /// OpenCode's server, whose models, the free ones of OpenCode Zen included, come from OpenCode itself.
+    static let codex = Provider(known: "codex")
+    static let claude = Provider(known: "claude")
+    static let copilot = Provider(known: "copilot")
+    static let opencode = Provider(known: "opencode")
+    /// API keys saved before every Pi provider could be added keep their names; newer ones are `pi-key:<id>`.
+    static let openai = Provider(known: "openai")
+    static let anthropic = Provider(known: "anthropic")
+    static let local = Provider(known: "local")
+    static let piAnthropic = Provider(known: "pi:anthropic")
+    static let piOpenAI = Provider(known: "pi:openai")
+    static let piCodex = Provider(known: "pi:openai-codex")
+    static let piCopilot = Provider(known: "pi:github-copilot")
+
+    static let agents: [Provider] = [.codex, .claude, .copilot, .opencode]
+    private static let signInPrefix = "pi:"
+    private static let apiKeyPrefix = "pi-key:"
+
+    private init(known rawValue: String) { self.rawValue = rawValue }
+
+    init?(rawValue: String) {
+        guard Self.agents.contains(Provider(known: rawValue)) || ["local", "openai", "anthropic"].contains(rawValue)
+                || Self.piID(rawValue, after: Self.signInPrefix) != nil || Self.piID(rawValue, after: Self.apiKeyPrefix) != nil
+        else { return nil }
+        self.rawValue = rawValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        guard let provider = Provider(rawValue: value) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown provider \(value)"))
+        }
+        self = provider
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    /// A Pi provider's saved sign-in, such as `pi:kimi-coding`.
+    static func piSignIn(_ id: String) -> Provider? { Provider(rawValue: signInPrefix + id) }
+    /// A Pi provider's API key in the Keychain, such as `pi-key:opencode`.
+    static func piAPIKey(_ id: String) -> Provider? {
+        ["openai", "anthropic"].contains(id) ? Provider(known: id) : Provider(rawValue: apiKeyPrefix + id)
+    }
+
+    private static func piID(_ value: String, after prefix: String) -> String? {
+        guard value.hasPrefix(prefix) else { return nil }
+        let id = value.dropFirst(prefix.count)
+        guard (1...64).contains(id.count), id.first != "-",
+              id.unicodeScalars.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" })
+        else { return nil }
+        return String(id)
+    }
 
     var id: Self { self }
     /// Runs on the agent's own program (agent-worker.mjs) instead of Pi.
-    var isAgent: Bool { [.codex, .claude, .copilot].contains(self) }
-    var piProviderID: String? {
-        rawValue.hasPrefix("pi:") ? String(rawValue.dropFirst(3)) : nil
+    var isAgent: Bool { Self.agents.contains(self) }
+    /// Agents that can run a delegated task in Plan mode: Codex's plan collaboration mode and OpenCode's plan agent.
+    var supportsPlanMode: Bool { self == .codex || self == .opencode }
+    /// Whether the instance starts turned on, as in T3 Code: OpenCode starts off until it is turned on in Settings.
+    var isEnabledByDefault: Bool { self != .opencode }
+    /// The Pi provider a saved sign-in uses.
+    var piProviderID: String? { Self.piID(rawValue, after: Self.signInPrefix) }
+    /// The Pi provider an API key is for.
+    var piAPIKeyProviderID: String? {
+        [.openai, .anthropic].contains(self) ? rawValue : Self.piID(rawValue, after: Self.apiKeyPrefix)
     }
+    /// The Pi provider behind this instance, by sign-in or by API key.
+    var piCatalogID: String? { piProviderID ?? piAPIKeyProviderID }
     var missingCredentialMessage: String {
         if isAgent { return String(localized: "Sign in with the \(label) CLI, then try again.") }
         if isRetired { return String(localized: "Sign in with ChatGPT in Settings › Providers.") }
@@ -28,8 +90,7 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .openai, .piOpenAI: .piCodex
         case .anthropic: .piAnthropic
-        case .local, .codex, .claude, .copilot: nil
-        default: self
+        default: piProviderID == nil ? nil : self
         }
     }
     var label: String {
@@ -37,6 +98,7 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         case .codex: "Codex"
         case .claude: "Claude"
         case .copilot: "GitHub Copilot"
+        case .opencode: "OpenCode"
         case .openai: String(localized: "OpenAI (API key)")
         case .anthropic: String(localized: "Anthropic (API key)")
         case .local: String(localized: "Local OpenAI-compatible")
@@ -44,19 +106,29 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         case .piOpenAI: String(localized: "OpenAI models (ChatGPT sign-in)")
         case .piCodex: "ChatGPT"
         case .piCopilot: "GitHub Copilot"
+        default: catalogLabel
         }
+    }
+
+    /// A Pi provider's sign-in under the name Pi gives it, and its API key under the provider's name.
+    private var catalogLabel: String {
+        if let id = piProviderID { return PiCatalog.current.provider(id)?.oauth?.name ?? id }
+        let id = piAPIKeyProviderID ?? rawValue
+        return String(localized: "\(PiCatalog.current.provider(id)?.name ?? id) (API key)")
     }
     var defaultModel: String {
         switch self {
         case .codex: "gpt-6.2-sol"
         case .claude: "claude-opus-5-5"
         case .copilot: "auto"
+        case .opencode: "opencode/big-pickle"
         case .openai: "gpt-5-mini"
         case .anthropic: "claude-sonnet-4-6"
         case .local: "smollm2:135m"
         case .piOpenAI, .piCodex: "gpt-6.2-sol"
         case .piAnthropic: "claude-opus-5-5"
         case .piCopilot: "gpt-6.1-sol"
+        default: piCatalogID.flatMap { PiCatalog.current.provider($0)?.defaultModel } ?? ""
         }
     }
 }
@@ -273,6 +345,31 @@ enum ResponseStreamingMode: String, Codable, CaseIterable {
     }
 }
 
+/// Settings → Threads → Start new threads with: whether a new draft takes the model last picked in a composer (T3 Code's
+/// sticky model selection) or its project's own model first. The default model in Settings comes after both.
+enum NewThreadModelPriority: String, Codable, CaseIterable {
+    case lastPicked
+    case project
+
+    static let initial: Self = .lastPicked
+
+    var title: String {
+        switch self {
+        case .lastPicked: String(localized: "Last picked model")
+        case .project: String(localized: "Project model")
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .lastPicked:
+            String(localized: "New threads start with the model you last picked in a composer, even in projects with their own model.")
+        case .project:
+            String(localized: "New threads in a project with its own model start with it. Others start with the model you last picked.")
+        }
+    }
+}
+
 /// How a new draft in one project starts: Settings → Threads → Workspace, and Start from remote for a worktree.
 struct NewThreadWorkspace: Equatable {
     var mode: ThreadEnvMode
@@ -472,6 +569,12 @@ struct Conversation: Codable, Identifiable {
     }
     var canDiscardDraft: Bool {
         isDraft == true && !archived && worktreeLaunch == nil && composerSubmission == nil
+    }
+
+    /// A draft whose first message has not started out: it follows the model new threads start with until sending
+    /// fixes one (`Workspace.pinNewThreadModels`).
+    var awaitsFirstSend: Bool {
+        isDraft == true && historyModel == nil && worktreeLaunch == nil && composerSubmission == nil
     }
 
     var canReuseForNewThread: Bool {
@@ -681,26 +784,61 @@ struct Workspace: Codable {
     }
     /// The model the open thread runs on. `selectable` stands in for a choice whose provider is turned off.
     func effectiveModel(selectable: (ModelSettings) -> ModelSettings = { $0 }) -> ModelSettings {
-        guard let project = activeProject else { return selectable(model) }
+        guard let project = activeProject else { return selectable(newThreadModel(in: nil)) }
         let thread = project.conversations.first { $0.id == project.selectedConversation }
         return modelSettings(for: thread, in: project, selectable: selectable)
     }
 
-    /// A thread's own choice, else its project's, else the workspace default. `selectable` stands in for a choice
-    /// whose provider is turned off. A thread whose history belongs to another account stays on that account.
+    /// A thread's own choice; else, for a draft not sent yet, the model new threads start with; else its project's,
+    /// else the workspace default. `selectable` stands in for a choice whose provider is turned off. A thread whose
+    /// history belongs to another account stays on that account.
     func modelSettings(for thread: Conversation?, in project: Project,
                        selectable: (ModelSettings) -> ModelSettings = { $0 }) -> ModelSettings {
-        let choice = selectable(thread?.modelSelection ?? project.modelOverride ?? model)
+        let inherited = thread?.awaitsFirstSend == false ? project.modelOverride ?? model : newThreadModel(in: project)
+        let choice = selectable(thread?.modelSelection ?? inherited)
         if let owner = thread?.historyModel, (try? choice.validated())?.account != owner.account {
             return owner
         }
         return choice
     }
 
+    /// The model a new draft starts with: the last composer pick and the project's own model, in the order
+    /// Settings → Threads → Start new threads with sets, then the workspace default.
+    func newThreadModel(in project: Project?) -> ModelSettings {
+        let own = project?.modelOverride
+        switch newThreadModelPriority ?? .initial {
+        case .lastPicked: return lastPickedModel ?? own ?? model
+        case .project: return own ?? lastPickedModel ?? model
+        }
+    }
+
+    /// A draft's first send fixes the model it started on, as T3 Code creates the thread with the draft's model, so
+    /// a later pick elsewhere can't move it. A draft that started on its project's model keeps following it.
+    mutating func pinNewThreadModels(leaving previous: Workspace) {
+        guard previous.lastPickedModel != nil else { return }
+        for before in previous.projects {
+            let drafts = before.conversations.filter { $0.modelSelection == nil && $0.awaitsFirstSend }.map(\.id)
+            guard !drafts.isEmpty, let p = projects.firstIndex(where: { $0.id == before.id }) else { continue }
+            let started = previous.newThreadModel(in: before)
+            guard started != before.modelOverride ?? previous.model else { continue }
+            for id in drafts {
+                guard let t = projects[p].conversations.firstIndex(where: { $0.id == id }),
+                      projects[p].conversations[t].modelSelection == nil,
+                      !projects[p].conversations[t].awaitsFirstSend else { continue }
+                projects[p].conversations[t].modelSelection = started
+            }
+        }
+    }
+
     var projects: [Project] = []
     var selectedProject: UUID?
     var lastUsedProject: UUID?
     var model = ModelSettings()
+    /// The model, effort and options last picked in a composer (T3 Code's sticky model selection). Changing the
+    /// default model in Settings forgets it.
+    var lastPickedModel: ModelSettings?
+    /// Settings → Threads → Start new threads with. Nil puts the last pick first.
+    var newThreadModelPriority: NewThreadModelPriority?
     var commitWriting: CommitWritingSettings?
     var pullRequestGuide: PullRequestGuideSettings?
     var threadPullRequestPreferences: ThreadPullRequestPreferences?
@@ -721,6 +859,9 @@ struct Workspace: Codable {
     var favoriteModels: [FavoriteModel]?
     /// Settings → Providers, keyed by `Provider.rawValue`.
     var providers: [String: ProviderPreferences]?
+    /// Settings → Providers' Pi rows (`Provider.rawValue`) in the order they were added from Pi's catalog. Nil until
+    /// the first launch that lists the rows already set up or in use.
+    var piProviders: [String]?
     /// Settings → Providers → Advanced → Compact idle threads, the default each Claude instance can override. Nil is
     /// When you return.
     var idleCompaction: IdleCompactionMode?
@@ -729,6 +870,9 @@ struct Workspace: Codable {
     var dismissedResumeCompaction: [String]?
     /// Settings → Threads → Permissions for projects added from now on. Nil is Full access.
     var defaultToolPermission: ToolPermission?
+    /// Settings → Threads → Tool approvals: the names of tncode's own tools (`AppToolApproval`) that run without
+    /// asking. Nil asks before all of them.
+    var toolsWithoutApproval: [String]?
     /// Named sets of projects the sidebar's project filter switches between, in the order they were made.
     var projectGroups: [ProjectGroup]?
     /// Whether the grouped sidebar's last heading, the projects in no group, is closed.
@@ -746,13 +890,19 @@ struct Workspace: Codable {
     func responseStreaming(forProject projectID: UUID?) -> ResponseStreamingMode {
         projects.first { $0.id == projectID }?.responseStreamingMode ?? responseStreamingMode ?? .initial
     }
+    /// The instance's settings, its switch resolved: an instance that starts off is off until it is turned on.
     func preferences(for provider: Provider) -> ProviderPreferences {
-        providers?[provider.rawValue] ?? ProviderPreferences()
+        var preferences = providers?[provider.rawValue] ?? ProviderPreferences()
+        if preferences.enabled == nil, !provider.isEnabledByDefault { preferences.enabled = false }
+        return preferences
     }
     var effectiveSnoozeOptions: [ThreadSnoozeSchedule.Option] {
         snoozeOptions ?? ThreadSnoozeSchedule.defaultOptions
     }
     var threadPullRequests: ThreadPullRequestPreferences { threadPullRequestPreferences ?? .defaults }
+    /// Whether an agent's call to tncode's tool `name` still stops for approval under Settings → Threads → Tool
+    /// approvals. A tool the setting does not list keeps asking.
+    func asksApproval(forTool name: String) -> Bool { !(toolsWithoutApproval ?? []).contains(name) }
 
     private struct DeviceDefaultSetting {
         let name: () -> String
@@ -764,6 +914,9 @@ struct Workspace: Codable {
         .init(name: { String(localized: "Snooze options") },
               isChanged: { $0.effectiveSnoozeOptions != ThreadSnoozeSchedule.defaultOptions },
               reset: { $0.snoozeOptions = nil }),
+        .init(name: { String(localized: "Start new threads with") },
+              isChanged: { $0.newThreadModelPriority != nil },
+              reset: { $0.newThreadModelPriority = nil }),
         .init(name: { String(localized: "New thread mode") },
               isChanged: { $0.defaultThreadEnvMode != nil },
               reset: { $0.defaultThreadEnvMode = nil }),
@@ -783,14 +936,17 @@ struct Workspace: Codable {
               isChanged: { $0.threadPullRequests.proactivePanels },
               reset: { $0.threadPullRequestPreferences?.proactivePanels = false }),
         .init(name: { String(localized: "Auto-settle merged threads") },
-              isChanged: { $0.threadPullRequests.settleOnMerge },
-              reset: { $0.threadPullRequestPreferences?.settleOnMerge = false }),
+              isChanged: { !$0.threadPullRequests.settleOnMerge },
+              reset: { $0.threadPullRequestPreferences?.settleOnMerge = true }),
         .init(name: { String(localized: "Auto-settle inactive threads") },
               isChanged: { $0.threadPullRequests.inactivityDays != nil },
               reset: { $0.threadPullRequestPreferences?.inactivityDays = nil }),
         .init(name: { String(localized: "Keep threads with a linked pull request") },
               isChanged: { $0.threadPullRequests.keepPullRequests },
               reset: { $0.threadPullRequestPreferences?.keepPullRequests = false }),
+        .init(name: { String(localized: "Tool approvals") },
+              isChanged: { !($0.toolsWithoutApproval ?? []).isEmpty },
+              reset: { $0.toolsWithoutApproval = nil }),
     ]
 
     var changedDeviceSettingNames: [String] {
@@ -1001,6 +1157,22 @@ final class WorkspaceStore {
             throw WorkspaceError("The workspace index is missing. Reopen the workspace to recover it.")
         }
         try write(updated, to: index)
+    }
+
+    private var piCatalogFile: URL { root.appendingPathComponent("pi-catalog.json") }
+
+    /// The last catalog the bundled Pi listed, so provider names and models are there at launch. A damaged file reads
+    /// as none.
+    func loadPiCatalog() -> PiCatalog? {
+        guard let data = (try? read(piCatalogFile)) ?? nil,
+              let catalog = try? JSONDecoder().decode(PiCatalog.self, from: data), !catalog.providers.isEmpty else { return nil }
+        return catalog
+    }
+
+    func savePiCatalog(_ catalog: PiCatalog) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        try write(encoder.encode(catalog), to: piCatalogFile)
     }
 
     private var contextUsageFile: URL { root.appendingPathComponent("context-usage.json") }

@@ -135,12 +135,13 @@ final class ComposerDraftTests: XCTestCase {
         XCTAssertEqual(announced, before + 1)
         XCTAssertTrue(model.canSend)
 
-        // The quiet edits reach the file on the save delay, and the save tells the views once.
+        // The quiet edits reach the file on the save delay, and the save tells the views nothing: they show the text
+        // already, and hearing of it builds the whole window again while the next word is typed.
         let typed = announced
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertEqual(try fixture.saved().activeProject?.conversations.first { $0.id == threadID }?.composerText,
                        "Rename the helper")
-        XCTAssertGreaterThan(announced, typed)
+        XCTAssertEqual(announced, typed)
         XCTAssertTrue(model.editDraft("", in: threadID))
         XCTAssertFalse(model.canSend)
         XCTAssertFalse(try XCTUnwrap(model.conversation).hasDraftContent)

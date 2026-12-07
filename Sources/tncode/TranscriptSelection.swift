@@ -58,7 +58,7 @@ struct TranscriptSelectionDocument {
         case .message(_, let text, true), .partial(let text):
             source = text
         }
-        let markdown = TranscriptText.displaySource(source, role: .assistant, forMarkdown: true)
+        let markdown = TranscriptText.displaySource(source, role: .assistant, format: .markdownBlocks)
         return ChatMarkdownBlock.parse(markdown).enumerated().flatMap { $1.selectionParts(row: row, block: $0) }
     }
 
@@ -157,7 +157,7 @@ final class TranscriptSelectionController {
     private var timer: Timer?
 
     var hasSelection: Bool { range.map { $0.anchor != $0.extent } == true }
-    var holdsScrollPosition: Bool { press != nil || hasSelection }
+    var holdsScrollPosition: Bool { press != nil || hasSelection || surface?.followsLatest == false }
 
     func update(from previous: TranscriptSelectionDocument?, to current: TranscriptSelectionDocument) {
         if let range, let previous, !current.preserves(range, from: previous) { clear() }
@@ -301,7 +301,10 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
 
     final class View: NSView, NSUserInterfaceValidations {
         weak var owner: TranscriptSelectionController?
-        var thread: UUID?
+        var thread: UUID? {
+            didSet { if thread != oldValue { followsLatest = true } }
+        }
+        private(set) var followsLatest = true
         var bottomInset: CGFloat = 0
         var pasteboard: NSPasteboard = .general
         var document: TranscriptSelectionDocument?
@@ -309,6 +312,15 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         var openLink: ((URL) -> Void)? { pullRequestActions?.openWorkspace }
         override var acceptsFirstResponder: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        @objc func didLiveScroll(_ notification: Notification) {
+            guard let scroll = notification.object as? NSScrollView, scroll === enclosingScrollView,
+                  let document = scroll.documentView else { return }
+            let visible = scroll.documentVisibleRect
+            let distance = document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
+            // Leave the bottom on a deliberate movement and rejoin it within a point of the end.
+            followsLatest = distance <= (followsLatest ? 2 : 1)
+        }
 
         override func selectAll(_ sender: Any?) { owner?.selectAll() }
         @objc func copy(_ sender: Any?) { owner?.copy(to: pasteboard) }
@@ -323,7 +335,13 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         }
     }
 
-    func makeNSView(context: Context) -> View { View() }
+    func makeNSView(context: Context) -> View {
+        let view = View()
+        // A live scroll comes from the user. Layout changes as a reply grows must keep the current follow mode.
+        NotificationCenter.default.addObserver(view, selector: #selector(View.didLiveScroll(_:)),
+                                               name: NSScrollView.didLiveScrollNotification, object: nil)
+        return view
+    }
 
     func updateNSView(_ view: View, context: Context) {
         if view.thread != thread { owner.clear() }
@@ -338,6 +356,7 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: View, coordinator: ()) {
+        NotificationCenter.default.removeObserver(view, name: NSScrollView.didLiveScrollNotification, object: nil)
         if let owner = view.owner, owner.surface === view {
             owner.clear()
             owner.surface = nil

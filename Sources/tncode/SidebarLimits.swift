@@ -55,7 +55,7 @@ struct SidebarLimitsSelection: Equatable {
 
 extension ProviderLimitsStore {
     /// The readings in Settings › Providers order.
-    var readings: [ProviderLimits] { Provider.instanceOrder.compactMap { limits[$0] } }
+    var readings: [ProviderLimits] { (Provider.agentInstances + Provider.legacyPiInstances).compactMap { limits[$0] } }
 }
 
 extension ProviderLimits {

@@ -340,6 +340,17 @@ test("a saved thread resumes without its turns, unarchiving it first when Codex 
     runtime: busy.runtime, host: host() }), /open in another Codex client/);
 });
 
+test("a saved thread Codex cannot resume continues in a new one, which the worker gives the history", async (t) => {
+  const f = fixture(t);
+  const { agent, host: fake } = await session(t, f, { session: "thread-gone" });
+  assert.equal(agent.lostSession, true);
+  assert.deepEqual(await agent.turn({ text: "next" }), { text: "echo next" });
+  assert.equal(agent.lostSession, false);
+  assert.equal(f.requests("thread/start").length, 1);
+  assert.equal(f.requests("turn/start")[0].params.threadId, "thread-new");
+  assert.deepEqual(fake.calls.sessions, ["thread-new"]);
+});
+
 test("a fresh session starts the next turn on a new Codex thread and saves it", async (t) => {
   const f = fixture(t);
   const readings = [];

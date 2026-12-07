@@ -124,6 +124,8 @@ struct WorkspaceView: View {
     /// Thread details' Git actions: each folder's status, running action and dialogs.
     @StateObject private var gitActions = GitActionsStore()
     @StateObject private var threadServers = ThreadServersStore()
+    /// Which threads' terminals run a process now, for the sidebar rows.
+    @ObservedObject private var terminalActivity = TerminalActivity.shared
     @State private var targetingComposerDrop = false
     @State private var imagePreview: ChatImagePreview?
     @State private var filePreview: ChatAttachment.Opener?
@@ -653,6 +655,11 @@ struct WorkspaceView: View {
             if let tab = proactivePullRequestPanels.observe(input, panel: panel) {
                 rightPanels[thread, default: .init()].showProactive(tab)
             }
+        }
+        // The open thread finds its branch's pull request as it shows and after each turn, with or without a panel
+        // listing it, so the sidebar and the thread details show it.
+        .task(id: selectedPullRequestDiscovery) {
+            if let request = selectedPullRequestDiscovery { await model.discoverSelectedPullRequests(request) }
         }
         .onChange(of: model.threadSelectionRevision) { _, _ in
             expandedProgress.removeAll()
@@ -1608,6 +1615,10 @@ struct WorkspaceView: View {
             deadline: deadline, projectTitle: project.displayTitle, projectName: project.isScratch ? nil : project.title,
             projectIcon: project.icon, isScratch: project.isScratch,
             provider: model.modelSettings(for: thread, in: project).provider,
+            environment: .local, runningTerminals: terminalActivity.runningByThread[link.id] ?? 0,
+            runningSubagents: model.runningSubagentCount(of: link.id),
+            pullRequest: thread.isDraft == true ? nil : SidebarPullRequestBadge(thread.pullRequestLinks),
+            issues: thread.isDraft == true ? nil : SidebarIssueBadge(thread.issueLinks),
             canSnooze: model.canSnooze(ThreadSnoozeTarget(projectID: project.id, threadID: link.id)),
             operationsInProgress: model.operationsInProgress, blocksLeavingThread: model.blocksLeavingThread,
             acceptsAttachments: acceptsAttachments, targeted: targetingAttachmentRow == link.id,
@@ -1627,6 +1638,9 @@ struct WorkspaceView: View {
                     openThread(link)
                 }
             },
+            openPullRequest: { openSidebarPullRequest(liveSidebarThread(link)) },
+            openLinkedItems: { openSidebarLinkedItems(liveSidebarThread(link)) },
+            revealTerminal: { revealSidebarTerminal(liveSidebarThread(link)) },
             snoozeMenu: { snoozeMenuEntries(SnoozeRequest(target: row.target, fromSidebar: true)) },
             receiveDrop: { items in
                 let urls = items.compactMap(ComposerAttachmentInput.fileURL(from:))
@@ -1651,6 +1665,41 @@ struct WorkspaceView: View {
             threadActions(link.thread, project: link.project, fromSidebar: true)
         }
         .equatable()
+    }
+
+    /// A row's pull request badge, as T3 Code's: several open the Linked items list; one opens itself in the right
+    /// panel, which opens its thread, or in the browser when pull requests open there.
+    private func openSidebarPullRequest(_ link: SidebarThread) {
+        guard let badge = SidebarPullRequestBadge(link.thread.pullRequestLinks) else { return }
+        guard badge.count == 1 else { return openSidebarLinkedItems(link) }
+        guard pullRequestLinksOpenInApp, !Self.requestsExternalLink(NSApp.currentEvent) else {
+            openURL(badge.reference.url)
+            return
+        }
+        openThread(link)
+        guard model.conversation?.id == link.id else { return }
+        openWorkspaceContentLink(badge.reference.url)
+    }
+
+    /// A row's issue badge, and its pull request badge for several: the thread with its Linked items list.
+    private func openSidebarLinkedItems(_ link: SidebarThread) {
+        openThread(link)
+        guard model.conversation?.id == link.id else { return }
+        rightPanels[link.id, default: .init()].show(.linkedItems)
+    }
+
+    /// A row's running terminal (revealThreadTerminal): the thread with its terminal drawer open, else its right
+    /// panel's terminal.
+    private func revealSidebarTerminal(_ link: SidebarThread) {
+        openThread(link)
+        guard model.conversation?.id == link.id else { return }
+        if let index = openTerminals.firstIndex(where: { $0.id == activeTerminal }) {
+            focusedComposer = nil
+            openTerminals[index].isOpen = true
+        } else if let panel = rightPanels[link.id], let tab = panel.tabs.first(where: { panel.terminals[$0] != nil }) {
+            focusedComposer = nil
+            rightPanels[link.id]?.show(tab)
+        }
     }
 
     /// The row's thread as the workspace holds it now. A row its last evaluations skipped keeps the one it drew,
@@ -2374,6 +2423,11 @@ struct WorkspaceView: View {
             model.pullRequestPanels.session(for: link.reference, in: scope).open(link)
             rightPanels[scope.threadID, default: .init()].show(link.panel)
         }
+    }
+
+    private var selectedPullRequestDiscovery: ThreadPullRequestDiscoveryRequest? {
+        guard !model.showingWelcome, let scope = model.gitHubScope, model.conversation?.isDraft != true else { return nil }
+        return model.pullRequestDiscoveryRequest(in: scope)
     }
 
     private var proactivePullRequestPanelInput: ThreadPullRequestPanelInput? {
@@ -4244,12 +4298,15 @@ struct WorkspaceView: View {
                         }
                         let selection: ThreadFindSession.Selection? = isMatch ? target : nil
                         let canFork: Bool = message.role == .assistant && endsTurn && model.canForkResponse(message)
+                        let handoffs: [TranscriptHandoffRow.Content] = (message.handoffs ?? []).map {
+                            TranscriptHandoffRow.Content($0, modelName: model.modelName)
+                        }
                         let inputs = TranscriptRowInputs(
                             message: message, index: index, endsTurn: endsTurn, selection: selection,
                             progressExpanded: expandedProgress.contains(message.id), laneWidth: layout.composerWidth,
                             threadID: thread.id, threadArchived: thread.archived, source: source,
-                            forks: forkLinks, canFork: canFork,
-                            agentProvider: agentProvider, colorScheme: colorScheme, themes: t3Themes, typography: typography)
+                            forks: forkLinks, canFork: canFork, agentProvider: agentProvider, handoffs: handoffs,
+                            colorScheme: colorScheme, themes: t3Themes, typography: typography)
                             .compacting(compacting)
                         // Reads only `row`: a row whose inputs did not change is not built again.
                         TranscriptMessageRow(inputs: inputs) { row in
@@ -4337,6 +4394,7 @@ struct WorkspaceView: View {
                     Color.black
                 }
             }
+            .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
             .accessibilityIdentifier("transcript")
             .onChange(of: target?.messageID, initial: true) { _, id in
                 if let id { reader.scrollTo(TranscriptAnchor.message(id), anchor: .center) }
@@ -4634,48 +4692,54 @@ struct WorkspaceView: View {
         return TranscriptStreamReader(stream: model.stream) { stream in
             // Read here, in the reader's body, so a new activity updates the row.
             let activity = stream.activity
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Group {
-                        if model.pendingToolApproval != nil || model.pendingAgentQuestion != nil {
-                            Text(workingLabel(activity: activity))
-                        } else if let since {
-                            let elapsed = Self.elapsedLabel(context.date.timeIntervalSince(since))
-                            model.canSkipCompaction ? Text("Compacting for \(elapsed)") : Text("Working for \(elapsed)")
-                        } else {
-                            model.canSkipCompaction ? Text("Compacting conversation…") : Text("Working...")
-                        }
-                    }
-                    .fixedSize()
-                    if model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
-                        // T3 Code says what the turn waits on while its subagents work, and which background
-                        // commands run.
-                        Group {
-                            if awaited == 1 {
-                                Text("Waiting on a subagent")
-                            } else if awaited > 1 {
-                                Text("Waiting on \(awaited) subagents")
-                            } else if !background.isEmpty {
-                                Text(verbatim: Self.backgroundWorkTitle(subagents: [], tasks: background))
-                                    .accessibilityIdentifier("transcript-working-background")
-                            } else if !activity.isEmpty {
-                                Text(verbatim: activity)
+            // The row's size is fixed and its text lies over it: the time changes every second and the activity with
+            // every tool, and text that took part in the row's size would have the transcript laid out again each time.
+            Color.clear
+                .frame(height: 24)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .leading) {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Group {
+                                if model.pendingToolApproval != nil || model.pendingAgentQuestion != nil {
+                                    Text(workingLabel(activity: activity))
+                                } else if let since {
+                                    let elapsed = Self.elapsedLabel(context.date.timeIntervalSince(since))
+                                    model.canSkipCompaction ? Text("Compacting for \(elapsed)") : Text("Working for \(elapsed)")
+                                } else {
+                                    model.canSkipCompaction ? Text("Compacting conversation…") : Text("Working...")
+                                }
+                            }
+                            .fixedSize()
+                            if model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
+                                // T3 Code says what the turn waits on while its subagents work, and which background
+                                // commands run.
+                                Group {
+                                    if awaited == 1 {
+                                        Text("Waiting on a subagent")
+                                    } else if awaited > 1 {
+                                        Text("Waiting on \(awaited) subagents")
+                                    } else if !background.isEmpty {
+                                        Text(verbatim: Self.backgroundWorkTitle(subagents: [], tasks: background))
+                                            .accessibilityIdentifier("transcript-working-background")
+                                    } else if !activity.isEmpty {
+                                        Text(verbatim: activity)
+                                    }
+                                }
+                                .foregroundStyle(palette.mutedForeground.opacity(0.7))
+                                .lineLimit(1)
                             }
                         }
-                        .foregroundStyle(palette.mutedForeground.opacity(0.7))
-                        .lineLimit(1)
+                        .t3Font(size: 14)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.mutedForeground)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .t3Font(size: 14)
-                .monospacedDigit()
-                .foregroundStyle(palette.mutedForeground)
-                .padding(.horizontal, 4)
-                .frame(height: 24, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 4)
                 .padding(.bottom, 8)
                 .overlay(alignment: .bottom) { Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1) }
-            }
         }
         .accessibilityIdentifier("transcript-working")
     }
@@ -4694,12 +4758,17 @@ struct WorkspaceView: View {
                             attachmentOwner: ChatAttachment.Owner? = nil,
                             selection: ThreadFindSession.Selection? = nil, laneWidth: CGFloat = 736,
                             automationTaskID: UUID? = nil, meta: MessageMeta? = nil) -> some View {
-        let text = TranscriptText.displaySource(source, role: role, forMarkdown: true)
+        let text = TranscriptText.displaySource(source, role: role, format: .markdownBlocks)
         let images = role == .user ? attachments.filter { $0.hasImage == true } : []
         let files = attachments.filter { role != .user || $0.hasImage != true }
         let textView = Group {
             if let selection {
                 FoundTranscriptText(rendered: TranscriptText.rendered(source, role: role), selection: selection)
+                if role == .assistant {
+                    ForEach(ChatVisualization.references(in: text), id: \.line) { match in
+                        ChatVisualizationPreview(reference: match.reference)
+                    }
+                }
             } else if role == .assistant {
                 ChatMarkdownView(text: text)
             } else {
@@ -4942,7 +5011,8 @@ struct WorkspaceView: View {
 
     /// A line Pi added to the turn, as T3 Code's work log shows a system notice.
     /// A transcript message's row from its inputs alone: the message, or the compaction a `/compact` message stands for,
-    /// then the compactions its turn finished, then the links to the fork's source and the forks made from it.
+    /// then the handoff its turn started with, the compactions its turn finished, and the links to the fork's source
+    /// and the forks made from it.
     @ViewBuilder
     private func transcriptRowContent(_ row: TranscriptRowInputs) -> some View {
         let message = row.message
@@ -4966,10 +5036,17 @@ struct WorkspaceView: View {
                     .accessibilityIdentifier("transcript-message-\(message.id)")
                     .accessibilityAddTraits(isMatch ? .isSelected : [])
             }
+            // T3 Code's handoff turn item sits at the start of the turn, ahead of what the turn did.
+            ForEach(Array(row.handoffs.enumerated()), id: \.offset) { offset, handoff in
+                TranscriptHandoffRow(content: handoff)
+                    .padding(.top, offset == 0 && !TranscriptCompactionRow.replacesMessage(message) ? 8 : 0)
+                    .accessibilityIdentifier("transcript-handoff-\(message.id)-\(offset)")
+            }
             let compactions = TranscriptCompactionRow.lines(for: message, active: row.compacting)
             ForEach(Array(compactions.enumerated()), id: \.offset) { offset, line in
                 TranscriptCompactionRow(text: line)
-                    .padding(.top, offset == 0 && !TranscriptCompactionRow.replacesMessage(message) ? 8 : 0)
+                    .padding(.top, offset == 0 && row.handoffs.isEmpty && !TranscriptCompactionRow.replacesMessage(message)
+                             ? 8 : 0)
                     .accessibilityIdentifier("transcript-compaction-\(message.id)-\(offset)")
             }
             if let source = row.source {
@@ -5000,16 +5077,17 @@ struct WorkspaceView: View {
             }
             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
             .accessibilityHidden(true)
-            Text(verbatim: notice.message)
-                .t3Font(size: 13)
-                .foregroundStyle(palette.mutedForeground)
-                .textSelection(.enabled)
+            // A row of the lazy stack: SelectableTranscriptText says why this is not a selectable `Text`. A text
+            // view reports no baseline, so the first line's is given here for the icon to sit on.
+            SelectableTranscriptText(AttributedString(notice.message), color: palette.mutedForeground, size: 13)
                 .fixedSize(horizontal: false, vertical: true)
+                .alignmentGuide(.firstTextBaseline) { _ in typography.interfaceNSFont(size: 13).ascender }
         }
         .padding(.horizontal, 4)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: notice.message))
         .accessibilityIdentifier("transcript-notice")
     }
 

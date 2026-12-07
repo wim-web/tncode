@@ -129,6 +129,7 @@ struct GitHubPullRequestActivity: Sendable {
     struct Commit: Decodable, Sendable {
         struct Author: Decodable, Sendable {
             let name: String?
+            let avatarUrl: String?
             let user: Actor?
         }
 
@@ -728,7 +729,7 @@ extension GitHubReader {
         ... on IssueComment { \(activityCommentFields) }
         ... on PullRequestReview { \(activityCommentFields) state submittedAt }
         ... on PullRequestCommit {
-          id commit { oid messageHeadline committedDate additions deletions author { name user { \(actorFields) } } }
+          id commit { oid messageHeadline committedDate additions deletions author { name avatarUrl(size: 56) user { \(actorFields) } } }
         }
         ... on ClosedEvent { id actor { \(actorFields) } createdAt url }
         ... on ReopenedEvent { id actor { \(actorFields) } createdAt }

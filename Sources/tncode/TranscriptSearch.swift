@@ -91,28 +91,41 @@ struct TranscriptOccurrence: Hashable, Sendable {
 }
 
 enum TranscriptText {
-    /// Codex can store browser activity headlines as standalone directives in the reply's Markdown.
-    static func displaySource(_ text: String, role: ChatMessage.Role, forMarkdown: Bool = false) -> String {
-        let prefix = "::browser-complete{title="
-        guard role == .assistant, text.contains(prefix),
-              let markdown = try? AttributedString(markdown: text, options: .init(appliesSourcePositionAttributes: true))
-        else { return text }
-
+    static func directiveLines(in text: String) -> [(Int, Substring)] {
+        guard let markdown = try? AttributedString(markdown: text, options: .init(appliesSourcePositionAttributes: true))
+        else { return [] }
         let lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
-        var output = ""
-        var start = text.startIndex
-        for run in markdown.runs {
-            // Only an ordinary top-level paragraph can contain a directive. A quoted or fenced example is literal.
+        return markdown.runs.compactMap { run in
             guard let components = run.presentationIntent?.components, components.count == 1,
                   case .paragraph = components[0].kind, run.inlinePresentationIntent == nil,
                   let position = run.markdownSourcePosition, position.startColumn == 1,
-                  lines.indices.contains(position.startLine - 1) else { continue }
-            let line = lines[position.startLine - 1]
-            guard line.startIndex >= start, line.hasPrefix(prefix), line.last == "}",
-                  let title = try? JSONDecoder().decode(String.self, from: Data(line.dropFirst(prefix.count).dropLast().utf8)),
-                  !title.isEmpty, !title.contains(where: \.isNewline) else { continue }
+                  lines.indices.contains(position.startLine - 1) else { return nil }
+            return (position.startLine - 1, lines[position.startLine - 1])
+        }
+    }
+
+    enum DisplayFormat { case plainText, inlineMarkdown, markdownBlocks }
+
+    static func displaySource(_ text: String, role: ChatMessage.Role, format: DisplayFormat = .plainText) -> String {
+        let browser = "::browser-complete{title="
+        let showTitle = format != .markdownBlocks
+        guard role == .assistant, text.contains(browser) || (showTitle && text.contains(ChatVisualization.prefix))
+        else { return text }
+        var output = ""
+        var start = text.startIndex
+        for (_, line) in directiveLines(in: text) where line.startIndex >= start {
+            let title: String
+            if line.hasPrefix(browser), line.last == "}",
+               let value = try? JSONDecoder().decode(String.self, from: Data(line.dropFirst(browser.count).dropLast().utf8)),
+               !value.isEmpty, !value.contains(where: \.isNewline) {
+                title = value
+            } else if showTitle, let reference = ChatVisualization(line: line) {
+                title = reference.label
+            } else {
+                continue
+            }
             output += text[start..<line.startIndex]
-            output += forMarkdown ? escapeMarkdown(title) : title
+            output += format == .plainText ? title : escapeMarkdown(title)
             start = line.endIndex
         }
         return output + text[start...]
@@ -144,7 +157,7 @@ enum TranscriptText {
             }
             return rendered + AttributedString(text[start...])
         }
-        let source = displaySource(text, role: role, forMarkdown: true)
+        let source = displaySource(text, role: role, format: .inlineMarkdown)
         if role == .assistant, let markdown = try? AttributedString(
             markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) { return markdown }

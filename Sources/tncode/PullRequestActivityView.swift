@@ -246,7 +246,7 @@ struct PullRequestActivityView: View {
     }
 
     private func marker(_ row: PullRequestTimelineRow) -> some View {
-        Group {
+        let fallback = Group {
             if let login = row.author, let initial = login.first {
                 Text(verbatim: String(initial).uppercased())
                     .t3Font(.caption, weight: .semibold)
@@ -254,6 +254,21 @@ struct PullRequestActivityView: View {
                     .background(palette.muted.opacity(0.65), in: Circle())
             } else {
                 LucideIcon(row.glyph, size: 14)
+            }
+        }
+        return Group {
+            if let url = row.avatarURL {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                            .frame(width: 28, height: 28)
+                            .clipShape(Circle())
+                    } else {
+                        fallback
+                    }
+                }
+            } else {
+                fallback
             }
         }
         .foregroundStyle(palette.mutedForeground)
@@ -675,6 +690,12 @@ enum PullRequestTimelineRow: Identifiable {
         case .event(.thread(let thread)): thread.root.author?.login
         default: nil
         }
+    }
+
+    var avatarURL: URL? {
+        guard case .event(.commit(_, let commit)) = self,
+              let url = commit.author?.avatarUrl, !url.isEmpty else { return nil }
+        return URL(string: url)
     }
 
     var glyph: LucideGlyph {

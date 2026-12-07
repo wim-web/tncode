@@ -25,9 +25,17 @@ final class ModelRoutingWireTests: XCTestCase {
             return account == owner.account ? "routing-fixture-key" : nil
         }, makeProcess: { config, cwd in
             try PiProcess(config: config, cwd: cwd, executable: URL(fileURLWithPath: node), arguments: [worker])
+        }, makeCatalogHelper: {
+            // Pi's catalog names OpenAI's models, which the prompt link below asks for.
+            let catalog = URL(fileURLWithPath: worker).deletingLastPathComponent().appendingPathComponent("pi-catalog.mjs")
+            return try PiJSONProcess(config: root.appendingPathComponent("pi-config", isDirectory: true), cwd: root.path,
+                                     executable: URL(fileURLWithPath: node), arguments: [catalog.path])
         })
         defer { model.shutdown() }
         XCTAssertNil(model.startupFailure)
+        for _ in 0..<500 where model.piCatalog.provider("openai") == nil {
+            try await Task.sleep(for: .milliseconds(30))
+        }
 
         func waitForReady() async throws {
             for _ in 0..<500 {

@@ -10,6 +10,7 @@ const modules = {
   codex: "./codex-agent.mjs",
   claude: "./claude-agent.mjs",
   copilot: "./copilot-agent.mjs",
+  opencode: "./opencode-agent.mjs",
 };
 const timeoutMs = 45_000;
 
@@ -18,6 +19,8 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 const emit = (event) => write(JSON.stringify(event) + "\n");
 
 const text = (value) => typeof value === "string" && value.trim() ? value.trim() : undefined;
+// A password is taken as typed.
+const secret = (value) => typeof value === "string" && value ? value : undefined;
 
 function optionLabel(option) {
   if (typeof option?.id !== "string" || !option.id || typeof option.label !== "string") return;
@@ -64,10 +67,13 @@ function cleaned(result) {
   };
 }
 
-async function check({ provider, binaryPath, launchArgs, home }, limits) {
+async function check({ provider, binaryPath, launchArgs, home, serverUrl, serverPassword }, limits) {
   const override = process.env.TNCODE_TEST_AGENT_STATUS;
   const module = await import(override ? pathToFileURL(override).href : modules[provider]);
-  const runtime = { binaryPath: text(binaryPath), launchArgs: text(launchArgs), home: text(home), env: process.env };
+  // OpenCode's settings are a binary path, and a server URL and its password for a server it does not start.
+  const runtime = provider === "opencode"
+    ? { binaryPath: text(binaryPath), serverUrl: text(serverUrl), serverPassword: secret(serverPassword), env: process.env }
+    : { binaryPath: text(binaryPath), launchArgs: text(launchArgs), home: text(home), env: process.env };
   const options = { runtime, cwd: process.env.HOME || homedir(), provider };
   if (limits) return module.readLimits(options);
   let timer;

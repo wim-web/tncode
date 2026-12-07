@@ -1,5 +1,9 @@
 import SwiftUI
 
+/// Text the pointer can select, drawn by a text view. Every row of a lazy stack shows its selectable text with this
+/// and not with SwiftUI's `Text(...).textSelection(.enabled)`: that one lays an AppKit text field over the text and
+/// invalidates the field's size on every update, the lazy stack lays its rows out again and updates them in reply,
+/// and the two keep each other going for as long as the row is near the screen, with the main thread busy throughout.
 struct SelectableTranscriptText: NSViewRepresentable {
     let text: AttributedString
     let color: Color
@@ -7,6 +11,8 @@ struct SelectableTranscriptText: NSViewRepresentable {
     var weight = Font.Weight.regular
     var spacing: CGFloat = 0
     var code = false
+    /// The monospaced family at `size`, where `code` takes the code size from Settings.
+    var monospaced = false
     var line = 0
     var cell = 0
 
@@ -17,13 +23,14 @@ struct SelectableTranscriptText: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
 
     init(_ text: AttributedString, color: Color, size: CGFloat = T3Type.body, weight: Font.Weight = .regular,
-         spacing: CGFloat = 0, code: Bool = false, line: Int = 0, cell: Int = 0) {
+         spacing: CGFloat = 0, code: Bool = false, monospaced: Bool = false, line: Int = 0, cell: Int = 0) {
         self.text = text
         self.color = color
         self.size = size
         self.weight = weight
         self.spacing = spacing
         self.code = code
+        self.monospaced = monospaced
         self.line = line
         self.cell = cell
     }
@@ -37,6 +44,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
         let weight: Font.Weight
         let spacing: CGFloat
         let code: Bool
+        let monospaced: Bool
         let linkifiesPullRequests: Bool
         let typography: T3Typography
         let themes: T3ThemeChoice
@@ -61,7 +69,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
     func updateNSView(_ view: View, context: Context) {
         // TextKit resolves fonts and Markdown intents in its storage after assignment.
         let input = RenderInput(characters: String(text.characters[...]) as NSString, runs: text.runs, color: color,
-                                size: size, weight: weight, spacing: spacing, code: code,
+                                size: size, weight: weight, spacing: spacing, code: code, monospaced: monospaced,
                                 linkifiesPullRequests: row != nil && !code, typography: typography,
                                 themes: themes, colorScheme: colorScheme)
         if view.rendered != input {
@@ -78,9 +86,10 @@ struct SelectableTranscriptText: NSViewRepresentable {
         let content = NSMutableAttributedString(attributedString: NSAttributedString(text))
         if linkifiesPullRequests { PullRequestChatLink.addMissingLinks(to: content) }
         let full = NSRange(location: 0, length: content.length)
-        content.addAttributes([.paragraphStyle: paragraph, .foregroundColor: NSColor(color),
-                               .font: code ? typography.codeNSFont : typography.interfaceNSFont(size: size, weight: weight)],
-                              range: full)
+        let font = code ? typography.codeNSFont
+            : monospaced ? typography.monospacedNSFont(size: size, weight: weight)
+            : typography.interfaceNSFont(size: size, weight: weight)
+        content.addAttributes([.paragraphStyle: paragraph, .foregroundColor: NSColor(color), .font: font], range: full)
         content.enumerateAttribute(.link, in: full) { value, range, _ in
             if value != nil { content.addAttribute(.foregroundColor, value: NSColor(palette.link), range: range) }
         }

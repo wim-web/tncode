@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { createAgentQuestions } from "./agent-questions.mjs";
+import { isSlashCommand, recoveryContext } from "./context-handoff.mjs";
 import { createContextUsageReporter } from "./context-usage.mjs";
 import { generateText } from "./agent-text.mjs";
 import { agentProviders, openAgentTranscript } from "./agent-transcript.mjs";
@@ -19,9 +20,9 @@ import { createThreadReader, promptHandoff, threadContextNote, withInlineContext
 import { toolPermissions } from "./tool-approval.mjs";
 import { createWorkerOutput } from "./worker-output.mjs";
 
-// One thread on an agent's own program (Codex app-server, Claude Code, GitHub Copilot over ACP), as T3 Code runs each
-// provider. It speaks the same lines with the app as worker.mjs does for Pi, keeps tncode's own history of the thread
-// (agent-transcript.mjs) and hands the agent tncode's MCP server.
+// One thread on an agent's own program (Codex app-server, Claude Code, GitHub Copilot over ACP, OpenCode's server), as
+// T3 Code runs each provider. It speaks the same lines with the app as worker.mjs does for Pi, keeps tncode's own
+// history of the thread (agent-transcript.mjs) and hands the agent tncode's MCP server.
 //
 // An adapter module exports `open(options)` returning an AgentSession:
 //   options.cwd         the thread's folder
@@ -32,10 +33,11 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   options.permission  "supervised" | "autoAcceptEdits" | "auto" | "fullAccess" (T3 Code's runtime modes)
 //   options.session     the agent's own session id saved for this thread, or undefined for a new thread
 //   options.mcp         tncode's MCP server entry: { name: "tncode", type: "http", url, headers: { Authorization } }
-//   options.runtime     { binaryPath?, launchArgs?, home?, autoCompactWindow?, idleCompaction?, env } from Settings ›
-//                       Providers; env is the agent's environment, autoCompactWindow is Claude's "Auto-compact after",
-//                       and idleCompaction is Claude's "Compact idle threads" resolved against the default
-//                       (onReturn, beforeCacheExpires or off)
+//   options.runtime     { binaryPath?, launchArgs?, home?, autoCompactWindow?, idleCompaction?, serverUrl?,
+//                       serverPassword?, env } from Settings › Providers; env is the agent's environment,
+//                       autoCompactWindow is Claude's "Auto-compact after", idleCompaction is Claude's "Compact idle
+//                       threads" resolved against the default (onReturn, beforeCacheExpires or off), and serverUrl and
+//                       serverPassword are OpenCode's server to attach to instead of starting one
 //   options.contextWindows  { [model]: tokens }: the windows this agent reported for models earlier in the app's run,
 //                       which Claude reads for a model outside its catalog until it reports one again
 //   options.host        { saveSession(id), approve({ tool, details, title? }) → Promise<boolean>,
@@ -61,6 +63,7 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   supportsImages      whether turns accept PNG and JPEG images
 //   skills?             the agent's skills for the folder: [{ name, path?, description?, shortDescription?, scope?,
 //                       enabled?, userInvocable? }], for the composer's `$` and `/` menus
+//   commands?           the agent's own slash commands: [{ name, description?, builtin? }], for the `/` menu
 //   turn({ text, images, mentions, onText, onActivity, signal }) → Promise<{ text, progress?, error? }>
 //                       images are [{ mimeType, data (base64) }]; mentions is { from, to }, the part of `text` the
 //                       user typed, where `$name` names a skill; onText(reply so far); onActivity(short label).
@@ -74,11 +77,20 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   freshSession?() → Promise<void>   the next turn starts a new session of the agent's own, without the earlier
 //                       context (/clear, and scheduled tasks that run in a fresh session); tncode's history keeps
 //                       the earlier messages, and saveSession names the new session once it exists
+//   lostSession?        true once the agent found that its session no longer holds the thread's conversation, so
+//                       the next turn starts a fresh one (T3 Code's resume fallback); the worker then puts the
+//                       thread's history ahead of that turn's message (context-handoff.mjs). It turns false once the
+//                       fresh session took a prompt
+//   prepare?() → Promise<void> | undefined   opens or reopens the agent's session before a turn's prompt is put
+//                       together, so lostSession is known for it; undefined when there is nothing to open. A failure
+//                       waits for turn() to report it
+//   contextWindow?      the model's context window in tokens, when the agent knows it
 //   close() → Promise<void>
 const adapters = {
   codex: "./codex-agent.mjs",
   claude: "./claude-agent.mjs",
   copilot: "./copilot-agent.mjs",
+  opencode: "./opencode-agent.mjs",
 };
 
 const write = process.stdout.write.bind(process.stdout);
@@ -100,8 +112,13 @@ const maxTextAttachmentBytes = 64 * 1024;
 let connected = true;
 let initializing = false;
 let threadID;
+let sessionDir;
+let agentConfig;
 let transcript;
 let agent;
+// T3 Code's pending recovery handoff: the agent lost the thread's conversation, and the thread's history has not
+// reached its fresh session yet. A message that opens with a native command leaves it for the next one.
+let recoveryOwed = false;
 let active;
 let approval;
 let questions;
@@ -190,8 +207,9 @@ async function loadAdapter(provider) {
 }
 
 async function open(command) {
-  const { cwd, sessionDir, config, toolPermission, runtime } = command;
+  const { cwd, config, toolPermission, runtime } = command;
   threadID = command.threadID;
+  sessionDir = command.sessionDir;
   if (!validID(threadID)) throw new Error("This conversation has an invalid ID.");
   if (!toolPermissions.includes(toolPermission)) throw new Error("This thread has unknown permissions.");
   if (!agentProviders.includes(config?.provider) || typeof config.model !== "string" || !config.model.trim()) {
@@ -199,6 +217,7 @@ async function open(command) {
   }
   if (typeof sessionDir !== "string" || !sessionDir) throw new Error("The thread’s history folder is missing.");
   mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
+  agentConfig = { provider: config.provider, model: config.model.trim() };
   transcript = openAgentTranscript(sessionDir, { agent: config.provider });
   if (command.requireHistory && !transcript.records().length) throw new Error("The linked thread’s history is missing.");
   // The saved history shows while tncode's tools and the agent's program start; `ready` follows with the same.
@@ -237,6 +256,7 @@ async function open(command) {
       autoCompactWindow: typeof runtime?.autoCompactWindow === "string" && runtime.autoCompactWindow.trim()
         ? runtime.autoCompactWindow.trim() : undefined,
       idleCompaction: idleCompactionModes.includes(runtime?.idleCompaction) ? runtime.idleCompaction : undefined,
+      ...serverSettings(runtime),
       env: process.env,
     },
     contextWindows: reportedContextWindows(command.contextWindows),
@@ -291,7 +311,7 @@ async function open(command) {
   agent = session;
   emit({
     type: "ready", messages: transcript.history(), supportsImages: agent.supportsImages === true,
-    commands: skillCommands(agent.skills),
+    commands: [...agentCommands(agent.commands), ...skillCommands(agent.skills)],
   });
 }
 
@@ -338,6 +358,22 @@ function skillCommands(skills) {
       ...(description && { description }), ...(text(skill.scope) && { scope: text(skill.scope) }),
       ...(text(skill.path) && { path: skill.path }),
     }];
+  });
+}
+
+/**
+ * The agent's own slash commands for the composer's `/` menu, such as OpenCode's (T3 Code's provider slash commands):
+ * /compact as the built-in, the rest as provider commands sent as typed.
+ */
+function agentCommands(commands) {
+  const seen = new Set();
+  return (Array.isArray(commands) ? commands : []).flatMap((command) => {
+    const name = typeof command?.name === "string" ? command.name.trim() : "";
+    if (!name || /\s/.test(name) || seen.has(name.toLowerCase())) return [];
+    seen.add(name.toLowerCase());
+    const description = typeof command.description === "string" && command.description.trim()
+      ? command.description.trim() : undefined;
+    return [{ name, source: command.builtin === true ? "builtin" : "prompt", ...(description && { description }) }];
   });
 }
 
@@ -390,6 +426,15 @@ async function stopBackgroundWork() {
   if (!stopped && connected) emit({ type: "backgroundWorkStopFailed" });
 }
 
+/** OpenCode's Server URL and Server password, for a server the agent attaches to instead of starting one. */
+function serverSettings(runtime) {
+  const serverUrl = typeof runtime?.serverUrl === "string" && runtime.serverUrl.trim()
+    ? runtime.serverUrl.trim() : undefined;
+  const serverPassword = typeof runtime?.serverPassword === "string" && runtime.serverPassword
+    ? runtime.serverPassword : undefined;
+  return { ...(serverUrl && { serverUrl }), ...(serverPassword && { serverPassword }) };
+}
+
 /** The model options in the thread's settings: string and boolean values by option id. */
 function chosenModelOptions(config) {
   const options = config?.options;
@@ -420,6 +465,7 @@ async function generateTextResponse(command) {
     runtime: {
       binaryPath: typeof runtime?.binaryPath === "string" && runtime.binaryPath.trim() ? runtime.binaryPath.trim() : undefined,
       home: typeof runtime?.home === "string" && runtime.home.trim() ? runtime.home.trim() : undefined,
+      ...serverSettings(runtime),
       env: process.env,
     },
     cwd: process.cwd(),
@@ -467,12 +513,45 @@ async function prompt(command) {
       mentions.from += sideChatContext.length + 2;
       mentions.to += sideChatContext.length + 2;
     }
-    // A fork merged back into this thread: its conversation leads the prompt, and the transcript keeps the text.
+    const contexts = [];
+    // T3 Code's resume fallback: the agent no longer holds this thread's conversation, so the fresh session it starts
+    // gets the thread's history ahead of the message. A fresh context asks for none, and a message that opens with a
+    // native command leaves it for the next one.
+    if (command.freshContext === true) {
+      recoveryOwed = false;
+    } else {
+      // Only a start that has work to do waits, so a turn reaches its input mode as soon as before.
+      const preparing = agent.prepare?.();
+      if (preparing) await preparing;
+      if (agent.lostSession === true) recoveryOwed = true;
+    }
+    let recovery;
+    const earlier = transcript.records();
+    if (recoveryOwed && !isSlashCommand(text)) {
+      try {
+        recovery = { context: recoveryContext({
+          threadID, records: earlier, userText: text, attachments: prepared.attachments,
+          modelContextWindow: Number.isInteger(agent.contextWindow) && agent.contextWindow > 0 ? agent.contextWindow : undefined,
+        }) };
+      } catch (budgetError) {
+        recovery = { error: budgetError.message };
+      }
+      if (recovery.context) {
+        // Its omitted messages stay readable with read_thread, as T3 Code's thread reading reads the thread itself.
+        threadReader.remember([{ threadID, title: "", sessionDir }]);
+        contexts.push(recovery.context);
+      }
+    }
+    // A fork merged back into this thread: its conversation leads the prompt after any recovered history, and the
+    // transcript keeps the text.
     const handoff = promptHandoff(command.contextHandoff);
     if (handoff) {
       threadReader.remember(handoff.threads);
+      contexts.push(handoff.context);
+    }
+    if (contexts.length) {
       const length = prepared.prompt.length;
-      prepared.prompt = withInlineContext(handoff.context, prepared.prompt);
+      prepared.prompt = withInlineContext(contexts.join("\n\n"), prepared.prompt);
       mentions.from += prepared.prompt.length - length;
       mentions.to += prepared.prompt.length - length;
     }
@@ -489,9 +568,23 @@ async function prompt(command) {
     const idleCompaction = compacts && idleCompactionReasons.includes(command.idleCompaction)
       ? command.idleCompaction : undefined;
     run.userRecord = transcript.append({
-      role: "user", text, queuedID, submissionID, automationTaskID, attachments: prepared.attachments, idleCompaction,
+      role: "user", text, model: agentConfig.model, queuedID, submissionID, automationTaskID,
+      attachments: prepared.attachments, idleCompaction,
+      // Where T3 Code's context boundary falls: the history a recovery hands over starts at the latest one.
+      ...(command.freshContext === true && { freshContext: true }),
     }).id;
+    // T3 Code's "Recovered context" turn item, shown with the message as the context handoff from the model of the
+    // turn before it.
+    if (recovery?.context) {
+      const fromModel = earlier.findLast((record) => record.role === "user" && typeof record.model === "string")?.model;
+      transcript.append({ kind: "handoff", turn: run.userRecord, ...agentConfig, ...(fromModel && { fromModel }) });
+    }
     emit({ type: "history", messages: transcript.history() });
+    if (recovery?.error) {
+      error = recovery.error;
+      return;
+    }
+    if (recovery) recoveryOwed = false;
     if (run.cancelled) return;
     if (command.freshContext === true) await agent.freshSession?.();
     if (run.cancelled) return;

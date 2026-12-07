@@ -61,3 +61,36 @@ struct KeyVault {
         if status != errSecItemNotFound { try check(status) }
     }
 }
+
+/// Pi's API-key credential for a provider whose entry asks more than a key, such as Amazon Bedrock's AWS profile or
+/// Cloudflare's account: kept in the Keychain as JSON, which worker.mjs reads back. A plain key stays a plain string.
+struct PiAPIKeyCredential: Codable, Equatable {
+    var key: String?
+    var env: [String: String]?
+
+    init(key: String? = nil, env: [String: String]? = nil) {
+        self.key = key
+        self.env = env
+    }
+
+    /// The credential saved as JSON, or nil for a plain key.
+    init?(stored: String) {
+        guard stored.hasPrefix("{"), let credential = try? JSONDecoder().decode(Self.self, from: Data(stored.utf8)) else {
+            return nil
+        }
+        self = credential
+    }
+
+    var stored: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    /// The part that must never reach a prompt or a transcript. A credential without a key, such as an AWS profile,
+    /// has none: empty, which still counts as saved.
+    static func secret(in stored: String) -> String {
+        guard let credential = PiAPIKeyCredential(stored: stored) else { return stored }
+        return credential.key ?? ""
+    }
+}

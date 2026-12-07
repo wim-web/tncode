@@ -3,15 +3,16 @@ import AppKit
 @MainActor
 enum ComposerMentionText {
     /// The editor treats a mention as one character. Its cell keeps the original Markdown for saving and copying.
-    static func formatted(_ source: String, font: NSFont, color: NSColor) -> NSAttributedString? {
+    static func formatted(_ source: String, font: NSFont, textColor: NSColor, linkColor: NSColor) -> NSAttributedString? {
         let links = ComposerThreadMention.links(in: source)
         guard !links.isEmpty else { return nil }
-        let text = NSMutableAttributedString(string: source, attributes: [.font: font])
+        let text = NSMutableAttributedString(string: source)
         for link in links.reversed() {
             let attachment = NSTextAttachment()
-            attachment.attachmentCell = Cell(source: String(source[link.range]), title: link.title, font: font, color: color)
+            attachment.attachmentCell = Cell(source: String(source[link.range]), title: link.title, font: font, color: linkColor)
             text.replaceCharacters(in: NSRange(link.range, in: source), with: NSAttributedString(attachment: attachment))
         }
+        text.addAttributes([.font: font, .foregroundColor: textColor], range: NSRange(location: 0, length: text.length))
         return text
     }
 
