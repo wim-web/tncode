@@ -59,15 +59,15 @@ async function verify() {
     ...(process.env.DEVELOPER_DIR && { DEVELOPER_DIR: process.env.DEVELOPER_DIR }),
   };
 
-  async function run(label, executable, args, env = environment) {
+  async function run(label, executable, args, { env = environment, showStdout = true } = {}) {
     console.log(`\n${label}`);
     const child = spawn(executable, args, { cwd: workspace, env, stdio: ["ignore", "pipe", "pipe"] });
-    const outputs = [[child.stdout, process.stdout], [child.stderr, process.stderr]];
+    const outputs = [[child.stdout, showStdout ? process.stdout : null], [child.stderr, process.stderr]];
     const logs = outputs.map(([source, destination]) => {
       let log = "";
       source.setEncoding("utf8").on("data", chunk => {
         log += chunk;
-        destination.write(chunk);
+        destination?.write(chunk);
       });
       return () => log;
     });
@@ -76,7 +76,7 @@ async function verify() {
       process.exitCode = status ?? 128 + constants.signals[signal];
       throw new Error(`${label} exited with ${signal ?? status}.`);
     }
-    return logs.map(read => read()).join("\n");
+    return logs.map(read => read());
   }
 
   // Every XCTest runs. Tests that create AppKit windows skip themselves outside a dedicated desktop.
@@ -104,7 +104,7 @@ async function verify() {
     for (const fixture of ["sidecar", "queued-sidecar", "conversation-fork"]) {
       await run(`Pi ${fixture} fixture`, process.execPath, [`scripts/verify-${fixture}.mjs`]);
     }
-    const tap = await run("Pi logins, tool approvals and questions", process.execPath,
+    const [tap] = await run("Pi logins, tool approvals and questions", process.execPath,
       ["--test", "--test-reporter=tap", ...sidecarTestFiles(sidecar).map(name => `Sidecar/${name}`)]);
     assert.match(tap, /^# pass [1-9]\d*$/m, "The Node test runner reported no passes.");
     assert.match(tap, /^# skipped 0$/m, "The Node test runner must report zero skips.");
@@ -119,12 +119,40 @@ async function verify() {
     await run("Typecheck the macOS AX driver", "/usr/bin/swiftc",
       ["-module-cache-path", join(root, "module-cache"), "-typecheck", "scripts/ax.swift"]);
 
+    const [listing] = await run("Build and discover Swift tests", "/usr/bin/swift",
+      ["test", "--disable-sandbox", "--only-use-versions-from-resolved-file", "list", "--disable-swift-testing"],
+      { showStdout: false });
+    const partitions = [[], []];
+    for (const method of listing.trim().split("\n")) {
+      assert.match(method, /^\w+\.\w+\/\w+$/, `Unrecognized XCTest in SwiftPM discovery: ${method}`);
+      partitions[/\.(?:Git|PullRequest|Worktree)/.test(method) ? 0 : 1].push(method);
+    }
     await withModelRoutingFixture(process.execPath, join(sidecar, "worker.mjs"), async fixture => {
-      const log = await run("Swift tests without AppKit windows", "/usr/bin/swift",
-        ["test", "--disable-sandbox", "--disable-swift-testing", "--only-use-versions-from-resolved-file"],
-        { ...environment, ...fixture, PATH: `${dirname(process.execPath)}:${environment.PATH}`,
-          PI_PALETTE_NODE: process.execPath, PI_PALETTE_SIDECAR: sidecar });
-      assert(log.includes("Test Suite 'All tests' passed"), "XCTest did not report a pass for all tests.");
+      const results = await Promise.allSettled(partitions.map(async (methods, index) => {
+        assert(methods.length, `XCTest partition ${index + 1} is empty.`);
+        const classes = [...new Set(methods.map(method => method.split("/")[0]))];
+        const home = mkdtempSync(join(root, "xctest-"));
+        const group = index === 0 ? "Git, pull requests and worktrees" : "remaining suites";
+        const streams = await run(`Swift tests: ${group} (${methods.length} cases)`, "/usr/bin/xcrun",
+          ["xctest", "-XCTest", classes.join(","), join(workspace, ".build/debug/tncodePackageTests.xctest")],
+          { env: {
+            ...environment, ...fixture, HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: join(home, "pi-agent"),
+            SWIFT_TESTING_ENABLED: "0",
+            PATH: `${dirname(process.execPath)}:${environment.PATH}`,
+            PI_PALETTE_NODE: process.execPath, PI_PALETTE_SIDECAR: sidecar,
+          } });
+        const log = streams.join("\n");
+        const suite = Array.from(log.matchAll(/^Test Suite 'Selected tests' passed at .*\n\s*Executed (\d+) tests?\b/gm)).at(-1);
+        assert.equal(Number(suite?.[1]), methods.length, "XCTest did not report the expected number of selected tests.");
+        const completed = Array.from(log.matchAll(/^Test Case '-\[(\w+\.\w+) (\w+)\]' (?:passed|skipped)\b/gm),
+          ([, suite, test]) => `${suite}/${test}`);
+        assert.deepEqual(new Set(completed), new Set(methods), `Completed tests differ from discovery in partition ${index + 1}.`);
+        return log;
+      }));
+      const log = results.map(result => {
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
+      }).join("\n");
       const reasons = new Map(Array.from(log.matchAll(/-\[tncodeTests\.(\w+) (\w+)\] : Test skipped - (.*)$/gm),
         ([, suite, test, reason]) => [`${suite}/${test}`, reason]));
       const skipped = Array.from(log.matchAll(/^Test Case '-\[tncodeTests\.(\w+) (\w+)\]' skipped\b/gm),
@@ -132,7 +160,7 @@ async function verify() {
       const unexpected = skipped.filter(test => reasons.get(test) !== desktopSkip && !optIn.has(test))
         .map(test => `${test}: ${reasons.get(test) ?? "no reason"}`);
       assert.deepEqual(unexpected, [], "Only tests that create AppKit windows may skip.");
-      const passed = log.match(/^Test Case '.*' passed\b/gm)?.length ?? 0;
+      const passed = new Set(log.match(/^Test Case '.*' passed\b/gm)).size;
       const windowed = skipped.filter(test => reasons.get(test) === desktopSkip).length;
       console.log(`\n${passed} XCTest cases passed. ${windowed} window tests need a dedicated desktop.`);
     });
