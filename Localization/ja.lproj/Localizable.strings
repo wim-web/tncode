@@ -3423,3 +3423,19 @@
 "Set up" = "設定する";
 "Change" = "変更";
 "Clear credentials" = "資格情報をクリア";
+
+"Add Claude account…" = "Claude アカウントを追加…";
+"Add Claude account" = "Claude アカウントを追加";
+"Existing config directory (optional)" = "既存の設定ディレクトリ（任意）";
+"Leave the directory blank to create a new Claude profile." = "空欄のまま追加すると、新しい Claude プロファイルを作成します。";
+"Enter a name for this Claude account." = "この Claude アカウントの表示名を入力してください。";
+"Enter an absolute Claude config directory or a path starting with ~/." = "Claude の設定ディレクトリを絶対パスか ~/ で始まるパスで入力してください。";
+"That config directory is already assigned to a Claude account." = "その設定ディレクトリは別の Claude アカウントで使われています。";
+"This Claude account is in use. Turn it off to hide it from new threads." = "この Claude アカウントは使用中です。無効にすると、新しいスレッドの候補に表示されなくなります。";
+"This Claude account is unavailable." = "この Claude アカウントは利用できません。";
+"Remove Claude account" = "Claude アカウントを削除";
+"Claude Code sign-in" = "Claude Code へのログイン";
+"Run the copied command in Terminal to sign in to this account." = "コピーしたコマンドをターミナルで実行して、このアカウントにログインします。";
+"Copy sign-in command" = "ログインコマンドをコピー";
+"Show Claude accounts" = "Claude アカウントを展開";
+"Hide Claude accounts" = "Claude アカウントを折りたたむ";

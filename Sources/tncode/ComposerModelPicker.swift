@@ -29,7 +29,7 @@ struct ComposerModelPicker: View {
     let chooseOption: (String, ModelOptionValue) -> Void
     let toggleFavorite: (ModelSettings.Identity) -> Void
     let setPermission: (ToolPermission) -> Void
-    let openSetup: () -> Void
+    let openSetup: (Provider) -> Void
     let close: () -> Void
 
     private enum Tab: Hashable {
@@ -57,7 +57,7 @@ struct ComposerModelPicker: View {
          chooseOption: @escaping (String, ModelOptionValue) -> Void = { _, _ in },
          toggleFavorite: @escaping (ModelSettings.Identity) -> Void,
          setPermission: @escaping (ToolPermission) -> Void,
-         openSetup: @escaping () -> Void, close: @escaping () -> Void) {
+         openSetup: @escaping (Provider) -> Void, close: @escaping () -> Void) {
         self.providers = providers
         self.favorites = favorites
         self.current = current
@@ -99,6 +99,9 @@ struct ComposerModelPicker: View {
                 if showsRail { providerRail }
                 VStack(spacing: 0) {
                     searchField
+                    if !searching, let provider = selectedProvider, provider.provider.isClaude, claudeAccounts.count > 1 {
+                        claudeAccountSelect(provider)
+                    }
                     if !rows.isEmpty {
                         modelList(rows, highlighted: highlighted?.id, jumps: jumps, searching: searching)
                     } else if setup == nil {
@@ -110,7 +113,7 @@ struct ComposerModelPicker: View {
                             .padding(8)
                             .accessibilityIdentifier("composer-model-no-results")
                     }
-                    if let setup { setupNotice(setup) }
+                    if let setup, let provider = selectedProvider?.provider { setupNotice(setup, provider: provider) }
                     if rows.isEmpty { Spacer(minLength: 0) }
                 }
                 .frame(width: Self.listWidth - (showsRail ? 44 : 0))
@@ -175,15 +178,30 @@ struct ComposerModelPicker: View {
 
     // MARK: Provider rail
 
+    private var claudeAccounts: [ComposerModelProvider] { providers.filter { $0.provider.isClaude } }
+
+    private func claudeRailTarget(in accounts: [ComposerModelProvider]) -> ComposerModelProvider? {
+        if let selectedProvider, selectedProvider.provider.isClaude { return selectedProvider }
+        return accounts.first { $0.account == current.account }
+            ?? accounts.first { !$0.locked && $0.setupReason == nil }
+            ?? accounts.first { !$0.locked }
+            ?? accounts.first
+    }
+
     /// The agents, then Pi's accounts, as Settings → Providers groups them. In each group the providers this thread
     /// can use come first; the rest stay visible but disabled.
     private var railGroups: [[ComposerModelProvider]] {
-        [providers.filter { $0.provider.isAgent }, providers.filter { !$0.provider.isAgent }]
+        let accounts = claudeAccounts
+        let firstClaude = accounts.first?.account
+        let claudeTarget = claudeRailTarget(in: accounts)
+        let entries = providers.compactMap { provider -> ComposerModelProvider? in
+            guard provider.provider.isClaude else { return provider }
+            return provider.account == firstClaude ? claudeTarget : nil
+        }
+        return [entries.filter { $0.provider.isAgent }, entries.filter { !$0.provider.isAgent }]
             .map { group in group.filter { !$0.locked } + group.filter(\.locked) }
             .filter { !$0.isEmpty }
     }
-
-    private var railProviders: [ComposerModelProvider] { railGroups.flatMap { $0 } }
 
     private var providerRail: some View {
         ScrollView(.vertical) {
@@ -195,9 +213,9 @@ struct ComposerModelPicker: View {
                 }
                 ForEach(Array(railGroups.enumerated()), id: \.offset) { _, group in
                     Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1).accessibilityHidden(true)
-                    ForEach(group) { provider in
+                    ForEach(group, id: \.railID) { provider in
                         railButton(.provider(provider.account), help: railHelp(provider),
-                                   identifier: "composer-model-provider-\(provider.account)", disabled: provider.locked) {
+                                   identifier: "composer-model-provider-\(provider.railID)", disabled: provider.locked) {
                             ProviderGlyph(provider: provider.provider, size: 20)
                                 .foregroundStyle(palette.foreground)
                         }
@@ -216,13 +234,14 @@ struct ComposerModelPicker: View {
     }
 
     private func railHelp(_ provider: ComposerModelProvider) -> String {
+        let title = provider.provider.isClaude && claudeAccounts.count > 1 ? Provider.claude.label : provider.title
         if provider.locked {
-            return String(localized: "\(provider.title) is unavailable in this thread. Start a new thread to switch providers.")
+            return String(localized: "\(title) is unavailable in this thread. Start a new thread to switch providers.")
         }
         if let reason = provider.setupReason {
-            return String(localized: "\(provider.title): Not ready. \(reason)")
+            return String(localized: "\(title): Not ready. \(reason)")
         }
-        return provider.title
+        return title
     }
 
     private func railButton(_ target: Tab, help: String, identifier: String, disabled: Bool = false,
@@ -255,6 +274,27 @@ struct ComposerModelPicker: View {
 
     // MARK: Search and list
 
+    private func claudeAccountSelect(_ provider: ComposerModelProvider) -> some View {
+        let accounts = claudeAccounts.filter { !$0.locked || $0.account == current.account }
+        let selection = Binding(get: { provider.account }, set: { account in
+            tab = .provider(account)
+            searchFocused = true
+        })
+        return HStack(spacing: 8) {
+            Text("Account")
+                .t3Font(size: 12)
+                .foregroundStyle(palette.mutedForeground)
+                .accessibilityHidden(true)
+            T3Select("Account", selection: selection, options: accounts.map { ($0.account, $0.title) },
+                     align: .start, expands: true, verbatim: true, nativeAccessibility: false,
+                     optionIdentifier: { "composer-model-claude-account-\($0)" })
+                .disabled(accounts.count < 2)
+                .accessibilityIdentifier("composer-model-claude-account")
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+    }
+
     private var searchField: some View {
         HStack(spacing: 4) {
             Image(systemName: "magnifyingglass")
@@ -281,12 +321,14 @@ struct ComposerModelPicker: View {
 
     private func modelList(_ rows: [ComposerModelOption], highlighted: ModelSettings.Identity?,
                            jumps: [ModelSettings.Identity: String], searching: Bool) -> some View {
-        ScrollViewReader { reader in
+        let showsClaudeAccounts = (searching || tab == .favorites) && claudeAccounts.filter { !$0.locked }.count > 1
+        return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(rows) { option in
                         row(option, highlighted: highlighted == option.id, jump: jumps[option.id],
-                            starOnHover: tab == .favorites && !searching)
+                            starOnHover: tab == .favorites && !searching,
+                            accountName: showsClaudeAccounts && option.settings.provider.isClaude ? option.detail : nil)
                             .id(option.id)
                     }
                 }
@@ -302,7 +344,8 @@ struct ComposerModelPicker: View {
         .frame(maxHeight: .infinity)
     }
 
-    private func row(_ option: ComposerModelOption, highlighted: Bool, jump: String?, starOnHover: Bool) -> some View {
+    private func row(_ option: ComposerModelOption, highlighted: Bool, jump: String?, starOnHover: Bool,
+                     accountName: String?) -> some View {
         let favorite = favorites.contains(option.id)
         let selected = option.id == current.identity
         let reason = disabled ? String(localized: "Model picker is disabled") : option.unavailableReason
@@ -312,11 +355,18 @@ struct ComposerModelPicker: View {
                     ProviderGlyph(provider: option.settings.provider, size: 16)
                         .foregroundStyle(palette.foreground)
                     HStack(spacing: 8) {
-                        Text(option.name)
-                            .t3Font(size: 14)
-                            .foregroundStyle(palette.foreground)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(option.name)
+                                .t3Font(size: 14)
+                                .foregroundStyle(palette.foreground)
+                            if let accountName {
+                                Text(verbatim: accountName)
+                                    .t3Font(size: 12)
+                                    .foregroundStyle(palette.mutedForeground)
+                            }
+                        }
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         if selected {
                             Image(systemName: "checkmark")
                                 .t3Font(size: 10, weight: .semibold)
@@ -331,6 +381,7 @@ struct ComposerModelPicker: View {
                     Color.clear.frame(width: jump == nil ? 24 : 54, height: 1)
                 }
                 .padding(.horizontal, 8)
+                .padding(.vertical, accountName == nil ? 0 : 2)
                 .frame(minHeight: 32)
                 .background(highlighted ? palette.itemHighlight : .clear, in: RoundedRectangle(cornerRadius: 4))
                 .contentShape(Rectangle())
@@ -339,7 +390,7 @@ struct ComposerModelPicker: View {
             .disabled(reason != nil)
             .opacity(reason != nil ? 0.64 : 1)
             .help(reason.map { Text(localized: $0) } ?? Text(verbatim: ""))
-            .accessibilityLabel(Text(verbatim: "\(option.name), \(option.settings.provider.label)"))
+            .accessibilityLabel(Text(verbatim: "\(option.name), \(accountName ?? option.settings.provider.label)"))
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier(option.accessibilityID)
             HStack(spacing: 6) {
@@ -364,13 +415,13 @@ struct ComposerModelPicker: View {
         .onHover { if $0, reason == nil { highlight = option.id } }
     }
 
-    private func setupNotice(_ reason: String) -> some View {
+    private func setupNotice(_ reason: String, provider: Provider) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(localized: reason)
                 .foregroundStyle(palette.mutedForeground)
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Open provider setup", action: openSetup)
+            Button("Open provider setup") { openSetup(provider) }
                 .buttonStyle(InlineLinkButtonStyle(palette: palette))
                 .accessibilityIdentifier("composer-model-provider-setup")
         }
@@ -702,12 +753,16 @@ struct ComposerModelPicker: View {
     }
 
     private func switchProvider(by step: Int) {
-        let tabs = [Tab.favorites] + railProviders.filter { !$0.locked }.map { .provider($0.account) }
+        let tabs = [Tab.favorites] + railGroups.flatMap { $0 }.filter { !$0.locked }.map { .provider($0.account) }
         let index = tabs.firstIndex(of: tab).map { ($0 + step + tabs.count) % tabs.count } ?? (step > 0 ? 0 : tabs.count - 1)
         query = ""
         tab = tabs[index]
         searchFocused = true
     }
+}
+
+private extension ComposerModelProvider {
+    var railID: String { provider.isClaude ? Provider.claude.rawValue : account }
 }
 
 /// The provider's logo, as T3 Code's picker shows it.

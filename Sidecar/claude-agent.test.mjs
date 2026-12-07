@@ -799,13 +799,13 @@ test("images go before the text as base64 blocks", async (t) => {
   await session.close();
 });
 
-test("Claude Code's skills are listed for the folder, and a $skill the user typed runs as /skill", async (t) => {
+test("Claude Code lists skills from the selected account, and a $skill the user typed runs as /skill", async (t) => {
   const home = folder(t);
-  const skill = join(home, ".claude", "skills", "deploy", "SKILL.md");
+  const skill = join(home, ".claude-work", "skills", "deploy", "SKILL.md");
   mkdirSync(dirname(skill), { recursive: true });
   writeFileSync(skill, "---\ndescription: Ship it\n---\nDeploy.\n");
   const sdk = fakeClaudeSdk({ onPrompt: (record, message) => record.emit(...reply(message.uuid, "Done."), result(message.uuid)) });
-  const { session } = await openClaude(t, sdk, { home });
+  const { session } = await openClaude(t, sdk, { home, runtime: { namedClaude: true, home: ".claude-work" } });
   assert.deepEqual(session.skills.map(({ name, scope, description }) => [name, scope, description]),
     [["deploy", "user", "Ship it"]]);
   // A side chat's context before the user's words names no skill.
@@ -888,6 +888,9 @@ test("status reads the account and models from a Claude Code that is never given
   const out = await status({ runtime }, { ...seams, query: signedOut.query });
   assert.deepEqual([out.installed, out.auth, out.error],
     [true, "unauthenticated", "Claude Code is not authenticated. Run `claude auth login` and try again."]);
+  const builtin = await status({ runtime: { ...runtime, home: "relative" }, cwd: home }, { ...seams, query: signedOut.query });
+  assert.match(builtin.error, /claude auth login/);
+  assert.ok(builtin.error.includes(resolve("relative")));
 
   const older = await status({ runtime }, { ...seams, query: signedOut.query, programVersion: () => "2.1.290" });
   assert.equal(older.models.some(({ id }) => id === "claude-fable-5-2"), false);
@@ -911,7 +914,8 @@ test("status reads the account and models from a Claude Code that is never given
 
 test("limits read the subscription windows from the configured CLI without a prompt or transcript scan", async (t) => {
   const home = folder(t);
-  const runtime = { binaryPath: program.path, home: "~/other", env: { HOME: home },
+  const runtime = { namedClaude: true, binaryPath: program.path, home: "~/other",
+    env: { HOME: home, ANTHROPIC_BASE_URL: "https://shell-gateway.example", ANTHROPIC_API_KEY: "shell-key" },
     launchArgs: `--settings '{"env":{"ACCOUNT":"other"},"disableAllHooks":false}' --mcp-config unused.json` };
   const sdk = fakeClaudeSdk({
     init: { account: { apiProvider: "firstParty", tokenSource: "claude.ai", subscriptionType: "max" } },
@@ -926,6 +930,7 @@ test("limits read the subscription windows from the configured CLI without a pro
   const limits = await readLimits({ runtime, cwd: home }, { query: sdk.query, findAgent(name, options) {
     assert.equal(name, "claude");
     assert.equal(options.binaryPath, program.path);
+    assert.equal(options.namedClaude, true);
     return program;
   } });
   assert.deepEqual(limits, { plan: "max", windows: [
@@ -940,6 +945,8 @@ test("limits read the subscription windows from the configured CLI without a pro
   assert.equal(probe.options.persistSession, false);
   assert.equal(probe.options.pathToClaudeCodeExecutable, program.path);
   assert.equal(probe.options.env.CLAUDE_CONFIG_DIR, join(home, "other"));
+  assert.equal(probe.options.env.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(probe.options.env.ANTHROPIC_API_KEY, undefined);
   assert.deepEqual(probe.options.settings, { env: { ACCOUNT: "other" }, disableAllHooks: true });
   assert.deepEqual(probe.options.mcpServers, {});
   assert.equal(probe.options.extraArgs, undefined);

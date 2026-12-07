@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { query as sdkQuery, resolveSettings as sdkResolveSettings } from "@anthropic-ai/claude-agent-sdk";
-import { AgentError, agentEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
+import { AgentError, claudeEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
 import { claudeCatalogContextWindow, claudeModelID, compileClaudeSelection, modelList } from "./claude-models.mjs";
 import { discoverClaudeSkills, planClaudeSkillDispatch, userInvocableSkills } from "./claude-skills.mjs";
 import { tokenCount } from "./context-usage.mjs";
@@ -256,7 +256,7 @@ export async function open(options, overrides = {}) {
   const launch = parseLaunchArguments(runtime.launchArgs);
   const env = claudeEnvironment(runtime, program.folders);
   const userHome = runtime.env?.HOME || homedir();
-  const configHome = claudeHome(runtime, userHome);
+  const configHome = claudeHome(env, userHome);
 
   let sessionID = options.session ?? randomUUID();
   // Whether Claude Code may already hold the conversation, so the next query resumes it.
@@ -299,7 +299,7 @@ export async function open(options, overrides = {}) {
   function skills() {
     try {
       return discoverClaudeSkills({
-        cwd, home: runtime.home, env: runtime.env ?? process.env, userHome,
+        cwd, home: runtime.home?.trim() ? configHome : undefined, env: runtime.env ?? process.env, userHome,
         addDirectories: launch.directories.map((path) => launchPath(path, { cwd, userHome })),
         pluginDirectories: launch.plugins.map((path) => launchPath(path, { cwd, userHome })),
       });
@@ -954,20 +954,21 @@ export async function status({ runtime = {}, cwd } = {}, overrides = {}) {
     return { installed: false, auth: "unknown", models: modelList(), error: error.message };
   }
   const env = claudeEnvironment(runtime, program.folders);
-  const version = (overrides.programVersion ?? programVersion)(program.path, { env });
+  const executablePath = program.path;
+  const version = (overrides.programVersion ?? programVersion)(executablePath, { env });
   if (!version) {
     return {
-      installed: true, auth: "unknown", models: modelList(), error: "Claude Agent CLI is installed but failed to run.",
+      installed: true, executablePath, auth: "unknown", models: modelList(),
+      error: "Claude Agent CLI is installed but failed to run.",
     };
   }
-  const userHome = runtime.env?.HOME || homedir();
   let info;
   try {
     const timeout = Math.max(5_000, Math.min(probeTimeout, deadline - Date.now()));
     info = await probe(sdk, { path: program.path, runtime, env, cwd }, timeout);
   } catch (error) {
     return {
-      installed: true, version, auth: "unknown", models: modelList(version),
+      installed: true, version, executablePath, auth: "unknown", models: modelList(version),
       error: error?.code === "timeout"
         ? `Timed out after ${probeTimeout / 1000}s while checking Claude account status.`
         : "Claude Agent CLI failed while checking account status.",
@@ -976,22 +977,23 @@ export async function status({ runtime = {}, cwd } = {}, overrides = {}) {
   const { init, customEndpoint } = info;
   const models = modelList(version, init.models);
   const account = init.account ?? {};
-  const configHome = claudeHome(runtime, userHome);
   if (!customEndpoint && authStatus(account) === "unauthenticated") {
     return {
-      installed: true, version, auth: "unauthenticated", models,
-      error: runtime.home
-        ? "Claude could not authenticate. For subscription login, run `claude auth login` with CLAUDE_CONFIG_DIR set " +
-          `to ${JSON.stringify(configHome)}, then start a new thread. For API-key authentication, check this ` +
-          "instance's configured credentials."
-        : signedOut,
+      installed: true, version, executablePath, auth: "unauthenticated", models,
+      error: runtime.namedClaude
+        ? "Claude could not authenticate. Use this account's sign-in command for a subscription, or check its API credentials."
+        : runtime.home
+          ? "Claude could not authenticate. For subscription login, run `claude auth login` with CLAUDE_CONFIG_DIR set " +
+            `to ${JSON.stringify(claudeHome(env, env.HOME || homedir()))}, then start a new thread. For API-key authentication, ` +
+            "check this instance's configured credentials."
+          : signedOut,
     };
   }
   // A proxy's token reads as an API key; the endpoint is what it is for.
   const authLabel = account.apiProvider === "bedrock" ? "Amazon Bedrock"
     : customEndpoint ? "Custom API endpoint" : accountLabel(account);
   return {
-    installed: true, version, auth: "authenticated", supportsLimits: supportsLimits(account, customEndpoint),
+    installed: true, version, executablePath, auth: "authenticated", supportsLimits: supportsLimits(account, customEndpoint),
     ...(authLabel && { authLabel }),
     ...(typeof account.email === "string" && account.email && { email: account.email }), models,
   };
@@ -1029,7 +1031,7 @@ async function probe(sdk, { path, runtime, env, cwd }, timeout, read = (_query, 
   const settings = readLaunchSettings(flags.settings, { cwd: directory, userHome });
   const settingSources = typeof flags["setting-sources"] === "string"
     ? flags["setting-sources"].split(",").map((source) => source.trim()).filter(Boolean) : ["user", "project", "local"];
-  const configHome = claudeHome(runtime, userHome);
+  const configHome = claudeHome(env, userHome);
   const baseURL = settings?.env?.ANTHROPIC_BASE_URL ?? env.ANTHROPIC_BASE_URL ??
     (settingSources.includes("local") ? settingsEnv(join(directory, ".claude/settings.local.json")).ANTHROPIC_BASE_URL : undefined) ??
     (settingSources.includes("project") ? settingsEnv(join(directory, ".claude/settings.json")).ANTHROPIC_BASE_URL : undefined) ??
@@ -1080,10 +1082,10 @@ async function probe(sdk, { path, runtime, env, cwd }, timeout, read = (_query, 
 function locate(runtime, cwd, overrides) {
   try {
     return (overrides.findAgent ?? findAgent)("claude", {
-      binaryPath: runtime.binaryPath, cwd, env: runtime.env ?? process.env, label: "Claude Agent CLI",
+      binaryPath: runtime.binaryPath, cwd, env: runtime.env, label: "Claude Agent CLI", namedClaude: runtime.namedClaude,
     });
   } catch (error) {
-    if (error?.code === "not_installed") throw new AgentError("not_installed", notFound);
+    if (!runtime.namedClaude && error?.code === "not_installed") throw new AgentError("not_installed", notFound);
     throw error;
   }
 }
@@ -1218,18 +1220,9 @@ export function claudeAutoCompactThreshold(window, maxTokens) {
   return window > 0 && (maxTokens === undefined || window < maxTokens) ? window - autoCompactReserve : undefined;
 }
 
-/** The environment Claude Code runs with: the agent's, which leaves out a parent Claude session's variables. */
-export function claudeEnvironment(runtime, folders) {
-  const env = agentEnvironment({ env: runtime.env ?? process.env, folders });
-  // HOME stays: changing it hides the login Claude Code keeps in the macOS keychain.
-  if (runtime.home) env.CLAUDE_CONFIG_DIR = expandHome(runtime.home, runtime.env?.HOME || homedir());
-  return env;
-}
-
-function claudeHome(runtime, userHome) {
-  if (runtime.home) return expandHome(runtime.home, userHome);
-  const inherited = (runtime.env ?? process.env).CLAUDE_CONFIG_DIR?.trim();
-  return inherited ? resolve(inherited) : join(userHome, ".claude");
+function claudeHome(env, userHome) {
+  const configDir = env.CLAUDE_CONFIG_DIR?.trim();
+  return configDir ? resolve(configDir) : join(userHome, ".claude");
 }
 
 function expandHome(path, userHome) {

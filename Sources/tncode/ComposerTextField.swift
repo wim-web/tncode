@@ -171,7 +171,7 @@ struct ComposerTextField: NSViewRepresentable {
             if let field = notification.object as? Field {
                 parent.text = field.draftText
                 field.invalidateIntrinsicContentSize()
-                if let editor = field.currentEditor() as? NSTextView {
+                if let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText() {
                     field.commandMenu?.update(text: editor.string, selection: editor.selectedRange())
                 }
             }
@@ -479,7 +479,7 @@ struct ComposerTextField: NSViewRepresentable {
         override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
             super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
             guard !stillSelecting, let field = owner, !field.replacingText, field.currentEditor() === self,
-                  let menu = field.commandMenu else { return }
+                  !hasMarkedText(), let menu = field.commandMenu else { return }
             menu.update(text: string, selection: selectedRange())
         }
 

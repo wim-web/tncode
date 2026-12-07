@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -103,11 +103,34 @@ function throughShim(path, name, { home, folders, project }) {
   return real && !["aqua-proxy", "mise"].some((shimName) => basename(real).startsWith(shimName)) ? real : undefined;
 }
 
+const nativeHeaders = new Set([
+  0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca, // Mach-O
+  0x7f454c46, // ELF
+]);
+
+// A launcher from PATH can set its own CLAUDE_CONFIG_DIR. A native executable or the npm CLI takes ours.
+function isDirectClaude(path) {
+  const npm = path.endsWith("/node_modules/@anthropic-ai/claude-code/cli.js");
+  try {
+    const file = openSync(path, "r");
+    try {
+      const header = Buffer.alloc(npm ? 128 : 4);
+      const count = readSync(file, header, 0, header.length, 0);
+      if (count >= 4 && nativeHeaders.has(header.readUInt32BE())) return true;
+      return npm && /^#!(?:\/usr\/bin\/env node|\/[^ \r\n]+\/node)(?:\s|$)/.test(header.toString("utf8", 0, count));
+    } finally {
+      closeSync(file);
+    }
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The agent program to run: the Binary path setting when there is one, else `name` on the search folders.
  * Throws an AgentError with code `not_installed` or `invalid_executable`.
  */
-export function findAgent(name, { binaryPath, cwd, env = process.env, label = name } = {}) {
+export function findAgent(name, { binaryPath, cwd, env = process.env, label = name, namedClaude = false } = {}) {
   const search = searchFolders(env, cwd);
   if (binaryPath) {
     const explicit = isAbsolute(binaryPath)
@@ -115,12 +138,25 @@ export function findAgent(name, { binaryPath, cwd, env = process.env, label = na
       : search.folders.map((folder) => executable(join(folder, binaryPath), search.project)).find(Boolean);
     const path = explicit && throughShim(explicit, basename(binaryPath), search);
     if (!path) throw new AgentError("invalid_executable", `The configured ${label} executable is unavailable.`);
+    if (namedClaude && !isDirectClaude(path)) {
+      throw new AgentError("invalid_executable", "Choose a Claude Code executable installed by Anthropic for this account.");
+    }
     return { path, folders: search.folders };
   }
   for (const folder of search.folders) {
     const candidate = executable(join(folder, name), search.project);
     const path = candidate && throughShim(candidate, name, search);
-    if (path) return { path, folders: search.folders };
+    if (path && (!namedClaude || isDirectClaude(path))) return { path, folders: search.folders };
+  }
+  if (namedClaude) {
+    // The native installer keeps versioned binaries here even when the user replaces its PATH symlink.
+    const dataHome = isAbsolute(env.XDG_DATA_HOME ?? "") ? env.XDG_DATA_HOME : join(search.home ?? homedir(), ".local", "share");
+    const versions = join(dataHome, "claude", "versions");
+    for (const version of installedVersions(versions)) {
+      const path = executable(join(versions, version), search.project);
+      if (path && isDirectClaude(path)) return { path, folders: search.folders };
+    }
+    throw new AgentError("not_installed", "Set Binary path to the Claude Code executable to use this configuration directory.");
   }
   throw new AgentError("not_installed", `${label} was not found.`);
 }
@@ -176,6 +212,37 @@ export function agentEnvironment({ env = process.env, folders, extra = {} } = {}
     if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && typeof value === "string") next[key] = value;
   }
   return next;
+}
+
+// Named Claude accounts take their credentials and endpoint from Claude's own settings or sign-in.
+export const claudeSignInUnsetEnv = Object.freeze([
+  "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+  "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+  "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_CUSTOM_OAUTH_URL", "CLAUDE_CODE_OAUTH_CLIENT_ID",
+  "ANTHROPIC_CONFIG_DIR", "ANTHROPIC_PROFILE", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID",
+  "ANTHROPIC_IDENTITY_TOKEN_FILE", "ANTHROPIC_WORKSPACE_ID",
+  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+  "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL", "AWS_BEARER_TOKEN_BEDROCK",
+  "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_VERTEX_PROJECT_ID", "ANTHROPIC_FOUNDRY_BASE_URL",
+  "ANTHROPIC_FOUNDRY_RESOURCE", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+  "ANTHROPIC_AWS_API_KEY", "ANTHROPIC_AWS_BASE_URL", "ANTHROPIC_AWS_WORKSPACE_ID",
+  "ANTHROPIC_GOOGLE_CLOUD_BASE_URL", "ANTHROPIC_GOOGLE_CLOUD_LOCATION", "ANTHROPIC_GOOGLE_CLOUD_PROJECT",
+  "ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID",
+]);
+
+export function claudeEnvironment(runtime, folders) {
+  const env = agentEnvironment({ env: runtime.env, folders });
+  if (runtime.namedClaude) {
+    for (const name of claudeSignInUnsetEnv) delete env[name];
+  }
+  const configDir = runtime.home?.trim();
+  if (configDir) {
+    const userHome = env.HOME || homedir();
+    const path = configDir === "~" ? userHome : configDir.startsWith("~/") ? join(userHome, configDir.slice(2)) : configDir;
+    env.CLAUDE_CONFIG_DIR = runtime.namedClaude ? resolve(userHome, path) : resolve(path);
+  }
+  return env;
 }
 
 /** The first line `program --version` prints, or undefined. */
