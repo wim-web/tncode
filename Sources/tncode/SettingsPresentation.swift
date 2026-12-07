@@ -109,10 +109,12 @@ struct T3ModalBackdrop: View {
 /// Places the modal backdrop and card at exact window bounds without querying SettingsView's size during scrolls.
 private struct T3RouteModalContainer: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions()
+        DiagnosticActivity.shared.count("T3RouteModalContainer.sizeThatFits")
+        return proposal.replacingUnspecifiedDimensions()
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        DiagnosticActivity.shared.count("T3RouteModalContainer.placeSubviews")
         guard subviews.count >= 2 else { return }
         subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
         let frame = T3RouteModalLayout.frame(in: bounds.size)

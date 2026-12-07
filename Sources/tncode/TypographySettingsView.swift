@@ -489,6 +489,7 @@ private struct TerminalPreviewHost: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TerminalView, context: Context) {
+        DiagnosticActivity.shared.count("TerminalPreviewHost.updateNSView")
         if view.font != font { view.font = font }
     }
 

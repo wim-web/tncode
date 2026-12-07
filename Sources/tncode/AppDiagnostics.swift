@@ -139,12 +139,6 @@ final class AppDiagnostics: @unchecked Sendable {
     static let processesFileName = "processes.txt"
     /// Seconds before the same trouble gets another report.
     static let reportGap: [TroubleDetector.Kind: Double] = [.unresponsive: 60, .sluggish: 600, .busy: 600]
-    /// Seconds the main thread takes to answer before the log says it was slow.
-    static let slowAnswer = 0.25
-    /// Readings between two looks at what the helpers are doing.
-    static let activityEvery = 60
-    /// Percent of a core a helper and what it started use together when it counts as working.
-    static let workingShare = 5.0
 
     let directory: URL
     var reports: URL { directory.appendingPathComponent("reports", isDirectory: true) }
@@ -153,6 +147,7 @@ final class AppDiagnostics: @unchecked Sendable {
 
     private let app: String
     private let log: DiagnosticLog
+    private let activity: DiagnosticActivity
     private let pid: Int32
     private let interval: TimeInterval
     private let sampleSeconds: Int
@@ -170,13 +165,8 @@ final class AppDiagnostics: @unchecked Sendable {
     private let crashReportPrefix: String
     private let system = ProcessInfo.processInfo.operatingSystemVersionString
     private let startedUptime: Double
-    /// The ping to the main thread: whether one is out, when it left and how long the last one took.
-    private struct Ping {
-        var waiting = false
-        var sentAt = 0.0
-        var took: Double?
-    }
-    private let pinged = OSAllocatedUnfairLock(initialState: Ping())
+    /// Whether a ping to the main thread is out.
+    private let waiting = OSAllocatedUnfairLock(initialState: false)
     private let watchQueue = DispatchQueue(label: "dev.tncode.diagnostics.watch", qos: .userInitiated)
     private let reportQueue = DispatchQueue(label: "dev.tncode.diagnostics.report", qos: .userInitiated)
     // The rest is only touched on `watchQueue`.
@@ -184,16 +174,14 @@ final class AppDiagnostics: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var ownsRun = false
     private var reading: (cpu: Double, main: Double?, time: Double)?
-    private var readings = 0
     private var lastAnswered: Double
     private var lastCalm: Double
     private var sluggishSince: Double
     private var lastReportAt: [TroubleDetector.Kind: Double] = [:]
     private var episodeReport: URL?
-    // Only touched on `reportQueue`.
-    private var workingHelpers: Set<Int32> = []
 
-    init(root: URL, app: String, log: DiagnosticLog = .shared, pid: Int32 = getpid(), interval: TimeInterval = 1,
+    init(root: URL, app: String, log: DiagnosticLog = .shared, activity: DiagnosticActivity = .shared,
+         pid: Int32 = getpid(), interval: TimeInterval = 1,
          detector: TroubleDetector = TroubleDetector(), sampleSeconds: Int = 3, manualSampleSeconds: Int = 5,
          keptReports: Int = 12, now: @escaping () -> Date = Date.init,
          uptime: @escaping () -> Double = AppDiagnostics.systemUptime,
@@ -209,6 +197,7 @@ final class AppDiagnostics: @unchecked Sendable {
         directory = root.appendingPathComponent(Self.folderName, isDirectory: true)
         self.app = app
         self.log = log
+        self.activity = activity
         self.pid = pid
         self.interval = interval
         self.detector = detector
@@ -261,6 +250,7 @@ final class AppDiagnostics: @unchecked Sendable {
             if ownsRun { try? FileManager.default.removeItem(at: directory.appendingPathComponent(Running.fileName)) }
             ownsRun = false
         }
+        activity.flush()
         log.note(.app, "Quit.")
         log.flush()
     }
@@ -268,6 +258,7 @@ final class AppDiagnostics: @unchecked Sendable {
     /// Saves a report now, for trouble the app cannot notice itself. `completion` runs on the main thread.
     func saveReport(_ completion: @escaping (Result<URL, Error>) -> Void) {
         let time = now()
+        activity.flush()
         let report = makeReport(.manual, at: time, detail: "Saved on request.")
         reportQueue.async { [self] in
             let result = Result<URL, Error> {
@@ -286,21 +277,11 @@ final class AppDiagnostics: @unchecked Sendable {
     func tick() {
         let time = uptime()
         // The main thread answers a ping by taking it back. One still out at the next reading was not answered.
-        let (answered, took) = pinged.withLock { ping -> (Bool, Double?) in
-            guard !ping.waiting else { return (false, nil) }
-            let took = ping.took
-            ping = Ping(waiting: true, sentAt: time)
-            return (true, took)
+        let answered = waiting.withLock { waiting -> Bool in
+            defer { waiting = true }
+            return !waiting
         }
-        if answered {
-            ping { [pinged, uptime] in
-                let back = uptime()
-                pinged.withLock {
-                    $0.waiting = false
-                    $0.took = back - $0.sentAt
-                }
-            }
-        }
+        if answered { ping { [waiting] in waiting.withLock { $0 = false } } }
         let cpu = cpuSeconds()
         let main = mainCPUSeconds()
         func share(_ now: Double?, _ before: Double?) -> Double {
@@ -319,40 +300,8 @@ final class AppDiagnostics: @unchecked Sendable {
             case .ended(.busy): ended(.busy, lasted: time - lastCalm)
             }
         }
-        // A wait that was no trouble yet still shows where the app held up: the log keeps it.
-        if let took, took >= Self.slowAnswer, !changes.contains(.ended(.unresponsive)) {
-            log.note(.watchdog, took >= 1 ? "The main thread took over a second to answer."
-                : "The main thread took over a quarter of a second to answer.", repeats: true)
-        }
         if answered { lastAnswered = time }
         if cpuShare < detector.busyShare { lastCalm = time }
-        readings += 1
-        if readings % Self.activityEvery == 0 { reportQueue.async { [self] in noteActivity() } }
-    }
-
-    /// Says in the log what each running helper is doing: how much of a core it and what it started use, and on
-    /// what. A helper that is silent is then either working, on that, or waiting. On the report queue.
-    private func noteActivity() {
-        let helpers = log.runningHelpers
-        guard !helpers.isEmpty else {
-            workingHelpers = []
-            return
-        }
-        let rows = processes(pid)
-        for (index, row) in rows.enumerated() {
-            guard let helper = helpers[row.pid] else { continue }
-            let group = [row] + rows[(index + 1)...].prefix { $0.depth > row.depth }
-            let cpu = group.reduce(0) { $0 + $1.cpu }
-            if cpu >= Self.workingShare, let busiest = group.max(by: { $0.cpu < $1.cpu }) {
-                workingHelpers.insert(row.pid)
-                log.note(.helper, "\(helper.source) is working: \(Int(cpu.rounded()))% of a core across \(group.count) "
-                    + "processes, most of it in \(busiest.command.prefix(80)) [\(busiest.pid)].", thread: helper.thread)
-            } else if workingHelpers.remove(row.pid) != nil {
-                log.note(.helper, "\(helper.source) has gone quiet: \(group.count) processes, none of them busy.",
-                         thread: helper.thread)
-            }
-        }
-        workingHelpers.formIntersection(helpers.keys)
     }
 
     /// Waits for the reports under way. For tests.
@@ -363,7 +312,7 @@ final class AppDiagnostics: @unchecked Sendable {
 
     private func began(_ kind: TroubleDetector.Kind, at time: Double) {
         let reason: Reason
-        let detail: String
+        var detail: String
         switch kind {
         case .unresponsive:
             reason = .unresponsive
@@ -377,6 +326,9 @@ final class AppDiagnostics: @unchecked Sendable {
             reason = .busy
             detail = "The app has kept a processor core busy for \(seconds(detector.busyAfter)) seconds."
         }
+        // What the app's own code was running says more than that it was stuck: the counts name the loop.
+        if kind != .busy, let current = activity.current() { detail += " " + current }
+        activity.flush()
         log.note(.watchdog, detail)
         episodeReport = nil
         if let last = lastReportAt[kind], time - last < Self.reportGap[kind] ?? 0 {

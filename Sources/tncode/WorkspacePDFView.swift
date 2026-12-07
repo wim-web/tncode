@@ -296,6 +296,7 @@ private struct PDFCanvasHost: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WorkspacePDFCanvas { canvas }
     func updateNSView(_ view: WorkspacePDFCanvas, context: Context) {
+        DiagnosticActivity.shared.count("PDFCanvasHost.updateNSView")
         view.setAccessibilityLabel(name)
         view.setAccessibilityIdentifier("files-pdf-document")
     }

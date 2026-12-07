@@ -1038,6 +1038,7 @@ private struct ComposerCommandRowLayout: Layout {
     private static let spacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        DiagnosticActivity.shared.count("ComposerCommandRowLayout.sizeThatFits")
         let widths = self.widths(for: proposal.width, subviews: subviews)
         let height = subviews.indices.map {
             subviews[$0].sizeThatFits(ProposedViewSize(width: widths[$0], height: nil)).height
@@ -1047,6 +1048,7 @@ private struct ComposerCommandRowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        DiagnosticActivity.shared.count("ComposerCommandRowLayout.placeSubviews")
         let widths = self.widths(for: bounds.width, subviews: subviews)
         var x = bounds.minX
         for index in subviews.indices {

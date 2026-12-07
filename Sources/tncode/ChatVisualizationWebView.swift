@@ -79,6 +79,7 @@ private struct VisualizationPage: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        DiagnosticActivity.shared.count("VisualizationPage.updateNSView")
         webView.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
         context.coordinator.height = $height
         context.coordinator.failed = $failed

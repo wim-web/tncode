@@ -105,6 +105,7 @@ struct SettingsColumnLayout: Layout {
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        DiagnosticActivity.shared.count("SettingsColumnLayout.sizeThatFits")
         let sizes = measure(width: proposal.width, subviews: subviews, cache: &cache)
         var width: CGFloat = 0
         var height: CGFloat = 0
@@ -117,6 +118,7 @@ struct SettingsColumnLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        DiagnosticActivity.shared.count("SettingsColumnLayout.placeSubviews")
         let sizes = measure(width: bounds.width, subviews: subviews, cache: &cache)
         let childProposal = ProposedViewSize(width: bounds.width, height: nil)
         var y = bounds.minY
@@ -549,7 +551,10 @@ struct T3MenuAnchorView: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: NSView, context: Context) { anchor.view = view }
+    func updateNSView(_ view: NSView, context: Context) {
+        DiagnosticActivity.shared.count("T3MenuAnchorView.updateNSView")
+        anchor.view = view
+    }
 }
 
 /// Segmented control: track at input 40%, 24pt segments with radius 6.

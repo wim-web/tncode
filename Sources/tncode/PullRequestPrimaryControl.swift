@@ -290,7 +290,9 @@ private struct PullRequestConfirmationDismiss: NSViewRepresentable {
         return anchor
     }
 
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSView, context: Context) {
+        DiagnosticActivity.shared.count("PullRequestConfirmationDismiss.updateNSView")
+    }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         if let mouse = coordinator.mouse { NSEvent.removeMonitor(mouse) }

@@ -12,6 +12,7 @@ struct BrowserFloatingWindow: NSViewRepresentable {
     }
 
     func updateNSView(_ view: Anchor, context: Context) {
+        DiagnosticActivity.shared.count("BrowserFloatingWindow.updateNSView")
         view.panel?.update(keybindings: context.environment.keybindings)
     }
 

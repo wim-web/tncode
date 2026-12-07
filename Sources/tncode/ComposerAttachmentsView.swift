@@ -242,6 +242,7 @@ private struct WrappingRow: Layout {
     let spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        DiagnosticActivity.shared.count("WrappingRow.sizeThatFits")
         let rows = rows(for: subviews, width: proposal.width ?? .infinity)
         let width = rows.map(\.width).max() ?? 0
         let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
@@ -249,6 +250,7 @@ private struct WrappingRow: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        DiagnosticActivity.shared.count("WrappingRow.placeSubviews")
         var y = bounds.minY
         for row in rows(for: subviews, width: bounds.width) {
             var x = bounds.minX

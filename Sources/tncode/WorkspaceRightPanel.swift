@@ -564,6 +564,7 @@ struct MiddleClickArea: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
+        DiagnosticActivity.shared.count("MiddleClickArea.updateNSView")
         context.coordinator.handle = context.environment.isEnabled ? handle : nil
     }
 

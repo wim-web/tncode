@@ -802,12 +802,14 @@ private struct CappedWidth: Layout {
     let maximum: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        DiagnosticActivity.shared.count("CappedWidth.sizeThatFits")
         guard let subview = subviews.first else { return .zero }
         let width = min(subview.sizeThatFits(.unspecified).width, maximum, proposal.width ?? .infinity)
         return subview.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        DiagnosticActivity.shared.count("CappedWidth.placeSubviews")
         subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
@@ -1770,6 +1772,7 @@ struct FileTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        DiagnosticActivity.shared.count("FileTextView.updateNSView")
         guard let textView = scroll.documentView as? NSTextView else { return }
         context.coordinator.saveSession = saveSession
         context.coordinator.edit = nil

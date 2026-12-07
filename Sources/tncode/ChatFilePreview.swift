@@ -182,6 +182,7 @@ struct ChatFileSavePanel: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { NSView() }
 
     func updateNSView(_ view: NSView, context: Context) {
+        DiagnosticActivity.shared.count("ChatFileSavePanel.updateNSView")
         context.coordinator.update(request, in: view, picker: picker)
     }
 

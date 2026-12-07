@@ -477,13 +477,17 @@ private struct DiagnosticLineField: Decodable {
 }
 
 extension PiEvent: DiagnosticSummarizing {
-    /// The events that replace what a thread shows say how much they carry.
+    /// The events that replace what a thread shows say how much they carry, and the agent's word on what it is
+    /// doing is kept as it came.
     var diagnosticSummary: String? {
         switch self {
         case let .ready(messages, _, _): "ready with \(messages.count) messages"
         case let .history(messages): "history with \(messages.count) messages"
         case let .finished(_, messages, error, _):
             "finished with \(messages.count) messages" + (error == nil ? "" : " and an error")
+        // What the agent says it is doing: a turn that has gone silent is then known to be on that.
+        case let .activity(text): "activity: \(text.prefix(80))"
+        case let .subagentActivity(_, text): "subagent activity: \(text.prefix(80))"
         default: nil
         }
     }
@@ -572,7 +576,6 @@ final class PiJSONProcess<Event: Decodable> {
                 : "exited with status \(process.terminationStatus)"
             let asked = closing.withLock { $0 } ? " after the app closed it" : " on its own"
             log.note(.helper, "\(name) [\(process.processIdentifier)] \(end)\(asked).", thread: thread)
-            log.setHelper(nil, pid: process.processIdentifier)
         }
         do {
             try child.run()
@@ -583,9 +586,6 @@ final class PiJSONProcess<Event: Decodable> {
         let source = "\(name) [\(child.processIdentifier)]"
         self.source = source
         log.note(.helper, "\(source) started in \(cwd).", thread: thread)
-        log.setHelper(.init(source: source, thread: thread), pid: child.processIdentifier)
-        // One that is already gone was taken off the list before it was put on.
-        if !child.isRunning { log.setHelper(nil, pid: child.processIdentifier) }
         let errorOutput = DiagnosticErrorOutput(source: source, thread: thread, log: log)
         errors.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
@@ -632,7 +632,7 @@ final class PiJSONProcess<Event: Decodable> {
     /// What the diagnostic log calls an event: what it says of itself, or the name of its case.
     private nonisolated static func name(of event: Event) -> String {
         if let summary = (event as? any DiagnosticSummarizing)?.diagnosticSummary { return summary }
-        return Mirror(reflecting: event).children.first?.label ?? String(describing: event)
+        return DiagnosticLog.caseName(of: event)
     }
 
     /// The `type` of a line that is JSON but no event the app knows, for the diagnostic log.

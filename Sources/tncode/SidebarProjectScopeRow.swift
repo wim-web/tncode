@@ -130,5 +130,8 @@ struct RightClickAction: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: Catcher, context: Context) { view.action = action }
+    func updateNSView(_ view: Catcher, context: Context) {
+        DiagnosticActivity.shared.count("RightClickAction.updateNSView")
+        view.action = action
+    }
 }

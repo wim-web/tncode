@@ -34,6 +34,7 @@ struct FoundTranscriptText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: View, context: Context) {
+        DiagnosticActivity.shared.count("FoundTranscriptText.updateNSView")
         view.configure(row: context.environment.transcriptSelectionRow, block: 0)
         let typography = context.environment.t3Typography
         let linkColor = NSColor(T3Palette(context.environment.colorScheme, context.environment.t3Themes).link)
@@ -82,6 +83,7 @@ struct FoundTranscriptText: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: View, context: Context) -> CGSize? {
-        nsView.measuredSize(for: proposal)
+        DiagnosticActivity.shared.count("FoundTranscriptText.sizeThatFits")
+        return nsView.measuredSize(for: proposal)
     }
 }

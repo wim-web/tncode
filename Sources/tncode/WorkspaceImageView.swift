@@ -103,5 +103,7 @@ private struct AnimatedWorkspaceImage: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: NSImageView, context: Context) {}
+    func updateNSView(_ view: NSImageView, context: Context) {
+        DiagnosticActivity.shared.count("AnimatedWorkspaceImage.updateNSView")
+    }
 }

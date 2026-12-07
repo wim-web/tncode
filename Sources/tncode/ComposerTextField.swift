@@ -63,6 +63,7 @@ struct ComposerTextField: NSViewRepresentable {
     }
 
     func updateNSView(_ field: Field, context: Context) {
+        DiagnosticActivity.shared.count("ComposerTextField.updateNSView")
         context.coordinator.parent = self
         field.composerTarget = target
         field.pasteboardOverride = pasteboard.name == .general ? nil : pasteboard
@@ -135,6 +136,7 @@ struct ComposerTextField: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView field: Field, context: Context) -> CGSize? {
+        DiagnosticActivity.shared.count("ComposerTextField.sizeThatFits")
         guard let width = proposal.width, width.isFinite else { return nil }
         return field.fittedHeight(forWidth: width, remembering: true).map { CGSize(width: width, height: $0) }
     }

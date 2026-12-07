@@ -295,6 +295,7 @@ struct WorkspaceView: View {
     private var accent: Color { palette.primary }
 
     var body: some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.body")
         // Each AnyView here, in workspaceBody and in workspaceContent ends one modifier chain's type. Left as one
         // type nested through all three, Swift resolved its metadata layer by layer at launch, about 0.3 s of the
         // 1.2 s until the window showed.
@@ -4247,6 +4248,7 @@ struct WorkspaceView: View {
 
     private func transcript(_ selection: ThreadFindSession.Selection?, project: Project, thread: Conversation,
                             layout: WorkspaceLayout) -> some View {
+        let _ = DiagnosticActivity.shared.count("WorkspaceView.transcript")
         let target = selection.flatMap { match in model.messages.contains { $0.id == match.messageID } ? match : nil }
         let forks = Dictionary(grouping: project.conversations.filter { $0.forkOrigin?.threadID == thread.id }) {
             $0.forkOrigin?.messageID
@@ -4278,6 +4280,7 @@ struct WorkspaceView: View {
                     let agentProvider = model.effectiveModel.provider.isAgent
                     let runningPrompt: Int = model.phase.isRunning ? (messages.lastIndex { $0.role == .user } ?? -1) : -1
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                        let _ = DiagnosticActivity.shared.count("WorkspaceView.transcript row")
                         let isMatch: Bool = message.id == target?.messageID
                         let endsTurn: Bool = index == messages.count - 1 ? !model.isStreamingReply
                             : messages[index + 1].role == .user
@@ -6093,10 +6096,12 @@ private struct DraftComposerLayout: Layout {
     static let bottomInset: CGFloat = 20
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions()
+        DiagnosticActivity.shared.count("DraftComposerLayout.sizeThatFits")
+        return proposal.replacingUnspecifiedDimensions()
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        DiagnosticActivity.shared.count("DraftComposerLayout.placeSubviews")
         let lane = ProposedViewSize(width: bounds.width, height: nil)
         let headline = subviews[0]
         let composer = subviews[1]
@@ -6131,7 +6136,9 @@ private struct CommandKeyMonitor: NSViewRepresentable {
         return NSView()
     }
 
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSView, context: Context) {
+        DiagnosticActivity.shared.count("CommandKeyMonitor.updateNSView")
+    }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }

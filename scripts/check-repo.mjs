@@ -391,6 +391,30 @@ function checkLazyRowTextSelection(root, errors) {
   }
 }
 
+// The views' own update and layout code counts itself in the diagnostic log (DiagnosticActivity). When SwiftUI keeps
+// laying a view out without end, these are the functions it keeps calling: their counts are how the log shows the
+// loop, and which view it runs through.
+function checkCountedViewWork(root, errors) {
+  const dir = join(root, "Sources/tncode");
+  if (!existsSync(dir)) return;
+  const files = readdirSync(dir).filter(name => name.endsWith(".swift")).sort();
+  for (const file of files) {
+    const fullPath = join(dir, file);
+    const relPath = relative(root, fullPath);
+    const cleaned = stripSwiftCommentsAndStrings(readFileSync(fullPath, "utf8"));
+    for (const match of cleaned.matchAll(/\bfunc\s+(updateNSView|updateNSViewController|sizeThatFits|placeSubviews)\s*\(/g)) {
+      const open = cleaned.indexOf("{", match.index);
+      if (open < 0) continue;
+      if (/^\s*DiagnosticActivity\.shared\.count\(/.test(cleaned.slice(open + 1))) continue;
+      errors.push(
+        `${relPath}:${lineAt(cleaned, match.index)}: \`${match[1]}\` does not count itself; begin it with ` +
+        `\`DiagnosticActivity.shared.count("<Type>.${match[1]}")\` so a layout that never settles shows in the ` +
+        `diagnostic log (Sources/tncode/DiagnosticActivity.swift).`
+      );
+    }
+  }
+}
+
 function parseStringsFile(source) {
   const entries = [];
   let i = 0;
@@ -701,6 +725,7 @@ export function checkRepo(root = resolve(import.meta.dirname, "..")) {
   checkKeyMonitors(root, errors);
   checkFonts(root, errors);
   checkLazyRowTextSelection(root, errors);
+  checkCountedViewWork(root, errors);
   checkLocalization(root, errors);
   return errors;
 }

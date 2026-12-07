@@ -1008,6 +1008,7 @@ struct BrowserWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { NSView() }
 
     func updateNSView(_ host: NSView, context: Context) {
+        DiagnosticActivity.shared.count("BrowserWebView.updateNSView")
         let webView = session.webView
         guard session.surface == surface, webView.superview !== host else { return }
         host.subviews = []

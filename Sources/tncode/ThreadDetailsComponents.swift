@@ -555,12 +555,14 @@ struct DetailsCardHeight: Layout {
     let maxHeight: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        DiagnosticActivity.shared.count("DetailsCardHeight.sizeThatFits")
         guard let view = subviews.first else { return .zero }
         let ideal = view.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
         return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, maxHeight))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        DiagnosticActivity.shared.count("DetailsCardHeight.placeSubviews")
         subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

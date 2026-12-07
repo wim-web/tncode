@@ -360,6 +360,7 @@ private struct SnoozeOptionTextField: NSViewRepresentable {
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
+        DiagnosticActivity.shared.count("SnoozeOptionTextField.updateNSView")
         context.coordinator.parent = self
         field.identifier = NSUserInterfaceItemIdentifier(identifier)
         field.setAccessibilityIdentifier(identifier)

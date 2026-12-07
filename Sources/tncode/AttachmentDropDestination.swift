@@ -88,6 +88,7 @@ struct AttachmentDropDestination: NSViewRepresentable {
     }
 
     func updateNSView(_ view: Destination, context: Context) {
+        DiagnosticActivity.shared.count("AttachmentDropDestination.updateNSView")
         let target = context.environment.isEnabled ? self : nil
         let types = target?.dragTypes ?? []
         if Set(view.registeredDraggedTypes) != Set(types) {

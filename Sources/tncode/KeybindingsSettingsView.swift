@@ -771,7 +771,10 @@ private struct KeybindingRecorder: View {
             return view
         }
 
-        func updateNSView(_ view: KeybindingCaptureView, context: Context) { update(view) }
+        func updateNSView(_ view: KeybindingCaptureView, context: Context) {
+            DiagnosticActivity.shared.count("KeyCapture.updateNSView")
+            update(view)
+        }
 
         private func update(_ view: KeybindingCaptureView) {
             view.captureID = id

@@ -344,6 +344,7 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ view: View, context: Context) {
+        DiagnosticActivity.shared.count("TranscriptSelectionSurface.updateNSView")
         if view.thread != thread { owner.clear() }
         view.thread = thread
         view.owner = owner

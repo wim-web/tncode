@@ -161,6 +161,7 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     leading
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                        let _ = DiagnosticActivity.shared.count("SideChatPane row")
                         messageRow(message.text, role: message.role, attachments: message.attachments ?? [])
                             .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: index))
                             .modifier(TranscriptProgressDisclosure(id: message.isProgress == true ? message.id : nil,
@@ -464,11 +465,13 @@ struct PanelParentDivider: View {
         let max: CGFloat
 
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            DiagnosticActivity.shared.count("CappedWidth.sizeThatFits")
             let width = proposal.width.map { Swift.min($0, max) } ?? max
             return subviews.first?.sizeThatFits(.init(width: width, height: proposal.height)) ?? .zero
         }
 
         func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            DiagnosticActivity.shared.count("CappedWidth.placeSubviews")
             subviews.first?.place(at: bounds.origin, proposal: .init(width: bounds.width, height: bounds.height))
         }
     }

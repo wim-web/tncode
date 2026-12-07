@@ -246,6 +246,7 @@ final class WorkspaceApplicationDelegate: NSObject, NSApplicationDelegate {
         // SwiftUI can present the window before routing the URL that launched it.
         finishedLaunching = true
         model?.diagnostics?.start()
+        DiagnosticActivity.shared.watchMainThread()
         model?.appUpdater.start()
     }
 

@@ -259,9 +259,12 @@ final class DiagnosticsTests: XCTestCase {
     /// The tests take the readings themselves with `tick`. One that calls `start` passes `starting`, which keeps
     /// the timer from taking any of its own.
     private func makeDiagnostics(_ system: System, log: DiagnosticLog, pid: Int32 = 4242, kept: Int = 12,
-                                 detector: TroubleDetector = TroubleDetector(), starting: Bool = false) -> AppDiagnostics {
+                                 detector: TroubleDetector = TroubleDetector(), starting: Bool = false,
+                                 activity: DiagnosticActivity? = nil) -> AppDiagnostics {
         AppDiagnostics(
-            root: folder, app: "tncode 2026.12.07-test", log: log, pid: pid, interval: starting ? 3600 : 1,
+            root: folder, app: "tncode 2026.12.07-test", log: log,
+            activity: activity ?? DiagnosticActivity(log: log, uptime: { system.time }, later: { _, _ in }),
+            pid: pid, interval: starting ? 3600 : 1,
             detector: detector,
             keptReports: kept, now: { system.date }, uptime: { system.time }, cpuSeconds: { system.cpu },
             mainCPUSeconds: { system.mainCPU },
@@ -422,81 +425,6 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(log.recent.last?.message, "The main thread is no longer busy, after 88 seconds.")
     }
 
-    func testAMainThreadThatAnswersLateIsNotedInTheLog() {
-        let system = System()
-        let log = DiagnosticLog()
-        let diagnostics = makeDiagnostics(system, log: log)
-        tick(diagnostics, system, times: 2)
-        XCTAssertTrue(log.recent.isEmpty)
-
-        /// The main thread takes `seconds` to answer the ping the next reading sends.
-        func answerLate(_ seconds: Double) {
-            system.answers = false
-            tick(diagnostics, system)
-            system.time += seconds
-            system.held.forEach { $0() }
-            system.held = []
-            system.answers = true
-            system.time -= seconds
-            tick(diagnostics, system)
-        }
-        answerLate(0.2)
-        XCTAssertTrue(log.recent.isEmpty)
-        answerLate(0.4)
-        answerLate(0.3)
-        answerLate(2.5)
-        XCTAssertEqual(log.recent.map(\.message), ["The main thread took over a quarter of a second to answer.",
-                                                    "The main thread took over a second to answer."])
-        XCTAssertEqual(log.recent.map(\.count), [2, 1])
-        XCTAssertTrue(reportFolders(diagnostics).isEmpty)
-    }
-
-    func testTheLogSaysWhatEachRunningHelperIsDoing() {
-        let system = System()
-        let log = DiagnosticLog()
-        let diagnostics = makeDiagnostics(system, log: log)
-        let thread = UUID()
-        func row(_ pid: Int32, _ depth: Int, _ cpu: Double, _ command: String) -> AppDiagnostics.ProcessRow {
-            .init(pid: pid, depth: depth, cpu: cpu, memory: "0.1", elapsed: "01:00", state: "S", command: command)
-        }
-        func rows(build: Double) -> [AppDiagnostics.ProcessRow] {
-            [row(4242, 0, 2, "tncode"),
-             row(500, 1, 0.5, "node agent-worker.mjs"), row(501, 2, 1.5, "claude --model opus"),
-             row(502, 3, build, "swift-build -c release"), row(503, 3, 0, "mcp-server"),
-             row(600, 1, 0.2, "node agent-worker.mjs"), row(601, 2, 0.1, "codex"),
-             row(700, 1, 80, "git status")]
-        }
-        // Without a helper running there is nothing to say.
-        system.rows = rows(build: 97)
-        tick(diagnostics, system, times: AppDiagnostics.activityEvery)
-        XCTAssertTrue(log.recent.isEmpty)
-
-        log.setHelper(.init(source: "agent-worker.mjs [500]", thread: thread), pid: 500)
-        log.setHelper(.init(source: "agent-worker.mjs [600]", thread: nil), pid: 600)
-        tick(diagnostics, system, times: AppDiagnostics.activityEvery - 1)
-        XCTAssertTrue(log.recent.isEmpty)
-        tick(diagnostics, system)
-        // The helper that works says on what. The one that waits says nothing, and nor does what is no helper.
-        XCTAssertEqual(log.recent.map(\.message), ["agent-worker.mjs [500] is working: 99% of a core across 4 processes, "
-                                                        + "most of it in swift-build -c release [502]."])
-        XCTAssertEqual(log.recent.map(\.thread), [thread])
-
-        tick(diagnostics, system, times: AppDiagnostics.activityEvery)
-        XCTAssertEqual(log.recent.count, 2)
-        // Its command ends and it waits: said once.
-        system.rows = rows(build: 0)
-        tick(diagnostics, system, times: AppDiagnostics.activityEvery * 2)
-        XCTAssertEqual(log.recent.count, 3)
-        XCTAssertEqual(log.recent.last?.message, "agent-worker.mjs [500] has gone quiet: 4 processes, none of them busy.")
-        XCTAssertEqual(log.recent.last?.thread, thread)
-
-        // A helper that ended is forgotten: the next one with its work is said to be working again.
-        log.setHelper(nil, pid: 500)
-        system.rows = rows(build: 50)
-        tick(diagnostics, system, times: AppDiagnostics.activityEvery)
-        XCTAssertEqual(log.recent.count, 3)
-    }
-
     func testTheSameTroubleSoonAfterGetsNoSecondReport() throws {
         let system = System()
         let log = DiagnosticLog()
@@ -645,6 +573,223 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
     }
 
+    // MARK: What the app's own code ran
+
+    /// The time the activity goes by, moved by the test, and how many summaries it asked to be woken for.
+    private final class Uptime: @unchecked Sendable {
+        var time = 1_000.0
+        var due = 0
+    }
+
+    private func makeActivity(_ uptime: Uptime, log: DiagnosticLog) -> DiagnosticActivity {
+        DiagnosticActivity(log: log, uptime: { uptime.time }, later: { _, _ in uptime.due += 1 })
+    }
+
+    func testWorkThatRepeatsWithoutEndShowsInTheLogByItsCount() {
+        let uptime = Uptime()
+        let log = DiagnosticLog()
+        let activity = makeActivity(uptime, log: log)
+        // What the hangs of 2026-12-07 did: the main thread wakes to lay out the transcript and every pass makes
+        // the next one due, so the rows are updated over and over and it never gets back to waiting.
+        activity.stretchBegan()
+        XCTAssertEqual(uptime.due, 1)
+        for pass in 1...50_000 {
+            uptime.time += 1.0 / 4096
+            activity.count("SelectableTranscriptText.updateNSView")
+            if pass % 4 == 0 { activity.count("WorkspaceView.transcript row") }
+        }
+        // Written from inside the loop, ten seconds in, without the main thread ever being free.
+        XCTAssertEqual(log.recent.map(\.message), [
+            "In 10.0 seconds the main thread was busy for 10.0, and it is still in a stretch that began 10.0 seconds "
+                + "ago. Ran: SelectableTranscriptText.updateNSView 40955 times, WorkspaceView.transcript row 10238 times.",
+        ])
+        XCTAssertEqual(log.recent.map(\.category), [.activity])
+        XCTAssertEqual(uptime.due, 2)
+
+        // It goes on: the next ten seconds say so again, and how long the stretch has lasted by now.
+        for _ in 1...40_000 {
+            uptime.time += 1.0 / 4096
+            activity.count("SelectableTranscriptText.updateNSView")
+        }
+        XCTAssertEqual(log.recent.count, 2)
+        XCTAssertTrue(log.recent[1].message.hasPrefix(
+            "In 10.0 seconds the main thread was busy for 10.0, and it is still in a stretch that began 20.0 seconds ago."),
+            log.recent[1].message)
+    }
+
+    func testAMainThreadStuckWhereNothingIsCountedStillGetsItsLines() {
+        let uptime = Uptime()
+        let log = DiagnosticLog()
+        let activity = makeActivity(uptime, log: log)
+        // It waits on something and never comes back: none of the app's counted code runs, so nothing on the
+        // main thread can write. The summary is written off the main thread, when it falls due.
+        activity.stretchBegan()
+        uptime.time += 10
+        activity.windowIsDue()
+        uptime.time += 10
+        activity.windowIsDue()
+        XCTAssertEqual(log.recent.map(\.message), [
+            "In 10.0 seconds the main thread was busy for 10.0, and it is still in a stretch that began 10.0 seconds "
+                + "ago. Nothing the app counts ran.",
+            "In 10.0 seconds the main thread was busy for 10.0, and it is still in a stretch that began 20.0 seconds "
+                + "ago. Nothing the app counts ran.",
+        ])
+        XCTAssertEqual(uptime.due, 3)
+
+        // It comes back and waits: the last window closes and no other opens until there is work again.
+        uptime.time += 2
+        activity.stretchEnded()
+        uptime.time += 10
+        activity.windowIsDue()
+        XCTAssertEqual(log.recent.count, 4)
+        XCTAssertEqual(log.recent[2].message, "The main thread worked for 22.0 seconds without a break. Nothing the app counts ran.")
+        XCTAssertEqual(log.recent[3].message, "In 12.0 seconds the main thread was busy for 2.0, 22.0 at the longest. "
+            + "Nothing the app counts ran.")
+        XCTAssertEqual(uptime.due, 3)
+        uptime.time += 60
+        activity.windowIsDue()
+        XCTAssertEqual(log.recent.count, 4)
+    }
+
+    func testOrdinaryWorkGetsNoLine() {
+        let uptime = Uptime()
+        let log = DiagnosticLog()
+        let activity = makeActivity(uptime, log: log)
+        // A reply streams in: a few updates a second, each a short stretch of the main thread.
+        for _ in 0..<40 {
+            activity.stretchBegan()
+            activity.count("WorkspaceModel change")
+            activity.measure("agent event partial") { uptime.time += 0.004 }
+            activity.count("SelectableTranscriptText.updateNSView")
+            uptime.time += 0.004
+            activity.stretchEnded()
+            uptime.time += 0.242
+        }
+        uptime.time += 1
+        activity.windowIsDue()
+        XCTAssertTrue(log.recent.isEmpty, "\(log.recent.map(\.message))")
+        // Nothing is under way, so nothing is due again until there is work.
+        XCTAssertEqual(uptime.due, 1)
+        activity.count("WorkspaceModel change")
+        XCTAssertEqual(uptime.due, 2)
+    }
+
+    func testALongStretchOfTheMainThreadSaysWhatRanInIt() {
+        let uptime = Uptime()
+        let log = DiagnosticLog()
+        let activity = makeActivity(uptime, log: log)
+        // An earlier, short stretch: what ran in it is not the long one's.
+        activity.stretchBegan()
+        activity.count("ComposerTextField.updateNSView")
+        uptime.time += 0.125
+        activity.stretchEnded()
+        XCTAssertTrue(log.recent.isEmpty)
+
+        activity.stretchBegan()
+        XCTAssertEqual(activity.measure("agent event finished") { () -> Int in
+            uptime.time += 0.5
+            return 7
+        }, 7)
+        for _ in 0..<40 { activity.count("SelectableTranscriptText.updateNSView") }
+        uptime.time += 0.375
+        activity.stretchEnded()
+        XCTAssertEqual(log.recent.map(\.message), [
+            "The main thread worked for 0.9 seconds without a break. Ran: SelectableTranscriptText.updateNSView 40 times, "
+                + "agent event finished 1 time (0.5 s).",
+        ])
+
+        // Many long stretches in one window: a line each for the first five, and the summary counts them all.
+        for _ in 0..<6 {
+            uptime.time += 0.125
+            activity.stretchBegan()
+            uptime.time += 0.5
+            activity.stretchEnded()
+        }
+        XCTAssertEqual(log.recent.count, 5)
+        uptime.time += 10
+        activity.windowIsDue()
+        XCTAssertEqual(log.recent.last?.message, "In 14.8 seconds the main thread was busy for 4.0, with 7 long stretches, "
+            + "0.9 at the longest. Ran: SelectableTranscriptText.updateNSView 40 times, ComposerTextField.updateNSView 1 time, "
+            + "agent event finished 1 time (0.5 s).")
+    }
+
+    func testAStuckMainThreadsLineNamesTheWorkItIsInside() throws {
+        let system = System()
+        let log = DiagnosticLog()
+        let activity = DiagnosticActivity(log: log, uptime: { system.time }, later: { _, _ in })
+        let diagnostics = makeDiagnostics(system, log: log, activity: activity)
+        tick(diagnostics, system, times: 3)
+        XCTAssertNil(activity.current())
+
+        // The main thread takes an event from the agent and does not come back from it.
+        activity.stretchBegan()
+        let span = activity.begin("agent event finished")
+        // Work begun on another thread is not what the main thread is inside.
+        let elsewhere = expectation(description: "Began elsewhere")
+        DispatchQueue.global().async {
+            _ = activity.begin("reading a file")
+            elsewhere.fulfill()
+        }
+        wait(for: [elsewhere], timeout: 5)
+        for _ in 0..<3 { activity.count("SelectableTranscriptText.updateNSView") }
+        system.answers = false
+        tick(diagnostics, system, times: 6, cpu: 1)
+
+        let folder = try XCTUnwrap(reportFolders(diagnostics).first)
+        let detail = "The main thread has not answered for 5 seconds. It has worked for 6.0 seconds without a break, "
+            + "inside agent event finished (6.0 s). Ran: SelectableTranscriptText.updateNSView 3 times."
+        XCTAssertEqual(try report(in: folder).detail, detail)
+        XCTAssertTrue(log.recent.contains { $0.message == detail && $0.category == .watchdog })
+        activity.end(span)
+    }
+
+    func testTheMainThreadIsFollowedThroughItsRunLoop() {
+        let log = DiagnosticLog()
+        let activity = DiagnosticActivity(log: log)
+        activity.watchMainThread()
+        let worked = expectation(description: "Worked")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            activity.count("a redraw")
+            Thread.sleep(forTimeInterval: 0.4)
+            worked.fulfill()
+        }
+        wait(for: [worked], timeout: 5)
+        // The stretch ends when the main thread has nothing left and waits.
+        let rested = expectation(description: "Rested")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { rested.fulfill() }
+        wait(for: [rested], timeout: 5)
+        let lines = log.recent.map(\.message)
+        XCTAssertTrue(lines.contains { $0.hasPrefix("The main thread worked for 0.") && $0.contains("a redraw 1 time") },
+                      "\(lines)")
+    }
+
+    func testCountingCostsLittle() {
+        let activity = DiagnosticActivity(log: DiagnosticLog(), later: { _, _ in })
+        let times = 200_000
+        let start = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<times { activity.count("SelectableTranscriptText.updateNSView") }
+        let each = Double(DispatchTime.now().uptimeNanoseconds - start) / Double(times)
+        print("DiagnosticActivity.count: \(Int(each)) ns a call")
+        // A view's update takes tens of microseconds at the least. Counting it must not show next to that.
+        XCTAssertLessThan(each, 5_000)
+    }
+
+    func testTheModelCountsItsOwnChanges() throws {
+        let model = WorkspaceModel(root: folder, keychainService: UUID().uuidString, readCredential: { _ in nil }) { _, _ in
+            throw WorkspaceError("No Pi process in this test.")
+        }
+        defer { model.terminate() }
+        // The app's own counter, shared with whatever ran before: its window starts over here.
+        DiagnosticActivity.shared.flush()
+        let since = Date()
+        // A change of the model is counted where it is announced. Enough of them in ten seconds are a summary.
+        for _ in 0..<DiagnosticActivity.countWorthNoting { model.objectWillChange.send() }
+        DiagnosticActivity.shared.flush()
+        let lines = DiagnosticLog.shared.recent.filter { $0.category == .activity && $0.at >= since }.map(\.message)
+        XCTAssertTrue(lines.contains { $0.contains("WorkspaceModel change \(DiagnosticActivity.countWorthNoting) times") },
+                      "\(lines)")
+    }
+
     // MARK: The real system
 
     func testSampleWritesTheCallStacksOfEveryThreadOfThisProcess() throws {
@@ -746,8 +891,9 @@ final class DiagnosticsTests: XCTestCase {
     func testAHelpersStartOutputAndExitReachTheLog() async throws {
         let script = folder.appendingPathComponent("helper-\(UUID().uuidString.prefix(8)).sh")
         try Data("""
-        echo '{"type":"activity","text":"working"}'
-        echo '{"type":"activity","text":"working"}'
+        echo '{"type":"partial","text":"Let me"}'
+        echo '{"type":"partial","text":"Let me look"}'
+        echo '{"type":"activity","text":"Bash: swift build -c release"}'
         echo '{"type":"somethingNew","text":"later"}'
         echo 'not json'
         echo 'TypeError: boom' >&2
@@ -772,7 +918,9 @@ final class DiagnosticsTests: XCTestCase {
         let source = try XCTUnwrap(noted.first).components(separatedBy: " started").first ?? ""
         XCTAssertNotNil(source.range(of: #"^helper-.{8}\.sh \[\d+\]$"#, options: .regularExpression), source)
         XCTAssertEqual(noted.first, "\(source) started in \(folder.path).")
-        XCTAssertTrue(noted.contains("\(source) sent activity."))
+        XCTAssertTrue(noted.contains("\(source) sent partial."))
+        // What the agent says it is doing is kept as it came: a turn that then goes silent is known to be on that.
+        XCTAssertTrue(noted.contains("\(source) sent activity: Bash: swift build -c release."), "\(noted)")
         XCTAssertTrue(noted.contains("\(source) wrote a line the app does not read: somethingNew."))
         XCTAssertTrue(noted.contains("\(source) wrote a line the app does not read."))
         XCTAssertTrue(noted.contains("\(source) stderr: TypeError: boom"))
@@ -780,9 +928,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(noted.contains("\(source) stderr: last words"), "\(noted)")
         XCTAssertTrue(noted.contains("\(source) closed its output."))
         XCTAssertTrue(noted.contains("\(source) exited with status 3 on its own."))
-        // It is off the list of running helpers once it has ended.
-        XCTAssertFalse(DiagnosticLog.shared.runningHelpers.values.contains { $0.source == source })
-        let events = DiagnosticLog.shared.recent.first { $0.message == "\(source) sent activity." }
+        let events = DiagnosticLog.shared.recent.first { $0.message == "\(source) sent partial." }
         XCTAssertEqual(events?.count, 2)
         XCTAssertEqual(events?.thread, thread)
     }
@@ -794,15 +940,10 @@ final class DiagnosticsTests: XCTestCase {
         }
         let script = folder.appendingPathComponent("reader-\(UUID().uuidString.prefix(8)).sh")
         try Data("read line\n".utf8).write(to: script)
-        let readerThread = UUID()
         let worker = try PiProcess(config: nil, cwd: folder.path, executable: URL(fileURLWithPath: "/bin/sh"),
-                                   arguments: [script.path], thread: readerThread)
+                                   arguments: [script.path], thread: UUID())
         let closed = expectation(description: "Helper closed")
         worker.onClose = { closed.fulfill() }
-        // While it runs it is on the list, with its thread, for the lines that say what it is doing.
-        XCTAssertTrue(DiagnosticLog.shared.runningHelpers.values.contains {
-            $0.source.hasPrefix(script.lastPathComponent) && $0.thread == readerThread
-        })
         try worker.send(Secret())
         await fulfillment(of: [closed], timeout: 10)
         worker.close()

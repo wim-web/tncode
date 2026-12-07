@@ -506,6 +506,7 @@ private struct SidebarProjectSearch: NSViewRepresentable {
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
+        DiagnosticActivity.shared.count("SidebarProjectSearch.updateNSView")
         context.coordinator.search = self
         let font = context.environment.t3Typography.interfaceNSFont(size: 14)
         if field.font != font { field.font = font }

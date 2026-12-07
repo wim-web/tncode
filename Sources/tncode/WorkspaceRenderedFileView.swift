@@ -149,6 +149,7 @@ struct WorkspaceReadOnlyTable: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        DiagnosticActivity.shared.count("WorkspaceReadOnlyTable.updateNSView")
         let font = Self.cellFont(context.environment.t3Typography)
         guard context.coordinator.font != font else { return }
         context.coordinator.font = font

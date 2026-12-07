@@ -222,12 +222,14 @@ private struct FractionWidthLayout: Layout {
     let fraction: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        DiagnosticActivity.shared.count("FractionWidthLayout.sizeThatFits")
         guard let child = subviews.first else { return .zero }
         let size = child.sizeThatFits(ProposedViewSize(width: proposal.width.map { $0 * fraction }, height: nil))
         return CGSize(width: proposal.width ?? size.width, height: size.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        DiagnosticActivity.shared.count("FractionWidthLayout.placeSubviews")
         guard let child = subviews.first else { return }
         let size = child.sizeThatFits(ProposedViewSize(width: bounds.width * fraction, height: nil))
         child.place(at: CGPoint(x: bounds.maxX, y: bounds.minY), anchor: .topTrailing,

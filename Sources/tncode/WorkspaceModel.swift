@@ -849,6 +849,7 @@ final class WorkspaceModel: ObservableObject {
     /// keybindings.json, merged with the default keybindings (Settings › Keybindings).
     let keybindings: KeybindingStore
     private var keybindingChanges: AnyCancellable?
+    private var countedChanges: AnyCancellable?
     private let readCredential: (String) throws -> String?
     private let credentialExists: (String) throws -> Bool
     /// Starts Pi's helper: (config, working folder, the thread it works for).
@@ -977,6 +978,8 @@ final class WorkspaceModel: ObservableObject {
         openWorkspace()
         // Shortcut hints across the window follow changed keybindings.
         keybindingChanges = keybindings.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        // Every change redraws what reads the model: a change that keeps causing itself shows in the log by its count.
+        countedChanges = objectWillChange.sink { _ in DiagnosticActivity.shared.count("WorkspaceModel change") }
         appUpdater.toasts = toasts
     }
 
@@ -5016,6 +5019,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func send() {
+        let span = DiagnosticActivity.shared.begin("WorkspaceModel.send")
+        defer { DiagnosticActivity.shared.end(span) }
         if let question = sideChatCommand, canSend, let parentID = conversation?.id {
             startSideChat(in: parentID, question: question)
             return
@@ -5767,6 +5772,8 @@ final class WorkspaceModel: ObservableObject {
 
     /// `reopeningForSettings` restarts Pi for a model, effort or permission change without a loading state.
     private func connect(keepingThread: Bool, reopeningForSettings reopening: Bool = false) {
+        let span = DiagnosticActivity.shared.begin("WorkspaceModel.connect")
+        defer { DiagnosticActivity.shared.end(span) }
         guard worktreeTask == nil, forkRequest == nil else { return }
         if !keepingThread { parkRunningTurn() }
         let sendsAfter = reopening && sendsAfterReopening
@@ -5986,6 +5993,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func receive(_ event: PiEvent, parked turn: ParkedTurn) {
+        let span = DiagnosticActivity.shared.begin("parked agent event " + DiagnosticLog.caseName(of: event))
+        defer { DiagnosticActivity.shared.end(span) }
         let id = turn.thread.threadID
         defer { syncThreadPanel(id) }
         switch event {
@@ -6342,6 +6351,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func receive(_ event: PiEvent, from worker: any PiConnection, account: String?) {
+        let span = DiagnosticActivity.shared.begin("agent event " + DiagnosticLog.caseName(of: event))
+        defer { DiagnosticActivity.shared.end(span) }
         switch event {
         case let .delegationTool(request):
             if let thread = connectedThread { receiveDelegationTool(request, for: thread, from: worker) }

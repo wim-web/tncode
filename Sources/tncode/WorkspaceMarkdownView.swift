@@ -26,6 +26,7 @@ struct WorkspaceMarkdownView: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        DiagnosticActivity.shared.count("WorkspaceMarkdownView.updateNSView")
         context.coordinator.openLink = openLink
         let typography = context.environment.t3Typography
         if context.coordinator.typography != typography, let view = scroll.documentView as? NSTextView {

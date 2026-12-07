@@ -8,6 +8,8 @@ import Foundation
 final class DiagnosticLog: @unchecked Sendable {
     enum Category: String, Codable {
         case app, thread, helper, error, watchdog
+        /// What the app's own code ran, how often and for how long (DiagnosticActivity).
+        case activity
     }
 
     struct Entry: Codable, Equatable {
@@ -30,12 +32,6 @@ final class DiagnosticLog: @unchecked Sendable {
     /// How often the file hears about a run that is still going.
     static let runWriteInterval: TimeInterval = 5
 
-    /// A helper that is running: its name in the log, such as `agent-worker.mjs [4242]`, and its thread.
-    struct Helper: Equatable {
-        var source: String
-        var thread: UUID?
-    }
-
     private struct Key: Hashable {
         let category: Category
         let message: String
@@ -52,7 +48,6 @@ final class DiagnosticLog: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var helpers: [Int32: Helper] = [:]
     private var entries: [Entry] = []
     private var dropped = 0
     private var runs: [Key: Run] = [:]
@@ -77,20 +72,6 @@ final class DiagnosticLog: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return entries
-    }
-
-    /// The helpers that are running, by process: the watcher says in the log what each one is doing.
-    var runningHelpers: [Int32: Helper] {
-        lock.lock()
-        defer { lock.unlock() }
-        return helpers
-    }
-
-    /// A helper started (`helper`) or ended (nil).
-    func setHelper(_ helper: Helper?, pid: Int32) {
-        lock.lock()
-        helpers[pid] = helper
-        lock.unlock()
     }
 
     /// Adds an entry. `repeats` is for what happens many times a second, such as a chunk of a streamed reply: the
@@ -128,7 +109,7 @@ final class DiagnosticLog: @unchecked Sendable {
             lines.append(entry)
         }
         // Queued under the lock, so the file keeps the order the entries were added in.
-        queue.async { [self] in append(lines) }
+        if !lines.isEmpty { queue.async { [self] in append(lines) } }
         lock.unlock()
     }
 
@@ -196,6 +177,11 @@ final class DiagnosticLog: @unchecked Sendable {
             try? file?.close()
             file = nil
         }
+    }
+
+    /// The name of an enum's case without what it carries, such as `partial` for `.partial("…")`.
+    static func caseName(of value: Any) -> String {
+        Mirror(reflecting: value).children.first?.label ?? String(describing: value)
     }
 
     /// Times are written with the local offset and milliseconds, such as `2026-12-07T14:13:07.123+09:00`.

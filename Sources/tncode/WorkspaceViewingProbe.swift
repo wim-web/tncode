@@ -10,6 +10,7 @@ struct WorkspaceViewingProbe: NSViewRepresentable {
     func makeNSView(context: Context) -> Probe { Probe(report: report) }
 
     func updateNSView(_ view: Probe, context: Context) {
+        DiagnosticActivity.shared.count("WorkspaceViewingProbe.updateNSView")
         view.report = report
     }
 

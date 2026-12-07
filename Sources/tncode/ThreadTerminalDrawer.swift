@@ -578,6 +578,7 @@ private struct TerminalDrawerDivider: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TerminalDrawerDividerView, context: Context) {
+        DiagnosticActivity.shared.count("TerminalDrawerDivider.updateNSView")
         view.update(height: height, limits: limits, onDrag: onDrag, onResize: onResize)
     }
 }

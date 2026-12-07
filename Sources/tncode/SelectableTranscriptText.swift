@@ -67,6 +67,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: View, context: Context) {
+        DiagnosticActivity.shared.count("SelectableTranscriptText.updateNSView")
         // TextKit resolves fonts and Markdown intents in its storage after assignment.
         let input = RenderInput(characters: String(text.characters[...]) as NSString, runs: text.runs, color: color,
                                 size: size, weight: weight, spacing: spacing, code: code, monospaced: monospaced,
@@ -112,6 +113,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: View, context: Context) -> CGSize? {
-        nsView.measuredSize(for: proposal)
+        DiagnosticActivity.shared.count("SelectableTranscriptText.sizeThatFits")
+        return nsView.measuredSize(for: proposal)
     }
 }

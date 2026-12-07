@@ -805,6 +805,7 @@ private struct CommitMessageField: NSViewRepresentable {
     }
 
     func updateNSView(_ field: Field, context: Context) {
+        DiagnosticActivity.shared.count("CommitMessageField.updateNSView")
         field.isEnabled = context.environment.isEnabled
         field.messageChanged = { message = $0 }
         if field.stringValue != message { field.stringValue = message }

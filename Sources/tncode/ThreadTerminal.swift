@@ -63,10 +63,12 @@ struct ThreadTerminal: View {
         }
 
         func sizeThatFits(_ proposal: ProposedViewSize, nsView: TerminalSessionView, context: Context) -> CGSize? {
-            proposal.replacingUnspecifiedDimensions()
+            DiagnosticActivity.shared.count("TerminalHost.sizeThatFits")
+            return proposal.replacingUnspecifiedDimensions()
         }
 
         func updateNSView(_ view: TerminalSessionView, context: Context) {
+            DiagnosticActivity.shared.count("TerminalHost.updateNSView")
             let font = context.environment.t3Typography.terminalNSFont
             if view.font != font { view.font = font }
             view.onFocus = terminal.onFocus

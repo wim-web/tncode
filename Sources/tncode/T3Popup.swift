@@ -290,10 +290,12 @@ private struct T3PopupLayout: Layout {
     let placement: T3PopupPlacement
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions()
+        DiagnosticActivity.shared.count("T3PopupLayout.sizeThatFits")
+        return proposal.replacingUnspecifiedDimensions()
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        DiagnosticActivity.shared.count("T3PopupLayout.placeSubviews")
         guard let popup = subviews.first else { return }
         let frame = placement.frame(anchor: anchor, in: bounds.size) { popup.sizeThatFits($0) }
         popup.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
@@ -335,6 +337,7 @@ private struct T3PopupMarker: NSViewRepresentable {
     }
 
     func updateNSView(_ view: T3PopupMarkerView, context: Context) {
+        DiagnosticActivity.shared.count("T3PopupMarker.updateNSView")
         view.depth = depth
         context.coordinator.escape = escape
     }

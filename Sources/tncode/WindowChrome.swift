@@ -14,6 +14,7 @@ struct WindowChrome: NSViewRepresentable {
     func makeNSView(context: Context) -> Probe { Probe() }
 
     func updateNSView(_ view: Probe, context: Context) {
+        DiagnosticActivity.shared.count("WindowChrome.updateNSView")
         view.apply()
     }
 
@@ -158,7 +159,9 @@ struct WindowChrome: NSViewRepresentable {
 /// Lets a transparent region of the 52pt band drag the window, as `-webkit-app-region: drag` does.
 struct WindowDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> DragView { DragView() }
-    func updateNSView(_ view: DragView, context: Context) {}
+    func updateNSView(_ view: DragView, context: Context) {
+        DiagnosticActivity.shared.count("WindowDragArea.updateNSView")
+    }
 
     final class DragView: NSView {
         override var mouseDownCanMoveWindow: Bool { true }

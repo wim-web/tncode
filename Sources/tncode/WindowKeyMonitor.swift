@@ -39,6 +39,7 @@ struct WindowKeyMonitor: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
+        DiagnosticActivity.shared.count("WindowKeyMonitor.updateNSView")
         (view as? WindowKeyMonitorAnchor)?.popupDepth = context.environment.t3PopupDepth
         context.coordinator.handle = handle
     }

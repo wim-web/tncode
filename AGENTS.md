@@ -30,7 +30,7 @@ tncode は自分のしたことを、データフォルダの `diagnostics` に�
 
 | 置き場所 | 中身 |
 | --- | --- |
-| `log.ndjson`（あふれた分は `log.previous.ndjson`） | アプリがしたことを起きた順に 1 行ずつ。起動と終了、開いたスレッド、ヘルパー（`agent-worker.mjs` など）の起動・届いた出来事・送った指示の型名・stderr・終了コード、動いているヘルパーが何に CPU を使っているか（1 分ごと）、画面に出したエラー、メインスレッドの応答の遅れ、見張りが気づいたこと。起きたときに書くので、固まっても強制終了しても残る |
+| `log.ndjson`（あふれた分は `log.previous.ndjson`） | アプリがしたことを起きた順に 1 行ずつ。起動と終了、開いたスレッド、ヘルパー（`agent-worker.mjs` など）の起動・届いた出来事・送った指示の型名・stderr・終了コード、エージェントが知らせてきた「いましていること」、画面に出したエラー、アプリ自身の処理の回数と時間（`category` が `activity` の行）、見張りが気づいたこと。起きたときに書くので、固まっても強制終了しても残る |
 | `reports/<日時>-<理由>/` | その時点の記録。`sample.txt` はアプリの全スレッドのスタック（macOS の `sample`）、`processes.txt` はアプリが起動したエージェントとそのコマンドの一覧（CPU、経過時間）、`report.json` は理由とログの直近の行 |
 | `running.json` | アプリが動いている間だけある。残っていれば、前回は強制終了かクラッシュ |
 
@@ -45,12 +45,21 @@ tncode は自分のしたことを、データフォルダの `diagnostics` に�
 
 - `report.json` に `lasted` がないレポートは、治る前にアプリが終了された（強制終了を含む）
 - `log.ndjson` の `thread` はスレッドの ID。`count` と `until` は、同じ出来事が続いた回数と最後の時刻
-- 返答が来ないスレッドは、ログをそのスレッドの ID で絞る。`was sent SendPrompt` のあと `sent finished …` がなければターンは終わっていない。その間に `is working: … most of it in <コマンド>` があればそのコマンドを実行中、`has gone quiet` のあと何もなければ待ったまま、`exited …` や `stderr:` があればヘルパーが落ちている
-- `The main thread took over a quarter of a second to answer.`（と `over a second`）は、5 秒に満たない引っかかり。スタックは残らないが、いつ引っかかったかはわかる
+- 返答が来ないスレッドは、ログをそのスレッドの ID で絞る。`was sent SendPrompt` のあと `sent finished …` がなければターンは終わっていない。最後の `sent activity: …` が、エージェントがそのときしていたこと。`exited …` や `stderr:` があればヘルパーが落ちている
+- `category` が `activity` の行は、アプリ自身の処理を数えたもの（`DiagnosticActivity`）。メインスレッドが動いていた時間と、その間に何が何回走り、何秒かかったかが出る
+  - `In 10.0 seconds the main thread was busy for …. Ran: <処理> <回数> times (<秒> s), …` は 10 秒ごとのまとめ。メインスレッドが 1 秒以上動いたか、同じ処理が 500 回以上走ったときだけ書く
+  - `The main thread worked for … seconds without a break. Ran: …` は、メインスレッドが 0.25 秒以上休まず動いた 1 回分
+  - ループしていると、`busy for 10.0` が続き、`it is still in a stretch that began … seconds ago` の秒数が伸び、同じ処理（`SelectableTranscriptText.updateNSView` など）が何万回と出る。その処理の名前が、ループの通り道
+  - `Nothing the app counts ran.` は、数えている処理を 1 つも通らずにメインスレッドが止まっている。このときは `sample.txt` のスタックを読み、通り道の処理に計測を足す
 - `The run before this one … did not quit normally.` の行は、前回が強制終了かクラッシュだったことを示す。macOS のクラッシュレポートがあれば、そのパスも同じ行にある
 - 見張りはメインスレッドの外で動く。メインスレッドが止まっていてもレポートは保存される
 
-新しい処理を足すときは、あとから追えるように `DiagnosticLog.shared.note` で残す。ヘルパーに送る指示は型名だけを書き、中身（プロンプトや鍵）は書かない。
+新しい処理を足すときは、あとから追えるようにログへ残す。
+
+- 出来事（始めた、終わった、失敗した）は `DiagnosticLog.shared.note`。ヘルパーに送る指示は型名だけを書き、中身（プロンプトや鍵）は書かない
+- メインスレッドで動く処理は `DiagnosticActivity.shared.measure("<名前>") { … }`（または `begin` と `end`）で囲む。回数とかかった時間がまとめの行に出て、そこから戻らないときは見張りの行に名前が出る
+- 何度も呼ばれる短い処理（画面部品の更新、行の組み立て）は `DiagnosticActivity.shared.count("<型>.<関数>")`。1 回 0.1 マイクロ秒に満たない
+- 名前は種類ごとに固定の文字列にする。ID や本文を混ぜない（種類の数だけ行が増える）
 
 ## ルールと強制手段
 
@@ -62,6 +71,7 @@ tncode は自分のしたことを、データフォルダの `diagnostics` に�
 | 文字のフォントは `t3Font`・`t3CodeFont`・`t3BodyText`・`t3GlyphFont`・`T3Typography` を通し、設定の Typography（ファミリーとサイズ）に従わせる。`.font(.system(...))`、`.font(.caption)` などや `NSFont.systemFont(ofSize:)` を直接使わない | `Sources/tncode/T3Typography.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
 | チャットの遅延スタック（トランスクリプト、サイドチャット、スレッドパネル）の行では、選択できる文字を `SelectableTranscriptText` で出す。SwiftUI の `.textSelection(.enabled)` は使わない。行に重なる AppKit のテキストフィールドと遅延スタックが互いのレイアウトを無効にし続け、メインスレッドが空かずキー入力が遅れる | `Sources/tncode/SelectableTranscriptText.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI）。オフスクリーンでは `TypingLayoutTests`（`TNCODE_DESIGN_SNAPSHOTS`）が行を調べる |
 | ヘルパーの stderr と終了コード、画面に出したエラーを捨てずに診断ログへ残す。ヘルパーに送る指示は型名だけを残す | `PiJSONProcess`・`ToastCenter`・`WorkspaceModel.error` が `DiagnosticLog` に書く。`DiagnosticsTests` で検証する |
+| 画面部品の `updateNSView`・`sizeThatFits` とレイアウトの `sizeThatFits`・`placeSubviews` は、最初の行で `DiagnosticActivity.shared.count("<型>.<関数>")` を呼ぶ。SwiftUI のレイアウトが終わらないとき、呼ばれ続けるのがこれらの関数で、その回数がログでループを示す | `Sources/tncode/DiagnosticActivity.swift` + `scripts/check-repo.mjs`（`verify-headless.mjs` / CI） |
 | `Localization/ja.lproj/Localizable.strings` に構文誤り・重複・書式指定子不一致・未訳キーを残さない | `scripts/check-repo.mjs`（`plutil -lint`・重複・書式・`Sources/tncode` 照合、`verify-headless.mjs` / CI） |
 | デバイス設定の変更検出とリセットは所有者ごとの単一テーブルから導く | `AppearanceSettings.defaultSettings` / `Workspace.deviceDefaultSettings` / `SettingsView.localDeviceSettings` + `AppearanceSettingsTests` |
 | 編集中の下書きは開いた時点のサイドバー表示とタイトルを保ち、最初の送信で行を表示する | `WorkspaceModel` が `OpenDraftListing` を保持し、サイドバーの両レイアウトとキーボード移動に同じ表示判定を使う。`ComposerDraftTests` で検証する |
