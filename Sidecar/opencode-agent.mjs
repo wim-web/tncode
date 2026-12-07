@@ -669,13 +669,22 @@ export async function open(options) {
   let rootBusy = false;
   let approvals = Promise.resolve();
   let questions = Promise.resolve();
+  // T3 Code's resume fallback: OpenCode no longer has the saved session, so the new one gets the thread's history
+  // from the worker with its first prompt.
+  let sessionLost = false;
+  // A start that failed while the worker prepared the turn, which the turn then reports.
+  let startFailure;
   // Child sessions of subagents, each with the subagent's tool call id.
   const children = new Map();
   const childTools = new Map();
   const subagentCalls = new Set();
   const subagents = createSubagentRegistry(host, { stoppable: true });
 
-  const session = { supportsImages: false, skills: [], commands: [], turn, steer, compacts, stopSubagent, freshSession, close };
+  const session = {
+    supportsImages: false, skills: [], commands: [], turn, steer, compacts, stopSubagent, freshSession, close,
+    prepare: prepareTurn,
+    get lostSession() { return sessionLost; },
+  };
   const goalsSupported = () => compareVersions(conn?.version, "2.2.5") >= 0;
   const mcpWanted = (server) => typeof mcp?.url === "string" && (!server?.external || loopback(server.url));
 
@@ -761,8 +770,7 @@ export async function open(options) {
       existing = await client.session.get({ sessionID }, timeout(requestTimeoutMs));
     } catch (error) {
       if (tagOf(error) !== "SessionNotFoundError") throw error;
-      host.notice?.("warning",
-        "OpenCode could not reopen this thread's session, so it continues in a new one without the earlier context.");
+      sessionLost = true;
       sessionID = undefined;
       info = undefined;
       return;
@@ -1131,7 +1139,14 @@ export async function open(options) {
     if (!rootBusy) finish(state, {});
   }
 
-  async function prepare() {
+  // Starts OpenCode again before the worker puts the prompt together, so a session it could not reopen is known then.
+  // Returns nothing when OpenCode is already up.
+  function prepareTurn() {
+    if (run || closed || (conn && !conn.dead)) return undefined;
+    return connect().catch((error) => { startFailure = error; });
+  }
+
+  async function prepareSession() {
     const { client } = conn;
     const agent = interactionMode === "plan" ? "plan" : "build";
     const variant = chosenVariant(parsed, catalog.get(model), effort, modelOptions);
@@ -1250,6 +1265,7 @@ export async function open(options) {
   function turnError(error) {
     const tag = tagOf(error);
     if (tag === "SessionNotFoundError") {
+      sessionLost = true;
       sessionID = undefined;
       info = undefined;
       host.contextUsage?.(undefined);
@@ -1279,6 +1295,11 @@ export async function open(options) {
     run = state;
     state.signal.addEventListener("abort", abort, { once: true });
     try {
+      if (startFailure) {
+        const error = startFailure;
+        startFailure = undefined;
+        return { text: "", error: error?.message || "OpenCode could not start." };
+      }
       if (!conn || conn.dead) {
         try {
           await connect();
@@ -1294,9 +1315,10 @@ export async function open(options) {
         }
         stopping = false;
       }
-      await prepare();
+      await prepareSession();
       if (state.signal.aborted) return { text: "" };
       await dispatch(state, prompt, images ?? [], mentions);
+      sessionLost = false;
       const outcome = await ended;
       return { text: replyOf(state), ...(outcome.error && { error: outcome.error }) };
     } catch (error) {
@@ -1351,6 +1373,8 @@ export async function open(options) {
     info = undefined;
     goal = null;
     rootBusy = false;
+    sessionLost = false;
+    startFailure = undefined;
     host.contextUsage?.(undefined);
   }
 

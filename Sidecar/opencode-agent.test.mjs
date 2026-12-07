@@ -464,7 +464,7 @@ test("/compact compacts, OpenCode's commands run as commands, and /goal holds th
   assert.equal((await turn(agent, "/goal")).text, "Goal (complete, 1 round): ship it\n\nDone");
 });
 
-test("a session OpenCode no longer has starts over with a notice, and plan mode runs the plan agent", async (t) => {
+test("a session OpenCode no longer has starts over for the worker's history, and plan mode runs the plan agent", async (t) => {
   const fake = fakeOpenCode(t);
   const firstHost = fakeHost();
   const first = await openOpenCode(t, fake, { host: firstHost.host });
@@ -473,10 +473,13 @@ test("a session OpenCode no longer has starts over with a notice, and plan mode 
 
   const { seen, host } = fakeHost();
   const reopened = await openOpenCode(t, fake, { host, session: firstHost.seen.saved[0], interactionMode: "plan" });
-  // The new server does not know the old one's sessions.
-  assert.deepEqual(seen.notices, [["warning",
-    "OpenCode could not reopen this thread's session, so it continues in a new one without the earlier context."]]);
+  // The new server does not know the old one's sessions. As T3 Code's resume fallback, the new session's first prompt
+  // carries the thread's history from the worker.
+  assert.deepEqual(seen.notices, []);
+  assert.equal(reopened.lostSession, true);
+  assert.equal(reopened.prepare(), undefined, "an open server needs no start before the turn");
   await turn(reopened, "plan this");
+  assert.equal(reopened.lostSession, false);
   const created = fake.requests("POST", "/api/session").at(-1).body;
   assert.equal(created.agent, "plan");
   assert.deepEqual(created.permissions.slice(3, 5), [
@@ -522,9 +525,15 @@ test("closing stops the server, and a server that stops ends the turn", async (t
   const [start] = fake.starts();
   const running = turn(agent, "STUCK", { onText: () => process.kill(start.pid, "SIGKILL") });
   assert.deepEqual(await running.then(({ error }) => error), "The OpenCode server stopped. Send the message again to restart it.");
-  // The next turn starts a new server.
+  // The worker's prepare starts a new server before the next turn's prompt is put together.
+  await agent.prepare();
+  assert.equal(fake.starts().length, 2);
+  // The new fake server does not have the session, so the worker hands the thread's history to the new one.
+  assert.equal(agent.lostSession, true);
   assert.equal((await turn(agent, "back")).text, "Echo: back");
+  assert.equal(agent.lostSession, false);
   const [, restarted] = fake.starts();
+  assert.equal(fake.starts().length, 2);
   await agent.close();
   await until(() => !alive(restarted.pid));
 });
