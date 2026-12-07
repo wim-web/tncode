@@ -239,8 +239,8 @@ struct ChatMarkdownView: View {
                     .padding(.top, index == 0 ? 0 : Self.gap(blocks[index - 1], block))
             }
         }
+        // No `.textSelection(.enabled)`: every block draws its text with SelectableTranscriptText, which says why.
         .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
     }
 
     /// CSS block margins collapse to the larger of the neighbours' margins.
