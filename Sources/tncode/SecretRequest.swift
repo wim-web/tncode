@@ -177,11 +177,11 @@ struct SecretRequestCard: View {
                     .t3Font(size: 14, weight: .medium)
                     .foregroundStyle(palette.foreground)
                 if !request.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(verbatim: request.reason)
-                        .t3Font(size: 14)
-                        .foregroundStyle(palette.mutedForeground)
-                        .textSelection(.enabled)
+                    // The card is a row of the transcript's lazy stack: SelectableTranscriptText says why its
+                    // selectable text is not a `Text`.
+                    SelectableTranscriptText(AttributedString(request.reason), color: palette.mutedForeground, size: 14)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(Text(verbatim: request.reason))
                 }
             }
             if let url = request.url {
@@ -196,11 +196,10 @@ struct SecretRequestCard: View {
                     }
                     .buttonStyle(T3ButtonStyle(kind: .outline))
                     .accessibilityIdentifier("secret-request-open-page")
-                    Text(verbatim: url.absoluteString)
-                        .t3Font(size: 12, design: .monospaced)
-                        .foregroundStyle(palette.mutedForeground)
-                        .textSelection(.enabled)
+                    SelectableTranscriptText(AttributedString(url.absoluteString), color: palette.mutedForeground, size: 12,
+                                             monospaced: true)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(Text(verbatim: url.absoluteString))
                 }
             }
             if multiple {

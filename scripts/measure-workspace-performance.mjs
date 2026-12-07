@@ -8,9 +8,11 @@ const usage = `Usage: node scripts/measure-workspace-performance.mjs [--runs N] 
 Measures what one action costs the workspace view on the main thread: a typed key, a scroll step,
 a resize step, a thread switch and a streamed chunk of a reply. Builds the tests for release and
 runs WorkspacePerformanceTests N times (5 by default) in an offscreen window that is never shown.
+WorkspacePerformanceTests.swift says what each scenario's action is.
 
 Prints, per scenario, the median over the runs of each run's median CPU milliseconds per action,
-the range of those medians, and how many actions ran and failed. With two or more --tree
+the range of those medians, the median of each run's 95th percentile (what a hitch costs), and
+how many actions ran and failed. With two or more --tree
 checkouts, each of which holds Tests/tncodeTests/WorkspacePerformanceTests.swift, the runs
 alternate between them and the last column compares each with the first.`;
 
@@ -86,15 +88,17 @@ const summaries = options.trees.map((tree, index) => ({
   tree,
   scenarios: runs[index][0].scenarios.map(({ name }) => {
     const each = runs[index].map(report => report.scenarios.find(scenario => scenario.name === name));
-    const medians = each.filter(scenario => scenario.median !== undefined).map(scenario => scenario.median);
+    const medians = each.filter(scenario => scenario?.median !== undefined).map(scenario => scenario.median);
+    const tails = each.filter(scenario => scenario?.p95 !== undefined).map(scenario => scenario.p95);
     return {
       name,
       median: medians.length ? median(medians) : null,
+      p95: tails.length ? median(tails) : null,
       min: medians.length ? Math.min(...medians) : null,
       max: medians.length ? Math.max(...medians) : null,
-      actions: each.reduce((sum, scenario) => sum + scenario.actions, 0),
-      errors: each.reduce((sum, scenario) => sum + scenario.errors, 0),
-      skipped: each.find(scenario => scenario.skipped)?.skipped ?? null,
+      actions: each.reduce((sum, scenario) => sum + (scenario?.actions ?? 0), 0),
+      errors: each.reduce((sum, scenario) => sum + (scenario?.errors ?? 0), 0),
+      skipped: each.find(scenario => scenario?.skipped)?.skipped ?? null,
     };
   }),
 }));
@@ -102,13 +106,13 @@ const summaries = options.trees.map((tree, index) => ({
 const ms = value => (value === null ? "-" : value.toFixed(2));
 for (const [index, summary] of summaries.entries()) {
   console.log(`\n${summary.tree} (${options.workload}, ${options.runs} runs, main-thread CPU ms per action)`);
-  console.log("scenario       median    range            actions  errors" + (index > 0 ? "  of first" : ""));
+  console.log("scenario       median    range                p95  actions  errors" + (index > 0 ? "  of first (median, p95)" : ""));
   for (const scenario of summary.scenarios) {
     const first = summaries[0].scenarios.find(other => other.name === scenario.name);
-    const share = index > 0 && scenario.median !== null && first?.median
-      ? `  ${((scenario.median / first.median) * 100).toFixed(0)}%` : "";
+    const percent = (value, base) => (value !== null && base ? `${((value / base) * 100).toFixed(0)}%` : "-");
+    const share = index > 0 ? `  ${percent(scenario.median, first?.median)}, ${percent(scenario.p95, first?.p95)}` : "";
     console.log([scenario.name.padEnd(14), ms(scenario.median).padStart(6), "  ",
-      `${ms(scenario.min)}-${ms(scenario.max)}`.padEnd(15), String(scenario.actions).padStart(8),
+      `${ms(scenario.min)}-${ms(scenario.max)}`.padEnd(15), ms(scenario.p95).padStart(9), String(scenario.actions).padStart(9),
       String(scenario.errors).padStart(8), share, scenario.skipped ? `  skipped: ${scenario.skipped}` : ""].join(""));
     if (scenario.errors > 0) failed = true;
   }

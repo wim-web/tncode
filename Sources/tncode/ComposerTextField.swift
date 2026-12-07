@@ -135,11 +135,8 @@ struct ComposerTextField: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView field: Field, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, let cell = field.cell, let font = field.font else { return nil }
-        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
-        let maxHeight = CGFloat(field.maximumNumberOfLines) * lineHeight
-        let size = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: maxHeight))
-        return CGSize(width: width, height: min(maxHeight, max(53.5, size.height)))
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return field.fittedHeight(forWidth: width, remembering: true).map { CGSize(width: width, height: $0) }
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
@@ -229,8 +226,36 @@ struct ComposerTextField: NSViewRepresentable {
         /// Set while the binding's text replaces the field's, so the caret moves it causes open no menu.
         var replacingText = false
         private var pendingEnabled: Bool?
+        /// The heights SwiftUI was last given, by the width it asked about.
+        private var fittedHeights: [CGFloat: CGFloat] = [:]
+        private var lineHeight: (font: NSFont, height: CGFloat)?
 
         override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+        /// The height the text needs at `width`: at least the composer's two lines, at most `maximumNumberOfLines`.
+        func fittedHeight(forWidth width: CGFloat, remembering: Bool = false) -> CGFloat? {
+            guard let cell, let font else { return nil }
+            if lineHeight?.font != font { lineHeight = (font, ceil(NSLayoutManager().defaultLineHeight(for: font))) }
+            let maxHeight = CGFloat(maximumNumberOfLines) * (lineHeight?.height ?? 0)
+            let size = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: maxHeight))
+            let height = min(maxHeight, max(53.5, size.height))
+            if remembering {
+                // A live resize asks about a new width at every step.
+                if fittedHeights.count >= 4 { fittedHeights.removeAll() }
+                fittedHeights[width] = height
+            }
+            return height
+        }
+
+        /// AppKit and the coordinator invalidate the field's size for every typed character, and SwiftUI answers
+        /// each one by laying the whole window out again, the transcript with it. It hears of a change only when
+        /// the text needs a height other than the one it was given.
+        override func invalidateIntrinsicContentSize() {
+            if !fittedHeights.isEmpty,
+               fittedHeights.allSatisfy({ fittedHeight(forWidth: $0.key) == $0.value }) { return }
+            fittedHeights.removeAll()
+            super.invalidateIntrinsicContentSize()
+        }
 
         var draftText: String {
             if let editor = currentEditor() as? Editor { return editor.draftText }

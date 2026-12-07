@@ -6,6 +6,13 @@ import XCTest
 /// Measures what one action costs the workspace view on the main thread: a typed key, a streamed chunk of a reply,
 /// a thread switch, a scroll step and a resize step. The window is offscreen and never shown.
 ///
+/// Typing has four scenarios. `typing` is a key in the middle of a message. `firstKey` is the key that starts a
+/// message and the one that empties it, which turn Send on and off. `typingRunning` is a key typed while a turn runs
+/// under a streamed reply. `draftSave` is the half second after a key in which the draft is saved, and `pause` the
+/// same half second with nothing to save, so the save costs their difference. While a turn runs, SwiftUI draws the
+/// offscreen window on every pass for a quarter second ahead of each tick of the working time, which shows as a
+/// few slow actions in `typingRunning` and `streaming`: read their medians.
+///
 /// Run it with `node scripts/measure-workspace-performance.mjs`, which builds for release and passes the folder
 /// for the report in TNCODE_DESIGN_SNAPSHOTS. TNCODE_PERF_WORKLOAD picks `small`, `typical` (the default: five
 /// projects, fifteen threads and an eighteen message thread) or `large`. TNCODE_PERF_PROFILE names one scenario
@@ -38,7 +45,14 @@ final class WorkspacePerformanceTests: XCTestCase {
                 : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
         }
 
-        enum CodingKeys: String, CodingKey { case name, samples, errors, skipped, median, actions }
+        /// The cost nineteen actions in twenty stay under: what a hitch costs, where the median hides it.
+        var p95: Double? {
+            guard !samples.isEmpty else { return nil }
+            let sorted = samples.sorted()
+            return sorted[min(sorted.count - 1, Int((Double(sorted.count) * 0.95).rounded(.up)) - 1)]
+        }
+
+        enum CodingKeys: String, CodingKey { case name, samples, errors, skipped, median, p95, actions }
 
         func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
@@ -47,6 +61,7 @@ final class WorkspacePerformanceTests: XCTestCase {
             try container.encode(errors, forKey: .errors)
             try container.encodeIfPresent(skipped, forKey: .skipped)
             try container.encodeIfPresent(median, forKey: .median)
+            try container.encodeIfPresent(p95, forKey: .p95)
             try container.encode(samples.count, forKey: .actions)
         }
     }
@@ -164,28 +179,70 @@ final class WorkspacePerformanceTests: XCTestCase {
             return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1_000_000
         }
 
+        /// Main-thread CPU milliseconds over `seconds` in which the action's deferred work runs, such as the save
+        /// a pause in typing starts.
+        func measure(over seconds: Double, _ action: () -> Void) -> Double {
+            let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            action()
+            let end = Date(timeIntervalSinceNow: seconds)
+            while Date() < end { Self.pass(host) }
+            return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1_000_000
+        }
+
         // Nothing happens: what the measuring itself costs.
         var idle = Scenario(name: "idle")
         for _ in 0..<12 * rounds("idle") { idle.samples.append(measure {}) }
 
+        let text = "Rename the helper and update its three callers."
+        func insert(_ string: String, into editor: NSTextView) {
+            editor.insertText(string, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        func clear(_ editor: NSTextView) {
+            editor.selectAll(nil)
+            editor.insertText("", replacementRange: editor.selectedRange())
+        }
+        /// Types `text` a key at a time, then empties the field.
+        func type(into editor: NSTextView, _ scenario: inout Scenario) {
+            for character in text {
+                scenario.samples.append(measure { insert(String(character), into: editor) })
+            }
+            if model.draft != text { scenario.errors += 1 }
+            clear(editor)
+            Self.settle(host)
+            if !model.draft.isEmpty { scenario.errors += 1 }
+        }
+
         var typing = Scenario(name: "typing")
+        var firstKey = Scenario(name: "firstKey")
+        var draftSave = Scenario(name: "draftSave")
+        var pause = Scenario(name: "pause")
         if let field = Self.composerField(in: host), window.makeFirstResponder(field),
            let editor = field.currentEditor() as? NSTextView {
-            let text = "Rename the helper and update its three callers."
-            for _ in 0..<rounds("typing") {
-                for character in text {
-                    typing.samples.append(measure {
-                        editor.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
-                    })
-                }
-                if model.draft != text { typing.errors += 1 }
-                editor.selectAll(nil)
-                editor.insertText("", replacementRange: editor.selectedRange())
+            for _ in 0..<rounds("typing") { type(into: editor, &typing) }
+            // The key that starts a message turns Send on, and the one that empties it turns Send off.
+            for _ in 0..<12 * rounds("firstKey") {
+                firstKey.samples.append(measure { insert("R", into: editor) })
+                if model.draft != "R" { firstKey.errors += 1 }
+                firstKey.samples.append(measure { clear(editor) })
+                if !model.draft.isEmpty { firstKey.errors += 1 }
+            }
+            // A pause in typing saves the draft. The half second with nothing to save says what the waiting costs.
+            let index = root.appending(path: "workspace.json")
+            for round in 0..<4 * max(rounds("draftSave"), rounds("pause")) {
+                insert("Rename", into: editor)
                 Self.settle(host)
-                if !model.draft.isEmpty { typing.errors += 1 }
+                let typed = "typed-\(round)-\(UUID().uuidString)"
+                draftSave.samples.append(measure(over: 0.5) { insert(typed, into: editor) })
+                if (try? String(contentsOf: index, encoding: .utf8))?.contains(typed) != true { draftSave.errors += 1 }
+                pause.samples.append(measure(over: 0.5) {})
+                clear(editor)
+                _ = measure(over: 0.5) {}
             }
         } else {
             typing.skipped = "The composer field did not take focus."
+            firstKey.skipped = typing.skipped
+            draftSave.skipped = typing.skipped
+            pause.skipped = typing.skipped
         }
 
         var scrolling = Scenario(name: "scroll")
@@ -239,9 +296,11 @@ final class WorkspacePerformanceTests: XCTestCase {
 
         // A reply arrives as Pi sends it: the whole text so far, a few characters longer each time.
         var streaming = Scenario(name: "streaming")
+        var typingRunning = Scenario(name: "typingRunning")
         guard model.conversation?.id == open.id else { return XCTFail("The measured thread is no longer open.") }
         var history = histories[open.id.uuidString] ?? []
-        for turn in 0..<rounds("streaming") {
+        let turns = profiled == nil ? 1 : profiled == "streaming" ? 25 : profiled == "typingRunning" ? 1 : 0
+        for turn in 0..<turns {
             model.draft = "Summarize what changed and why."
             model.send()
             let connection = try XCTUnwrap(connections.last)
@@ -264,6 +323,17 @@ final class WorkspacePerformanceTests: XCTestCase {
             }
             // The streamed text reached the screen, not only the model.
             if Self.pixels(of: host) == before { streaming.errors += 1 }
+            if rounds("typingRunning") > 0 {
+                if let field = Self.composerField(in: host), window.makeFirstResponder(field),
+                   let editor = field.currentEditor() as? NSTextView {
+                    for _ in 0..<rounds("typingRunning") { type(into: editor, &typingRunning) }
+                    // The emptied draft is saved before the turn ends.
+                    _ = measure(over: 0.5) {}
+                } else {
+                    typingRunning.skipped = "The composer field did not take focus."
+                }
+                if model.partial != partials.last { typingRunning.errors += 1 }
+            }
             history.append(ChatMessage(id: "reply-\(turn)", role: .assistant, text: reply, canFork: true))
             connection.emit(.finished(turnID: prompt.turnID, history, error: nil))
             Self.settle(host)
@@ -276,14 +346,16 @@ final class WorkspacePerformanceTests: XCTestCase {
         let configuration = "release"
         #endif
         let report = Report(workload: workload.name, configuration: configuration,
-                            scenarios: [idle, typing, scrolling, resizing, switching, streaming])
+                            scenarios: [idle, typing, firstKey, typingRunning, draftSave, pause, scrolling, resizing,
+                                        switching, streaming])
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(report).write(to: session.directory.appending(path: "workspace-performance.json"))
         for scenario in report.scenarios {
             let median = scenario.median.map { String(format: "%.2f", $0) } ?? "-"
-            print("performance \(workload.name) \(scenario.name): median \(median) ms over \(scenario.samples.count) actions, " +
-                  "\(scenario.errors) errors\(scenario.skipped.map { ", skipped: \($0)" } ?? "")")
+            let p95 = scenario.p95.map { String(format: "%.2f", $0) } ?? "-"
+            print("performance \(workload.name) \(scenario.name): median \(median) ms, p95 \(p95) ms over " +
+                  "\(scenario.samples.count) actions, \(scenario.errors) errors\(scenario.skipped.map { ", skipped: \($0)" } ?? "")")
         }
         XCTAssertEqual(report.scenarios.map(\.errors).reduce(0, +), 0, "An action did not take effect.")
     }
@@ -294,12 +366,17 @@ final class WorkspacePerformanceTests: XCTestCase {
         var passes = 0
         while quiet < 3 && passes < 400 {
             let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            host.layoutSubtreeIfNeeded()
-            CATransaction.flush()
-            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.004))
+            pass(host)
             quiet = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started < 150_000 ? quiet + 1 : 0
             passes += 1
         }
+    }
+
+    /// One turn of what the window does between events: lay out, commit and run what waits on the run loop.
+    private static func pass(_ host: NSView) {
+        host.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+        RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.004))
     }
 
     private static func composerField(in view: NSView) -> NSTextField? {

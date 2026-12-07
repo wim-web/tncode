@@ -4628,44 +4628,50 @@ struct WorkspaceView: View {
         return TranscriptStreamReader(stream: model.stream) { stream in
             // Read here, in the reader's body, so a new activity updates the row.
             let activity = stream.activity
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Group {
-                        if model.pendingToolApproval != nil || model.pendingAgentQuestion != nil {
-                            Text(workingLabel(activity: activity))
-                        } else if let since {
-                            let elapsed = Self.elapsedLabel(context.date.timeIntervalSince(since))
-                            model.canSkipCompaction ? Text("Compacting for \(elapsed)") : Text("Working for \(elapsed)")
-                        } else {
-                            model.canSkipCompaction ? Text("Compacting conversation…") : Text("Working...")
-                        }
-                    }
-                    .fixedSize()
-                    if model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
-                        // T3 Code says what the turn waits on while its subagents work.
-                        Group {
-                            if awaited == 1 {
-                                Text("Waiting on a subagent")
-                            } else if awaited > 1 {
-                                Text("Waiting on \(awaited) subagents")
-                            } else if !activity.isEmpty {
-                                Text(verbatim: activity)
+            // The row's size is fixed and its text lies over it: the time changes every second and the activity with
+            // every tool, and text that took part in the row's size would have the transcript laid out again each time.
+            Color.clear
+                .frame(height: 24)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .leading) {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Group {
+                                if model.pendingToolApproval != nil || model.pendingAgentQuestion != nil {
+                                    Text(workingLabel(activity: activity))
+                                } else if let since {
+                                    let elapsed = Self.elapsedLabel(context.date.timeIntervalSince(since))
+                                    model.canSkipCompaction ? Text("Compacting for \(elapsed)") : Text("Working for \(elapsed)")
+                                } else {
+                                    model.canSkipCompaction ? Text("Compacting conversation…") : Text("Working...")
+                                }
+                            }
+                            .fixedSize()
+                            if model.pendingToolApproval == nil && model.pendingAgentQuestion == nil {
+                                // T3 Code says what the turn waits on while its subagents work.
+                                Group {
+                                    if awaited == 1 {
+                                        Text("Waiting on a subagent")
+                                    } else if awaited > 1 {
+                                        Text("Waiting on \(awaited) subagents")
+                                    } else if !activity.isEmpty {
+                                        Text(verbatim: activity)
+                                    }
+                                }
+                                .foregroundStyle(palette.mutedForeground.opacity(0.7))
+                                .lineLimit(1)
                             }
                         }
-                        .foregroundStyle(palette.mutedForeground.opacity(0.7))
-                        .lineLimit(1)
+                        .t3Font(size: 14)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.mutedForeground)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .t3Font(size: 14)
-                .monospacedDigit()
-                .foregroundStyle(palette.mutedForeground)
-                .padding(.horizontal, 4)
-                .frame(height: 24, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 4)
                 .padding(.bottom, 8)
                 .overlay(alignment: .bottom) { Rectangle().fill(palette.border.opacity(0.6)).frame(height: 1) }
-            }
         }
         .accessibilityIdentifier("transcript-working")
     }
@@ -4910,16 +4916,17 @@ struct WorkspaceView: View {
             }
             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
             .accessibilityHidden(true)
-            Text(verbatim: notice.message)
-                .t3Font(size: 13)
-                .foregroundStyle(palette.mutedForeground)
-                .textSelection(.enabled)
+            // A row of the lazy stack: SelectableTranscriptText says why this is not a selectable `Text`. A text
+            // view reports no baseline, so the first line's is given here for the icon to sit on.
+            SelectableTranscriptText(AttributedString(notice.message), color: palette.mutedForeground, size: 13)
                 .fixedSize(horizontal: false, vertical: true)
+                .alignmentGuide(.firstTextBaseline) { _ in typography.interfaceNSFont(size: 13).ascender }
         }
         .padding(.horizontal, 4)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: notice.message))
         .accessibilityIdentifier("transcript-notice")
     }
 

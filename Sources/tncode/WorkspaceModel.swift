@@ -232,6 +232,8 @@ final class WorkspaceModel: ObservableObject {
     private(set) var nextSnoozeUpdate: Date?
     private var snoozeUndo: SnoozeUndo?
     private var composerDirty = false
+    /// Whether everything `composerDirty` stands for was typed into the open thread's composer.
+    private var unsavedIsTypedDraft = false
     private var worktreeTask: Task<Void, Never>?
     private var projectCloneTask: Task<Void, Error>?
     private var composerSave: Task<Void, Never>?
@@ -318,17 +320,44 @@ final class WorkspaceModel: ObservableObject {
                 return child
             }
         }
-        scheduleComposerSave()
+        scheduleComposerSave(typedDraft: true)
         return true
     }
 
-    private func scheduleComposerSave() {
+    /// `typedDraft`: the change is text typed into the open thread's composer, which the views already show.
+    private func scheduleComposerSave(typedDraft: Bool = false) {
+        unsavedIsTypedDraft = typedDraft && (!composerDirty || unsavedIsTypedDraft)
         composerDirty = true
         composerSave?.cancel()
         composerSave = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(350)) }
             catch { return }
-            self?.savePendingComposer()
+            self?.saveScheduledComposer()
+        }
+    }
+
+    /// The save a pause in typing starts. When all that waits is text typed into the open thread's composer, the
+    /// workspace already holds it and the views already show it, so the file is written and the views hear nothing:
+    /// telling them builds the whole window again, often in the middle of the next word.
+    private func saveScheduledComposer() {
+        guard composerDirty, unsavedIsTypedDraft, failedStartupDraftProject == nil, let store else {
+            savePendingComposer()
+            return
+        }
+        var saved = workspace
+        saved.removeAutomationsOfMissingThreads()
+        guard saved.automationTasks?.count == workspace.automationTasks?.count else {
+            savePendingComposer()
+            return
+        }
+        do {
+            try store.save(saved)
+            composerSave = nil
+            composerDirty = false
+            composerCredential = nil
+            if composerSaveError != nil { composerSaveError = nil }
+        } catch {
+            composerSaveError = error.localizedDescription
         }
     }
 
@@ -695,6 +724,7 @@ final class WorkspaceModel: ObservableObject {
         } else {
             workspace.projects[p].conversations[t].composerAttachments = updated
             composerDirty = true
+            unsavedIsTypedDraft = false
             savePendingComposer()
         }
         return true
@@ -5880,6 +5910,7 @@ final class WorkspaceModel: ObservableObject {
             workspace.projects[p].conversations[t].composerSubmission = nil
         }
         composerDirty = true
+        unsavedIsTypedDraft = false
         savePendingComposer()
     }
 
