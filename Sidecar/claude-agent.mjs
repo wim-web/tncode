@@ -172,7 +172,8 @@ export async function open(options, overrides = {}) {
   async function canUseTool(toolName, input, { signal, toolUseID, decisionReason, matchedAskRule, title, description }) {
     const turn = current;
     const cancelled = { behavior: "deny", message: "User cancelled tool execution.", interrupt: true, toolUseID };
-    if (!turn || turn.done || !turn.live) {
+    if (!turn || turn.done || !turn.live ||
+        (turn.waitingForShells && !Array.from(turn.shells.values()).includes("notified"))) {
       return { behavior: "deny", message: "tncode has no active turn for this tool request.", toolUseID };
     }
     if (toolName === "AskUserQuestion") {
@@ -195,7 +196,8 @@ export async function open(options, overrides = {}) {
       }
       return cancelled;
     }
-    if (!requiresApproval(turn)) return { behavior: "allow", updatedInput: input, toolUseID };
+    // Only the result identifies the notification's task, so authorization during a wake still needs the user.
+    if (!turn.waitingForShells && !requiresApproval(turn)) return { behavior: "allow", updatedInput: input, toolUseID };
     // Claude Code's removal check in bypass mode: T3 Code rejects the command with the warning instead of asking.
     const reason = stripVTControlCharacters(decisionReason ?? "").trim();
     if (toolName === "Bash" && (turn.live.mode ?? policy.mode) === "bypassPermissions" && matchedAskRule === undefined &&
@@ -483,23 +485,84 @@ export async function open(options, overrides = {}) {
     acceptSteers(turn, message, echoed);
     // Output Claude started for another prompt, such as a finished background task, is not this turn's.
     if (echoed.length && !echoed.some((uuid) => turn.prompts.has(uuid))) return;
-    if (message.type === "stream_event" && !message.parent_tool_use_id) streamEvent(turn, message.event);
-    else if (message.type === "assistant" && !message.parent_tool_use_id) assistantMessage(turn, message);
-    else if (message.type === "system" && message.subtype === "api_retry" && !turn.retried) {
-      turn.retried = true;
-      const name = String(message.error ?? "error").replaceAll("_", " ");
-      host.notice("warning", `Claude API ${name}. Retrying (attempt ${message.attempt} of ${message.max_retries}).`);
-    } else if (message.type === "result") {
-      if (!echoed.length && message.origin?.kind === "task-notification") return;
-      const error = resultError(message, turn.failureHint);
-      turn.result = message;
-      // Claude answers a steer it has not read yet as its next turn, whose result then ends this one.
-      if (!error && turn.steers.size && echoed.length) {
-        turn.held = message;
-        return;
+    if (message.type === "system") return receiveSystem(turn, message);
+    if (message.type === "result") return receiveResult(turn, message, echoed);
+    if (message.parent_tool_use_id) return;
+    if (message.type === "assistant") {
+      const content = Array.isArray(message.message?.content) ? message.message.content : [];
+      for (const block of content) {
+        if (block?.type === "tool_use" && block.name === "Bash") turn.bashCalls.add(block.id);
       }
-      turn.finish(error ? { error } : {});
+      if (!turn.waitingForShells) assistantMessage(turn, message);
+    } else if (message.type === "stream_event" && !turn.waitingForShells) {
+      streamEvent(turn, message.event);
     }
+  }
+
+  function receiveSystem(turn, message) {
+    if (message.subtype !== "api_retry") return receiveShellTask(turn, message);
+    if (turn.retried) return;
+    turn.retried = true;
+    const name = String(message.error ?? "error").replaceAll("_", " ");
+    host.notice("warning", `Claude API ${name}. Retrying (attempt ${message.attempt} of ${message.max_retries}).`);
+  }
+
+  function receiveShellTask(turn, message) {
+    const id = message.run_id;
+    if (typeof id !== "string" || !id) return;
+    if (message.subtype === "task_started") {
+      if (message.task_type !== "local_bash" || message.parent_task_id || message.ambient || message.skip_transcript ||
+          !turn.bashCalls.delete(message.tool_use_id)) return;
+      const shells = turn.waitingForShells ? turn.unattributedShells : turn.shells;
+      shells.set(id, message.is_backgrounded === true ? "background" : "foreground");
+      return;
+    }
+    const shells = turn.shells.has(id) ? turn.shells : turn.unattributedShells;
+    const state = shells.get(id);
+    if (!state) return;
+    if (message.subtype === "task_updated" && message.patch?.is_backgrounded === true && state === "foreground") {
+      shells.set(id, "background");
+    } else if (message.subtype === "task_notification") {
+      if (state !== "foreground" && !message.ambient && !message.skip_transcript && ["completed", "failed"].includes(message.status)) {
+        shells.set(id, "notified");
+      } else {
+        shells.delete(id);
+        if (turn.waitingForShells && !hasBackgroundShells(turn) && !turn.steers.size) turn.finish({});
+      }
+    }
+  }
+
+  function hasBackgroundShells(turn) {
+    return Array.from(turn.shells.values()).some((state) => state !== "foreground");
+  }
+
+  function receiveResult(turn, message, echoed) {
+    const notification = message.origin?.kind === "task-notification";
+    const shellReply = notification && turn.shells.get(message.origin.runId) === "notified";
+    if (shellReply) turn.shells.delete(message.origin.runId);
+    if (shellReply || echoed.length) {
+      for (const [id, state] of turn.unattributedShells) turn.shells.set(id, state);
+    }
+    turn.unattributedShells.clear();
+    turn.bashCalls.clear();
+    if (!echoed.length && (turn.waitingForShells ? !shellReply : notification)) return;
+    const error = resultError(message, turn.failureHint);
+    const pendingShells = hasBackgroundShells(turn);
+    // A notification's result identifies its shell; earlier unlabelled text may come from other tasks.
+    const hasReply = turn.segments.some((segment) => segment.trim());
+    if (!error && !turn.compacts && typeof message.result === "string" && message.result.trim() &&
+        ((shellReply && turn.waitingForShells) || (pendingShells && !hasReply))) {
+      turn.segments.push(message.result);
+      turn.emitText();
+    }
+    turn.result = message;
+    if (!error && pendingShells) turn.waitingForShells = true;
+    // Claude answers a steer it has not read yet as its next turn, whose result then ends this one.
+    if (!error && turn.steers.size && (echoed.length || shellReply)) {
+      turn.held = message;
+      return;
+    }
+    if (error || !pendingShells) turn.finish(error ? { error } : {});
   }
 
   function acceptSteers(turn, message, echoed) {
@@ -508,13 +571,15 @@ export async function open(options, overrides = {}) {
       ? { uuid: message.command_uuid, state: message.state } : undefined;
     const accepted = lifecycle ? (lifecycle.state === "started" ? [lifecycle.uuid] : []) : echoed;
     for (const uuid of accepted) {
-      if (turn.steers.delete(uuid)) turn.held = undefined;
+      if (!turn.steers.delete(uuid)) continue;
+      turn.held = undefined;
+      turn.waitingForShells = false;
     }
     if (lifecycle && ["cancelled", "discarded", "refused"].includes(lifecycle.state) && turn.steers.has(lifecycle.uuid)) {
       const text = turn.steers.get(lifecycle.uuid);
       turn.steers.delete(lifecycle.uuid);
       host.notice("warning", `Claude did not read your steer. Resend it if needed: "${text}"`);
-      if (!turn.steers.size && turn.held) turn.finish({});
+      if (!turn.steers.size && (turn.held || turn.waitingForShells) && !hasBackgroundShells(turn)) turn.finish({});
     }
   }
 
@@ -576,6 +641,7 @@ export async function open(options, overrides = {}) {
     if (closed) return { text: "", error: "This conversation is closed." };
     const run = {
       uuid: randomUUID(), prompts: new Set(), steers: new Map(), segments: [], blocks: new Map(), streamed: new Set(),
+      bashCalls: new Set(), shells: new Map(), unattributedShells: new Map(), waitingForShells: false,
       onActivity, done: false, stopping: false, retried: false,
       // `/compact` alone: the turn is the compaction, and Claude Code's echo of its local command is no reply.
       compacts: isCompactionCommand(text) && !images.length,

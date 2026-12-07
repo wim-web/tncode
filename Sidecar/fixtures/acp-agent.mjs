@@ -186,13 +186,12 @@ async function prompt(id, { sessionId, prompt: blocks }) {
     return answer("cancelled");
   }
   if (word === "async") {
-    // github/copilot-cli#5293: the reply is done and Copilot is idle, but session/prompt stays open.
-    // A subagent's idle, and an aborted one, do not end the turn.
-    event(sessionId, "assistant.idle", {}, "agent-2");
-    event(sessionId, "assistant.idle", { aborted: true });
-    say("done early");
+    say("Waiting for the build.");
     event(sessionId, "assistant.idle", {});
-    return;
+    event(sessionId, "assistant.turn_start", { turnId: "2" });
+    const result = await ask(sessionId, { toolCallId: "background-result", title: "Read build result", kind: "execute" });
+    say(describe(result) === "allow-once" ? "\nBuild completed." : "\nCould not read the build result.");
+    return answer();
   }
   if (word === "lost") {
     return send({ id, error: { code: -32603, message: "Internal error", data: { details: "session event delivery failed: session not found: " + sessionId } } });
