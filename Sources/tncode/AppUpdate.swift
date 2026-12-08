@@ -3,7 +3,7 @@ import Foundation
 /// The commit a release build came from. `build-app.sh` writes it into Info.plist, and the release workflow names
 /// each GitHub release after it, so the app can tell whether a newer build is out.
 struct AppBuild: Equatable, Sendable {
-    /// Where the release workflow publishes the app (`.github/workflows/verify.yml`).
+    /// Where the release workflow publishes the app (`.github/workflows/release.yml`).
     static let repository = "wim-web/tncode"
 
     let version: AppVersion
