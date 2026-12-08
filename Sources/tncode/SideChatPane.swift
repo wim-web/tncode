@@ -29,8 +29,8 @@ struct SideChatPane: View {
                      pullRequests: model.composerPullRequestSource)
     }
     private var canSend: Bool {
-        session.phase == .ready && child.submissionID == nil &&
-            (!child.prompt.isEmpty || !(child.attachments ?? []).isEmpty)
+        guard session.phase == .ready, let child = model.sideChat(scope), child.submissionID == nil else { return false }
+        return !child.prompt.isEmpty || !(child.attachments ?? []).isEmpty
     }
 
     var body: some View {
@@ -40,7 +40,7 @@ struct SideChatPane: View {
                            addToChat: { model.addSideChatToParent(scope) },
                            canDelete: session.phase != .connecting && !session.phase.isRunning,
                            delete: delete, close: close)
-            PanelTranscript(threadID: scope.id, submissions: model.composerDidSubmit, messages: session.messages, partial: session.partial,
+            PanelTranscript(threadID: scope.id, submissions: model.composerDidSubmit, messages: session.messages, stream: session.stream,
                             pasteboard: pasteboard, identifier: "side-chat") {
                 PanelParentDivider(label: "Context from", glyph: .messagesSquare, parentTitle: parentTitle,
                                    identifier: "side-chat-parent")
@@ -132,7 +132,7 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
     let threadID: UUID
     let submissions: PassthroughSubject<UUID, Never>
     let messages: [ChatMessage]
-    let partial: String
+    let stream: TranscriptStream
     let pasteboard: NSPasteboard
     let identifier: String
     let leading: Leading
@@ -143,13 +143,13 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
     @State private var expandedProgress: Set<String> = []
     @State private var transcriptSelection = TranscriptSelectionController()
 
-    init(threadID: UUID, submissions: PassthroughSubject<UUID, Never>, messages: [ChatMessage], partial: String,
+    init(threadID: UUID, submissions: PassthroughSubject<UUID, Never>, messages: [ChatMessage], stream: TranscriptStream,
          pasteboard: NSPasteboard, identifier: String,
          @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
         self.threadID = threadID
         self.submissions = submissions
         self.messages = messages
-        self.partial = partial
+        self.stream = stream
         self.pasteboard = pasteboard
         self.identifier = identifier
         self.leading = leading()
@@ -171,20 +171,24 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
                         .accessibilityIdentifier("\(identifier)-message-\(message.id)")
                         .padding(.bottom, 16)
                 }
-                if !partial.isEmpty {
-                    messageRow(partial, role: .assistant)
-                        .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: messages.count))
-                        .accessibilityIdentifier("\(identifier)-streaming-reply")
-                        .padding(.bottom, 8)
+                TranscriptStreamReader(stream: stream) { stream in
+                    if !stream.partial.isEmpty {
+                        messageRow(stream.partial, role: .assistant)
+                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: messages.count))
+                            .accessibilityIdentifier("\(identifier)-streaming-reply")
+                            .padding(.bottom, 8)
+                    }
                 }
                 trailing
             }
             .padding(.horizontal, 16)
             .background {
-                TranscriptSelectionSurface(owner: transcriptSelection, thread: threadID, bottomInset: 0,
-                                           pasteboard: pasteboard, document: .init(messages: messages,
-                                           partial: partial, expandedProgress: expandedProgress))
-                    .followingComposerSubmissions(submissions)
+                TranscriptStreamReader(stream: stream) { stream in
+                    TranscriptSelectionSurface(owner: transcriptSelection, thread: threadID, bottomInset: 0,
+                                               pasteboard: pasteboard, document: .init(messages: messages,
+                                               partial: stream.partial, expandedProgress: expandedProgress))
+                        .followingComposerSubmissions(submissions)
+                }
             }
         }
         .accessibilityElement(children: .contain)

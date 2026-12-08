@@ -293,7 +293,7 @@ final class ProviderSubagentTests: XCTestCase {
         let session = try XCTUnwrap(model.threadPanelSession(child.id))
         XCTAssertEqual(session.messages.map(\.text), ["Audit them", "Looking at tests"])
         XCTAssertEqual(session.phase, .running)
-        XCTAssertEqual(session.activity, "npm test")
+        XCTAssertEqual(session.stream.activity, "npm test")
         XCTAssertEqual(model.messages, [user], "the parent's transcript keeps only its own messages")
 
         let project = try XCTUnwrap(model.projects.first)
