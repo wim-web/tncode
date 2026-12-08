@@ -49,7 +49,7 @@ struct ComposerTextField: NSViewRepresentable {
         field.cell?.wraps = true
         field.cell?.isScrollable = false
         field.lineBreakMode = .byWordWrapping
-        field.maximumNumberOfLines = 7
+        field.maximumNumberOfLines = Field.visibleLines
         field.registerForDraggedTypes(drop.dragTypes)
         field.setAccessibilityIdentifier(identifier)
         if let commandMenu {
@@ -108,6 +108,8 @@ struct ComposerTextField: NSViewRepresentable {
             }
             if let selection { editor?.setSelectedRange(selection) }
             field.replacingText = false
+            // Another draft starts at its first line. The editor follows its own caret.
+            if draftChanged, editor == nil { field.scrollOffset = 0 }
             if draftChanged, let commandMenu {
                 let displayed = editor?.string ?? field.stringValue
                 // The draft changed outside the field (another thread, a restored stash, a send): no word is being typed.
@@ -228,15 +230,31 @@ struct ComposerTextField: NSViewRepresentable {
         private var pendingEnabled: Bool?
         /// The heights SwiftUI was last given, by the width it asked about.
         private var fittedHeights: [CGFloat: CGFloat] = [:]
-        private var lineHeight: (font: NSFont, height: CGFloat)?
+        private var measuredLine: (font: NSFont, height: CGFloat)?
+        /// The lines the field grows to. A longer draft scrolls inside it.
+        static let visibleLines = 7
+        /// How far the text is scrolled while no field editor shows it. AppKit scrolls the editor in a clip view
+        /// of its own and draws the text from its first line again once the editor has gone, so the field keeps
+        /// the place here and draws from it.
+        private var restingScroll: CGFloat = 0
+        /// Whether the editor that shows the text now has been scrolled to `restingScroll`.
+        private var editorHoldsScroll = false
+        private let restingText = RestingText()
 
         override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
 
-        /// The height the text needs at `width`: at least the composer's two lines, at most `maximumNumberOfLines`.
+        private var lineHeight: CGFloat {
+            guard let font else { return 0 }
+            if measuredLine?.font != font {
+                measuredLine = (font, ceil(NSLayoutManager().defaultLineHeight(for: font)))
+            }
+            return measuredLine?.height ?? 0
+        }
+
+        /// The height the text needs at `width`: at least the composer's two lines, at most `visibleLines`.
         func fittedHeight(forWidth width: CGFloat, remembering: Bool = false) -> CGFloat? {
-            guard let cell, let font else { return nil }
-            if lineHeight?.font != font { lineHeight = (font, ceil(NSLayoutManager().defaultLineHeight(for: font))) }
-            let maxHeight = CGFloat(maximumNumberOfLines) * (lineHeight?.height ?? 0)
+            guard let cell, font != nil else { return nil }
+            let maxHeight = CGFloat(Self.visibleLines) * lineHeight
             let size = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: maxHeight))
             let height = min(maxHeight, max(53.5, size.height))
             if remembering {
@@ -255,6 +273,72 @@ struct ComposerTextField: NSViewRepresentable {
                fittedHeights.allSatisfy({ fittedHeight(forWidth: $0.key) == $0.value }) { return }
             fittedHeights.removeAll()
             super.invalidateIntrinsicContentSize()
+        }
+
+        /// The clip view AppKit shows the field editor in. It follows the caret and nothing else moves it.
+        private var editorClip: NSClipView? { currentEditor()?.superview as? NSClipView }
+
+        /// How much of the text lies outside the field.
+        private var scrollableHeight: CGFloat {
+            guard bounds.width > 0 else { return 0 }
+            let height = currentEditor()?.frame.height
+                ?? restingText.height(of: attributedStringValue, width: bounds.width, dimmed: !isEnabled)
+            return max(0, height - bounds.height)
+        }
+
+        /// Draws a text longer than the field from where it was scrolled to, once no editor shows it. False for a
+        /// text that fits, which the cell draws.
+        func drawRestingText(in frame: NSRect) -> Bool {
+            guard currentEditor() == nil, scrollableHeight > 0 else { return false }
+            restingText.draw(in: frame, from: scrollOffset)
+            return true
+        }
+
+        /// How far the text is scrolled up from its first line, with or without an editor.
+        var scrollOffset: CGFloat {
+            get {
+                if let clip = editorClip { return clip.bounds.minY - clip.frame.minY }
+                return min(restingScroll, scrollableHeight)
+            }
+            set {
+                // The first line needs no measuring.
+                let offset = newValue > 0 ? min(newValue, scrollableHeight) : 0
+                if let clip = editorClip {
+                    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: clip.frame.minY + offset))
+                } else if offset != restingScroll {
+                    restingScroll = offset
+                    needsDisplay = true
+                }
+            }
+        }
+
+        /// The editor has just come to show the text: it starts where the text was left.
+        func handScrollToEditor() {
+            guard !editorHoldsScroll, let editor = currentEditor() as? NSTextView, editorClip != nil else { return }
+            editorHoldsScroll = true
+            // The editor lays a long text out as it gets the time and grows as it goes. It has all of it now.
+            if let container = editor.textContainer { editor.layoutManager?.ensureLayout(for: container) }
+            scrollOffset = restingScroll
+        }
+
+        /// The editor is about to go: the cell draws from the place it was scrolled to.
+        func keepScroll(of editor: NSText) {
+            if let clip = editor.superview as? NSClipView { restingScroll = max(0, clip.bounds.minY - clip.frame.minY) }
+            editorHoldsScroll = false
+        }
+
+        /// Scrolls the text by a wheel or trackpad event. False when the event moves nothing up or down or all of
+        /// the text is in view, and the event goes on up the responder chain.
+        func scrollText(with event: NSEvent) -> Bool {
+            guard event.scrollingDeltaY != 0, scrollableHeight > 0 else { return false }
+            handScrollToEditor()
+            scrollOffset -= event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : lineHeight)
+            return true
+        }
+
+        /// The editor's clip view has no scroll view to take the wheel, so its events come up to the field.
+        override func scrollWheel(with event: NSEvent) {
+            if !scrollText(with: event) { super.scrollWheel(with: event) }
         }
 
         var draftText: String {
@@ -292,19 +376,6 @@ struct ComposerTextField: NSViewRepresentable {
             guard let enabled = pendingEnabled else { return }
             pendingEnabled = nil
             super.isEnabled = enabled
-        }
-
-        override func scrollWheel(with event: NSEvent) {
-            // AppKit puts the multiline field editor in a clip view without a scroll view to handle wheel events.
-            guard event.scrollingDeltaY != 0, let editor = currentEditor() as? Editor,
-                  let clip = editor.superview as? NSClipView,
-                  editor.frame.height > clip.bounds.height, let font, let layout = editor.layoutManager else {
-                return super.scrollWheel(with: event)
-            }
-            var viewport = clip.bounds
-            let step = event.hasPreciseScrollingDeltas ? 1 : layout.defaultLineHeight(for: font)
-            viewport.origin.y -= event.scrollingDeltaY * step
-            clip.scroll(to: clip.constrainBoundsRect(viewport).origin)
         }
 
         override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -353,6 +424,18 @@ struct ComposerTextField: NSViewRepresentable {
             field?.selectionOnFocus = nil
             super.select(withFrame: rect, in: controlView, editor: editor, delegate: delegate,
                          start: range?.location ?? start, length: range?.length ?? length)
+            field?.handScrollToEditor()
+            if let range { editor.scrollRangeToVisible(range) }
+        }
+
+        override func endEditing(_ editor: NSText) {
+            (controlView as? Field)?.keepScroll(of: editor)
+            super.endEditing(editor)
+        }
+
+        override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+            if (controlView as? Field)?.drawRestingText(in: titleRect(forBounds: cellFrame)) == true { return }
+            super.drawInterior(withFrame: cellFrame, in: controlView)
         }
 
         override func fieldEditor(for controlView: NSView) -> NSTextView? {
@@ -468,6 +551,12 @@ struct ComposerTextField: NSViewRepresentable {
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             if event.modifierFlags.contains(.command), handleReturn(event) { return true }
             return super.performKeyEquivalent(with: event)
+        }
+
+        /// A click that starts editing lands on the text as the field showed it.
+        override func mouseDown(with event: NSEvent) {
+            owner?.handScrollToEditor()
+            super.mouseDown(with: event)
         }
 
         override func keyDown(with event: NSEvent) {
@@ -603,5 +692,47 @@ struct ComposerTextField: NSViewRepresentable {
             owner?.drop?.isTargeted(false)
             super.draggingExited(sender)
         }
+    }
+}
+
+/// A draft laid out as the field editor lays it out, for a field no editor is in. The cell's own drawing wraps a long
+/// paragraph at other words than the editor does, starts at the first line and stops at the field's line limit.
+@MainActor
+private final class RestingText {
+    private let storage = NSTextStorage()
+    private let layout = NSLayoutManager()
+    private let container = NSTextContainer(size: NSSize(width: 0, height: 10_000_000))
+    private var shown: (text: NSAttributedString, dimmed: Bool)?
+
+    init() {
+        // What a field editor leaves beside its text.
+        container.lineFragmentPadding = 2
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+    }
+
+    /// The height `text` takes at `width`. Asking again about the same text costs a comparison.
+    func height(of text: NSAttributedString, width: CGFloat, dimmed: Bool) -> CGFloat {
+        if container.size.width != width { container.size = NSSize(width: width, height: container.size.height) }
+        if shown?.dimmed != dimmed || shown?.text.isEqual(to: text) != true {
+            shown = (text, dimmed)
+            storage.setAttributedString(text)
+            if dimmed {
+                storage.addAttribute(.foregroundColor, value: NSColor.disabledControlTextColor,
+                                     range: NSRange(location: 0, length: storage.length))
+            }
+        }
+        layout.ensureLayout(for: container)
+        return ceil(layout.usedRect(for: container).height)
+    }
+
+    /// Draws the text last measured into `frame`, `offset` below its first line.
+    func draw(in frame: NSRect, from offset: CGFloat) {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: frame).addClip()
+        let origin = NSPoint(x: frame.minX, y: frame.minY - offset)
+        let visible = NSRect(x: 0, y: offset, width: frame.width, height: frame.height)
+        layout.drawGlyphs(forGlyphRange: layout.glyphRange(forBoundingRect: visible, in: container), at: origin)
     }
 }
