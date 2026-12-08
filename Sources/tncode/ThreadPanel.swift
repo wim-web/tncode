@@ -17,8 +17,8 @@ final class ThreadPanelSession: ObservableObject {
     let threadID: UUID
     @Published private(set) var phase: WorkspaceModel.Phase = .ready
     @Published private(set) var messages: [ChatMessage] = []
-    @Published private(set) var partial = ""
-    @Published private(set) var activity = ""
+    private var snapshotRevision: FileContentRevision?
+    let stream = TranscriptStream()
     @Published private(set) var approval: ToolApproval?
     @Published private(set) var question: WorkspaceModel.PendingAgentQuestion?
     @Published private(set) var error: String?
@@ -27,12 +27,20 @@ final class ThreadPanelSession: ObservableObject {
         self.threadID = threadID
     }
 
+    func loadSavedMessages(from folder: URL) {
+        if let saved = TranscriptSnapshot.loadIfChanged(threadID: threadID, from: folder, since: &snapshotRevision),
+           saved != messages { messages = saved }
+    }
+
     /// Publishes only what changed, so a streamed chunk redraws the reply rather than every message.
     func apply(_ state: State) {
         if phase != state.phase { phase = state.phase }
-        if messages != state.messages { messages = state.messages }
-        if partial != state.partial { partial = state.partial }
-        if activity != state.activity { activity = state.activity }
+        if messages != state.messages {
+            snapshotRevision = nil
+            messages = state.messages
+        }
+        stream.setPartial(state.partial)
+        stream.setActivity(state.activity)
         if approval?.requestID != state.approval?.requestID { approval = state.approval }
         if question?.request.scope != state.question?.request.scope || question?.submitting != state.question?.submitting
             || question?.error != state.question?.error {
@@ -84,7 +92,7 @@ struct ThreadPanelPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PanelTranscript(threadID: thread.id, submissions: model.composerDidSubmit, messages: session.messages, partial: session.partial,
+            PanelTranscript(threadID: thread.id, submissions: model.composerDidSubmit, messages: session.messages, stream: session.stream,
                             pasteboard: pasteboard, identifier: "thread-panel") {
                 if let parent {
                     PanelParentDivider(label: "Subagent of", glyph: .bot, parentTitle: parent.title,
@@ -97,8 +105,10 @@ struct ThreadPanelPane: View {
                 }
             } trailing: {
                 if session.phase.isRunning || session.phase == .connecting {
-                    PanelWorkingRow(since: model.workingSince(thread.id), activity: session.activity,
-                                    waiting: session.approval != nil || session.question != nil)
+                    TranscriptStreamReader(stream: session.stream) { stream in
+                        PanelWorkingRow(since: model.workingSince(thread.id), activity: stream.activity,
+                                        waiting: session.approval != nil || session.question != nil)
+                    }
                 }
             }
             .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)

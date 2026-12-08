@@ -238,6 +238,21 @@ final class WorkspaceFilesTests: XCTestCase {
         }
     }
 
+    func testExplorerKeepsRootSiblingsAfterATruncatedFolder() throws {
+        try withFixture { root in
+            var directory = root
+            for _ in 0..<65 { directory = try folder("nested", in: directory) }
+            try write("after the nested folder", "readme.txt", in: root)
+            let tree = try WorkspaceFiles(directory: root.path).tree()
+            XCTAssertTrue(tree.truncated)
+            XCTAssertEqual(tree.children(of: "").map(\.name), ["nested", "readme.txt"])
+            XCTAssertEqual(tree.rows(expanded: [], query: "").map(\.id), ["nested", "readme.txt"])
+            let lastFolder = try XCTUnwrap(tree.folderPaths.last)
+            XCTAssertTrue(tree.containsFolder(lastFolder))
+            XCTAssertTrue(tree.children(of: lastFolder).isEmpty)
+        }
+    }
+
     func testBreadcrumbTrailKeepsDeeperCrumbsWhenGoingUp() {
         XCTAssertEqual(WorkspaceFileBreadcrumb.trail(projectName: "tncode", path: "Sources/App/Main.swift", endsWithFile: true),
                        [.init(label: "tncode", path: "", kind: .project),

@@ -89,6 +89,47 @@ final class TypingLayoutTests: XCTestCase {
         try workspace.assertVisible("Another line arrived")
     }
 
+    func testSideChatEnablesSendAndUpdatesTheSelectableReply() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        workspace.model.startSideChat(in: workspace.thread.id)
+        let scope = try XCTUnwrap(workspace.model.sideChatToOpen?.scope)
+        workspace.connection.emit(.ready([]))
+        workspace.settle()
+        let field = try XCTUnwrap(workspace.composerField("side-chat-composer"))
+        XCTAssertTrue(workspace.window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        func sendButtonPixels() throws -> Data {
+            let host = workspace.host
+            let frame = field.convert(field.bounds, to: host)
+            let top = host.isFlipped ? frame.maxY + 2 : frame.minY - 38
+            let rect = NSRect(x: frame.maxX - 45, y: top, width: 48, height: 36)
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: rect))
+            host.cacheDisplay(in: rect, to: bitmap)
+            return Data(bytes: try XCTUnwrap(bitmap.bitmapData), count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+        }
+        let disabled = try sendButtonPixels()
+        for character in "Check this" {
+            editor.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        workspace.settle()
+        XCTAssertEqual(workspace.model.sideChat(scope)?.draft, "Check this")
+        XCTAssertNotEqual(try sendButtonPixels(), disabled, "Send should turn on.")
+        editor.selectAll(nil)
+        editor.insertText("", replacementRange: editor.selectedRange())
+        workspace.settle()
+        XCTAssertEqual(try sendButtonPixels(), disabled, "Send should turn off.")
+        editor.insertText("Check this", replacementRange: NSRange(location: NSNotFound, length: 0))
+        workspace.model.sendSideChat(scope)
+        XCTAssertEqual(workspace.connection.prompts.last?.text, "Check this")
+        for reply in ["First chunk", "First chunk and another"] {
+            workspace.connection.emit(.partial(reply))
+            workspace.settle()
+            let row = try XCTUnwrap(workspace.textRuns(in: workspace.host).first { $0.string == reply })
+            XCTAssertEqual(row.owner?.surface?.document?.partial, reply)
+        }
+    }
+
     /// SwiftUI's `.textSelection(.enabled)` lays an AppKit text field over the text. In a row of the transcript's
     /// lazy stack that field invalidates its size on every update, the stack lays its rows out and updates them in
     /// reply, and the main thread never comes free. A reply with a code block, a notice and a secret card are the
@@ -341,8 +382,12 @@ final class TypingLayoutTests: XCTestCase {
     }
 
     var composerField: NSTextField? {
+        composerField("composer")
+    }
+
+    func composerField(_ identifier: String) -> NSTextField? {
         func find(_ view: NSView) -> NSTextField? {
-            if let field = view as? NSTextField, field.isEditable, field.accessibilityIdentifier() == "composer" { return field }
+            if let field = view as? NSTextField, field.isEditable, field.accessibilityIdentifier() == identifier { return field }
             return view.subviews.lazy.compactMap(find).first
         }
         return find(host)
