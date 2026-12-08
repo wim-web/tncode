@@ -277,11 +277,6 @@ struct WorkspaceView: View {
         let isDraft: Bool
     }
 
-    private enum TranscriptAnchor: Hashable {
-        case message(String)
-        case latest
-    }
-
     private var projectFilter: SidebarProjectFilter { model.sidebarProjectFilter }
     private var orderedProjects: [Project] { model.sidebarProjectGroups }
     private var filteredProjects: [Project] { projectFilter.projects(in: orderedProjects) }
@@ -4308,20 +4303,21 @@ struct WorkspaceView: View {
                             forks: forkLinks, canFork: canFork, agentProvider: agentProvider, handoffs: handoffs,
                             colorScheme: colorScheme, themes: t3Themes, typography: typography)
                             .compacting(compacting)
-                        // Reads only `row`: a row whose inputs did not change is not built again.
-                        TranscriptMessageRow(inputs: inputs) { row in
-                            transcriptRowContent(row)
-                        }
-                        .equatable()
-                        .id(TranscriptAnchor.message(message.id))
-                        let delegated = tasks.filter { $0.parentMessageID == message.id }
-                        let natives = nativeSubagents.filter { $0.providerSubagent?.parentMessageID == message.id }
-                        if !delegated.isEmpty || !natives.isEmpty {
-                            SubagentTimelineView(items: subagentTimelineItems(delegated: delegated, natives: natives,
-                                                                              project: project, thread: thread))
-                        }
-                        ForEach(notices.filter { $0.afterMessageID == message.id }) { notice in
-                            noticeRow(notice.notice)
+                        VStack(alignment: .leading, spacing: 0) {
+                            // Reads only `row`: a row whose inputs did not change is not built again.
+                            TranscriptMessageRow(inputs: inputs) { row in
+                                transcriptRowContent(row)
+                            }
+                            .equatable()
+                            let delegated = tasks.filter { $0.parentMessageID == message.id }
+                            let natives = nativeSubagents.filter { $0.providerSubagent?.parentMessageID == message.id }
+                            if !delegated.isEmpty || !natives.isEmpty {
+                                SubagentTimelineView(items: subagentTimelineItems(delegated: delegated, natives: natives,
+                                                                                  project: project, thread: thread))
+                            }
+                            ForEach(notices.filter { $0.afterMessageID == message.id }) { notice in
+                                noticeRow(notice.notice)
+                            }
                         }
                     }
                     let unanchoredTasks = tasks.filter { task in !messages.contains { $0.id == task.parentMessageID } }
@@ -4368,7 +4364,7 @@ struct WorkspaceView: View {
                                            openFilePreview: openFilePreview)
                             .id(thread.id)
                     }
-                    Color.clear.frame(height: max(1, composerOverlayHeight + 16)).id(TranscriptAnchor.latest)
+                    Color.clear.frame(height: max(1, composerOverlayHeight + 16))
                 }
                 .frame(width: layout.composerWidth)
                 .padding(.leading, layout.composerLeading)
@@ -4378,13 +4374,9 @@ struct WorkspaceView: View {
                         TranscriptSelectionSurface(owner: transcriptSelection, thread: thread.id,
                                                    bottomInset: composerOverlayHeight, pasteboard: workspacePasteboard,
                                                    document: .init(messages: model.messages, partial: stream.partial,
-                                                                   expandedProgress: expandedProgress, foundMessageID: target?.messageID))
-                            // The stack's background stays while the streaming row scrolls out of the lazy stack.
-                            .onChange(of: stream.partial) { _, _ in
-                                if target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
-                                    reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
-                                }
-                            }
+                                                                   expandedProgress: expandedProgress, foundMessageID: target?.messageID),
+                                                   tracksDocumentEnd: selection == nil && imagePreview == nil)
+                            .followingComposerSubmissions(model.composerDidSubmit)
                     }
                 }
             }
@@ -4397,21 +4389,7 @@ struct WorkspaceView: View {
             .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
             .accessibilityIdentifier("transcript")
             .onChange(of: target?.messageID, initial: true) { _, id in
-                if let id { reader.scrollTo(TranscriptAnchor.message(id), anchor: .center) }
-            }
-            // A thread can open on its saved transcript, which may have as many messages as the one before it.
-            .onChange(of: thread.id, initial: true) { _, _ in
-                if target == nil, imagePreview == nil { reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom) }
-            }
-            .onChange(of: model.messages.count) { _, _ in
-                if target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
-                    reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
-                }
-            }
-            .onChange(of: model.pendingAgentQuestion?.request.secret != nil) { _, secret in
-                if secret, target == nil, imagePreview == nil, !transcriptSelection.holdsScrollPosition {
-                    reader.scrollTo(TranscriptAnchor.latest, anchor: .bottom)
-                }
+                if let id { reader.scrollTo(id, anchor: .center) }
             }
         }
     }

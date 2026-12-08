@@ -580,6 +580,10 @@ final class PiJSONProcess<Event: Decodable> {
         }
         // Without a thread, none inherited from whatever started tncode either.
         child.environment?[ThreadServerDiscovery.threadVariable] = thread?.uuidString
+        // A helper that has exited makes `send` throw. Without this, the write ends this process with SIGPIPE.
+        guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
         child.standardInput = input
         child.standardOutput = output
         child.standardError = FileHandle.nullDevice

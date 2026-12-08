@@ -6,6 +6,7 @@ import Foundation
 final class WorkspaceModel: ObservableObject {
     enum SidebarCommand { case newThread, newScratchThread, commandPalette }
     let sidebarCommand = PassthroughSubject<SidebarCommand, Never>()
+    let composerDidSubmit = PassthroughSubject<UUID, Never>()
 
     enum NavigationDirection: Hashable {
         case back, forward
@@ -171,8 +172,7 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    /// Every change tells the views, except a character typed into the open thread's composer: `editDraft` writes
-    /// it quietly and tells them only when something they derive from the text changes.
+    /// Composer edits publish changes to the controls that depend on the text.
     @SelectivelyPublished private(set) var workspace = Workspace()
     @Published private(set) var phase: Phase = .closed
     @Published private(set) var messages: [ChatMessage] = [] {
@@ -268,7 +268,7 @@ final class WorkspaceModel: ObservableObject {
     private(set) var nextSnoozeUpdate: Date?
     private var snoozeUndo: SnoozeUndo?
     private var composerDirty = false
-    /// Whether everything `composerDirty` stands for was typed into the open thread's composer.
+    /// All pending edits are already visible in their composers and need only a disk write.
     private var unsavedIsTypedDraft = false
     private var worktreeTask: Task<Void, Never>?
     private var projectCloneTask: Task<Void, Error>?
@@ -360,7 +360,7 @@ final class WorkspaceModel: ObservableObject {
         return true
     }
 
-    /// `typedDraft`: the change is text typed into the open thread's composer, which the views already show.
+    /// A typed draft can save quietly when the views already show its changes.
     private func scheduleComposerSave(typedDraft: Bool = false) {
         unsavedIsTypedDraft = typedDraft && (!composerDirty || unsavedIsTypedDraft)
         composerDirty = true
@@ -372,9 +372,7 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    /// The save a pause in typing starts. When all that waits is text typed into the open thread's composer, the
-    /// workspace already holds it and the views already show it, so the file is written and the views hear nothing:
-    /// telling them builds the whole window again, often in the middle of the next word.
+    /// A pause in typing writes the draft without rebuilding the window in the middle of the next word.
     private func saveScheduledComposer() {
         guard composerDirty, unsavedIsTypedDraft, failedStartupDraftProject == nil, let store else {
             savePendingComposer()
@@ -5148,10 +5146,12 @@ final class WorkspaceModel: ObservableObject {
                     $0.worktreeLaunch = launch
                 }
                 try startWorktreeLaunch(launch, in: conversation)
+                composerDidSubmit.send(conversation.id)
                 return
             }
             if compactsBeforeSending(text, at: now()) {
                 try compactBeforeSending(text, attachments: attachments, in: conversation, using: process)
+                composerDidSubmit.send(conversation.id)
                 return
             }
             let submission = Conversation.ComposerSubmission(
@@ -5165,6 +5165,7 @@ final class WorkspaceModel: ObservableObject {
         }
         do {
             try beginTurn(text, using: process, submissionID: submissionID, attachments: attachments)
+            composerDidSubmit.send(conversation.id)
         } catch {
             self.error = String(localized: "Pi is unavailable. Reconnect to send your message.")
             shutdown()
@@ -5188,6 +5189,7 @@ final class WorkspaceModel: ObservableObject {
             fileMentionDrag = nil
             error = nil
             if steering { sendQueuedMessageNow(item.id) }
+            composerDidSubmit.send(id)
         } catch {
             self.error = error.localizedDescription
         }
@@ -6996,10 +6998,12 @@ extension WorkspaceModel {
             if let key = try credentialSecret(child.model.account), !key.isEmpty, text.contains(key) {
                 throw WorkspaceError("Enter your API key in Settings › Providers.")
             }
-            if let (project, thread, index) = sideChatIndices(scope, in: workspace) {
-                workspace.projects[project].conversations[thread].sideChats?[index].draft = text
-                scheduleComposerSave()
+            guard let (p, t, index) = sideChatIndices(scope, in: workspace) else { return }
+            if child.prompt.isEmpty != text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                session.objectWillChange.send()
             }
+            _workspace.quiet.projects[p].conversations[t].sideChats?[index].draft = text
+            scheduleComposerSave(typedDraft: true)
         } catch {
             session.error = error.localizedDescription
         }
@@ -7061,6 +7065,7 @@ extension WorkspaceModel {
                 return
             }
             session.turnID = id
+            composerDidSubmit.send(scope.id)
             session.error = nil
             session.phase = .running
         } catch {
@@ -7297,9 +7302,9 @@ extension WorkspaceModel {
             if session.releaseWhenIdle { releaseSideChat(session) }
         case let .history(history):
             session.messages = history
-            session.partial = ""
+            session.stream.setPartial("")
         case let .partial(text):
-            session.partial = text
+            session.stream.setPartial(text)
         case let .toolApproval(approval) where approval.threadID == scope.id && approval.turnID == session.turnID:
             session.approval = approval
         case let .toolApprovalEnded(requestID) where session.approval?.requestID == requestID:
@@ -7313,7 +7318,7 @@ extension WorkspaceModel {
             session.question?.error = String(localized: "Pi rejected the response. Review your answers and try again.")
         case let .finished(id, history, error, _) where id == session.turnID:
             session.messages = history
-            session.partial = ""
+            session.stream.setPartial("")
             session.approval = nil
             session.question = nil
             session.turnID = nil
@@ -9967,13 +9972,11 @@ extension WorkspaceModel {
             session.apply(.init(phase: phase, messages: messages, partial: partial, activity: activity,
                                 approval: pendingToolApproval, question: pendingAgentQuestion, error: error))
         } else {
-            var shown = history ?? session.messages
-            if history == nil, reload || shown.isEmpty, let store, let (project, _) = panelThread(threadID) {
-                shown = TranscriptSnapshot.load(threadID: threadID,
-                                                from: store.history(project: project.id, conversation: threadID)) ?? shown
+            if history == nil, reload || session.messages.isEmpty, let store, let (project, _) = panelThread(threadID) {
+                session.loadSavedMessages(from: store.history(project: project.id, conversation: threadID))
             }
-            session.apply(.init(phase: threadPanelPrompts[threadID] == nil ? .ready : .connecting, messages: shown,
-                                error: parkedErrors[threadID]))
+            session.apply(.init(phase: threadPanelPrompts[threadID] == nil ? .ready : .connecting,
+                                messages: history ?? session.messages, error: parkedErrors[threadID]))
         }
     }
 
@@ -10016,7 +10019,8 @@ extension WorkspaceModel {
         // The field already shows what was typed; the views hear of it when Send turns on or off.
         if blank(text) != blank(thread.composerText) { objectWillChange.send() }
         _workspace.quiet.projects[p].conversations[t].composerText = text.isEmpty ? nil : text
-        scheduleComposerSave()
+        // An unsent thread in the panel also shows its draft text as its sidebar title.
+        scheduleComposerSave(typedDraft: thread.isDraft != true)
     }
 
     /// Sends the panel composer's message in a background turn of the thread, as the main view would once opened.
@@ -10071,6 +10075,7 @@ extension WorkspaceModel {
             try sendPrompt(SendPrompt(turnID: turn.turnID, text: text,
                                       threadContexts: mentioned.isEmpty ? nil : mentioned),
                            to: turn.worker, in: turn.thread)
+            composerDidSubmit.send(id)
             turn.phase = .running
             turn.messages = history
             turn.supportsImages = supportsImages

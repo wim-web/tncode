@@ -87,13 +87,20 @@ async function verify() {
   const optIn = new Set([
     "DesignSnapshotTests/testRenderDesignSnapshots", // TNCODE_DESIGN_SNAPSHOTS
     "T3PopupSnapshotTests/testRenderPopups", // TNCODE_DESIGN_SNAPSHOTS
+    "AgentQuestionSnapshotTests/testRenderQuestionCards", // TNCODE_DESIGN_SNAPSHOTS
     "PullRequestDetailsSnapshotTests/testRenderPullRequestDetails", // TNCODE_DESIGN_SNAPSHOTS
     "PullRequestDetailsSnapshotTests/testRenderMergeButtonStates", // TNCODE_DESIGN_SNAPSHOTS
     "PullRequestDetailsSnapshotTests/testMeasureTabContent", // TNCODE_DESIGN_SNAPSHOTS
     "PullRequestDetailsSnapshotTests/testOpeningTabsWhileOlderHistoryIsPending", // TNCODE_DESIGN_SNAPSHOTS
     "ComposerViewUpdateTests/testWhatTheViewShowsFromTheDraftFollowsTyping", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTranscriptRowsHostNoSwiftUITextSelection", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testOpeningThreadsShowsTheirLastReplyAboveTheComposer", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testSendingWhileReadingHistoryFollowsTheTurnUntilTheNextUserScroll", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testSideChatEnablesSendAndUpdatesTheSelectableReply", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTheComposerGrowsAndShrinksWithItsLines", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testScrollingALongDraftRevealsBothEndsWithoutMovingTheCaretOrHistory", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testALongDraftScrollsAndKeepsItsPlaceWithoutTheKeyboard", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testAClickLandsOnTheLineAScrolledDraftShows", // TNCODE_DESIGN_SNAPSHOTS
     "WorkspacePerformanceTests/testMeasureWorkspaceUpdates", // scripts/measure-workspace-performance.mjs
     "SettingsPerformanceTests/testMeasureSettingsScroll", // scripts/measure-settings-performance.mjs
     "EnvironmentIdentificationTests/testRenderStageArtworkSnapshots", // TNCODE_STAGE_SNAPSHOTS

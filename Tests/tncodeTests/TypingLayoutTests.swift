@@ -7,6 +7,129 @@ import XCTest
 /// WorkspacePerformanceTests draws it. Run it with TNCODE_DESIGN_SNAPSHOTS set to a folder.
 @MainActor
 final class TypingLayoutTests: XCTestCase {
+    private func history(_ count: Int, named name: String) -> [ChatMessage] {
+        let paragraph = String(repeating: "This sentence wraps onto another line. ", count: 6)
+        return (0..<count).map { index in
+            let label = "\(name) message \(index)"
+            let tall = index % 4 == 1
+            let body = tall ? (0..<12).map { "Section \($0). \(paragraph)" }.joined(separator: "\n\n") + "\n\n" : ""
+            return ChatMessage(id: label, role: index.isMultiple(of: 2) ? .user : .assistant, text: body + label)
+        }
+    }
+
+    func testOpeningThreadsShowsTheirLastReplyAboveTheComposer() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+
+        for count in [6, 120] {
+            let messages = history(count, named: "First")
+            workspace.connection.emit(.history(messages))
+            XCTAssertTrue(workspace.settle(), "The transcript kept laying itself out after its history arrived.")
+            try workspace.assertVisible("First message \(count - 1)")
+        }
+
+        let document = try XCTUnwrap(workspace.transcript)
+        let rows = Set(workspace.textRuns(in: document).compactMap { $0.owner == nil ? nil : $0.start.row })
+        XCTAssertLessThan(rows.count, 60, "A long transcript should mount only the rows near the viewport.")
+
+        var second = history(120, named: "Second")
+        let project = try XCTUnwrap(workspace.model.project)
+        let directory = WorkspaceStore.historyComponents(project: project.id, conversation: workspace.secondThread.id)
+            .reduce(workspace.model.root) { $0.appending(path: $1) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        TranscriptSnapshot.save(second, threadID: workspace.secondThread.id, in: directory)
+        try workspace.scrollToStart()
+        workspace.model.selectConversation(workspace.secondThread.id, in: project.id)
+        workspace.settle()
+        XCTAssertEqual(workspace.model.phase, .connecting)
+        try workspace.assertVisible("Second message 119")
+
+        // The live worker may have more text for the last message than the snapshot on disk.
+        let updatedReply = String(repeating: "A later paragraph from the worker.\n\n", count: 50) + "The final line from the worker"
+        second[119] = ChatMessage(id: second[119].id, role: .assistant, text: updatedReply)
+        workspace.connection.emit(.ready(second, supportsImages: false))
+        XCTAssertTrue(workspace.settle(), "The transcript kept laying itself out after the live reply arrived.")
+        try workspace.assertVisible("The final line from the worker")
+        let lines = try second.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        try lines.joined(separator: "\n").write(to: directory.appending(path: WorkspaceHistory.agentMessagesFile),
+                                               atomically: true, encoding: .utf8)
+        for index in [0, 70] {
+            let text = second[index].text
+            let scope = try XCTUnwrap(workspace.model.threadFindScope)
+            let occurrence = TranscriptOccurrence(messageID: second[index].id, range: NSRange(location: 0, length: text.utf16.count))
+            workspace.model.threadFind = ThreadFindSession(thread: scope, term: .literal(text), occurrence: occurrence)
+            workspace.settle()
+            try workspace.assertVisible(text, highlighted: true)
+        }
+    }
+
+    func testSendingWhileReadingHistoryFollowsTheTurnUntilTheNextUserScroll() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        workspace.connection.emit(.history(history(30, named: "Earlier")))
+        workspace.settle()
+        try workspace.scrollToStart()
+        try workspace.assertVisible("Earlier message 0")
+
+        _ = try workspace.send("Follow this new question")
+        try workspace.assertVisible("Follow this new question")
+        workspace.connection.emit(.partial("First line of the reply"))
+        workspace.settle()
+        try workspace.assertVisible("First line of the reply")
+
+        try workspace.scrollToStart()
+        workspace.connection.emit(.partial("First line of the reply\n\nAnother line arrived"))
+        workspace.settle()
+        try workspace.assertVisible("Earlier message 0")
+
+        workspace.model.draft = "Queue a follow-up"
+        workspace.model.queueDraft()
+        workspace.settle()
+        XCTAssertEqual(workspace.model.queuedMessages.last?.text, "Queue a follow-up")
+        try workspace.assertVisible("Another line arrived")
+    }
+
+    func testSideChatEnablesSendAndUpdatesTheSelectableReply() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        workspace.model.startSideChat(in: workspace.thread.id)
+        let scope = try XCTUnwrap(workspace.model.sideChatToOpen?.scope)
+        workspace.connection.emit(.ready([]))
+        workspace.settle()
+        let field = try XCTUnwrap(workspace.composerField("side-chat-composer"))
+        XCTAssertTrue(workspace.window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        func sendButtonPixels() throws -> Data {
+            let host = workspace.host
+            let frame = field.convert(field.bounds, to: host)
+            let top = host.isFlipped ? frame.maxY + 2 : frame.minY - 38
+            let rect = NSRect(x: frame.maxX - 45, y: top, width: 48, height: 36)
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: rect))
+            host.cacheDisplay(in: rect, to: bitmap)
+            return Data(bytes: try XCTUnwrap(bitmap.bitmapData), count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+        }
+        let disabled = try sendButtonPixels()
+        for character in "Check this" {
+            editor.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        workspace.settle()
+        XCTAssertEqual(workspace.model.sideChat(scope)?.draft, "Check this")
+        XCTAssertNotEqual(try sendButtonPixels(), disabled, "Send should turn on.")
+        editor.selectAll(nil)
+        editor.insertText("", replacementRange: editor.selectedRange())
+        workspace.settle()
+        XCTAssertEqual(try sendButtonPixels(), disabled, "Send should turn off.")
+        editor.insertText("Check this", replacementRange: NSRange(location: NSNotFound, length: 0))
+        workspace.model.sendSideChat(scope)
+        XCTAssertEqual(workspace.connection.prompts.last?.text, "Check this")
+        for reply in ["First chunk", "First chunk and another"] {
+            workspace.connection.emit(.partial(reply))
+            workspace.settle()
+            let row = try XCTUnwrap(workspace.textRuns(in: workspace.host).first { $0.string == reply })
+            XCTAssertEqual(row.owner?.surface?.document?.partial, reply)
+        }
+    }
+
     /// SwiftUI's `.textSelection(.enabled)` lays an AppKit text field over the text. In a row of the transcript's
     /// lazy stack that field invalidates its size on every update, the stack lays its rows out and updates them in
     /// reply, and the main thread never comes free. A reply with a code block, a notice and a secret card are the
@@ -73,14 +196,235 @@ final class TypingLayoutTests: XCTestCase {
         XCTAssertEqual(workspace.model.draft, "")
         XCTAssertEqual(field.frame.height, empty, "The emptied composer did not shrink back.")
     }
+
+    func testScrollingALongDraftRevealsBothEndsWithoutMovingTheCaretOrHistory() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        workspace.connection.emit(.history(history(30, named: "Earlier")))
+        workspace.settle()
+        let field = try XCTUnwrap(workspace.composerField)
+        XCTAssertTrue(workspace.window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        let draft = (0..<24).map { "Paragraph \($0) " + String(repeating: "wrapped words ", count: 8) }
+            .joined(separator: "\n") + "\nEnd of draft."
+        editor.insertText(draft, replacementRange: editor.selectedRange())
+        workspace.settle()
+        let caret = NSRange(location: draft.utf16.count, length: 0)
+        XCTAssertEqual(editor.selectedRange(), caret)
+        let height = field.frame.height
+        let historyClip = try XCTUnwrap(workspace.transcript?.enclosingScrollView?.contentView)
+        let historyOrigin = historyClip.bounds.origin
+        let layout = try XCTUnwrap(editor.layoutManager)
+        let container = try XCTUnwrap(editor.textContainer)
+        func isVisible(_ text: String) -> Bool {
+            let range = (editor.string as NSString).range(of: text)
+            guard range.location != NSNotFound else { return false }
+            let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+                .offsetBy(dx: editor.textContainerOrigin.x, dy: editor.textContainerOrigin.y)
+            let viewport = editor.visibleRect.intersection(editor.convert(field.bounds, from: field))
+            return !rect.isEmpty && viewport.contains(rect)
+        }
+        func scroll(_ delta: Int32, units: CGScrollEventUnit) throws {
+            let center = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: workspace.host.superview)
+            let target = try XCTUnwrap(workspace.host.hitTest(center))
+            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 1,
+                                              wheel1: delta, wheel2: 0, wheel3: 0))
+            let wheel = try XCTUnwrap(NSEvent(cgEvent: event))
+            for _ in 0..<40 { target.scrollWheel(with: wheel) }
+            workspace.settle()
+        }
+
+        try scroll(3, units: .line)
+        XCTAssertTrue(isVisible("Paragraph 0"), "Scrolling up should reveal the beginning of the draft.")
+        XCTAssertFalse(isVisible("End of draft."))
+        XCTAssertEqual(editor.selectedRange(), caret)
+        XCTAssertEqual(historyClip.bounds.origin, historyOrigin)
+        try scroll(-80, units: .pixel)
+        XCTAssertTrue(isVisible("End of draft."), "Scrolling down should reveal the end of the draft.")
+        XCTAssertFalse(isVisible("Paragraph 0"))
+        XCTAssertEqual(editor.selectedRange(), caret)
+        XCTAssertEqual(historyClip.bounds.origin, historyOrigin)
+        XCTAssertEqual(workspace.model.draft, draft)
+        XCTAssertEqual(field.frame.height, height)
+
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        let responder = try XCTUnwrap(workspace.window.firstResponder)
+        try scroll(3, units: .line)
+        XCTAssertTrue(workspace.window.firstResponder === responder)
+    }
+
+    /// AppKit shows a text field's editor in a clip view that follows the caret and takes no wheel, and draws the
+    /// text from its first line again once the editor has gone, as it goes when a click on the transcript takes
+    /// the keyboard. A draft longer than the composer scrolls under the wheel and stays where it was scrolled to,
+    /// with the keyboard and without it.
+    func testALongDraftScrollsAndKeepsItsPlaceWithoutTheKeyboard() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        let field = try XCTUnwrap(workspace.composerField as? ComposerTextField.Field, "The composer field is missing.")
+        // A paragraph that wraps, Japanese text and a mention: each is drawn the same with the editor and without.
+        let link = ThreadLink(workspaceID: UUID(), root: URL(fileURLWithPath: "/tmp/project"), projectID: UUID(),
+                              threadID: UUID()).text
+        let draft = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 40)
+            + "\n" + String(repeating: "これは長い下書きです。", count: 30)
+            + "\nSee \(ComposerThreadMention.text(title: "Fix the login", link: link)) for more\n"
+            + String(repeating: "tail words here ", count: 80)
+        workspace.model.draft = draft
+        workspace.settle()
+        XCTAssertTrue(field.stringValue.contains("\u{FFFC}"), "The draft's mention is not shown as one.")
+        // The wheel's events go to the view under the pointer.
+        let centre = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: workspace.host.superview)
+        XCTAssertEqual(workspace.host.hitTest(centre)?.isDescendant(of: field), true, "The composer is covered.")
+
+        // Without the keyboard, which the composer of an opened thread has.
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        XCTAssertNil(field.currentEditor())
+        XCTAssertEqual(field.scrollOffset, 0)
+        field.scrollWheel(with: try wheel(-60))
+        XCTAssertEqual(field.scrollOffset, 60, accuracy: 0.5, "The wheel did not scroll the draft.")
+        field.scrollWheel(with: try wheel(200))
+        XCTAssertEqual(field.scrollOffset, 0, "The draft scrolled past its first line.")
+        field.scrollWheel(with: try wheel(-60))
+        let nearTop = try pixels(of: field)
+
+        // The keyboard comes and the editor shows the same lines.
+        XCTAssertTrue(workspace.window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        workspace.settle()
+        XCTAssertEqual(field.scrollOffset, 60, accuracy: 0.5, "The editor started somewhere else.")
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(try pixels(of: field) == nearTop, "The editor shows other lines than the field did.")
+
+        // The wheel scrolls the editor, here to the line with the mention.
+        let layout = try XCTUnwrap(editor.layoutManager)
+        let mention = layout.glyphIndexForCharacter(at: (editor.string as NSString).range(of: "\u{FFFC}").location)
+        let place = (layout.lineFragmentRect(forGlyphAt: mention, effectiveRange: nil).minY - 20).rounded()
+        editor.scrollWheel(with: try wheel(Int32(field.scrollOffset - place)))
+        workspace.settle()
+        XCTAssertEqual(field.scrollOffset, place, accuracy: 0.5, "The wheel did not scroll the editor.")
+        let editing = try pixels(of: field)
+        XCTAssertFalse(editing == nearTop)
+
+        // The keyboard goes, as it does when a click on the transcript's text takes it.
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        XCTAssertNil(field.currentEditor())
+        XCTAssertEqual(field.scrollOffset, place, accuracy: 0.5, "The draft went back to its first line.")
+        XCTAssertTrue(try pixels(of: field) == editing, "The draft is not drawn as the editor showed it.")
+
+        // It scrolls on from there, as far as its last line, where the editor ends too.
+        field.scrollWheel(with: try wheel(-100_000))
+        let end = field.scrollOffset
+        XCTAssertGreaterThan(end, place)
+        let resting = try pixels(of: field)
+        XCTAssertTrue(workspace.window.makeFirstResponder(field))
+        workspace.settle()
+        XCTAssertEqual(field.scrollOffset, end, accuracy: 0.5, "The editor does not end where the draft ends.")
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(try pixels(of: field) == resting, "The editor shows other lines than the field did.")
+        editor.scrollWheel(with: try wheel(-100))
+        XCTAssertEqual(field.scrollOffset, end, accuracy: 0.5, "The draft scrolled past its last line.")
+        // A mouse wheel counts lines.
+        let line = ceil(NSLayoutManager().defaultLineHeight(for: try XCTUnwrap(field.font)))
+        editor.scrollWheel(with: try wheel(2, units: .line))
+        XCTAssertEqual(field.scrollOffset, end - 2 * line, accuracy: 0.5)
+
+        // Another draft starts at its first line, and the editor of this far longer one starts where it was left too.
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        XCTAssertGreaterThan(field.scrollOffset, 0)
+        workspace.model.draft = Self.longDraft
+        // The model is quiet about a draft whose facts stay as they were, since typing is what changes it so.
+        workspace.model.objectWillChange.send()
+        workspace.settle()
+        XCTAssertEqual(field.scrollOffset, 0, "Another draft was shown from the place the last one was left at.")
+        field.scrollWheel(with: try wheel(-100_000))
+        let far = field.scrollOffset
+        XCTAssertGreaterThan(far, end)
+        let long = try pixels(of: field)
+        XCTAssertTrue(workspace.window.makeFirstResponder(field))
+        XCTAssertEqual(field.scrollOffset, far, accuracy: 0.5, "The editor of a long draft started somewhere else.")
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(try pixels(of: field) == long, "The editor shows other lines of a long draft than the field did.")
+
+        // A draft that fits leaves the wheel to the views behind the composer.
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        workspace.model.draft = "A short draft"
+        workspace.model.objectWillChange.send()
+        workspace.settle()
+        XCTAssertFalse(field.scrollText(with: try wheel(-60)))
+        XCTAssertEqual(field.scrollOffset, 0)
+    }
+
+    /// A click into a draft that was scrolled starts the editor at the lines the field showed, so the caret goes to
+    /// the line under the pointer. The draft is one the editor lays out bit by bit.
+    func testAClickLandsOnTheLineAScrolledDraftShows() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        let field = try XCTUnwrap(workspace.composerField as? ComposerTextField.Field, "The composer field is missing.")
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        workspace.model.draft = Self.longDraft
+        workspace.settle()
+        XCTAssertNil(field.currentEditor())
+        field.scrollWheel(with: try wheel(-2000))
+        XCTAssertEqual(field.scrollOffset, 2000, accuracy: 0.5)
+        let resting = try pixels(of: field)
+
+        // The button goes up at once, which ends the editor's tracking of the pointer.
+        let pointer = NSPoint(x: 30, y: 60)
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: field.convert(pointer, to: nil), modifierFlags: [],
+                                             timestamp: 0, windowNumber: workspace.window.windowNumber, context: nil,
+                                             eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+        }
+        NSApp.postEvent(try mouse(.leftMouseUp), atStart: true)
+        field.mouseDown(with: try mouse(.leftMouseDown))
+        workspace.settle()
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView, "The click did not start editing.")
+        XCTAssertEqual(field.scrollOffset, 2000, accuracy: 0.5, "The click moved the draft.")
+        let caret = editor.selectedRange()
+        XCTAssertEqual(caret.length, 0)
+        let layout = try XCTUnwrap(editor.layoutManager)
+        let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: caret.location),
+                                           effectiveRange: nil)
+        let shown = 2000 + pointer.y
+        XCTAssertTrue(line.minY <= shown && shown < line.maxY,
+                      "The caret is on the line at \(line.minY), the pointer on the one at \(shown).")
+
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        XCTAssertTrue(try pixels(of: field) == resting, "The draft moved when the click's editor went.")
+    }
+
+    /// Ten paragraphs of some forty lines each, about 31 KB.
+    private static let longDraft = String(
+        repeating: String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 70) + "\n", count: 10)
+
+    /// A wheel event as a trackpad sends it, in points, or as a mouse wheel does, in lines.
+    private func wheel(_ delta: Int32, units: CGScrollEventUnit = .pixel) throws -> NSEvent {
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 1, wheel1: delta,
+                                          wheel2: 0, wheel3: 0))
+        return try XCTUnwrap(NSEvent(cgEvent: event))
+    }
+
+    /// What `view` shows, the views in it included.
+    private func pixels(of view: NSView) throws -> Data {
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return Data(bytes: try XCTUnwrap(bitmap.bitmapData), count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+    }
 }
 
-/// The workspace view over a model with one thread that has a short history, in a window that is never shown.
+/// The workspace view with a controllable worker, drawn in a window that is never shown.
 @MainActor private final class OffscreenWorkspace {
     let model: WorkspaceModel
     let host: NSView
     let window: NSWindow
     let thread: Conversation
+    let secondThread: Conversation
     private let root: URL
     private let defaults: UserDefaults
     private let suite: String
@@ -93,7 +437,8 @@ final class TypingLayoutTests: XCTestCase {
         let folder = root.appending(path: "project", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         thread = Conversation(id: UUID(), title: "Sent thread", lastActiveAt: Date().addingTimeInterval(-600), isDraft: false)
-        let project = Project(id: UUID(), path: folder.path, title: "project", conversations: [thread],
+        secondThread = Conversation(id: UUID(), title: "Other thread", isDraft: false)
+        let project = Project(id: UUID(), path: folder.path, title: "project", conversations: [thread, secondThread],
                               selectedConversation: thread.id, createdAt: Date().addingTimeInterval(-86400))
         try WorkspaceStore(root: root).save(Workspace(projects: [project], selectedProject: project.id,
                                                       model: ModelSettings(model: "claude-opus-4-5", thinkingLevel: .low),
@@ -122,8 +467,11 @@ final class TypingLayoutTests: XCTestCase {
         connections = opened
         record = { [weak self] in self?.connections.append($0) }
         model.selectConversation(thread.id, in: project.id)
+        connection.emit(.ready([ChatMessage(id: "u1", role: .user, text: "First question"),
+                                ChatMessage(id: "a1", role: .assistant, text: "First answer:\n\n```sh\nswift test\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |")],
+                               supportsImages: false))
         settle()
-        if model.phase != .ready { throw XCTSkip("The thread did not open.") }
+        XCTAssertEqual(model.phase, .ready, "The thread did not open.")
     }
 
     func close() {
@@ -135,13 +483,54 @@ final class TypingLayoutTests: XCTestCase {
 
     /// Sends `text` from the composer and has the worker record it, which leaves the turn running.
     func send(_ text: String) throws -> SendPrompt {
+        let history = model.messages
         model.draft = text
         model.send()
         let prompt = try XCTUnwrap(connection.prompts.last, "The prompt did not reach the worker.")
-        connection.emit(.history([ChatMessage(id: prompt.turnID.uuidString, role: .user, text: prompt.text)]))
+        connection.emit(.history(history + [ChatMessage(id: prompt.turnID.uuidString, role: .user, text: prompt.text)]))
         settle()
         XCTAssertEqual(model.phase, .running)
         return prompt
+    }
+
+    func scrollToStart() throws {
+        let document = try XCTUnwrap(transcript)
+        let scroll = try XCTUnwrap(document.enclosingScrollView)
+        let top = document.isFlipped ? document.bounds.minY : document.bounds.maxY - scroll.contentView.bounds.height
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: top))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        settle()
+    }
+
+    func textRuns(in view: NSView) -> [TranscriptRunView] {
+        if let run = view as? TranscriptRunView { return [run] }
+        return view.subviews.flatMap(textRuns)
+    }
+
+    /// Only glyphs inside the scroll viewport and above the floating composer can be read.
+    func assertVisible(_ text: String, highlighted: Bool = false, file: StaticString = #filePath, line: UInt = #line) throws {
+        let document = try XCTUnwrap(transcript)
+        let clip = try XCTUnwrap(document.enclosingScrollView?.contentView)
+        let composer = try XCTUnwrap(composerField)
+        let run = textRuns(in: document).first {
+            !$0.isHiddenOrHasHiddenAncestor && $0.string.contains(text) && (!highlighted || $0.findHighlight != nil)
+        }
+        guard let run else {
+            return XCTFail("Could not see text ‘\(text)’.", file: file, line: line)
+        }
+        let layout = try XCTUnwrap(run.layoutManager)
+        let container = try XCTUnwrap(run.textContainer)
+        let range = (run.string as NSString).range(of: text)
+        let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        let bounds = layout.boundingRect(forGlyphRange: glyphs, in: container)
+            .offsetBy(dx: run.textContainerOrigin.x, dy: run.textContainerOrigin.y)
+        let rect = run.convert(bounds, to: nil)
+        let viewport = clip.convert(clip.bounds, to: nil)
+        let composerInset = try XCTUnwrap(run.owner?.surface?.bottomInset)
+        let composerTop = max(composer.convert(composer.bounds, to: nil).maxY, viewport.minY + composerInset)
+        XCTAssertTrue(!rect.isEmpty && viewport.contains(rect) && rect.minY >= composerTop,
+                      "‘\(text)’ at \(rect) must be visible above the composer (y ≥ \(composerTop)) in \(viewport).", file: file, line: line)
     }
 
     /// The document of the transcript's scroll view, the widest and tallest one in the window.
@@ -156,15 +545,19 @@ final class TypingLayoutTests: XCTestCase {
     }
 
     var composerField: NSTextField? {
+        composerField("composer")
+    }
+
+    func composerField(_ identifier: String) -> NSTextField? {
         func find(_ view: NSView) -> NSTextField? {
-            if let field = view as? NSTextField, field.isEditable, field.accessibilityIdentifier() == "composer" { return field }
+            if let field = view as? NSTextField, field.isEditable, field.accessibilityIdentifier() == identifier { return field }
             return view.subviews.lazy.compactMap(find).first
         }
         return find(host)
     }
 
     /// Runs the main run loop until the view stops working, as WorkspacePerformanceTests does.
-    func settle() {
+    @discardableResult func settle() -> Bool {
         var quiet = 0
         var passes = 0
         while quiet < 3 && passes < 400 {
@@ -175,26 +568,19 @@ final class TypingLayoutTests: XCTestCase {
             quiet = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started < 150_000 ? quiet + 1 : 0
             passes += 1
         }
+        return quiet == 3
     }
 
     @MainActor final class Connection: PiConnection {
         var onEvent: ((PiEvent) -> Void)?
         var onClose: (() -> Void)?
         private(set) var prompts: [SendPrompt] = []
-        private let history = [ChatMessage(id: "u1", role: .user, text: "First question"),
-                               ChatMessage(id: "a1", role: .assistant,
-                                           text: "First answer:\n\n```sh\nswift test\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |")]
-
         func send(_ command: any Encodable) throws {
-            if command is OpenConversation {
-                let history = history
-                DispatchQueue.main.async { [weak self] in self?.onEvent?(.ready(history, supportsImages: false)) }
-            }
             if let prompt = command as? SendPrompt { prompts.append(prompt) }
         }
 
         func emit(_ event: PiEvent) {
-            if case .history(let messages) = event { onEvent?(.history(history + messages)) } else { onEvent?(event) }
+            onEvent?(event)
         }
 
         func close() {

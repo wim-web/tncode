@@ -45,37 +45,50 @@ enum WorkspaceFileError: LocalizedError, Equatable {
 struct WorkspaceFileEntry: Identifiable, Sendable {
     let path: String
     let kind: Kind
+    /// Descendants immediately follow their folder in the depth-first file index.
+    fileprivate(set) var descendantCount = 0
 
     enum Kind: Sendable { case folder, file, link }
 
     var id: String { path }
     var name: String { String(path.split(separator: "/").last ?? "") }
-    var parent: String { path.lastIndex(of: "/").map { String(path[..<$0]) } ?? "" }
 }
 
 struct WorkspaceFileTree: Sendable {
     let entries: [WorkspaceFileEntry]
     let truncated: Bool
+    let folderPaths: [String]
+    private let folderContents: [String: [Range<Int>]]
+
+    fileprivate init(entries: [WorkspaceFileEntry], truncated: Bool) {
+        self.entries = entries
+        self.truncated = truncated
+        var paths: [String] = []
+        var contents = ["": [entries.indices]]
+        for (index, entry) in entries.enumerated() where entry.kind == .folder {
+            paths.append(entry.path)
+            let start = index + 1
+            contents[entry.path, default: []].append(start..<(start + entry.descendantCount))
+        }
+        folderPaths = paths
+        folderContents = contents
+    }
 
     func matching(_ query: String) -> [WorkspaceFileEntry] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return term.isEmpty ? [] : entries.filter { $0.path.localizedStandardContains(term) }
     }
 
-    var folderPaths: [String] { entries.filter { $0.kind == .folder }.map(\.path) }
-
     /// The rows the explorer shows. A search keeps the tree's shape: it shows the matches and the folders above them.
     func rows(expanded: Set<String>, query: String) -> [WorkspaceFileTreeRow] {
         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // Entries are in depth-first order, so a closed folder's descendants follow it directly.
             var rows: [WorkspaceFileTreeRow] = []
-            var hidden: String?
-            for entry in entries {
-                if let hidden, entry.path.hasPrefix(hidden) { continue }
-                hidden = nil
+            var index = entries.startIndex
+            while index < entries.endIndex {
+                let entry = entries[index]
                 let open = entry.kind == .folder && expanded.contains(entry.path)
                 rows.append(WorkspaceFileTreeRow(entry: entry, isExpanded: open))
-                if entry.kind == .folder && !open { hidden = entry.path + "/" }
+                index += 1 + (open ? 0 : entry.descendantCount)
             }
             return rows
         }
@@ -94,11 +107,20 @@ struct WorkspaceFileTree: Sendable {
 
     /// A folder's direct children, folders first; "" is the workspace folder.
     func children(of folder: String) -> [WorkspaceFileEntry] {
-        entries.filter { $0.parent == folder && $0.kind != .link }
+        var children: [WorkspaceFileEntry] = []
+        for range in folderContents[folder] ?? [] {
+            var index = range.lowerBound
+            while index < range.upperBound {
+                let entry = entries[index]
+                if entry.kind != .link { children.append(entry) }
+                index += 1 + entry.descendantCount
+            }
+        }
+        return children
     }
 
     func containsFolder(_ path: String) -> Bool {
-        path.isEmpty || entries.contains { $0.path == path && $0.kind == .folder }
+        folderContents[path] != nil
     }
 }
 
@@ -598,12 +620,14 @@ struct WorkspaceFiles: Sendable {
                 truncated = true
                 return
             }
+            let index = entries.endIndex
             entries.append(entry)
             if entry.kind == .folder {
                 let child = openat(folder, entry.name, Self.directoryFlags)
                 guard child >= 0 else { continue }
                 defer { close(child) }
                 try scan(child, parent: entry.path, depth: depth + 1, entries: &entries, truncated: &truncated)
+                entries[index].descendantCount = entries.count - index - 1
             }
         }
         if children.count == Self.entryLimit { truncated = true }
@@ -749,10 +773,10 @@ private struct FileRevision: Equatable, Sendable {
     }
 }
 
-private struct FileContentRevision: Equatable, Sendable {
-    let file: FileRevision
-    let changedSeconds: Int
-    let changedNanoseconds: Int
+struct FileContentRevision: Equatable, Sendable {
+    fileprivate let file: FileRevision
+    private let changedSeconds: Int
+    private let changedNanoseconds: Int
 
     init(_ metadata: stat) {
         file = FileRevision(metadata)

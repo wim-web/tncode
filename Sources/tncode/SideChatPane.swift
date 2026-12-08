@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// A side chat in the right panel (T3 Code's SideThreadPane): a 36pt header, the conversation under a
@@ -28,8 +29,8 @@ struct SideChatPane: View {
                      pullRequests: model.composerPullRequestSource)
     }
     private var canSend: Bool {
-        session.phase == .ready && child.submissionID == nil &&
-            (!child.prompt.isEmpty || !(child.attachments ?? []).isEmpty)
+        guard session.phase == .ready, let child = model.sideChat(scope), child.submissionID == nil else { return false }
+        return !child.prompt.isEmpty || !(child.attachments ?? []).isEmpty
     }
 
     var body: some View {
@@ -39,7 +40,7 @@ struct SideChatPane: View {
                            addToChat: { model.addSideChatToParent(scope) },
                            canDelete: session.phase != .connecting && !session.phase.isRunning,
                            delete: delete, close: close)
-            PanelTranscript(threadID: scope.id, messages: session.messages, partial: session.partial,
+            PanelTranscript(threadID: scope.id, submissions: model.composerDidSubmit, messages: session.messages, stream: session.stream,
                             pasteboard: pasteboard, identifier: "side-chat") {
                 PanelParentDivider(label: "Context from", glyph: .messagesSquare, parentTitle: parentTitle,
                                    identifier: "side-chat-parent")
@@ -129,8 +130,9 @@ struct SideChatPane: View {
 /// beside the main view show their messages this way. `identifier` prefixes the accessibility identifiers.
 struct PanelTranscript<Leading: View, Trailing: View>: View {
     let threadID: UUID
+    let submissions: PassthroughSubject<UUID, Never>
     let messages: [ChatMessage]
-    let partial: String
+    let stream: TranscriptStream
     let pasteboard: NSPasteboard
     let identifier: String
     let leading: Leading
@@ -141,11 +143,13 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
     @State private var expandedProgress: Set<String> = []
     @State private var transcriptSelection = TranscriptSelectionController()
 
-    init(threadID: UUID, messages: [ChatMessage], partial: String, pasteboard: NSPasteboard, identifier: String,
+    init(threadID: UUID, submissions: PassthroughSubject<UUID, Never>, messages: [ChatMessage], stream: TranscriptStream,
+         pasteboard: NSPasteboard, identifier: String,
          @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
         self.threadID = threadID
+        self.submissions = submissions
         self.messages = messages
-        self.partial = partial
+        self.stream = stream
         self.pasteboard = pasteboard
         self.identifier = identifier
         self.leading = leading()
@@ -153,46 +157,38 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
     }
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
-    private var bottom: String { "\(identifier)-bottom" }
 
     var body: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    leading
-                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                        messageRow(message.text, role: message.role, attachments: message.attachments ?? [])
-                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: index))
-                            .modifier(TranscriptProgressDisclosure(id: message.isProgress == true ? message.id : nil,
-                                                                   expanded: $expandedProgress))
-                            .accessibilityElement(children: .contain)
-                            .accessibilityIdentifier("\(identifier)-message-\(message.id)")
-                            .padding(.bottom, 16)
-                    }
-                    if !partial.isEmpty {
-                        messageRow(partial, role: .assistant)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                leading
+                ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                    messageRow(message.text, role: message.role, attachments: message.attachments ?? [])
+                        .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: index))
+                        .modifier(TranscriptProgressDisclosure(id: message.isProgress == true ? message.id : nil,
+                                                               expanded: $expandedProgress))
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("\(identifier)-message-\(message.id)")
+                        .padding(.bottom, 16)
+                }
+                TranscriptStreamReader(stream: stream) { stream in
+                    if !stream.partial.isEmpty {
+                        messageRow(stream.partial, role: .assistant)
                             .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: messages.count))
                             .accessibilityIdentifier("\(identifier)-streaming-reply")
                             .padding(.bottom, 8)
                     }
-                    trailing
-                    Color.clear.frame(height: 1).id(bottom)
                 }
-                .padding(.horizontal, 16)
-                .background {
+                trailing
+            }
+            .padding(.horizontal, 16)
+            .background {
+                TranscriptStreamReader(stream: stream) { stream in
                     TranscriptSelectionSurface(owner: transcriptSelection, thread: threadID, bottomInset: 0,
                                                pasteboard: pasteboard, document: .init(messages: messages,
-                                               partial: partial, expandedProgress: expandedProgress))
+                                               partial: stream.partial, expandedProgress: expandedProgress))
+                        .followingComposerSubmissions(submissions)
                 }
-            }
-            .onChange(of: threadID, initial: true) { _, _ in
-                reader.scrollTo(bottom)
-            }
-            .onChange(of: messages.last?.id) { _, _ in
-                if !transcriptSelection.holdsScrollPosition { reader.scrollTo(bottom) }
-            }
-            .onChange(of: partial) { _, _ in
-                if !transcriptSelection.holdsScrollPosition { reader.scrollTo(bottom) }
             }
         }
         .accessibilityElement(children: .contain)

@@ -3,6 +3,17 @@ import XCTest
 
 @MainActor
 final class PiProcessTests: XCTestCase {
+    func testSendingToAHelperThatExitedThrowsWithoutEndingThisProcess() async throws {
+        let worker = try PiProcess(config: nil, cwd: NSTemporaryDirectory(), executable: URL(fileURLWithPath: "/usr/bin/true"),
+                                   arguments: [])
+        defer { worker.close() }
+        let closed = expectation(description: "Helper exited")
+        worker.onClose = { closed.fulfill() }
+        await fulfillment(of: [closed], timeout: 5)
+        // Nothing reads the pipe now. Without F_SETNOSIGPIPE, this write ends the process with SIGPIPE.
+        XCTAssertThrowsError(try worker.send(["type": "abort"]))
+    }
+
     func testDeliversCompleteEventsInOrderAcrossPipeReads() async throws {
         let directory = FileManager.default.temporaryDirectory
         let output = directory.appendingPathComponent(UUID().uuidString)

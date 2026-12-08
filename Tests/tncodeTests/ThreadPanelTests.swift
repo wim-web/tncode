@@ -105,6 +105,103 @@ final class ThreadPanelTests: XCTestCase {
         XCTAssertEqual(ThreadPanelFooter(thread), .readOnly)
     }
 
+    func testPanelTypingAndStreamingInSideChat() async throws {
+        let fixture = try Fixture(status: .completed)
+        defer { fixture.close() }
+        let model = fixture.open()
+        model.connect()
+        let parent = try XCTUnwrap(fixture.workers.last)
+        parent.emit(.ready([.init(id: "user", role: .user, text: "Original question")]))
+        model.startSideChat(in: fixture.parentID)
+        let scope = try XCTUnwrap(model.sideChatToOpen?.scope)
+        let session = try XCTUnwrap(model.sideChatSession(scope))
+        let worker = try XCTUnwrap(fixture.workers.last)
+        worker.emit(.ready([]))
+
+        let question = "Check the reply"
+        var workspaceChanges = 0
+        let workspaceObservation = model.objectWillChange.sink { workspaceChanges += 1 }
+        var workspacePublications = 0
+        let workspaceValues = model.$workspace.dropFirst().sink { _ in workspacePublications += 1 }
+        var paneChanges = 0
+        let paneObservation = session.objectWillChange.sink { paneChanges += 1 }
+        defer {
+            workspaceObservation.cancel()
+            workspaceValues.cancel()
+            paneObservation.cancel()
+        }
+        for length in 1...question.count {
+            model.editSideChat(String(question.prefix(length)), in: scope)
+        }
+        XCTAssertEqual(workspaceChanges, 0, "Editing the side chat should update only its own Send button.")
+        XCTAssertEqual(paneChanges, 1, "Send becomes available on the first character.")
+        try await Task.sleep(for: .milliseconds(700))
+        let saved = try fixture.saved()
+        let chat = try XCTUnwrap(saved.activeProject?.conversations.first { $0.id == scope.parentID }?.sideChats?.first)
+        XCTAssertEqual(chat.draft, question)
+        XCTAssertEqual(workspacePublications, 0, "Saving an already visible draft should not republish the workspace.")
+        model.sendSideChat(scope)
+        XCTAssertEqual(worker.prompts.last?.text, question)
+
+        paneChanges = 0
+        for length in 1...question.count {
+            worker.emit(.partial(String(question.prefix(length))))
+        }
+        XCTAssertEqual(session.stream.partial, question)
+        XCTAssertEqual(paneChanges, 0, "Only the streaming reply and selection surface need the chunks.")
+    }
+
+    func testPanelTypingAndStreamingInBackgroundThread() async throws {
+        let fixture = try Fixture(status: .completed)
+        defer { fixture.close() }
+        let model = fixture.open()
+        model.loadThreadPanel(fixture.childID)
+        let session = try XCTUnwrap(model.threadPanelSession(fixture.childID))
+        let question = "Check the reply"
+        var workspacePublications = 0
+        let workspaceValues = model.$workspace.dropFirst().sink { _ in workspacePublications += 1 }
+        defer { workspaceValues.cancel() }
+        for length in 1...question.count {
+            model.editThreadPanelDraft(String(question.prefix(length)), in: fixture.childID)
+        }
+        XCTAssertTrue(model.canSendThreadPanel(fixture.childID))
+        try await Task.sleep(for: .milliseconds(700))
+        let saved = try fixture.saved()
+        XCTAssertEqual(saved.activeProject?.conversations.first { $0.id == fixture.childID }?.composerText, question)
+        XCTAssertEqual(workspacePublications, 0, "Saving an already visible draft should not republish the workspace.")
+        model.sendThreadPanel(fixture.childID)
+        let worker = try XCTUnwrap(fixture.workers.last)
+        worker.emit(.ready(session.messages))
+        XCTAssertEqual(worker.prompts.last?.text, question)
+
+        var paneChanges = 0
+        let paneObservation = session.objectWillChange.sink { paneChanges += 1 }
+        defer { paneObservation.cancel() }
+        for length in 1...question.count {
+            worker.emit(.partial(String(question.prefix(length))))
+        }
+        XCTAssertEqual(session.stream.partial, question)
+        XCTAssertEqual(paneChanges, 0, "Only the streaming reply and selection surface need the chunks.")
+    }
+
+    func testPanelDraftPublishesItsSidebarTitleAfterTypingPauses() async throws {
+        let fixture = try Fixture(status: .completed, childIsDraft: true)
+        defer { fixture.close() }
+        let model = fixture.open()
+        model.loadThreadPanel(fixture.childID)
+        var titles: [String] = []
+        let observation = model.$workspace.dropFirst().sink { workspace in
+            if let child = workspace.activeProject?.conversations.first(where: { $0.id == fixture.childID }) {
+                titles.append(child.sidebarDraftTitle)
+            }
+        }
+        defer { observation.cancel() }
+        model.editThreadPanelDraft("A", in: fixture.childID)
+        model.editThreadPanelDraft("Another question", in: fixture.childID)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(titles, ["Another question"])
+    }
+
     func testPanelStreamsTheSubagentsTurnAndSendsFromItsComposerWithoutWakingTheParent() async throws {
         let fixture = try Fixture(status: .completed)
         defer { fixture.close() }
@@ -122,6 +219,9 @@ final class ThreadPanelTests: XCTestCase {
         model.editThreadPanelDraft("Check again", in: fixture.childID)
         XCTAssertEqual(model.panelThread(fixture.childID)?.thread.composerText, "Check again")
         XCTAssertTrue(model.canSendThreadPanel(fixture.childID))
+        var submitted: [UUID] = []
+        let observation = model.composerDidSubmit.sink { submitted.append($0) }
+        defer { observation.cancel() }
         let before = fixture.workers.count
         model.sendThreadPanel(fixture.childID)
         XCTAssertEqual(fixture.workers.count, before + 1)
@@ -135,9 +235,10 @@ final class ThreadPanelTests: XCTestCase {
         worker.emit(.ready(worker.history))
         let prompt = try XCTUnwrap(worker.prompts.last)
         XCTAssertEqual(prompt.text, "Check again")
+        XCTAssertEqual(submitted, [fixture.childID])
         XCTAssertEqual(session.phase, .running)
         worker.emit(.partial("Still base"))
-        XCTAssertEqual(session.partial, "Still base")
+        XCTAssertEqual(session.stream.partial, "Still base")
 
         let approval = ToolApproval(requestID: "approval", threadID: fixture.childID, turnID: prompt.turnID,
                                     tool: "bash", details: "ls")
@@ -150,7 +251,7 @@ final class ThreadPanelTests: XCTestCase {
 
         worker.finish(prompt, reply: "Still base.")
         XCTAssertEqual(session.phase, .ready)
-        XCTAssertEqual(session.partial, "")
+        XCTAssertEqual(session.stream.partial, "")
         XCTAssertEqual(session.messages.last?.text, "Still base.")
         XCTAssertNil(model.turnStatus(of: fixture.childID))
         // The settled task is not reopened, and its parent is not woken for a reply it already has.
@@ -179,7 +280,7 @@ final class ThreadPanelTests: XCTestCase {
         XCTAssertEqual(model.conversation?.id, fixture.parentID)
         XCTAssertEqual(session.phase, .running)
         worker.emit(.partial("Going"))
-        XCTAssertEqual(session.partial, "Going")
+        XCTAssertEqual(session.stream.partial, "Going")
         worker.finish(prompt, reply: "Done.")
         XCTAssertEqual(session.phase, .ready)
         XCTAssertEqual(session.messages.last?.text, "Done.")
@@ -207,6 +308,48 @@ final class ThreadPanelTests: XCTestCase {
         XCTAssertNil(model.threadPanelSession(missing))
     }
 
+    func testRevisitingIdleTabUpdatesReplacedAndEditedSnapshotsAndRetainsLastReadableHistory() throws {
+        let fixture = try Fixture(status: .completed)
+        defer { fixture.close() }
+        let model = fixture.open()
+        let id = fixture.childID
+        let folder = WorkspaceStore.historyComponents(project: fixture.projectID, conversation: id)
+            .reduce(fixture.root) { $0.appendingPathComponent($1, isDirectory: true) }
+        let file = folder.appendingPathComponent(TranscriptSnapshot.fileName)
+        model.loadThreadPanel(id)
+        let session = try XCTUnwrap(model.threadPanelSession(id))
+        XCTAssertEqual(session.messages.last?.text, "It says base.")
+
+        var revision: FileContentRevision?
+        XCTAssertEqual(TranscriptSnapshot.loadIfChanged(threadID: id, from: folder, since: &revision), session.messages)
+        XCTAssertNil(TranscriptSnapshot.loadIfChanged(threadID: id, from: folder, since: &revision))
+
+        let replaced = [ChatMessage(id: "reply", role: .assistant, text: "First")]
+        TranscriptSnapshot.save(replaced, threadID: id, in: folder)
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: file.path)
+        model.loadThreadPanel(id)
+        XCTAssertEqual(session.messages, replaced)
+
+        let edited = [ChatMessage(id: "reply", role: .assistant, text: "Again")]
+        let data = try JSONEncoder().encode(TranscriptSnapshot(threadID: id, messages: edited))
+        try data.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: file.path)
+        model.loadThreadPanel(id)
+        XCTAssertEqual(session.messages, edited)
+
+        session.apply(.init(phase: .ready, messages: replaced))
+        model.loadThreadPanel(id)
+        XCTAssertEqual(session.messages, edited)
+
+        TranscriptSnapshot.save([], threadID: id, in: folder)
+        model.loadThreadPanel(id)
+        XCTAssertEqual(session.messages, edited)
+        TranscriptSnapshot.save(replaced, threadID: id, in: folder)
+        model.loadThreadPanel(id)
+        XCTAssertEqual(session.messages, replaced)
+    }
+
     @MainActor final class Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("thread-panel-\(UUID())")
         let projectID = UUID()
@@ -215,7 +358,7 @@ final class ThreadPanelTests: XCTestCase {
         var workers: [DelegationWorker] = []
         var model: WorkspaceModel?
 
-        init(status: DelegatedTaskStatus) throws {
+        init(status: DelegatedTaskStatus, childIsDraft: Bool = false) throws {
             let checkout = root.appendingPathComponent("project", isDirectory: true)
             try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
             let childModel = ModelSettings(provider: .openai, model: "test-child")
@@ -224,7 +367,7 @@ final class ThreadPanelTests: XCTestCase {
             state.model = .init(provider: .openai, model: "test-parent")
             state.projects = [Project(id: projectID, path: checkout.path, title: "Project", permission: .fullAccess,
                 conversations: [Conversation(id: parentID, title: "Parent", isDraft: false),
-                                Conversation(id: childID, title: "Read source", isDraft: false,
+                                Conversation(id: childID, title: "Read source", isDraft: childIsDraft,
                                              modelSelection: childModel, historyModel: childModel,
                                              delegatedPermission: .fullAccess)],
                 selectedConversation: parentID)]
@@ -249,6 +392,10 @@ final class ThreadPanelTests: XCTestCase {
             TranscriptSnapshot.save([.init(id: "user", role: .user, text: "Read the file"),
                                      .init(id: "reply", role: .assistant, text: "It says base.")],
                                     threadID: childID, in: history)
+        }
+
+        func saved() throws -> Workspace {
+            try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: root.appending(path: WorkspaceStore.indexName)))
         }
 
         func open() -> WorkspaceModel {

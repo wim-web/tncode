@@ -70,7 +70,7 @@ final class SideChatSession: ObservableObject {
     let scope: SideChatScope
     @Published var phase: WorkspaceModel.Phase = .closed
     @Published var messages: [ChatMessage] = []
-    @Published var partial = ""
+    let stream = TranscriptStream()
     @Published var error: String?
     @Published var approval: ToolApproval?
     @Published var question: WorkspaceModel.PendingAgentQuestion?
@@ -92,7 +92,7 @@ final class SideChatSession: ObservableObject {
         turnID = nil
         approval = nil
         question = nil
-        partial = ""
+        stream.setPartial("")
         phase = .closed
     }
 }

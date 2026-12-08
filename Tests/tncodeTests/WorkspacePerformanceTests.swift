@@ -262,6 +262,8 @@ final class WorkspacePerformanceTests: XCTestCase {
                     scrolling.samples.append(measure {
                         clip.scroll(to: NSPoint(x: 0, y: y))
                         scroll.reflectScrolledClipView(clip)
+                        // Moving the clip directly skips AppKit's user-scroll notification.
+                        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
                     })
                     top = min(top, clip.bounds.origin.y)
                 }
