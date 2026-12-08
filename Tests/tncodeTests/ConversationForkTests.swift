@@ -148,6 +148,68 @@ final class ConversationForkTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fixture.historyFile(fixture.parentID), encoding: .utf8), "Fixture history")
     }
 
+    /// A fork of a thread on an agent's program starts with tncode's own history beside the file that names the
+    /// agent (agent-transcript.mjs's writeFork), where a fork of a Pi thread starts with Pi's session file.
+    @MainActor
+    func testAgentThreadForkPublishesWithItsHistoryFilesAndAnUnfinishedOneLeavesNone() async throws {
+        let fixture = try ForkFixture(model: ModelSettings(provider: .codex, model: "gpt-test"))
+        defer { fixture.cleanUp() }
+        // A fork the app closed before publishing leaves neither file behind.
+        let abandoned = UUID()
+        try fixture.leaveForkJournal(for: abandoned, publish: false)
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: fixture.historyFolder(abandoned).appendingPathComponent(WorkspaceHistory.agentThreadFile).path))
+        let model = fixture.open()
+        defer { model.shutdown() }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.historyFolder(abandoned).path))
+        let worker = fixture.worker
+        let messageID = fixture.history[3].id
+        XCTAssertTrue(model.canForkResponse(fixture.history[3]))
+
+        // The messages without the file that names their agent are not a history the fork can open.
+        model.forkResponse(messageID)
+        let partial = try XCTUnwrap(worker.forks.last)
+        try fixture.writeAgentHistory(partial.threadID, files: [WorkspaceHistory.agentMessagesFile])
+        worker.onEvent?(.forked(threadID: partial.threadID, error: nil))
+        XCTAssertNotNil(model.error)
+        XCTAssertEqual(model.conversation?.id, fixture.parentID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.historyFolder(partial.threadID).path))
+
+        model.forkResponse(messageID)
+        let command = try XCTUnwrap(worker.forks.last)
+        XCTAssertEqual(command.messageID, messageID)
+        try fixture.writeAgentHistory(command.threadID)
+        worker.onEvent?(.forked(threadID: command.threadID, error: nil))
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.conversation?.id, command.threadID)
+        XCTAssertEqual(model.conversation?.forkOrigin?.threadID, fixture.parentID)
+        XCTAssertEqual(fixture.worker.openCommand?.threadID, command.threadID.uuidString)
+        XCTAssertEqual(fixture.worker.openCommand?.forkMessageID, messageID)
+        XCTAssertEqual(fixture.worker.openCommand?.config?.provider, .codex)
+        for name in [WorkspaceHistory.agentMessagesFile, WorkspaceHistory.agentThreadFile] {
+            XCTAssertTrue(FileManager.default.fileExists(
+                atPath: fixture.historyFolder(command.threadID).appendingPathComponent(name).path))
+        }
+    }
+
+    /// An agent thread's replies offer the fork, but a side chat on it starts at no message: it gets the parent's
+    /// messages as text, and the thread has no Pi session to cut.
+    @MainActor
+    func testSideChatOnAnAgentThreadStartsAtNoMessage() async throws {
+        let fixture = try ForkFixture(model: ModelSettings(provider: .codex, model: "gpt-test"))
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        XCTAssertTrue(model.canStartSideChat)
+        model.startSideChat(in: fixture.parentID)
+        let scope = try XCTUnwrap(model.sideChatToOpen?.scope)
+        let child = try XCTUnwrap(model.sideChat(scope))
+        XCTAssertEqual(child.model.provider, .codex)
+        XCTAssertNil(child.cutoff)
+        XCTAssertEqual(fixture.worker.openCommand?.sideChatSource?.threadID, fixture.parentID)
+        XCTAssertNil(fixture.worker.openCommand?.sideChatSource?.cutoff)
+    }
+
     @MainActor
     func testRelaunchRollsBackUnpublishedForkAndReopensPublishedFork() async throws {
         let fixture = try ForkFixture()
@@ -196,25 +258,32 @@ private final class ForkFixture {
          ChatMessage(id: UUID().uuidString, role: .assistant, text: "Reply \(turn)", canFork: true)]
     }
     private(set) var worker = ForkFixtureWorker()
+    private let onAgent: Bool
 
     var checkout: URL { root.appendingPathComponent("checkout", isDirectory: true) }
     var index: URL { root.appendingPathComponent("workspace.json") }
 
-    init() throws {
+    /// `model` puts the parent on that model, as a thread that has run on it; an agent's keeps tncode's own history.
+    init(model: ModelSettings? = nil) throws {
+        onAgent = model?.provider.isAgent == true
         try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
         let parent = Conversation(id: parentID, title: "Parent", location: .worktree(path: checkout.path, base: "main"),
-                                  isDraft: false, composerText: "Parent draft", queuedMessages: [queued])
+                                  isDraft: false, composerText: "Parent draft", queuedMessages: [queued],
+                                  modelSelection: model, historyModel: model)
         let project = Project(id: projectID, path: root.path, title: "Project",
                               conversations: [parent], selectedConversation: parentID, createdAt: Date())
         try WorkspaceStore(root: root).save(Workspace(projects: [project], selectedProject: projectID))
         try FileManager.default.createDirectory(at: historyFile(parentID).deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
-        try writeHistory(parentID)
+        try writeThreadHistory(parentID)
     }
 
     func open(relaunch: Bool = false) -> WorkspaceModel {
         let model = WorkspaceModel(root: root, keychainService: "dev.tncode.fork.fixture",
                                    readCredential: { _ in "test-key" }, makeProcess: { _, _ in
+            self.worker = ForkFixtureWorker()
+            return self.worker
+        }, makeAgentProcess: { _, _ in
             self.worker = ForkFixtureWorker()
             return self.worker
         })
@@ -240,15 +309,28 @@ private final class ForkFixture {
         }.appendingPathComponent(id.uuidString + ".jsonl")
     }
 
+    func historyFolder(_ id: UUID) -> URL { historyFile(id).deletingLastPathComponent() }
+
     func writeHistory(_ id: UUID) throws {
         try Data("Fixture history".utf8).write(to: historyFile(id))
+    }
+
+    /// The history of a thread on the parent's model.
+    func writeThreadHistory(_ id: UUID) throws {
+        if onAgent { try writeAgentHistory(id) } else { try writeHistory(id) }
+    }
+
+    /// What agent-transcript.mjs's writeFork leaves in a fork's folder.
+    func writeAgentHistory(_ id: UUID,
+                           files: [String] = [WorkspaceHistory.agentMessagesFile, WorkspaceHistory.agentThreadFile]) throws {
+        for name in files { try Data("Fixture history".utf8).write(to: historyFolder(id).appendingPathComponent(name)) }
     }
 
     func leaveForkJournal(for id: UUID, publish: Bool) throws {
         let store = try WorkspaceStore(root: root)
         var workspace = try store.load()
         try store.prepareHistory(.init(projectID: projectID, threadID: id), in: workspace)
-        try writeHistory(id)
+        try writeThreadHistory(id)
         if publish {
             workspace.projects[0].conversations.append(Conversation(
                 id: id, title: "Parent fork", isDraft: false,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -8,8 +8,9 @@ import { AgentError } from "./agent-exec.mjs";
 import { compileClaudeSelection } from "./claude-models.mjs";
 import {
   activityLabel, claudeAutoCompactThreshold, claudeAutoCompactWindow, claudeBackgroundTasks, claudeContextTokens,
-  claudeLocalSettingsDirectory, claudePromptCacheTtlMs, claudeTaskOutputRoot, isCompactionCommand, locateClaudeTaskOutput,
-  modelList, open, parseLaunchArguments, readLimits, resultError, resumeCompaction, spawnClaudeCode, status,
+  claudeLocalSettingsDirectory, claudePromptCacheTtlMs, claudeTaskOutputRoot, forkClaudeSession, isCompactionCommand,
+  locateClaudeTaskOutput, modelList, open, parseLaunchArguments, readLimits, resultError, resumeCompaction, spawnClaudeCode,
+  status,
 } from "./claude-agent.mjs";
 import { fakeClaudeSdk, reply, result, toolUse } from "./fixtures/claude-fake-sdk.mjs";
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
@@ -58,7 +59,8 @@ async function openClaude(t, sdk, options = {}) {
     },
     host,
   }, { query: sdk.query, resolveSettings: sdk.resolveSettings, findAgent: () => program,
-    ...(options.clock && { now: options.clock }), ...(options.locateTaskOutput && { locateTaskOutput: options.locateTaskOutput }) });
+    ...(options.clock && { now: options.clock }), ...(options.locateTaskOutput && { locateTaskOutput: options.locateTaskOutput }),
+    ...(options.forkSession && { forkSession: options.forkSession }) });
   return { session, host, home };
 }
 
@@ -709,6 +711,107 @@ test("a new thread names its session and saves it at once; a saved one is resume
   assert.equal(late.queries[0].closed, true);
   assert.equal(late.queries[1].options.sessionId, laterHost.saved[0]);
   await later.close();
+});
+
+test("a fork's session is Claude Code's copy of the source session, cut after the fork's turn", async (t) => {
+  // Each turn names Claude's last top-level message, where a fork cuts the session.
+  const marked = fakeClaudeSdk({
+    onPrompt: (record, message) => {
+      const named = (uuid, messages) => messages.map((sent) => (sent.type === "assistant" ? { ...sent, uuid } : sent));
+      record.emit(...named("message-1", reply(message.uuid, "Looking")),
+        ...named("message-child", reply(message.uuid, "Inside", { parent: "tool_0" })),
+        ...named("message-2", reply(message.uuid, "Done")), result(message.uuid));
+    },
+  });
+  const { session: source } = await openClaude(t, marked);
+  assert.equal((await turnOf(source, "hello")).cursor, "message-2");
+  await source.close();
+
+  const saved = "11111111-2222-3333-4444-555555555555";
+  const copy = "99999999-2222-3333-4444-555555555555";
+  const requests = [];
+  const forkSession = async (request) => {
+    requests.push(request);
+    return copy;
+  };
+  const sdk = fakeClaudeSdk({ onPrompt: echoWords });
+  const { session, host, home } = await openClaude(t, sdk, { forkSession });
+  // A turn the session has gone on from is cut at its message; without one Claude Code is not asked.
+  assert.equal(await session.fork({ session: saved, latest: false }), false);
+  assert.deepEqual(requests, []);
+  assert.equal(await session.fork({ session: saved, cursor: "message-2", latest: false, next: "message-3" }), true);
+  assert.deepEqual(requests.map(({ env, ...request }) => request), [{ session: saved, cursor: "message-2", cwd: home }]);
+  // The copy is looked for with the thread's own Claude environment.
+  assert.equal(requests[0].env.HOME, home);
+  assert.equal("CLAUDE_CODE_SESSION_ID" in requests[0].env, false);
+  assert.deepEqual(host.saved.slice(1), [copy]);
+  assert.equal(session.lostSession, false);
+  // The fork's turns resume the copy.
+  assert.deepEqual(await turnOf(session, "next"), { text: "next" });
+  assert.equal(sdk.queries.length, 1);
+  assert.equal(sdk.queries[0].options.resume, copy);
+  assert.equal(sdk.queries[0].options.sessionId, undefined);
+  await session.close();
+
+  // A turn that is still the session's last takes the whole session; a query that already runs closes for the copy.
+  const running = fakeClaudeSdk({ onPrompt: echoWords });
+  const whole = await openClaude(t, running, { forkSession });
+  await turnOf(whole.session, "/context");
+  assert.equal(await whole.session.fork({ session: saved, latest: true }), true);
+  assert.deepEqual(requests.slice(1).map(({ env, ...request }) => request), [{ session: saved, cursor: undefined, cwd: whole.home }]);
+  assert.equal(running.queries[0].closed, true);
+  await turnOf(whole.session, "next");
+  assert.equal(running.queries[1].options.resume, copy);
+  await whole.session.close();
+
+  // A session Claude Code cannot copy leaves the fork its new one, which the worker gives the history.
+  const failing = fakeClaudeSdk({ onPrompt: echoWords });
+  const refused = await openClaude(t, failing, {
+    forkSession: async () => { throw new AgentError("fork_failed", "Claude Code could not copy the conversation."); },
+  });
+  await assert.rejects(refused.session.fork({ session: saved, cursor: "message-2", latest: true }), /could not copy/);
+  assert.equal(refused.host.saved.length, 1);
+  await turnOf(refused.session, "next");
+  assert.equal(failing.queries[0].options.sessionId, refused.host.saved[0]);
+  assert.equal(failing.queries[0].options.resume, undefined);
+  await refused.session.close();
+});
+
+test("Claude Code's SDK copies a session of the thread's folder and config folder, up to a message", async (t) => {
+  const root = folder(t);
+  const cwd = join(root, "project");
+  const config = join(root, "config");
+  // Claude Code keeps a folder's sessions under its config folder, named after the folder's path.
+  const sessions = join(config, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+  mkdirSync(cwd);
+  mkdirSync(sessions, { recursive: true });
+  const session = "11111111-2222-4333-8444-555555555555";
+  const ids = [1, 2, 3, 4].map((number) => `aaaaaaaa-0000-4000-8000-00000000000${number}`);
+  const line = (index, type, text) => JSON.stringify({
+    parentUuid: index ? ids[index - 1] : null, isSidechain: false, userType: "external", cwd, sessionId: session,
+    version: "2.0.0", type, uuid: ids[index], timestamp: new Date(1_700_000_000_000 + index * 1000).toISOString(),
+    message: type === "user" ? { role: "user", content: text }
+      : { id: `msg_${index}`, type: "message", role: "assistant", model: "claude", content: [{ type: "text", text }] },
+  });
+  writeFileSync(join(sessions, `${session}.jsonl`),
+    [line(0, "user", "one"), line(1, "assistant", "first"), line(2, "user", "two"), line(3, "assistant", "second")].join("\n") + "\n");
+  const env = { PATH: process.env.PATH, HOME: join(root, "home"), CLAUDE_CONFIG_DIR: config };
+  const copied = (id) => readFileSync(join(sessions, `${id}.jsonl`), "utf8").trim().split("\n").map((entry) => JSON.parse(entry))
+    .filter(({ type }) => type === "user" || type === "assistant")
+    .map(({ sessionId, message }) => [sessionId, typeof message.content === "string" ? message.content : message.content[0].text]);
+
+  const cut = await forkClaudeSession({ session, cursor: ids[1], cwd, env });
+  assert.notEqual(cut, session);
+  assert.deepEqual(copied(cut), [[cut, "one"], [cut, "first"]]);
+  const whole = await forkClaudeSession({ session, cwd, env });
+  assert.deepEqual(copied(whole).map(([, text]) => text), ["one", "first", "two", "second"]);
+  assert.equal(copied(session).length, 4);
+
+  // A session of another folder or config folder, and a message the session does not hold, are not copied.
+  const failed = { code: "fork_failed", message: "Claude Code could not copy the conversation." };
+  await assert.rejects(forkClaudeSession({ session, cwd: root, env }), failed);
+  await assert.rejects(forkClaudeSession({ session, cwd, env: { ...env, CLAUDE_CONFIG_DIR: join(root, "other") } }), failed);
+  await assert.rejects(forkClaudeSession({ session, cursor: "aaaaaaaa-0000-4000-8000-000000000009", cwd, env }), failed);
 });
 
 test("a fresh session closes the query and starts the next turn in a new Claude conversation", async (t) => {

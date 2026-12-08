@@ -681,7 +681,7 @@ export async function open(options) {
   const subagents = createSubagentRegistry(host, { stoppable: true });
 
   const session = {
-    supportsImages: false, skills: [], commands: [], turn, steer, compacts, stopSubagent, freshSession, close,
+    supportsImages: false, skills: [], commands: [], turn, steer, compacts, stopSubagent, freshSession, close, fork,
     prepare: prepareTurn,
     get lostSession() { return sessionLost; },
   };
@@ -1320,9 +1320,9 @@ export async function open(options) {
       await dispatch(state, prompt, images ?? [], mentions);
       sessionLost = false;
       const outcome = await ended;
-      return { text: replyOf(state), ...(outcome.error && { error: outcome.error }) };
+      return { text: replyOf(state), ...cursorOf(state), ...(outcome.error && { error: outcome.error }) };
     } catch (error) {
-      return { text: replyOf(state), error: turnError(error) };
+      return { text: replyOf(state), ...cursorOf(state), error: turnError(error) };
     } finally {
       finish(state, {});
       state.signal.removeEventListener("abort", abort);
@@ -1349,6 +1349,32 @@ export async function open(options) {
       settle(state);
       return false;
     }
+  }
+
+  // The id of the turn's prompt, a message of the session: a fork that ends with the turn before it cuts the session
+  // there. A compaction and a command leave no message tncode can name.
+  const cursorOf = (state) => (state.sent && state.promptID && !state.compacts ? { cursor: state.promptID } : {});
+
+  // T3 Code's OpenCode2Adapter.forkThread: OpenCode copies the session `source` up to the prompt of the turn after
+  // the fork's reply (`next`), or all of it while that reply's turn is still its latest, and the copy moves to the
+  // thread's folder.
+  async function fork({ session: source, latest, next }) {
+    if (run || closed || sessionID || (!latest && !next)) return false;
+    if (!conn || conn.dead) await connect();
+    if (!conn || closed) return false;
+    const { client } = conn;
+    const forked = await client.session.fork({ sessionID: source, ...(!latest && { before: next }) }, timeout(requestTimeoutMs));
+    if (typeof forked?.id !== "string" || !forked.id) return false;
+    if (forked.location?.directory !== cwd) {
+      await client.session.move({ sessionID: forked.id, directory: cwd }, timeout(requestTimeoutMs));
+    }
+    sessionID = forked.id;
+    info = { agent: forked.agent, model: forked.model, rules: forked.permissions };
+    goal = null;
+    rootBusy = false;
+    sessionLost = false;
+    host.saveSession(sessionID);
+    return true;
   }
 
   function compacts(value) {

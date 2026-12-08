@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { createAgentQuestions } from "./agent-questions.mjs";
@@ -8,7 +8,7 @@ import { isSlashCommand, recoveryContext } from "./context-handoff.mjs";
 import { createContextUsageReporter } from "./context-usage.mjs";
 import { generateText } from "./agent-text.mjs";
 import { agentProviderKind, isNamedClaude, requireClaudeHome } from "./agent-provider.mjs";
-import { openAgentTranscript } from "./agent-transcript.mjs";
+import { forkBoundary, forkPoint, openAgentTranscript, writeFork } from "./agent-transcript.mjs";
 import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt, pullRequestContentSchema } from "./pull-request-content.mjs";
@@ -32,7 +32,8 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //                       options.modelOptions holds the model options the user chose by id, such as Codex's
 //                       { serviceTier: "priority" } or Claude's { fastMode: true }: the ids the status check listed
 //   options.permission  "supervised" | "autoAcceptEdits" | "auto" | "fullAccess" (T3 Code's runtime modes)
-//   options.session     the agent's own session id saved for this thread, or undefined for a new thread
+//   options.session     the agent's own session id saved for this thread, or undefined for a new thread and for a
+//                       fork that has not made its own session yet
 //   options.mcp         tncode's MCP server entry: { name: "tncode", type: "http", url, headers: { Authorization } }
 //   options.runtime     { binaryPath?, launchArgs?, home?, autoCompactWindow?, idleCompaction?, serverUrl?,
 //                       serverPassword?, env } from Settings › Providers; env is the agent's environment,
@@ -65,10 +66,18 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   skills?             the agent's skills for the folder: [{ name, path?, description?, shortDescription?, scope?,
 //                       enabled?, userInvocable? }], for the composer's `$` and `/` menus
 //   commands?           the agent's own slash commands: [{ name, description?, builtin? }], for the `/` menu
-//   turn({ text, images, mentions, onText, onActivity, signal }) → Promise<{ text, progress?, error? }>
+//   turn({ text, images, mentions, onText, onActivity, signal }) → Promise<{ text, progress?, error?, cursor? }>
 //                       images are [{ mimeType, data (base64) }]; mentions is { from, to }, the part of `text` the
 //                       user typed, where `$name` names a skill; onText(reply so far); onActivity(short label).
 //                       Resolves when the turn ends, also after `signal` aborts; `text` is the reply to save.
+//                       `cursor` is the agent's own mark for the turn in its session, which fork() reads: Claude's
+//                       last message id, Codex's turn id, the id of OpenCode's prompt
+//   fork?({ session, cursor?, latest, next? }) → Promise<boolean>   before the first turn of a thread that is a fork,
+//                       makes the thread's session a copy of the agent's session `session` cut after the turn whose
+//                       turn() returned `cursor` (T3 Code's native fork), and names it with saveSession. `latest`
+//                       says that turn is still the session's last, and `next` is the cursor of the turn after it
+//                       when tncode's history has it. False, or a rejection, when the agent cannot cut the session
+//                       there; the thread then starts a new session, which the worker gives the thread's history
 //   steer?({ text, images, mentions }) → Promise<boolean>   adds input to the running turn; false when the agent refused it
 //   compacts?(text) → boolean   whether the message is the agent's own compaction command, whose turn only compacts:
 //                       the turn reads as compacting, takes no steer, and Skip compaction stops it
@@ -120,6 +129,8 @@ let agent;
 // T3 Code's pending recovery handoff: the agent lost the thread's conversation, and the thread's history has not
 // reached its fresh session yet. A message that opens with a native command leaves it for the next one.
 let recoveryOwed = false;
+// A fork's first turn asks the agent once to copy the session that holds the fork's reply.
+let forkTried = false;
 let active;
 let approval;
 let questions;
@@ -223,6 +234,9 @@ async function open(command) {
   agentConfig = { provider: config.provider.toLowerCase(), model: config.model.trim() };
   transcript = openAgentTranscript(sessionDir, { agent: agentConfig.provider });
   if (command.requireHistory && !transcript.records().length) throw new Error("The linked thread’s history is missing.");
+  if (typeof command.forkMessageID === "string" && !transcript.records().some(({ id }) => id === command.forkMessageID)) {
+    throw new Error("The fork history is missing.");
+  }
   // The saved history shows while tncode's tools and the agent's program start; `ready` follows with the same.
   const saved = transcript.history();
   if (saved.length) emit({ type: "history", messages: saved });
@@ -250,7 +264,8 @@ async function open(command) {
     modelOptions: chosenModelOptions(config),
     interactionMode: command.interactionMode,
     permission: toolPermission,
-    session: transcript.session,
+    // A fork has no session of its own until its first turn made one.
+    session: transcript.fork ? undefined : transcript.session,
     mcp: { name: mcpServerName, ...mcpServer.config },
     runtime: {
       namedClaude: isNamedClaude(config.provider),
@@ -484,6 +499,51 @@ async function generateTextResponse(command) {
     : { type: "commitMessage", text: formatCommitMessage(text, style) });
 }
 
+/**
+ * T3 Code's fork from a run: a new thread that starts with this thread's history through one of its replies. The app
+ * made the new thread's folder beside this one's. The agent's session is copied when the fork takes its first turn.
+ */
+function forkConversation({ threadID: forkID, messageID }) {
+  if (!validID(forkID) || typeof messageID !== "string") return;
+  const finish = (error) => emit({ type: "forked", threadID: forkID, error });
+  if (!agent || active) return finish("Wait for the current turn to finish before forking.");
+  if (forkID.toLowerCase() === threadID.toLowerCase()) return finish("Choose a new conversation for the fork.");
+  const records = transcript.records();
+  const thread = basename(sessionDir);
+  const point = forkPoint({
+    records, messageID, thread, session: transcript.session, pending: transcript.fork,
+    holdsHistory: !recoveryOwed && agent.lostSession !== true,
+  });
+  if (!point) return finish("Choose a completed response to fork from.");
+  try {
+    writeFork({ records, point, thread, destination: join(dirname(sessionDir), forkID), agent: agentConfig.provider });
+    finish();
+  } catch {
+    finish("Could not save the fork history. Try again.");
+  }
+}
+
+/**
+ * A fork's first turn makes the fork's own session, as T3 Code's does: the agent copies the session that holds the
+ * fork's reply and cuts it there, and when it cannot, the turn starts a new session that gets the copied history
+ * (T3 Code's portable fork). Returns whether the turn has to carry that history.
+ */
+async function takeFork() {
+  if (!forkTried) {
+    forkTried = true;
+    const boundary = forkBoundary(sessionDir, transcript.fork, transcript.records());
+    let copied = false;
+    if (boundary && agent.fork) {
+      try { copied = await agent.fork(boundary) === true; } catch { copied = false; }
+    }
+    if (copied) {
+      transcript.settleFork();
+      return false;
+    }
+  }
+  return true;
+}
+
 function setInputMode(mode) {
   if (!active || active.mode === mode) return;
   active.mode = mode;
@@ -523,7 +583,10 @@ async function prompt(command) {
     // native command leaves it for the next one.
     if (command.freshContext === true) {
       recoveryOwed = false;
+      // A fork that starts over takes nothing from its source.
+      transcript.settleFork();
     } else {
+      if (transcript.fork && await takeFork()) recoveryOwed = true;
       // Only a start that has work to do waits, so a turn reaches its input mode as soon as before.
       const preparing = agent.prepare?.();
       if (preparing) await preparing;
@@ -589,6 +652,8 @@ async function prompt(command) {
       return;
     }
     if (recovery) recoveryOwed = false;
+    // The history a fork starts with reaches its session with this turn.
+    run.carriesFork = Boolean(recovery && transcript.fork);
     if (run.cancelled) return;
     if (command.freshContext === true) await agent.freshSession?.();
     if (run.cancelled) return;
@@ -608,6 +673,7 @@ async function prompt(command) {
       },
     });
     if (typeof result?.text === "string") reply = result.text;
+    if (typeof result?.cursor === "string" && result.cursor) run.cursor = result.cursor;
     if (typeof result?.progress === "string" && result.progress.trim()) {
       transcript.append({ role: "assistant", text: result.progress, isProgress: true });
     }
@@ -617,7 +683,16 @@ async function prompt(command) {
   } finally {
     setInputMode("waiting");
     if (reply.trim()) {
-      transcript.append({ role: "assistant", text: reply, incompleteReply: run.cancelled || error ? "interrupted" : undefined });
+      transcript.append({
+        role: "assistant", text: reply, incompleteReply: run.cancelled || error ? "interrupted" : undefined,
+        // Where the agent holds the turn, for a fork from this reply.
+        session: transcript.session, cursor: run.cursor,
+      });
+    }
+    // A turn the agent never took leaves the fork's history owed to the next one.
+    if (run.carriesFork) {
+      if (reply.trim() || (!error && !run.cancelled)) transcript.settleFork();
+      else recoveryOwed = true;
     }
     active = undefined;
     questions?.cancel();
@@ -706,7 +781,7 @@ input.on("line", (line) => {
       skipCompaction(command);
       return;
     case "fork":
-      emit({ type: "forked", threadID: command.threadID, error: "Forking is not available for this agent." });
+      forkConversation(command);
       return;
     case "readSentImage":
     case "readSentFile":

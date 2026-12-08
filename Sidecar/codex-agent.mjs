@@ -970,7 +970,11 @@ export async function open(options) {
       const run = { signal, onText, onActivity, text: "", messages: new Map(), items: new Map(), activities: new Map() };
       const result = (error) => {
         notifyText(run, true);
-        return { text: run.text, ...(run.progress && { progress: run.progress }), ...(error && { error }) };
+        return {
+          text: run.text, ...(run.progress && { progress: run.progress }),
+          // Codex's id for the turn, where a fork cuts the thread.
+          ...(run.turnId && { cursor: run.turnId }), ...(error && { error }),
+        };
       };
       run.done = new Promise((resolve) => { run.resolve = resolve; });
       run.started = new Promise((resolve) => { run.bound = resolve; });
@@ -1025,6 +1029,27 @@ export async function open(options) {
       } catch {
         return false;
       }
+    },
+
+    // T3 Code's CodexAdapterV2.forkThread: Codex copies the thread `session` from disk into a new one that ends with
+    // the turn `cursor` (thread/fork's inclusive lastTurnId), or holds all of it while that turn is still its latest.
+    async fork({ session, cursor, latest }) {
+      if (running() || closed || threadId || (!cursor && !latest)) return false;
+      const params = { threadId: session, excludeTurns: true, ...(cursor && { lastTurnId: cursor }), ...threadParams };
+      let response;
+      try {
+        response = await rpc.call("thread/fork", params, { timeoutMs: requestTimeout });
+      } catch (error) {
+        // Codex refuses to read a session archived elsewhere until it is unarchived.
+        if (!/\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(error.message ?? "")) throw error;
+        await rpc.call("thread/unarchive", { threadId: session }, { timeoutMs: requestTimeout });
+        response = await rpc.call("thread/fork", params, { timeoutMs: requestTimeout });
+      }
+      if (!text(response?.thread?.id) || closed) return false;
+      threadId = response.thread.id;
+      lost = false;
+      host.saveSession(threadId);
+      return true;
     },
 
     // Stop on background work, as T3 Code offers it: between turns, Codex ends the thread's background terminals.

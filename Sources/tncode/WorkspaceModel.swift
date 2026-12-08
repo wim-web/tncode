@@ -6896,7 +6896,9 @@ extension WorkspaceModel {
             }
             if let reason = attachmentSendError(for: attachments) { throw WorkspaceError(reason) }
             let sends = !(question ?? "").isEmpty || !attachments.isEmpty
-            let child = SideChat(id: UUID(), cutoff: messages.last(where: { $0.canFork == true })?.id,
+            // A side chat on an agent's program gets the parent's messages as text, so it starts at no message.
+            let cutoff = config.provider.isAgent ? nil : messages.last(where: { $0.canFork == true })?.id
+            let child = SideChat(id: UUID(), cutoff: cutoff,
                                  model: config, draft: question ?? "", attachments: attachments.isEmpty ? nil : attachments,
                                  sourceDraft: fromSlash && sends ? draft : nil)
             let scope = SideChatScope(projectID: project.id, parentID: parentID, id: child.id)

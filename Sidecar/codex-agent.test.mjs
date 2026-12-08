@@ -68,14 +68,15 @@ test("Codex streams progress, then keeps it separate from the final answer", asy
   const result = await agent.turn({ text: "phases", onText: (value) => updates.push(value) });
   const progress = 'Checking the history.\n\n::browser-complete{title="Verified import"}';
   assert.deepEqual(updates, ["Checking the history.", progress, "Import restored."]);
-  assert.deepEqual(result, { text: "Import restored.", progress });
+  // Each turn names Codex's id for it, where a fork cuts the thread.
+  assert.deepEqual(result, { text: "Import restored.", progress, cursor: "turn-1" });
   const partials = [];
   assert.deepEqual(await agent.turn({ text: "partial-answer", onText: (text) => partials.push(text) }), {
-    text: "First result.\n\nSecond result.", progress: "Checking.\n\nChecking again.",
+    text: "First result.\n\nSecond result.", progress: "Checking.\n\nChecking again.", cursor: "turn-2",
   });
   assert.ok(partials.includes("Checking.\n\nFirst result.\n\nChecking again."));
-  assert.deepEqual(await agent.turn({ text: "no-final-phase" }), { text: "First result.", progress: "Checking." });
-  assert.deepEqual(await agent.turn({ text: "commentary-only" }), { text: "I need the file to continue." });
+  assert.deepEqual(await agent.turn({ text: "no-final-phase" }), { text: "First result.", progress: "Checking.", cursor: "turn-3" });
+  assert.deepEqual(await agent.turn({ text: "commentary-only" }), { text: "I need the file to continue.", cursor: "turn-4" });
 });
 
 test("a spawned agent's thread becomes its child thread and stays out of the parent's reply", async (t) => {
@@ -85,7 +86,7 @@ test("a spawned agent's thread becomes its child thread and stays out of the par
   const fake = { ...host(), subagent: (state) => states.push(state), subagentMessage: (message) => messages.push(message),
     subagentActivity: (entry) => activity.push(entry) };
   const { agent } = await session(t, fixture(t), { host: fake });
-  assert.deepEqual(await agent.turn({ text: "subagents" }), { text: "The child says the tests pass." });
+  assert.deepEqual(await agent.turn({ text: "subagents" }), { text: "The child says the tests pass.", cursor: "turn-1" });
   assert.deepEqual(states.map(({ nativeId, status, prompt, model, effort, progress, result }) =>
     [nativeId, status, prompt, model, effort, progress, result]), [
     ["thread-child", "running", "Audit the tests", "gpt-test", "low", undefined, undefined],
@@ -106,7 +107,7 @@ test("the context window comes from thread/tokenUsage/updated: the last call's t
   fake.contextUsage = (value) => usages.push(value);
   fake.contextCompaction = (afterTokens) => usages.push({ compacted: afterTokens });
   const { agent } = await session(t, fixture(t), { host: fake });
-  assert.deepEqual(await agent.turn({ text: "usage" }), { text: "Counted." });
+  assert.deepEqual(await agent.turn({ text: "usage" }), { text: "Counted.", cursor: "turn-1" });
   await new Promise((resolve) => setTimeout(resolve, 50));
   // Another thread's usage and usage after the turn are dropped, as T3 Code reads usage only for its running turn. A
   // finished compaction carries no count.
@@ -138,7 +139,7 @@ test("Codex's background terminals reach the app after the turn, and Stop on bac
   };
   const { agent } = await session(t, f, { host: fake });
   const listed = new Promise((resolve) => { reported = resolve; });
-  assert.deepEqual(await agent.turn({ text: "serve" }), { text: "The dev server runs in the background." });
+  assert.deepEqual(await agent.turn({ text: "serve" }), { text: "The dev server runs in the background.", cursor: "turn-1" });
   await listed;
   assert.equal(reports.length, 1);
   const [server] = reports[0];
@@ -234,7 +235,7 @@ test("a new thread starts on its first turn with tncode's MCP server, live searc
     text: "hello there", images: [{ mimeType: "image/png", data: png }],
     onText: (value) => texts.push(value), onActivity: (value) => activities.push(value),
   });
-  assert.deepEqual(result, { text: "Hello\n\nWorld" });
+  assert.deepEqual(result, { text: "Hello\n\nWorld", cursor: "turn-1" });
   assert.deepEqual(texts, ["Hel", "Hello", "Hello\n\nWorld"]);
   // A command shows its script without Codex's shell wrapper, unless arguments follow the script.
   assert.deepEqual(activities, ["ls -la", "web search", "web search: tncode codex", "tncode/read_thread",
@@ -255,7 +256,7 @@ test("a new thread starts on its first turn with tncode's MCP server, live searc
   });
 
   // The thread is started once; later turns reuse it.
-  assert.deepEqual(await agent.turn({ text: "again" }), { text: "echo again" });
+  assert.deepEqual(await agent.turn({ text: "again" }), { text: "echo again", cursor: "turn-2" });
   assert.equal(f.requests("thread/start").length, 1);
   assert.deepEqual(fake.calls.sessions, ["thread-new"]);
 });
@@ -330,7 +331,7 @@ test("a saved thread resumes without its turns, unarchiving it first when Codex 
   assert.deepEqual(resumes[1],
     { threadId: "thread-saved", excludeTurns: true, cwd: f.cwd, model: "text-only", config: mcpConfig });
   assert.deepEqual(f.requests("thread/unarchive").map(({ params }) => params), [{ threadId: "thread-saved" }]);
-  assert.deepEqual(await agent.turn({ text: "next" }), { text: "echo next" });
+  assert.deepEqual(await agent.turn({ text: "next" }), { text: "echo next", cursor: "turn-1" });
   assert.equal(f.requests("thread/start").length, 0);
   assert.equal(f.requests("turn/start")[0].params.threadId, "thread-saved");
   assert.deepEqual(fake.calls.sessions, []);
@@ -344,7 +345,7 @@ test("a saved thread Codex cannot resume continues in a new one, which the worke
   const f = fixture(t);
   const { agent, host: fake } = await session(t, f, { session: "thread-gone" });
   assert.equal(agent.lostSession, true);
-  assert.deepEqual(await agent.turn({ text: "next" }), { text: "echo next" });
+  assert.deepEqual(await agent.turn({ text: "next" }), { text: "echo next", cursor: "turn-1" });
   assert.equal(agent.lostSession, false);
   assert.equal(f.requests("thread/start").length, 1);
   assert.equal(f.requests("turn/start")[0].params.threadId, "thread-new");
@@ -356,13 +357,51 @@ test("a fresh session starts the next turn on a new Codex thread and saves it", 
   const readings = [];
   const fake = { ...host(), contextUsage: (usage) => readings.push(usage) };
   const { agent } = await session(t, f, { session: "thread-saved", host: fake });
-  assert.deepEqual(await agent.turn({ text: "before" }), { text: "echo before" });
+  assert.deepEqual(await agent.turn({ text: "before" }), { text: "echo before", cursor: "turn-1" });
   await agent.freshSession();
   assert.equal(readings.at(-1), undefined);
-  assert.deepEqual(await agent.turn({ text: "after" }), { text: "echo after" });
+  assert.deepEqual(await agent.turn({ text: "after" }), { text: "echo after", cursor: "turn-2" });
   assert.equal(f.requests("thread/start").length, 1);
   assert.deepEqual(f.requests("turn/start").map(({ params }) => params.threadId), ["thread-saved", "thread-new"]);
   assert.deepEqual(fake.calls.sessions, ["thread-new"]);
+});
+
+test("a fork's thread is Codex's copy of the source thread, cut after the fork's turn", async (t) => {
+  const f = fixture(t, { CODEX_FIXTURE_ARCHIVED: "1" });
+  const { agent, host: fake } = await session(t, f);
+  // A turn the thread has gone on from is cut by its id; without one Codex is not asked.
+  assert.equal(await agent.fork({ session: "thread-saved", latest: false }), false);
+  assert.equal(f.requests("thread/fork").length, 0);
+  assert.equal(await agent.fork({ session: "thread-saved", cursor: "turn-7", latest: false, next: "turn-8" }), true);
+  // Codex refuses to read a thread archived elsewhere until it is unarchived.
+  const forks = f.requests("thread/fork").map(({ params }) => params);
+  assert.equal(forks.length, 2);
+  assert.deepEqual(forks[1], {
+    threadId: "thread-saved", excludeTurns: true, lastTurnId: "turn-7", cwd: f.cwd, model: "gpt-test", config: mcpConfig,
+  });
+  assert.deepEqual(f.requests("thread/unarchive").map(({ params }) => params), [{ threadId: "thread-saved" }]);
+  assert.deepEqual(fake.calls.sessions, ["thread-saved-fork"]);
+  // The fork's turns run in the copy, which is made once.
+  assert.deepEqual(await agent.turn({ text: "next" }), { text: "echo next", cursor: "turn-1" });
+  assert.equal(f.requests("thread/start").length, 0);
+  assert.equal(f.requests("turn/start")[0].params.threadId, "thread-saved-fork");
+  assert.equal(await agent.fork({ session: "thread-saved", cursor: "turn-7", latest: false }), false);
+  assert.equal(f.requests("thread/fork").length, 2);
+
+  // A turn that is still the thread's last takes the whole thread, also when its id is unknown.
+  const whole = fixture(t);
+  const latest = await session(t, whole);
+  assert.equal(await latest.agent.fork({ session: "thread-saved", latest: true }), true);
+  assert.deepEqual(whole.requests("thread/fork").map(({ params }) => params),
+    [{ threadId: "thread-saved", excludeTurns: true, cwd: whole.cwd, model: "gpt-test", config: mcpConfig }]);
+
+  // A thread Codex no longer has leaves the fork to start a new one, which the worker gives the history.
+  const gone = fixture(t);
+  const lost = await session(t, gone);
+  await assert.rejects(lost.agent.fork({ session: "thread-gone", cursor: "turn-7", latest: true }), /no rollout found/);
+  assert.deepEqual(lost.host.calls.sessions, []);
+  assert.deepEqual(await lost.agent.turn({ text: "next" }), { text: "echo next", cursor: "turn-1" });
+  assert.equal(gone.requests("turn/start")[0].params.threadId, "thread-new");
 });
 
 test("command, edit and permission requests become approval cards and answer Codex", async (t) => {
@@ -459,11 +498,11 @@ test("stopping interrupts the Codex turn and keeps the reply so far", async (t) 
     text: "wait", signal: controller.signal,
     onText: (value) => { if (value === "partial") controller.abort(); },
   });
-  assert.deepEqual(await result, { text: "partial" });
+  assert.deepEqual(await result, { text: "partial", cursor: "turn-1" });
   assert.deepEqual(f.requests("turn/interrupt").map(({ params }) => params),
     [{ threadId: "thread-new", turnId: "turn-1" }]);
   // The thread takes the next message.
-  assert.deepEqual(await agent.turn({ text: "after" }), { text: "echo after" });
+  assert.deepEqual(await agent.turn({ text: "after" }), { text: "echo after", cursor: "turn-2" });
 });
 
 test("steering adds input to the running turn, and is refused once the turn ends", async (t) => {
@@ -474,7 +513,7 @@ test("steering adds input to the running turn, and is refused once the turn ends
     text: "steer",
     onText: (value) => { if (value === "working") steered = agent.steer({ text: "also this", images: [] }); },
   });
-  assert.deepEqual(await result, { text: "working + also this" });
+  assert.deepEqual(await result, { text: "working + also this", cursor: "turn-1" });
   assert.equal(await steered, true);
   assert.deepEqual(f.requests("turn/steer").map(({ params }) => params), [{
     threadId: "thread-new", expectedTurnId: "turn-1", input: [{ type: "text", text: "also this", text_elements: [] }],
@@ -485,7 +524,7 @@ test("steering adds input to the running turn, and is refused once the turn ends
 test("a failed turn reports Codex's error with the reply so far", async (t) => {
   const f = fixture(t);
   const { agent } = await session(t, f);
-  assert.deepEqual(await agent.turn({ text: "fail" }), { text: "Partly done", error: "Quota exceeded" });
+  assert.deepEqual(await agent.turn({ text: "fail" }), { text: "Partly done", cursor: "turn-1", error: "Quota exceeded" });
 });
 
 test("status reports the version, account and models without starting a turn", async (t) => {

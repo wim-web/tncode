@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { query as sdkQuery, resolveSettings as sdkResolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import { AgentError, claudeEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
@@ -240,15 +241,40 @@ export function claudeBackgroundTasks(report, {
   return { receive, clear };
 }
 
+const forkTimeout = 30_000;
+
+/**
+ * The SDK's forkSession, as T3 Code's ClaudeAdapterV2.forkThread calls it: Claude Code's session `session` copied
+ * under a new id, up to and including the message `cursor` when given. Resolves with the new session's id. The SDK
+ * finds session files through CLAUDE_CONFIG_DIR, so it runs in a process with the thread's environment, as T3 Code
+ * runs it in a worker for an instance with a config folder of its own.
+ */
+export function forkClaudeSession({ session, cursor, cwd, env }) {
+  const script = fileURLToPath(new URL("./claude-session-fork.mjs", import.meta.url));
+  return new Promise((resolveFork, reject) => {
+    execFile(process.execPath, [script, session, cwd, ...(cursor ? [cursor] : [])],
+      { env, timeout: forkTimeout, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+        if (error) return reject(new AgentError("fork_failed", "Claude Code could not copy the conversation."));
+        try {
+          const forked = JSON.parse(stdout).session;
+          if (typeof forked !== "string" || !forked) throw new Error();
+          resolveFork(forked);
+        } catch {
+          reject(new AgentError("fork_failed", "Claude Code could not copy the conversation."));
+        }
+      });
+  });
+}
+
 /**
  * Opens a thread on Claude Code (see agent-worker.mjs for the AgentSession contract). `overrides` replaces the SDK's
- * `query` and `resolveSettings`, `findAgent` and `programVersion` in tests; the app never passes it.
+ * `query` and `resolveSettings`, `forkSession`, `findAgent` and `programVersion` in tests; the app never passes it.
  */
 export async function open(options, overrides = {}) {
   const { cwd, model, effort, modelOptions, permission, mcp, host } = options;
   const selection = compileClaudeSelection({ model, effort, modelOptions });
   const runtime = options.runtime ?? {};
-  const sdk = { query: sdkQuery, resolveSettings: sdkResolveSettings, ...overrides };
+  const sdk = { query: sdkQuery, resolveSettings: sdkResolveSettings, forkSession: forkClaudeSession, ...overrides };
   const clock = overrides.now ?? Date.now;
   // The instance's Compact idle threads, resolved against Settings › Providers › Advanced, for the resume prompt.
   const idleCompaction = idleCompactionModes.includes(runtime.idleCompaction) ? runtime.idleCompaction : "onReturn";
@@ -671,6 +697,8 @@ export async function open(options, overrides = {}) {
     if (message.type === "result") return receiveResult(turn, message, echoed);
     if (message.parent_tool_use_id) return;
     if (message.type === "assistant") {
+      // T3 Code's nativeMessageCursor: the turn ends at Claude's last message, where a fork cuts the session.
+      if (typeof message.uuid === "string" && message.uuid) turn.cursor = message.uuid;
       const content = Array.isArray(message.message?.content) ? message.message.content : [];
       for (const block of content) {
         if (block?.type === "tool_use" && block.name === "Bash") turn.bashCalls.add(block.id);
@@ -891,7 +919,7 @@ export async function open(options, overrides = {}) {
           if (run.done) return;
           run.done = true;
           signal?.removeEventListener("abort", abort);
-          resolveTurn({ text: run.reply(), ...(outcome.error && { error: outcome.error }) });
+          resolveTurn({ text: run.reply(), ...(run.cursor && { cursor: run.cursor }), ...(outcome.error && { error: outcome.error }) });
         };
         run.live = handle;
         signal?.addEventListener("abort", abort, { once: true });
@@ -938,6 +966,21 @@ export async function open(options, overrides = {}) {
     async stopBackgroundWork() {
       if (current || closed) return false;
       if (live && !live.ended) await closeQuery(live);
+      return true;
+    },
+    // T3 Code's ClaudeAdapterV2.forkThread: the thread's session becomes a copy of `session` that ends with the turn
+    // whose last message is `cursor`, or with all of it while that turn is still its latest. The next query resumes
+    // the copy.
+    async fork({ session, cursor, latest }) {
+      if (current || closed || (!cursor && !latest)) return false;
+      if (live) await closeQuery(live);
+      await closing;
+      const forked = await sdk.forkSession({ session, cursor, cwd, env });
+      if (current || closed || typeof forked !== "string" || !forked) return false;
+      sessionID = forked;
+      resumable = true;
+      lost = false;
+      host.saveSession(sessionID);
       return true;
     },
     // A fresh session (/clear, and scheduled tasks that run in one): the next query starts a new Claude Code

@@ -17,7 +17,7 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
     host.saveSession(current);
     lost = false;
   };
-  return {
+  const agent = {
     supportsImages: true,
     get lostSession() { return lost; },
     contextWindow: model === "gpt-tiny" ? 30_000 : undefined,
@@ -88,7 +88,8 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
         await new Promise((resolve) => setTimeout(resolve, 300));
         return { text: "steered: " + steered.join(",") };
       }
-      if (word === "fail") return { text: "", error: "The agent failed on purpose." };
+      // Also when the thread's history leads the prompt: the user's own words still open with it.
+      if (word === "fail" || typed?.split(/\s/, 1)[0] === "fail") return { text: "", error: "The agent failed on purpose." };
       if (word === "subagents") {
         // The worker passes on what the app reads of each report and drops the rest.
         host.subagent({ nativeId: "task-1", status: "running", title: "Explore", prompt: "Map the repo", model: "m",
@@ -179,4 +180,19 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
     },
     async close() {},
   };
+  // A model named gpt-forks… marks each turn and copies a session for a fork, as Codex, Claude Code and OpenCode do.
+  // gpt-forks-refused cannot cut the session there, and gpt-forks-broken fails when asked.
+  if (!model.startsWith("gpt-forks")) return agent;
+  const answer = agent.turn;
+  let turns = 0;
+  agent.turn = async (input) => ({ ...await answer(input), cursor: `mark-${++turns}` });
+  agent.fork = async (boundary) => {
+    if (model === "gpt-forks-broken") throw new Error("The agent could not copy the session.");
+    if (model === "gpt-forks-refused") return false;
+    current = `fork of ${JSON.stringify(boundary)}`;
+    lost = false;
+    host.saveSession(current);
+    return true;
+  };
+  return agent;
 }
