@@ -122,7 +122,7 @@ struct AgentQuestionReply: Encodable {
     }
 }
 
-private struct AgentQuestionDraft {
+struct AgentQuestionDraft {
     struct Answer {
         static let maxLength = 4000
         var text = ""
@@ -165,143 +165,246 @@ private struct AgentQuestionDraft {
     }
 }
 
+/// T3 Code's ComposerPendingUserInputPanel: the question and its options in a banner attached to the top of a
+/// composer card, which takes a typed answer and holds the Previous, Next or Submit, and Stop buttons.
 struct AgentQuestionCard: View {
     let request: AgentQuestionRequest
     let submitting: Bool
     let error: String?
     let respond: (AgentQuestionReply.Decision) -> Void
     let stop: () -> Void
-    @State private var draft = AgentQuestionDraft()
+    /// Starts empty. A design snapshot passes one in to draw chosen options and later questions.
+    @State var draft = AgentQuestionDraft()
+    /// How tall the question and its options are, so the banner is no taller than they need.
+    @State private var bodyHeight: CGFloat = 0
+    /// The card's bottom edge in its window. The card sits at the window's bottom, so this stands in for the
+    /// window's height.
+    @State private var bottom = CGFloat.infinity
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    /// ComposerBanner.Scroll's `max-h-[min(24rem,40dvh)]`.
+    private var bodyLimit: CGFloat { min(384, bottom * 0.4) }
 
     var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
         let question = request.questions[draft.index]
         let answer = draft.answers[question.id, default: .init()]
         let last = draft.index == request.questions.count - 1
         let completed = draft.completedAnswers(for: request)
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Button {
-                    draft.expanded.toggle()
-                } label: {
-                    Label {
-                        Text(verbatim: question.header).lineLimit(1)
-                    } icon: {
-                        Image(systemName: draft.expanded ? "chevron.down" : "chevron.right")
-                    }
-                    .t3Font(.callout, weight: .semibold)
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint(draft.expanded ? "Hide the question and its options" : "Show the question and its options")
-                .accessibilityIdentifier("agent-question-toggle")
-                Spacer()
-                if request.questions.count > 1 {
-                    Text("\(draft.index + 1) of \(request.questions.count)")
-                        .t3Font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("agent-question-progress")
-                }
-                Button {
-                    respond(.decline)
-                } label: {
-                    Image(systemName: "xmark")
-                }
-                .buttonStyle(.borderless)
-                .disabled(submitting)
-                .help("Dismiss question without answering")
-                .accessibilityLabel("Dismiss question without answering")
-                .accessibilityIdentifier("agent-question-dismiss")
-            }
-            if draft.expanded {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(formattedPrompt(question.prompt))
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("agent-question-prompt")
-                        ForEach(question.options.indices, id: \.self) { index in
-                            let option = question.options[index]
-                            let selected = answer.selected.contains(index)
-                            Button {
-                                draft.select(index, in: question)
-                            } label: {
-                                HStack(alignment: .top) {
-                                    Image(systemName: optionIcon(selected: selected, multiSelect: question.multiSelect))
-                                        .foregroundStyle(selected ? Color.accentColor : .secondary)
-                                        .accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(verbatim: option.label)
-                                        if let description = option.description {
-                                            Text(verbatim: description).t3Font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(4)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .accessibilityIdentifier("agent-question-option-\(index)")
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .id(question.id)
-                }
-                .frame(maxHeight: 140)
-                .scrollBounceBehavior(.basedOnSize)
-                .disabled(submitting)
-                TextField(question.options.isEmpty ? "Type an answer" : "Or type an answer", text: Binding(
-                    get: { draft.answers[question.id]?.text ?? "" },
-                    set: { draft.setText($0, for: question.id) }
-                ))
-                .textFieldStyle(.roundedBorder)
-                .id(question.id)
-                .disabled(submitting)
-                .accessibilityIdentifier("agent-question-answer")
-            }
-            if answer.tooLong {
-                Text("Shorten your answer to 4,000 characters or fewer.").t3Font(.caption).foregroundStyle(.red)
-            } else if let error {
-                Text(error).t3Font(.caption).foregroundStyle(.red)
-            }
-            HStack {
-                if draft.index > 0 {
-                    Button("Previous") { draft.index -= 1 }
-                        .disabled(submitting)
-                        .accessibilityLabel("Previous question")
-                        .accessibilityIdentifier("agent-question-previous")
-                }
-                Spacer()
-                if last {
-                    Button(request.questions.count == 1 ? "Submit Answer" : "Submit Answers") {
-                        if let completed { respond(.answer(completed)) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(submitting || completed == nil)
-                    .accessibilityIdentifier("agent-question-submit")
-                } else {
-                    Button("Next") { draft.index += 1 }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(submitting || answer.value == nil)
-                        .accessibilityLabel("Next question")
-                        .accessibilityIdentifier("agent-question-next")
-                }
-                Button(action: stop) { Image(systemName: "stop.fill") }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.circle)
-                    .accessibilityLabel("Stop")
-                    .accessibilityIdentifier("stop-message")
-            }
+        // What the pill and Return do. Nil while the question has no answer or the reply is on its way.
+        let advance: (() -> Void)? = if submitting {
+            nil
+        } else if last {
+            completed.map { answers in { respond(.answer(answers)) } }
+        } else if answer.value != nil {
+            { draft.index += 1 }
+        } else {
+            nil
         }
-        .padding(12)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+
+        VStack(spacing: -ComposerShoulder.overlap) {
+            banner(question, answer: answer, palette: palette)
+                .padding(.horizontal, ComposerShoulder.inset)
+            answerCard(question, answer: answer, last: last, advance: advance, palette: palette)
+                .zIndex(1)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY.rounded() } action: { bottom = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-question")
     }
 
-    private func optionIcon(selected: Bool, multiSelect: Bool) -> String {
-        if multiSelect { return selected ? "checkmark.square.fill" : "square" }
-        return selected ? "largecircle.fill.circle" : "circle"
+    private func banner(_ question: AgentQuestionRequest.Question, answer: AgentQuestionDraft.Answer,
+                        palette: T3Palette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header(question, palette: palette)
+            if draft.expanded {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(formattedPrompt(question.prompt))
+                            .t3Font(size: T3Type.body)
+                            .lineSpacing(T3Type.bodyLineSpacing)
+                            .foregroundStyle(palette.foreground.opacity(0.85))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 2)
+                            .accessibilityIdentifier("agent-question-prompt")
+                        // The rows start 6pt left of the question so their marks line up with its text.
+                        VStack(spacing: 0) {
+                            ForEach(question.options.indices, id: \.self) { index in
+                                option(index, of: question, selected: answer.selected.contains(index), palette: palette)
+                            }
+                        }
+                        .padding(.leading, -6)
+                    }
+                    .padding(.leading, 22)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 4)
+                    .id(question.id)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
+                }
+                .frame(height: min(bodyHeight, bodyLimit))
+                .scrollBounceBehavior(.basedOnSize)
+                .disabled(submitting)
+            }
+        }
+        .padding(4)
+        .modifier(ComposerShoulderSurface())
+    }
+
+    /// The banner's first row: the whole row shows and hides the question, with the dismiss button on top of it.
+    private func header(_ question: AgentQuestionRequest.Question, palette: T3Palette) -> some View {
+        let actions = HStack(spacing: 0) {
+            if request.questions.count > 1 {
+                Text("\(draft.index + 1) of \(request.questions.count)")
+                    .fontWeight(.medium)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.mutedForeground)
+                    .frame(minWidth: 24)
+                    .padding(.trailing, 4)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("agent-question-progress")
+            }
+            LucideIcon(draft.expanded ? .chevronDown : .chevronUp, size: 14)
+                .foregroundStyle(palette.mutedForeground)
+                .frame(width: 24, height: 24)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            Button {
+                respond(.decline)
+            } label: {
+                LucideIcon(.x, size: 14)
+            }
+            .buttonStyle(T3IconButtonStyle(size: 24))
+            .disabled(submitting)
+            .help("Dismiss question without answering")
+            .accessibilityLabel("Dismiss question without answering")
+            .accessibilityIdentifier("agent-question-dismiss")
+        }
+        return Button {
+            draft.expanded.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Text(verbatim: question.header).lineLimit(1)
+                if !draft.expanded {
+                    Text(verbatim: "·").foregroundStyle(palette.mutedForeground.opacity(0.4))
+                    Text(verbatim: String(formattedPrompt(question.prompt).characters).replacing("\n", with: " "))
+                        .lineLimit(1)
+                        .foregroundStyle(palette.secondaryLabel)
+                }
+                Spacer(minLength: 0)
+                // Room for the count, chevron and dismiss button drawn over the row.
+                actions.hidden()
+            }
+            .padding(.leading, 22)
+            .padding(.trailing, 16)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(ComposerShoulderRowStyle(open: false))
+        .accessibilityLabel(Text(verbatim: question.header))
+        .accessibilityHint(draft.expanded ? "Hide the question and its options" : "Show the question and its options")
+        .accessibilityIdentifier("agent-question-toggle")
+        .overlay(alignment: .trailing) { actions.padding(.trailing, 16) }
+    }
+
+    private func option(_ index: Int, of question: AgentQuestionRequest.Question, selected: Bool,
+                        palette: T3Palette) -> some View {
+        let option = question.options[index]
+        return Button {
+            draft.select(index, in: question)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                AgentQuestionOptionMark(selected: selected, multiSelect: question.multiSelect)
+                    // Centred on the label's first line, whatever font Settings picks.
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: option.label).t3Font(size: 14, weight: .medium)
+                    if let description = option.description, description != option.label {
+                        Text(verbatim: description).t3Font(size: 11).foregroundStyle(palette.secondaryLabel)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(6)
+        }
+        .buttonStyle(AgentQuestionOptionStyle(selected: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("agent-question-option-\(index)")
+    }
+
+    /// The composer card under the banner, drawn as the thread's own composer is.
+    private func answerCard(_ question: AgentQuestionRequest.Question, answer: AgentQuestionDraft.Answer, last: Bool,
+                            advance: (() -> Void)?, palette: T3Palette) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16)
+        return VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
+                let placeholder: LocalizedStringKey = question.options.isEmpty ? "Type an answer" : "Or type an answer"
+                TextField(placeholder, text: Binding(
+                    get: { draft.answers[question.id]?.text ?? "" },
+                    set: { draft.setText($0, for: question.id) }
+                ), prompt: Text(placeholder).foregroundStyle(palette.mutedForeground))
+                .textFieldStyle(.plain)
+                .t3Font(size: T3Type.body)
+                .id(question.id)
+                .disabled(submitting)
+                .onSubmit { advance?() }
+                .accessibilityIdentifier("agent-question-answer")
+                if answer.tooLong {
+                    Text("Shorten your answer to 4,000 characters or fewer.")
+                        .t3Font(size: 12)
+                        .foregroundStyle(palette.destructive)
+                } else if let error {
+                    Text(error)
+                        .t3Font(size: 12)
+                        .foregroundStyle(palette.destructive)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, WorkspaceLayout.editorInset)
+            .padding(.top, WorkspaceLayout.editorInset)
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if draft.index > 0 {
+                    Button("Previous") { draft.index -= 1 }
+                        .buttonStyle(T3ButtonStyle(kind: .outline))
+                        .disabled(submitting)
+                        .accessibilityLabel("Previous question")
+                        .accessibilityIdentifier("agent-question-previous")
+                }
+                if last {
+                    Button(request.questions.count == 1 ? "Submit Answer" : "Submit Answers") { advance?() }
+                        .buttonStyle(AgentQuestionPillStyle())
+                        .disabled(advance == nil)
+                        .accessibilityIdentifier("agent-question-submit")
+                } else {
+                    Button("Next") { advance?() }
+                        .buttonStyle(AgentQuestionPillStyle())
+                        .disabled(advance == nil)
+                        .accessibilityLabel("Next question")
+                        .accessibilityIdentifier("agent-question-next")
+                }
+                Button(action: stop) {
+                    RoundedRectangle(cornerRadius: 1.5).frame(width: 8, height: 8)
+                }
+                .buttonStyle(T3StopButtonStyle(size: 32))
+                .accessibilityLabel("Stop")
+                .accessibilityIdentifier("stop-message")
+            }
+            .frame(minHeight: 32)
+            .padding(.horizontal, 9)
+            .padding(.bottom, 9)
+        }
+        .background {
+            shape
+                .fill(palette.composerFill)
+                .background(.ultraThinMaterial, in: shape)
+                .shadow(color: .black.opacity(palette.isDark ? 0 : 0.05), radius: 1, y: 1)
+        }
+        .overlay { shape.strokeBorder(palette.composerBorder).allowsHitTesting(false) }
     }
 
     private func formattedPrompt(_ prompt: String) -> AttributedString {
@@ -310,5 +413,101 @@ struct AgentQuestionCard: View {
         ))) ?? AttributedString(prompt)
         formatted.link = nil
         return formatted
+    }
+}
+
+/// The radio or checkbox before an option (OptionRadio and CheckboxMark): 16pt, a 55% foreground outline, and the
+/// primary fill with a dot or a check once chosen.
+private struct AgentQuestionOptionMark: View {
+    let selected: Bool
+    let multiSelect: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let shape = RoundedRectangle(cornerRadius: multiSelect ? 4 : 8)
+        ZStack {
+            if selected {
+                shape.fill(palette.primary)
+                if multiSelect {
+                    LucideShape(glyph: .check)
+                        .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        .frame(width: 12, height: 12)
+                        .foregroundStyle(palette.primaryForeground)
+                } else {
+                    Circle().fill(palette.primaryForeground).frame(width: 6, height: 6)
+                }
+            } else {
+                shape.fill(palette.isDark ? palette.input.opacity(0.32) : palette.canvas)
+                shape.strokeBorder(palette.foreground.opacity(0.55))
+            }
+        }
+        .frame(width: 16, height: 16)
+    }
+}
+
+/// An option row: 70% foreground until chosen, a faint fill under the pointer, radius 6.
+private struct AgentQuestionOptionStyle: ButtonStyle {
+    let selected: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(configuration: configuration, selected: selected, palette: T3Palette(colorScheme, t3Themes),
+               isEnabled: isEnabled)
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        let selected: Bool
+        let palette: T3Palette
+        let isEnabled: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(selected ? palette.foreground : palette.foreground.opacity(0.7))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(hovering && !selected ? palette.accentFill : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+                .opacity(isEnabled ? 1 : 0.5)
+                .animation(.easeOut(duration: 0.15), value: hovering)
+                .onHover { hovering = $0 && isEnabled }
+        }
+    }
+}
+
+/// ComposerPrimaryActions' pill for Next and Submit: 28pt tall, fully rounded, the primary fill.
+private struct AgentQuestionPillStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chrome(configuration: configuration, palette: T3Palette(colorScheme, t3Themes), isEnabled: isEnabled)
+    }
+
+    private struct Chrome: View {
+        let configuration: ButtonStyleConfiguration
+        let palette: T3Palette
+        let isEnabled: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .t3Font(size: 14, weight: .medium)
+                .foregroundStyle(palette.primaryForeground)
+                .lineLimit(1)
+                .padding(.horizontal, 16)
+                .frame(height: 28)
+                .background(palette.primary.opacity(hovering ? 0.9 : 1), in: Capsule())
+                .shadow(color: palette.primary.opacity(isEnabled ? 0.24 : 0), radius: 1, y: 1)
+                .contentShape(Capsule())
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .opacity(isEnabled ? 1 : 0.64)
+                .onHover { hovering = $0 && isEnabled }
+        }
     }
 }
