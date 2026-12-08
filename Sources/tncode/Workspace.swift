@@ -1368,10 +1368,16 @@ final class WorkspaceStore {
         }
     }
 
+    /// The history a fork starts with: Pi's session file, or tncode's own history of a thread on an agent's program
+    /// beside the file that names the agent (agent-transcript.mjs's writeFork).
     func forkHasHistory(_ fork: PendingConversationHistory) throws -> Bool {
-        let file = try historyDirectory(for: fork).appendingPathComponent(fork.threadID.uuidString + ".jsonl")
-        let info = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        return info.isRegularFile == true && (info.fileSize ?? 0) > 0
+        let directory = try historyDirectory(for: fork)
+        func hasContent(_ name: String) -> Bool {
+            let info = try? directory.appendingPathComponent(name).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            return info?.isRegularFile == true && (info?.fileSize ?? 0) > 0
+        }
+        return hasContent(fork.threadID.uuidString + ".jsonl")
+            || (hasContent(WorkspaceHistory.agentMessagesFile) && hasContent(WorkspaceHistory.agentThreadFile))
     }
 
     func recoverHistory(in workspace: Workspace) throws {
@@ -1380,8 +1386,12 @@ final class WorkspaceStore {
         let project = workspace.projects.first { $0.id == pending.projectID }
         if project?.conversations.contains(where: { $0.id == pending.threadID }) != true {
             let directory = try historyDirectory(for: pending)
-            let file = directory.appendingPathComponent(pending.threadID.uuidString + ".jsonl")
-            if unlink(file.path) != 0 && errno != ENOENT { throw Self.accessError(file, errno) }
+            // What a fork that never finished left: Pi's session file, or an agent thread's two files.
+            for name in [pending.threadID.uuidString + ".jsonl", WorkspaceHistory.agentMessagesFile,
+                         WorkspaceHistory.agentThreadFile] {
+                let file = directory.appendingPathComponent(name)
+                if unlink(file.path) != 0 && errno != ENOENT { throw Self.accessError(file, errno) }
+            }
             if rmdir(directory.path) != 0 && errno != ENOENT {
                 throw Self.accessError(directory, errno)
             }

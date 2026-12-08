@@ -775,3 +775,185 @@ test("native agent workers pass PR tool calls to the owning app turn", { timeout
     await worker.exited;
   }
 });
+
+// T3 Code's fork from a run, on a native agent: threads of one project, each with a worker of its own.
+function forkFixture(t, model) {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const folder = (threadID) => join(home, "sessions", threadID);
+  const open = async (threadID, overrides = {}) => {
+    const worker = startWorker(t, home);
+    worker.send(openCommand(home, threadID, { config: { provider: "codex", model, thinkingLevel: "high" }, ...overrides }));
+    const ready = await worker.next((event) => event.type === "ready");
+    return {
+      worker, ready,
+      send: (text, extra = {}) => {
+        worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text, ...extra });
+        return worker.next((event) => event.type === "finished");
+      },
+      // The app makes the fork's empty folder, then asks the source's worker to fill it.
+      fork: (messageID, forkID = randomUUID().toUpperCase()) => {
+        mkdirSync(folder(forkID), { recursive: true });
+        worker.send({ type: "fork", threadID: forkID, messageID });
+        return worker.next((event) => event.type === "forked");
+      },
+    };
+  };
+  return {
+    home, open, folder,
+    thread: (threadID) => JSON.parse(readFileSync(join(folder(threadID), agentThreadFile), "utf8")),
+    records: (threadID) => readFileSync(join(folder(threadID), agentMessagesFile), "utf8").trim().split("\n").map((line) => JSON.parse(line)),
+  };
+}
+
+test("a fork starts with the thread's history through a reply, and its first turn continues in a copy of the agent's session", async (t) => {
+  const { open, thread, records } = forkFixture(t, "gpt-forks");
+  const sourceID = randomUUID().toUpperCase();
+  const source = await open(sourceID);
+  await source.send("one", { queuedID: randomUUID().toUpperCase(), submissionID: randomUUID().toUpperCase() });
+  const { messages } = await source.send("two");
+  // Each whole reply offers the fork.
+  assert.deepEqual(messages.map(({ role, canFork }) => [role, canFork]),
+    [["user", false], ["assistant", true], ["user", false], ["assistant", true]]);
+
+  const forkID = randomUUID().toUpperCase();
+  assert.deepEqual(await source.fork(messages[1].id, forkID), { type: "forked", threadID: forkID });
+  // The fork holds the history through the reply, and names the agent's session that holds that turn.
+  const point = { thread: sourceID, message: messages[1].id, session: "fake-session-1" };
+  assert.deepEqual(thread(forkID), { version: 1, agent: "codex", session: null, fork: point });
+  assert.deepEqual(records(forkID), records(sourceID).slice(0, 2)
+    .map(({ queuedID, submissionID, ...record }) => ({ ...record, thread: sourceID })));
+  assert.deepEqual(records(forkID).map(({ session, cursor }) => [session, cursor]),
+    [[undefined, undefined], ["fake-session-1", "mark-1"]]);
+
+  // The source goes on before the fork's first turn; the agent cuts its session before that later turn.
+  await source.send("three");
+  const child = await open(forkID, { forkMessageID: messages[1].id });
+  assert.deepEqual(child.ready.messages.map(({ id, role, text, canFork }) => [id, role, text, canFork]),
+    messages.slice(0, 2).map(({ id, role, text, canFork }) => [id, role, text, canFork]));
+  assert.equal(child.ready.messages[0].submissionID, undefined);
+  const first = await child.send("which-session");
+  const copy = `fork of ${JSON.stringify({ session: "fake-session-1", cursor: "mark-1", latest: false, next: "mark-2" })}`;
+  assert.equal(first.error, undefined);
+  assert.deepEqual(first.messages.slice(2).map(({ role, text, handoffs }) => [role, text, handoffs]),
+    [["user", "which-session", undefined], ["assistant", copy, undefined]]);
+  assert.deepEqual(thread(forkID), { version: 1, agent: "codex", session: copy });
+  assert.deepEqual([records(forkID).at(-1).session, records(forkID).at(-1).thread], [copy, undefined]);
+
+  // A fork of the fork: an inherited reply is still held by the first thread's session, the fork's own by its copy.
+  const inherited = randomUUID().toUpperCase();
+  assert.deepEqual(await child.fork(messages[1].id, inherited), { type: "forked", threadID: inherited });
+  assert.deepEqual(thread(inherited).fork, point);
+  assert.deepEqual(records(inherited), records(forkID).slice(0, 2));
+  const own = randomUUID().toUpperCase();
+  await child.fork(first.messages.at(-1).id, own);
+  assert.deepEqual(thread(own).fork, { thread: forkID, message: first.messages.at(-1).id, session: copy });
+  assert.deepEqual(records(own).map(({ thread: from }) => from), [sourceID, sourceID, forkID, forkID]);
+
+  // The fork reopens on its own session.
+  child.worker.close();
+  await child.worker.exited;
+  const reopened = await open(forkID, { forkMessageID: messages[1].id });
+  assert.equal((await reopened.send("again")).messages.at(-1).text,
+    `gpt-forks | auto | high | ${copy} | images=0 | tncode | loopback | again`);
+});
+
+test("a fork whose agent cannot copy the session starts a new one with the copied history, as T3 Code's portable fork", async (t) => {
+  const { open, thread } = forkFixture(t, "gpt-test");
+  const sourceID = randomUUID().toUpperCase();
+  const source = await open(sourceID);
+  await source.send("which-session first question");
+  const { messages } = await source.send("which-session second question");
+  const forkID = randomUUID().toUpperCase();
+  assert.deepEqual(await source.fork(messages[1].id, forkID), { type: "forked", threadID: forkID });
+
+  const child = await open(forkID, { forkMessageID: messages[1].id });
+  const first = await child.send("carry on");
+  assert.equal(first.error, undefined);
+  const prompt = first.messages.at(-1).text;
+  assert.ok(prompt.startsWith("gpt-test | auto | high | new | images=0 | tncode | loopback | " +
+    `Context handoff (full_thread_summary):\nProvider context handoff. Thread: ${forkID}. `), prompt);
+  assert.ok(prompt.endsWith(`\n\n[Historical user; user_message; thread=${forkID}; item=1; status=completed]\n` +
+    "which-session first question\n\n" +
+    `[Historical assistant; assistant_message; thread=${forkID}; item=2; status=completed]\nfake-session-1\n\n` +
+    "User message:\ncarry on"), prompt);
+  assert.ok(!prompt.includes("second question"));
+  // The transcript keeps the user's words, with the handoff on the fork's first message.
+  assert.deepEqual(first.messages.slice(2).map(({ role, text, handoffs }) => [role, text, handoffs]), [
+    ["user", "carry on", [{ provider: "codex", model: "gpt-test", fromModel: "gpt-test" }]], ["assistant", prompt, undefined],
+  ]);
+  assert.equal(thread(forkID).fork, undefined);
+  // The history went along once.
+  assert.ok(!(await child.send("and then")).messages.at(-1).text.includes("Context handoff"));
+});
+
+test("a fork's history stays owed until a turn takes it, and a fresh context takes none", async (t) => {
+  const { open, thread } = forkFixture(t, "gpt-forks-broken");
+  const source = await open(randomUUID().toUpperCase());
+  const { messages } = await source.send("which-session first question");
+  const reply = messages[1].id;
+  const carried = (finished) => finished.messages.at(-1).text.includes("Context handoff (full_thread_summary):\n");
+
+  // A turn the agent never answered, then the worker closing, leave the history for the next turn.
+  const failedID = randomUUID().toUpperCase();
+  await source.fork(reply, failedID);
+  const failed = await open(failedID, { forkMessageID: reply });
+  assert.equal((await failed.send("fail now")).error, "The agent failed on purpose.");
+  assert.equal(thread(failedID).fork.message, reply);
+  failed.worker.close();
+  await failed.worker.exited;
+  const retried = await open(failedID, { forkMessageID: reply });
+  assert.ok(carried(await retried.send("carry on")));
+  assert.equal(thread(failedID).fork, undefined);
+  assert.ok(!carried(await retried.send("and then")));
+
+  // The agent's own command leaves it for the message after it.
+  const commandID = randomUUID().toUpperCase();
+  await source.fork(reply, commandID);
+  const command = await open(commandID, { forkMessageID: reply });
+  await command.send("/compact");
+  assert.equal(thread(commandID).fork.message, reply);
+  assert.ok(carried(await command.send("carry on")));
+  assert.equal(thread(commandID).fork, undefined);
+
+  // A fork that starts over takes nothing from its source.
+  const freshID = randomUUID().toUpperCase();
+  await source.fork(reply, freshID);
+  const fresh = await open(freshID, { forkMessageID: reply });
+  const started = await fresh.send("start over", { freshContext: true });
+  assert.ok(!carried(started));
+  assert.equal(thread(freshID).fork, undefined);
+  assert.ok(!carried(await fresh.send("and then")));
+});
+
+test("a fork needs a whole reply, an idle thread and an empty folder of its own", async (t) => {
+  const { home, open, folder } = forkFixture(t, "gpt-forks-refused");
+  const sourceID = randomUUID().toUpperCase();
+  const source = await open(sourceID);
+  const { messages } = await source.send("one");
+  const refusal = async (messageID, forkID) => (await source.fork(messageID, forkID)).error;
+  assert.equal(await refusal(messages[0].id), "Choose a completed response to fork from.");
+  assert.equal(await refusal("missing"), "Choose a completed response to fork from.");
+  assert.equal(await refusal(messages[1].id, sourceID), "Choose a new conversation for the fork.");
+  // A folder that already holds a thread keeps it.
+  const taken = randomUUID().toUpperCase();
+  assert.equal(await refusal(messages[1].id, taken), undefined);
+  assert.equal(await refusal(messages[1].id, taken), "Could not save the fork history. Try again.");
+
+  const turnID = randomUUID().toUpperCase();
+  source.worker.send({ type: "prompt", turnID, text: "wait forever" });
+  await source.worker.next((event) => event.type === "partial" && event.text === "partial reply");
+  const during = randomUUID().toUpperCase();
+  assert.equal(await refusal(messages[1].id, during), "Wait for the current turn to finish before forking.");
+  assert.deepEqual(existsSync(join(folder(during), agentMessagesFile)), false);
+  source.worker.send({ type: "cancel", turnID });
+  const stopped = await source.worker.next((event) => event.type === "finished");
+  // An interrupted reply is not a place to fork from.
+  assert.deepEqual([stopped.messages.at(-1).incompleteReply, stopped.messages.at(-1).canFork], ["interrupted", false]);
+  assert.equal(await refusal(stopped.messages.at(-1).id), "Choose a completed response to fork from.");
+
+  // A fork opens only on the history it was made with.
+  const child = startWorker(t, home);
+  child.send(openCommand(home, taken, { forkMessageID: stopped.messages.at(-1).id }));
+  assert.equal((await child.next((event) => event.type === "fatal")).error, "The fork history is missing.");
+});

@@ -276,6 +276,11 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
       if (params.threadId === "thread-busy") return fail(-32600, "thread thread-busy already has an active writer");
       if (params.threadId === "thread-gone") return fail(-32600, "no rollout found for thread id thread-gone");
       return reply({ thread: { id: params.threadId }, model: params.model });
+    // Codex copies a thread it reads from disk into a new one.
+    case "thread/fork":
+      if (archived) return fail(-32600, `session ${params.threadId} is archived; run codex unarchive first`);
+      if (params.threadId === "thread-gone") return fail(-32600, "no rollout found for thread id thread-gone");
+      return reply({ thread: { id: `${params.threadId}-fork` }, model: params.model });
     case "turn/start": {
       const turnId = `turn-${++turns}`;
       activeTurn = turnId;

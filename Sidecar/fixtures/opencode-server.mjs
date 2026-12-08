@@ -300,6 +300,20 @@ const server = createServer(async (request, response) => {
     if (input.permissions) session.permissions = input.permissions;
     return send(response, 204);
   }
+  // A copy of the session's history: all of it, or what came before one of its prompts.
+  if (request.method === "POST" && rest === "fork") {
+    if (input?.before && !session.prompts?.includes(input.before)) {
+      return send(response, 404, { _tag: "MessageNotFoundError", message: "Message not found" });
+    }
+    const id = `ses_fake_${++counter}`;
+    const copy = { id, agent: session.agent, model: session.model, permissions: session.permissions, location: session.location };
+    sessions.set(id, copy);
+    return send(response, 200, { data: sessionInfo(copy) });
+  }
+  if (request.method === "POST" && rest === "move") {
+    session.location = { directory: input.directory };
+    return send(response, 204);
+  }
   if (request.method === "POST" && rest === "agent") {
     session.agent = input.agent;
     return send(response, 204);
@@ -371,6 +385,7 @@ const server = createServer(async (request, response) => {
   }
   if (request.method === "POST" && rest === "prompt") {
     const inboxID = input.id;
+    (session.prompts ??= []).push(inboxID);
     send(response, 200, { data: { id: inboxID } });
     emit("session.inbox.enqueued", { sessionID: session.id, inboxID, item: { type: "user", delivery: input.delivery ?? "queue",
       payload: { text: input.text } } });

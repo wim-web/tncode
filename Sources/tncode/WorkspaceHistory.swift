@@ -22,6 +22,8 @@ enum WorkspaceHistory {
 
     /// tncode's own history of a Codex, Claude or GitHub Copilot thread (agent-transcript.mjs).
     static let agentMessagesFile = "messages.ndjson"
+    /// The agent of that thread and the agent's session that continues it.
+    static let agentThreadFile = "agent-thread.json"
 
     /// The thread's Pi session file, or with `named` that file of its history folder.
     static func open(in rootFD: Int32, projectID: UUID, threadID: UUID, named: String? = nil) throws -> FileHandle? {

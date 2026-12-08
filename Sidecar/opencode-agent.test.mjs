@@ -519,6 +519,59 @@ test("a saved session reopens on the same server and refuses what it asked befor
   assert.equal(seen.saved.length, 1);
 });
 
+test("a fork's session is OpenCode's copy of the source session before the turn after the fork's, in the thread's folder", async (t) => {
+  const server = await externalServer(t);
+  const runtime = { env: { HOME: server.root, PATH: "/usr/bin:/bin" }, serverUrl: server.url, serverPassword: "pw" };
+  const sourceHost = fakeHost();
+  const source = await openOpenCode(t, server, { runtime, host: sourceHost.host });
+  const first = await turn(source, "one");
+  const second = await turn(source, "two");
+  const [id] = sourceHost.seen.saved;
+  // Each turn names its prompt, a message of the session; a compaction names none.
+  const prompts = server.requests("POST", `/api/session/${id}/prompt`).map(({ body }) => body.id);
+  assert.deepEqual([first.cursor, second.cursor], prompts);
+  assert.equal((await turn(source, "/compact")).cursor, undefined);
+
+  const elsewhere = join(server.root, "elsewhere");
+  mkdirSync(elsewhere);
+  const { seen, host } = fakeHost();
+  const agent = await openOpenCode(t, server, { runtime, host, cwd: elsewhere, permission: "fullAccess" });
+  // A turn the session has gone on from is cut before the prompt after it; without that prompt OpenCode is not asked.
+  assert.equal(await agent.fork({ session: id, cursor: prompts[0], latest: false }), false);
+  assert.equal(server.requests("POST", `/api/session/${id}/fork`).length, 0);
+  assert.equal(await agent.fork({ session: id, cursor: prompts[0], latest: false, next: prompts[1] }), true);
+  assert.deepEqual(server.requests("POST", `/api/session/${id}/fork`).map(({ body }) => body), [{ before: prompts[1] }]);
+  const [copy] = seen.saved;
+  assert.notEqual(copy, id);
+  assert.deepEqual(server.requests("POST", `/api/session/${copy}/move`).map(({ body }) => body), [{ directory: elsewhere }]);
+  assert.equal(agent.lostSession, false);
+  // The fork's turns run in the copy, with the thread's own settings, and the copy is made once.
+  await turn(agent, "next");
+  assert.equal(server.requests("POST", "/api/session").length, 1);
+  assert.equal(server.requests("POST", `/api/session/${copy}/prompt`).length, 1);
+  assert.deepEqual(server.requests("PATCH", `/api/session/${copy}`).at(-1).body.permissions[0], { action: "*", resource: "*", effect: "allow" });
+  assert.equal(await agent.fork({ session: id, latest: true }), false);
+  assert.equal(server.requests("POST", `/api/session/${id}/fork`).length, 1);
+
+  // A turn that is still the session's last takes the whole session, which stays in a folder it is already in.
+  const wholeHost = fakeHost();
+  const whole = await openOpenCode(t, server, { runtime, host: wholeHost.host });
+  assert.equal(await whole.fork({ session: id, latest: true }), true);
+  assert.deepEqual(server.requests("POST", `/api/session/${id}/fork`).at(-1).body, {});
+  assert.equal(server.requests("POST", `/api/session/${wholeHost.seen.saved[0]}/move`).length, 0);
+
+  // A session or a prompt OpenCode no longer has leaves the fork to start a new session, which the worker gives the
+  // history.
+  const lostHost = fakeHost();
+  const lost = await openOpenCode(t, server, { runtime, host: lostHost.host });
+  await assert.rejects(lost.fork({ session: "ses_gone", latest: true }));
+  await assert.rejects(lost.fork({ session: id, latest: false, next: "msg_unknown" }));
+  assert.deepEqual(lostHost.seen.saved, []);
+  await turn(lost, "next");
+  assert.equal(server.requests("POST", "/api/session").length, 2);
+  assert.equal(lostHost.seen.saved.length, 1);
+});
+
 test("closing stops the server, and a server that stops ends the turn", async (t) => {
   const fake = fakeOpenCode(t);
   const agent = await openOpenCode(t, fake);
