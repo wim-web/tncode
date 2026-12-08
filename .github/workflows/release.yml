@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+    permissions:
+      contents: read
+
+  # The release notes list commits since the previous release for the app to show before downloading.
+  release:
+    name: Publish the app
+    needs: verify
+    runs-on: macos-26
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: Sidecar/package-lock.json
+
+      - name: Build the app
+        run: ./scripts/build-app.sh dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/tncode.app/Contents/Info.plist)
+          tag="v$version"
+          ditto -c -k --sequesterRsrc --keepParent dist/tncode.app tncode.zip
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" tncode.zip --clobber
+            exit 0
+          fi
+          previous=$(gh release list --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName // ""')
+          range=HEAD~1..HEAD
+          if [ -n "$previous" ] && git merge-base --is-ancestor "${previous##*-}" HEAD 2>/dev/null; then
+            range="${previous##*-}..HEAD"
+          fi
+          git log --format='- %s' "$range" > notes.md
+          gh release create "$tag" tncode.zip --target "$GITHUB_SHA" --title "$version" --notes-file notes.md
