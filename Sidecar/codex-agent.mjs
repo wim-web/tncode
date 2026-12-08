@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
-import { AgentError, agentEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
+import { AgentError, agentEnvironment, expandHome, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
 import { tokenCount } from "./context-usage.mjs";
 import { JsonRpcProcess } from "./json-rpc.mjs";
 import { createCodexSubagents } from "./provider-subagents.mjs";
@@ -54,10 +54,6 @@ export function turnPermissions(permission) {
       };
   }
   throw new Error("This thread has unknown permissions.");
-}
-
-function expandHome(path, env) {
-  return path === "~" || path.startsWith("~/") ? join(env.HOME || homedir(), path.slice(1)) : path;
 }
 
 function findCodex({ binaryPath, cwd, env }) {
