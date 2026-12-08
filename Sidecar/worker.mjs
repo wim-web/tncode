@@ -8,6 +8,7 @@ import { commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { createContextUsageReporter, piCompaction, piContextUsage, piLiveContextUsage } from "./context-usage.mjs";
 import { reviewGuidePrompt, reviewGuideReply } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt } from "./pull-request-content.mjs";
+import { threadTitlePrompt, threadTitleReply } from "./thread-title.mjs";
 import { createExtensionUI } from "./extension-ui.mjs";
 import { applyExtensionFlags, piLaunchOptions } from "./launch-args.mjs";
 import { connectMcpTools } from "./mcp-bridge.mjs";
@@ -547,11 +548,13 @@ async function generateTextResponse(command) {
   const { config, patch, style } = command;
   const guide = command.type === "generateReviewGuide";
   const pullRequest = command.type === "generatePullRequestContent";
+  const title = command.type === "generateThreadTitle";
   textRequest = new AbortController();
   const runtime = await modelRuntime(config);
   const model = configuredModel(runtime, config);
   if (!await prepareCredential()) throw new Error(savedLogin ? savedLoginError : "Save an API key for this model in Settings.");
-  const prompt = guide ? reviewGuidePrompt(command) : pullRequest ? pullRequestContentPrompt(command) : commitPrompt(command);
+  const prompt = title ? threadTitlePrompt(command, redact)
+    : guide ? reviewGuidePrompt(command) : pullRequest ? pullRequestContentPrompt(command) : commitPrompt(command);
   if (pullRequest) {
     if (redact(prompt.content) !== prompt.content) throw new Error(savedLogin
       ? "The pull request changes contain a saved Pi login token." : "The pull request changes contain the configured API key.");
@@ -559,7 +562,7 @@ async function generateTextResponse(command) {
     if (redact(command.context) !== command.context || redact(prompt.systemPrompt) !== prompt.systemPrompt) {
       throw new Error("The review guide input contains a configured credential.");
     }
-  } else {
+  } else if (!title) {
     if (redact(patch) !== patch) throw new Error(savedLogin
       ? "The selected changes contain a saved Pi login token." : "The selected changes contain the configured API key.");
     if ((style === "custom" && redact(prompt.guidance) !== prompt.guidance) || redact(prompt.examples) !== prompt.examples) {
@@ -587,6 +590,13 @@ async function generateTextResponse(command) {
     if (reply.stopReason === "aborted") throw new Error("Pull request description generation was interrupted or timed out.");
     if (reply.stopReason !== "stop") throw new Error(reply.errorMessage || "Pull request description generation did not finish. Try again.");
     emit({ type: "pullRequestContent", ...formatPullRequestContent(messageText(reply)) });
+    return;
+  }
+  if (title) {
+    if (reply.stopReason !== "stop") throw new Error("Thread title generation did not finish.");
+    const text = threadTitleReply(messageText(reply));
+    if (redact(text) !== text) throw new Error("The thread title contains a configured credential.");
+    emit({ type: "threadTitle", text });
     return;
   }
   if (reply.stopReason === "aborted") throw new Error("Commit message generation was interrupted or timed out.");
@@ -1062,7 +1072,7 @@ input.on("line", (line) => {
       if (command.error) pending.reject(new Error("Keychain is unavailable"));
       else pending.resolve(command.key ?? command.exists);
     }
-  } else if (["open", "generateCommitMessage", "generateReviewGuide", "generatePullRequestContent"].includes(command.type)
+  } else if (["open", "generateCommitMessage", "generateReviewGuide", "generatePullRequestContent", "generateThreadTitle"].includes(command.type)
              && !initializing) {
     initializing = true;
     const run = command.type === "open" ? open : generateTextResponse;

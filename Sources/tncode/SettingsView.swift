@@ -664,7 +664,8 @@ struct SettingsView: View {
             return true
         }
         // Fields that save when they lose focus, like T3 Code's draft inputs, save on Return too.
-        if case .anchor(let anchor) = focus, [.addProjectStartsIn, .customSearchURL, .endpoint, .contextWindow].contains(anchor),
+        if case .anchor(let anchor) = focus,
+           [.addProjectStartsIn, .customSearchURL, .endpoint, .contextWindow, .threadTitleInterval].contains(anchor),
            editor?.isFieldEditor == true, key == kVK_Return || key == kVK_ANSI_KeypadEnter {
             if !event.isARepeat { focus = .heading }
             return true

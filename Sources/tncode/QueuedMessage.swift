@@ -5,6 +5,7 @@ struct QueuedMessage: Codable, Equatable, Identifiable {
     var text: String
     var attachments: [ComposerAttachment]?
     var skipCompaction: Bool?
+    var isTerminalReport: Bool?
 }
 
 enum PiInputMode: String, Decodable {

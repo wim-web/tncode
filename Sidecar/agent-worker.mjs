@@ -12,6 +12,7 @@ import { forkBoundary, forkPoint, openAgentTranscript, writeFork } from "./agent
 import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt, pullRequestContentSchema } from "./pull-request-content.mjs";
+import { threadTitlePrompt, threadTitleReply, threadTitleSchema } from "./thread-title.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
 import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
@@ -140,7 +141,7 @@ let mcpServer;
 let pullRequests;
 let delegation;
 let automations;
-let commitRequest;
+let textRequest;
 
 function currentTurn() {
   return active?.cancelled ? undefined : active?.id;
@@ -461,24 +462,40 @@ function chosenModelOptions(config) {
   return Object.fromEntries(Object.entries(options).filter(([, value]) => ["string", "boolean"].includes(typeof value)));
 }
 
-// T3 Code's `DEFAULT_TEXT_GENERATION_REASONING_EFFORT`: commit messages run cheaper than conversations.
-const defaultCommitEffort = "low";
+const textGenerators = {
+  generateCommitMessage: {
+    prompt: commitPrompt, schema: commitMessageSchema,
+    result: (text, { style }) => ({ type: "commitMessage", text: formatCommitMessage(text, style) }),
+  },
+  generateReviewGuide: {
+    prompt: reviewGuidePrompt, schema: reviewGuideSchema, effort: "medium", promptOnly: true,
+    result: (text) => ({ type: "reviewGuide", text: reviewGuideReply(text) }),
+  },
+  generatePullRequestContent: {
+    prompt: pullRequestContentPrompt, schema: pullRequestContentSchema,
+    result: (text) => ({ type: "pullRequestContent", ...formatPullRequestContent(text) }),
+  },
+  generateThreadTitle: {
+    prompt: threadTitlePrompt, schema: threadTitleSchema, promptOnly: true,
+    result: (text) => ({ type: "threadTitle", text: threadTitleReply(text) }),
+  },
+};
 
-/** A commit message from the agent's own CLI, without a session or tools (agent-text.mjs). */
 async function generateTextResponse(command) {
-  const { config, style, runtime } = command;
-  const guide = command.type === "generateReviewGuide";
-  const pullRequest = command.type === "generatePullRequestContent";
+  const { config, runtime } = command;
   if (!agentProviderKind(config?.provider) || typeof config.model !== "string" || !config.model.trim()) {
     throw new Error("Choose a provider and a model in Settings.");
   }
-  commitRequest = new AbortController();
-  const { systemPrompt, content } = guide ? reviewGuidePrompt(command)
-    : pullRequest ? pullRequestContentPrompt(command) : commitPrompt(command);
+  if (command.type === "generateThreadTitle" && config.provider === "copilot") {
+    throw new Error("GitHub Copilot cannot generate a thread title.");
+  }
+  const generator = textGenerators[command.type];
+  textRequest = new AbortController();
+  const { systemPrompt, content } = generator.prompt(command);
   const text = await generateText({
     provider: config.provider,
     model: config.model.trim(),
-    effort: typeof config.thinkingLevel === "string" ? config.thinkingLevel : (guide ? "medium" : defaultCommitEffort),
+    effort: typeof config.thinkingLevel === "string" ? config.thinkingLevel : (generator.effort ?? "low"),
     modelOptions: chosenModelOptions(config),
     interactionMode: command.interactionMode,
     runtime: {
@@ -490,13 +507,11 @@ async function generateTextResponse(command) {
     cwd: process.cwd(),
     systemPrompt,
     prompt: content,
-    schema: guide ? reviewGuideSchema : pullRequest ? pullRequestContentSchema : commitMessageSchema,
-    promptOnly: guide,
-    signal: commitRequest.signal,
+    schema: generator.schema,
+    promptOnly: generator.promptOnly,
+    signal: textRequest.signal,
   });
-  emit(guide ? { type: "reviewGuide", text: reviewGuideReply(text) }
-    : pullRequest ? { type: "pullRequestContent", ...formatPullRequestContent(text) }
-    : { type: "commitMessage", text: formatCommitMessage(text, style) });
+  emit(generator.result(text, command));
 }
 
 /**
@@ -780,6 +795,7 @@ input.on("line", (line) => {
     case "generateCommitMessage":
     case "generateReviewGuide":
     case "generatePullRequestContent":
+    case "generateThreadTitle":
       if (initializing) return;
       initializing = true;
       void (command.type === "open" ? open : generateTextResponse)(command).catch((error) => {
@@ -838,7 +854,7 @@ process.stdout.on("error", () => input.close());
 input.on("close", () => {
   connected = false;
   closeOutput();
-  commitRequest?.abort();
+  textRequest?.abort();
   stopActive();
   mcpServer?.close();
   void agent?.close().catch(() => {}).finally(() => process.exit());

@@ -91,6 +91,9 @@ enum SettingsAnchor: String {
     case archive
     case snoozeOptions = "snooze-options"
     case responseStreaming = "response-streaming"
+    case automaticThreadTitles = "automatic-thread-titles"
+    case threadTitleInterval = "thread-title-interval"
+    case threadTitleModel = "thread-title-model"
     case proactivePullRequestPanels = "proactive-pull-request-panels"
     case autoSettleOnMerge = "auto-settle-merged-threads"
     case autoSettleInactivity = "auto-settle-inactive-threads"
@@ -132,6 +135,13 @@ enum SettingsAnchor: String {
     case licenses = "licenses-search"
     case welcomePage = "welcome-page"
     case keybindings
+
+    var requiresAllProjects: Bool {
+        switch self {
+        case .automaticThreadTitles, .threadTitleInterval, .threadTitleModel: true
+        default: false
+        }
+    }
 }
 
 enum SettingsDeepLink: Equatable {
@@ -255,8 +265,9 @@ final class SettingsRequest: ObservableObject, Identifiable {
     }
 
     func navigate(to page: SettingsPage, anchor: SettingsAnchor?, projectID: UUID?, keybinding: KeybindingCommand? = nil) {
+        let scope = anchor?.requiresAllProjects == true ? nil : projectID ?? destination.projectID
         destination = Destination(navigationID: UUID(), page: page, anchor: anchor,
-                                  projectID: projectID ?? destination.projectID, keybinding: keybinding)
+                                  projectID: scope, keybinding: keybinding)
     }
 
     /// The scope sentence's project menu: a project, or nil for All projects.
@@ -431,6 +442,12 @@ struct SettingsSearch {
               keywords: "snooze presets times later tonight tomorrow next week remind"),
         .init(page: .threads, anchor: .responseStreaming, title: "Response streaming",
               keywords: "text generation reply answer stream paragraphs live typing wait full response turn"),
+        .init(page: .threads, anchor: .automaticThreadTitles, title: "Automatic thread titles",
+              keywords: "name rename generated text generation first message"),
+        .init(page: .threads, anchor: .threadTitleInterval, title: "Thread title update interval",
+              keywords: "automatic thread titles frequency regenerate every message"),
+        .init(page: .threads, anchor: .threadTitleModel, title: "Thread title model",
+              keywords: "automatic thread titles generation provider account separate inherit"),
         .init(page: .browser, title: "Browser", keywords: "web preview browsing"),
         .init(page: .browser, anchor: .searchEngine, title: "Search engine",
               keywords: "address bar duckduckgo google bing brave kagi ecosia custom url"),

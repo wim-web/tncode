@@ -648,3 +648,14 @@ test("text generation runs a session that may use no tools and removes it", asyn
   assert.equal(fake.requests("DELETE", /^\/api\/session\//).length, 1);
   await until(() => !alive(fake.starts()[0].pid));
 });
+
+test("prompt-only generation denies every OpenCode tool", async (t) => {
+  const fake = fakeOpenCode(t);
+  await generateOpenCodeText({
+    model: "opencode/seaglass-alpha-free", runtime: fake.runtime, cwd: fake.cwd,
+    systemPrompt: "Write a thread title.", prompt: "conversation", promptOnly: true,
+  });
+  const [created] = fake.requests("POST", "/api/session");
+  assert.deepEqual(created.body.permissions, [{ action: "*", resource: "*", effect: "deny" }]);
+  assert.equal(fake.requests("DELETE", /^\/api\/session\//).length, 1);
+});

@@ -108,6 +108,14 @@ final class WorkspaceModel: ObservableObject {
         let threadID: UUID
     }
 
+    private struct ThreadTitleRequest {
+        let id: UUID
+        let originalTitle: String
+        let model: ModelSettings
+        let runtimePreferences: AgentRuntime
+        let task: Task<Void, Never>
+    }
+
     /// A turn left running when its thread was switched away from. Pi finishes it on its own; opening the
     /// thread again before then picks the turn up where it is.
     private final class ParkedTurn {
@@ -852,6 +860,7 @@ final class WorkspaceModel: ObservableObject {
     private var connectedPermission: ToolPermission?
     /// The thread `process` was opened for.
     private var connectedThread: ThreadKey?
+    private var threadTitleRequests: [ThreadKey: ThreadTitleRequest] = [:]
     /// Turns that keep running in Pi after their thread was left, by thread.
     private var parkedTurns: [UUID: ParkedTurn] = [:]
     /// Idle agents kept for their background work after their thread was left, by thread.
@@ -968,6 +977,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     deinit {
+        for request in threadTitleRequests.values { request.task.cancel() }
         for job in delegationJobs.values { job.cancel() }
         for timer in delegationStopTimers.values { timer.cancel() }
         automationLoop?.cancel()
@@ -1073,6 +1083,7 @@ final class WorkspaceModel: ObservableObject {
         workspace.modelSettings(for: thread, in: project, selectable: selectableModel)
     }
 
+    var threadTitleSettings: ThreadTitleSettings { workspace.threadTitles ?? .init() }
     var commitWritingSettings: CommitWritingSettings { workspace.commitWriting ?? CommitWritingSettings() }
     var pullRequestGuideSettings: PullRequestGuideSettings { workspace.pullRequestGuide ?? PullRequestGuideSettings() }
     private var agentGuideRuns: [GitHubPullRequestReference: Task<Void, Never>] = [:]
@@ -1509,6 +1520,7 @@ final class WorkspaceModel: ObservableObject {
     @discardableResult
     func terminate() -> Bool {
         guard savePendingEditsForQuit() else { return false }
+        cancelThreadTitleRequests()
         for job in delegationJobs.values { job.cancel() }
         for timer in delegationStopTimers.values { timer.cancel() }
         for (_, call) in delegationCalls { call.1.cancel() }
@@ -1590,6 +1602,7 @@ final class WorkspaceModel: ObservableObject {
         updated.removeAutomationsOfMissingThreads()
         updated.pinNewThreadModels(leaving: workspace)
         try store.save(updated)
+        if updated.threadTitles != workspace.threadTitles { cancelThreadTitleRequests() }
         composerSave?.cancel()
         composerSave = nil
         composerDirty = false
@@ -1612,6 +1625,7 @@ final class WorkspaceModel: ObservableObject {
             failedStartupDraftProject = nil
         }
         workspace = updated
+        cancelInvalidThreadTitleRequests()
         if previousThreadID != conversation?.id {
             for session in Array(sideChatSessions.values) where session.scope.parentID == previousThreadID {
                 releaseSideChat(session)
@@ -3349,7 +3363,10 @@ final class WorkspaceModel: ObservableObject {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, let p = workspace.projects.firstIndex(where: { $0.id == projectID }),
               let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == id }) else { return }
-        save(failure: String(localized: "Failed to rename thread")) { $0.projects[p].conversations[t].title = title }
+        save(failure: String(localized: "Failed to rename thread")) {
+            $0.projects[p].conversations[t].title = title
+            $0.projects[p].conversations[t].titleHistory = .manual
+        }
     }
 
     func canChangeArchive(for id: UUID) -> Bool {
@@ -3940,12 +3957,10 @@ final class WorkspaceModel: ObservableObject {
     func removeClaudeAccount(_ provider: Provider) throws {
         guard provider.isNamedClaudeAccount, var preferences = workspace.providers,
               preferences[provider.rawValue] != nil else { return }
-        let used = workspace.model.provider == provider
-            || workspace.commitWriting?.writerModel?.provider == provider
-            || workspace.pullRequestGuide?.model?.provider == provider
+        let used = defaultModelUses(provider)
             || workspace.delegatedTasks?.contains(where: { $0.model.provider == provider }) == true
             || workspace.projects.contains { project in
-                project.modelOverride?.provider == provider || project.conversations.contains {
+                project.conversations.contains {
                     $0.modelSelection?.provider == provider || $0.historyModel?.provider == provider
                 }
             }
@@ -4053,10 +4068,11 @@ final class WorkspaceModel: ObservableObject {
     /// Every instance in Settings › Providers' order: the agents, then Pi's rows.
     var instanceOrder: [Provider] { workspace.agentProviders + piInstances }
 
-    /// The instances the default models use: for new threads, each project, commit messages and pull requests.
+    /// The providers used by default models, including those for text generation.
     private var defaultModelProviders: [Provider] {
         ([workspace.model] + workspace.projects.compactMap(\.modelOverride)
-            + [workspace.commitWriting?.writerModel, workspace.pullRequestGuide?.model].compactMap { $0 }).map(\.provider)
+            + [workspace.commitWriting?.writerModel, workspace.pullRequestGuide?.model,
+               threadTitleSettings.model].compactMap { $0 }).map(\.provider)
     }
 
     /// Whether a default model uses the instance, so Settings › Providers keeps its row.
@@ -4283,6 +4299,9 @@ final class WorkspaceModel: ObservableObject {
 
     /// A changed runtime applies to threads opened afterwards and to the next status check.
     private func agentRuntimeChanged(_ provider: Provider) {
+        for (key, request) in threadTitleRequests where request.model.provider == provider {
+            threadTitleRequests.removeValue(forKey: key)?.task.cancel()
+        }
         objectWillChange.send()
         agentStatuses[provider] = nil
         if workspace.preferences(for: provider).isEnabled { checkAgents() }
@@ -4865,6 +4884,21 @@ final class WorkspaceModel: ObservableObject {
         return try await runGitMutation(operation)
     }
 
+    func saveThreadTitleSettings(_ settings: ThreadTitleSettings) throws {
+        guard settings.interval >= 0 else {
+            throw WorkspaceError("Enter zero or a positive whole number.")
+        }
+        guard settings.model?.provider != .copilot else {
+            throw WorkspaceError("GitHub Copilot does not support automatic thread titles.")
+        }
+        var settings = settings
+        settings.model = try settings.model?.validated()
+        guard settings != threadTitleSettings else { return }
+        var updated = workspace
+        updated.threadTitles = settings == .init() ? nil : settings
+        try persist(updated)
+    }
+
     func saveCommitWritingSettings(_ settings: CommitWritingSettings) throws {
         var settings = settings
         settings.customInstructions = settings.customInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5012,6 +5046,95 @@ final class WorkspaceModel: ObservableObject {
         }
         try Task.checkCancellation()
         throw PullRequestGuideError.workerExited
+    }
+
+    private func cancelThreadTitleRequests() {
+        for request in threadTitleRequests.values { request.task.cancel() }
+        threadTitleRequests.removeAll()
+    }
+
+    private func cancelInvalidThreadTitleRequests() {
+        for (key, request) in threadTitleRequests where !isCurrentThreadTitleRequest(request, for: key) {
+            threadTitleRequests.removeValue(forKey: key)?.task.cancel()
+        }
+    }
+
+    private func isCurrentThreadTitleRequest(_ request: ThreadTitleRequest, for key: ThreadKey) -> Bool {
+        guard let state = pullRequestThread(key), state.thread.automaticTitleHistory != nil,
+              state.thread.title == request.originalTitle else { return false }
+        return threadTitleModel(for: state.thread, project: state.project) == request.model
+            && workspace.preferences(for: request.model.provider).agentRuntime == request.runtimePreferences
+    }
+
+    private func threadTitleModel(for thread: Conversation, project: Project) -> ModelSettings? {
+        let settings = threadTitleSettings
+        guard settings.enabled else { return nil }
+        var model = settings.model ?? modelSettings(for: thread, in: project)
+        if settings.model == nil {
+            model.thinkingLevel = nil
+            model.options = nil
+        }
+        guard model.provider != .copilot, workspace.preferences(for: model.provider).isEnabled else { return nil }
+        return try? model.validated()
+    }
+
+    private func recordThreadTitleMessages(in history: [ChatMessage], for key: ThreadKey?, panelSubmissionID: UUID? = nil) {
+        guard let key, let state = pullRequestThread(key) else { return }
+        var thread = state.thread
+        let update = thread.trackTitleMessages(in: history, settings: threadTitleSettings, panelSubmissionID: panelSubmissionID)
+        if case .unchanged = update { return }
+        guard (try? savePullRequestThread(key) { $0.titleHistory = thread.titleHistory }) != nil else { return }
+        requestThreadTitle(update, for: key)
+    }
+
+    private func requestThreadTitle(_ update: Conversation.TitleUpdate, for key: ThreadKey) {
+        guard case let .generate(context) = update, let state = pullRequestThread(key),
+              let model = threadTitleModel(for: state.thread, project: state.project) else { return }
+        threadTitleRequests.removeValue(forKey: key)?.task.cancel()
+        let id = UUID()
+        let runtime = agentRuntime(for: model.provider)
+        let runtimePreferences = workspace.preferences(for: model.provider).agentRuntime
+        let task = Task { [weak self] in
+            let title = try? await self?.generateThreadTitle(context, model: model, runtime: runtime)
+            guard let self, let request = self.threadTitleRequests[key], request.id == id else { return }
+            self.threadTitleRequests[key] = nil
+            guard !Task.isCancelled, let title, !title.isEmpty,
+                  self.isCurrentThreadTitleRequest(request, for: key) else { return }
+            try? self.savePullRequestThread(key) { $0.title = title }
+        }
+        threadTitleRequests[key] = .init(id: id, originalTitle: state.thread.title, model: model,
+                                         runtimePreferences: runtimePreferences, task: task)
+    }
+
+    private func generateThreadTitle(_ context: [String], model: ModelSettings, runtime: AgentRuntime?) async throws -> String? {
+        try Task.checkCancellation()
+        guard let store, !context.isEmpty else { return nil }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tncode-thread-title-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let worker = model.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", directory.path, nil)
+            : try makeProcess(store.config, directory.path, nil)
+        defer { worker.close() }
+        let (events, replies) = AsyncStream<PiEvent>.makeStream()
+        defer { replies.finish() }
+        worker.onEvent = { replies.yield($0) }
+        worker.onClose = { replies.finish() }
+        try worker.send(GenerateThreadTitle(config: model, messages: context, runtime: runtime))
+        for await event in events {
+            try Task.checkCancellation()
+            switch event {
+            case let .credential(id, read):
+                try replyToCredential(id, read: read, account: model.account, worker: worker)
+            case let .threadTitle(title):
+                return title
+            case .fatal:
+                return nil
+            default:
+                break
+            }
+        }
+        return nil
     }
 
     func generateCommitMessage(_ context: GitWorkspace.CommitContext, writing: CommitWritingSettings,
@@ -5209,7 +5332,7 @@ final class WorkspaceModel: ObservableObject {
     /// it waits with them. A thread that is not open gets it in the background, as its queue is sent wherever the
     /// user is.
     func sendTerminalReport(_ text: String, to threadID: UUID) {
-        let item = QueuedMessage(text: text)
+        let item = QueuedMessage(text: text, isTerminalReport: true)
         if conversation?.id == threadID {
             guard canUseQueue else { return }
             let first = queuedMessages.isEmpty
@@ -6215,7 +6338,7 @@ final class WorkspaceModel: ObservableObject {
         // Turn events need a turn, and the agent has none until something takes it over.
         case .ready, .partial, .activity, .toolApproval, .toolApprovalEnded, .agentQuestion, .agentQuestionEnded,
              .agentQuestionRejected, .inputMode, .queueRejected, .finished, .sentAttachment, .compactionSkipped, .forked,
-             .commitMessage, .reviewGuide, .pullRequestContent, .extensionStatus, .agentStatus, .statusDone:
+             .commitMessage, .reviewGuide, .pullRequestContent, .threadTitle, .extensionStatus, .agentStatus, .statusDone:
             break
         }
         if lingeringAgents[id] === agent, !hasBackgroundWork(id) { closeLingeringAgent(id) }
@@ -6294,6 +6417,7 @@ final class WorkspaceModel: ObservableObject {
         case let .modelCatalog(catalog, levels):
             applyPiCatalog(catalog, levels)
         case let .ready(history, supportsImages, _):
+            recordThreadTitleMessages(in: history, for: turn.thread)
             if delegationBackgroundStarts.remove(id) != nil {
                 deliverParkedDelegation(turn, history: history, supportsImages: supportsImages)
             } else if let queuedID = queueBackgroundStarts.removeValue(forKey: id) {
@@ -6320,6 +6444,7 @@ final class WorkspaceModel: ObservableObject {
         case let .pullRequestToolCancelled(cancellation):
             cancelPullRequestTool(cancellation, threadID: id)
         case let .history(history):
+            recordThreadTitleMessages(in: history, for: turn.thread, panelSubmissionID: turn.turnID)
             reconcileDelegationDelivery(history, thread: turn.thread)
             reconcilePullRequestWakes(history, thread: turn.thread)
             turn.messages = history
@@ -6404,6 +6529,7 @@ final class WorkspaceModel: ObservableObject {
             }
         case let .finished(turnID, history, error, _):
             guard turnID == turn.turnID else { return }
+            recordThreadTitleMessages(in: history, for: turn.thread, panelSubmissionID: turnID)
             let completed = turn.phase == .running
             let recorded = Set(history.compactMap(\.queuedID))
             var undelivered = turn.queueDelivery.inFlight.subtracting(recorded)
@@ -6424,7 +6550,7 @@ final class WorkspaceModel: ObservableObject {
             endParkedTurn(id, error: error)
         case .resumeCompactionDismissed:
             dismissResumeCompaction(for: turn.model?.provider)
-        case .sentAttachment, .forked, .commitMessage, .reviewGuide, .pullRequestContent,
+        case .sentAttachment, .forked, .commitMessage, .reviewGuide, .pullRequestContent, .threadTitle,
              .extensionStatus, .agentStatus, .statusDone:
             break
         }
@@ -6570,20 +6696,24 @@ final class WorkspaceModel: ObservableObject {
     @discardableResult
     private func confirmWorktreePrompt(in history: [ChatMessage]) -> Bool {
         guard let conversation, let launch = conversation.worktreeLaunch else { return false }
-        let accepted = if conversation.composerAttachments != nil, let id = launch.id {
-            history.contains { $0.role == .user && $0.submissionID == id }
+        let recorded = if conversation.composerAttachments != nil, let id = launch.id {
+            history.first { $0.role == .user && $0.submissionID == id }
         } else {
-            history.first(where: { $0.role == .user })?.text == launch.prompt
+            history.first { $0.role == .user }.flatMap { $0.text == launch.prompt ? $0 : nil }
         }
-        guard accepted else { return false }
+        guard let recorded else { return false }
         preparingWorktree = false
+        let settings = threadTitleSettings
+        var titleUpdate = Conversation.TitleUpdate.unchanged
         if (try? saveThread(conversation.id) {
             let nextDraft = $0.composerText
             $0.recordPrompt(launch.prompt)
             $0.composerText = nextDraft
             $0.worktreeLaunch = nil
-        }) != nil, conversation.isDraft == true, let project {
-            promotedDraftLinks[conversation.id] = project.id
+            titleUpdate = $0.trackTitleMessages(in: history, settings: settings, composerMessageID: recorded.id)
+        }) != nil, let project {
+            if conversation.isDraft == true { promotedDraftLinks[conversation.id] = project.id }
+            requestThreadTitle(titleUpdate, for: .init(projectID: project.id, threadID: conversation.id))
         }
         return true
     }
@@ -6592,26 +6722,34 @@ final class WorkspaceModel: ObservableObject {
         guard let conversation, let submission = conversation.composerSubmission else { return }
         let text = conversation.composerText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let latest = history.last { $0.role == .user }
-        // Pi took /compact or an extension's command without recording a message.
-        let accepted = if handled {
-            true
-        } else if let id = submission.id {
-            history.contains { $0.role == .user && $0.submissionID == id }
+        let recorded = if let id = submission.id {
+            history.first { $0.role == .user && $0.submissionID == id }
         } else {
-            latest.map { $0.id != submission.previousUserMessageID && $0.text == text } ?? false
+            latest.flatMap { $0.id != submission.previousUserMessageID && $0.text == text ? $0 : nil }
         }
+        // Pi took /compact or an extension's command without recording a message.
+        let accepted = handled || recorded != nil
         guard accepted || ended else { return }
         guard let p = selectedProjectIndex,
               let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == conversation.id }) else { return }
+        var titleUpdate = Conversation.TitleUpdate.unchanged
         if accepted {
-            workspace.projects[p].conversations[t].recordPrompt(text)
+            var thread = workspace.projects[p].conversations[t]
+            thread.recordPrompt(text)
+            if let recorded {
+                titleUpdate = thread.trackTitleMessages(in: history, settings: threadTitleSettings,
+                                                        composerMessageID: recorded.id)
+            }
+            workspace.projects[p].conversations[t] = thread
             if conversation.isDraft == true { promotedDraftLinks[conversation.id] = workspace.projects[p].id }
         } else {
             workspace.projects[p].conversations[t].composerSubmission = nil
         }
         composerDirty = true
         unsavedIsTypedDraft = false
-        savePendingComposer()
+        if savePendingComposer() {
+            requestThreadTitle(titleUpdate, for: .init(projectID: workspace.projects[p].id, threadID: conversation.id))
+        }
     }
 
     func dismissUnconfirmedWorktreePrompt() {
@@ -6687,6 +6825,7 @@ final class WorkspaceModel: ObservableObject {
             reconcilePullRequestWakes(history, thread: connectedThread)
             saveTranscriptSnapshot(history, of: connectedThread)
             supportsImageInput = supportsImages
+            recordThreadTitleMessages(in: history, for: connectedThread)
             reconcileQueue(history)
             phase = .ready
             sendSentAttachmentReads(to: worker)
@@ -6721,6 +6860,7 @@ final class WorkspaceModel: ObservableObject {
             saveTranscriptSnapshot(history, of: connectedThread)
             reconcileComposerSubmission(in: history)
             confirmWorktreePrompt(in: history)
+            recordThreadTitleMessages(in: history, for: connectedThread, panelSubmissionID: activeTurnID)
         case let .partial(text):
             setPartial(text)
             stream.setActivity("")
@@ -6805,7 +6945,7 @@ final class WorkspaceModel: ObservableObject {
             }
         case .resumeCompactionDismissed:
             dismissResumeCompaction(for: connectedModel?.provider)
-        case .commitMessage, .reviewGuide, .pullRequestContent, .agentStatus, .statusDone:
+        case .commitMessage, .reviewGuide, .pullRequestContent, .threadTitle, .agentStatus, .statusDone:
             break
         case let .forked(threadID, error):
             finishFork(threadID, failure: error)
@@ -6866,6 +7006,7 @@ final class WorkspaceModel: ObservableObject {
             }
             if error != nil { wakeForRuntimeRequest() }
             reconcileComposerSubmission(in: history, ended: true, handled: handled && error == nil)
+            recordThreadTitleMessages(in: history, for: connectedThread, panelSubmissionID: turnID)
             reconcileQueue(history)
             if !confirmWorktreePrompt(in: history), conversation?.worktreeLaunch?.awaitingHistory == true {
                 self.error = nil
@@ -10112,7 +10253,7 @@ extension WorkspaceModel {
                 try savePullRequestThread(turn.thread) { $0.historyModel = turn.model }
             }
             let mentioned = threadContexts(in: text)
-            try sendPrompt(SendPrompt(turnID: turn.turnID, text: text,
+            try sendPrompt(SendPrompt(turnID: turn.turnID, text: text, submissionID: turn.turnID,
                                       threadContexts: mentioned.isEmpty ? nil : mentioned),
                            to: turn.worker, in: turn.thread)
             composerDidSubmit.send(id)
