@@ -15,6 +15,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
     var monospaced = false
     var line = 0
     var cell = 0
+    var offset = 0
 
     @Environment(\.transcriptSelectionRow) private var row
     @Environment(\.transcriptBlock) private var block
@@ -25,7 +26,8 @@ struct SelectableTranscriptText: NSViewRepresentable {
     @Environment(\.chatVisualizationDirectory) private var directory
 
     init(_ text: AttributedString, color: Color, size: CGFloat = T3Type.body, weight: Font.Weight = .regular,
-         spacing: CGFloat = 0, code: Bool = false, monospaced: Bool = false, line: Int = 0, cell: Int = 0) {
+         spacing: CGFloat = 0, code: Bool = false, monospaced: Bool = false,
+         line: Int = 0, cell: Int = 0, offset: Int = 0) {
         self.text = text
         self.color = color
         self.size = size
@@ -35,6 +37,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
         self.monospaced = monospaced
         self.line = line
         self.cell = cell
+        self.offset = offset
     }
 
     fileprivate struct RenderInput: Equatable {
@@ -79,7 +82,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
             view.rendered = input
             view.setText(styledText(linkifiesPullRequests: input.linkifiesPullRequests), trackPullRequests: row != nil)
         }
-        view.configure(row: row, block: block, line: line, cell: cell)
+        view.configure(row: row, block: block, line: line, cell: cell, offset: offset)
     }
 
     private func styledText(linkifiesPullRequests: Bool) -> NSAttributedString {

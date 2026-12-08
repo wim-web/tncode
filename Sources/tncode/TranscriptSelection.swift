@@ -97,11 +97,11 @@ struct TranscriptDragRange {
 
     func within(_ start: TranscriptTextPosition, length: Int) -> NSRange? {
         var end = start
-        end.offset = length
+        end.offset += length
         let lower = min(anchor, extent), upper = max(anchor, extent)
         guard start <= upper, lower <= end else { return nil }
         let from = max(start, lower).offset
-        return NSRange(location: from, length: min(end, upper).offset - from)
+        return NSRange(location: from - start.offset, length: min(end, upper).offset - from)
     }
 
     func text(partsForRow: (Int) -> [TranscriptSelectionPart]) -> String {
@@ -491,9 +491,9 @@ class TranscriptRunView: PullRequestLinkTextView {
         setPullRequestLinkTracking(hasPullRequest)
     }
 
-    func configure(row: TranscriptSelectionRow?, block: Int, line: Int = 0, cell: Int = 0) {
+    func configure(row: TranscriptSelectionRow?, block: Int, line: Int = 0, cell: Int = 0, offset: Int = 0) {
         owner = row?.owner
-        start = .init(row: row?.index ?? 0, block: block, line: line, cell: cell)
+        start = .init(row: row?.index ?? 0, block: block, line: line, cell: cell, offset: offset)
         owner?.register(self)
     }
 
@@ -517,7 +517,7 @@ class TranscriptRunView: PullRequestLinkTextView {
 
     func position(at point: NSPoint) -> TranscriptTextPosition {
         var result = start
-        result.offset = point.y < bounds.minY ? 0 : point.y >= bounds.maxY ? string.utf16.count
+        result.offset += point.y < bounds.minY ? 0 : point.y >= bounds.maxY ? string.utf16.count
             : min(string.utf16.count, characterIndexForInsertion(at: point))
         return result
     }

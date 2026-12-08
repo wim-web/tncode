@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 
@@ -285,9 +286,13 @@ struct WorkspaceFiles: Sendable {
     private let root: URL
 
     init(directory: String) {
+        root = URL(fileURLWithPath: Self.expandingSystemAlias(directory), isDirectory: true)
+    }
+
+    private static func expandingSystemAlias(_ path: String) -> String {
         // Foundation keeps these macOS aliases in otherwise resolved workspace paths.
-        let systemAlias = ["/etc", "/tmp", "/var"].contains { directory == $0 || directory.hasPrefix($0 + "/") }
-        root = URL(fileURLWithPath: systemAlias ? "/private" + directory : directory, isDirectory: true)
+        let systemAlias = ["/etc", "/tmp", "/var"].contains { path == $0 || path.hasPrefix($0 + "/") }
+        return systemAlias ? "/private" + path : path
     }
 
     func tree() throws -> WorkspaceFileTree {
@@ -303,6 +308,31 @@ struct WorkspaceFiles: Sendable {
         let directory = try openRoot()
         defer { close(directory) }
         return WorkspaceFileIdentity(try status(directory))
+    }
+
+    func imageBitmap(at path: String, maximumEdge: Int) throws -> CGImage {
+        let absolute = Self.expandingSystemAlias(path)
+        let relative: String
+        if absolute.hasPrefix("/") {
+            let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+            guard absolute.hasPrefix(prefix) else { throw WorkspaceFileError.unsupportedPath }
+            relative = String(absolute.dropFirst(prefix.count))
+        } else {
+            relative = path
+        }
+        let components = relative.split(separator: "/", omittingEmptySubsequences: false).filter { $0 != "." }
+        return try withParent(of: components.joined(separator: "/")) { folder, name in
+            guard let format = WorkspaceMediaFormat(fileName: name), format != .pdf else { throw WorkspaceMediaError.image }
+            let file = try openFile(in: folder, name: name)
+            defer { close(file) }
+            let metadata = try status(file)
+            let limit = WorkspaceMediaFormat.byteLimit
+            guard metadata.st_size <= limit else { throw WorkspaceMediaError.tooLarge }
+            let data = try read(file, limit: limit + 1, cancellable: true)
+            guard data.count <= limit else { throw WorkspaceMediaError.tooLarge }
+            guard FileRevision(metadata) == FileRevision(try status(file)) else { throw WorkspaceFileError.changed }
+            return try format.imageBitmap(data, maximumEdge: maximumEdge)
+        }
     }
 
     func preview(_ path: String) throws -> WorkspaceFilePreview {

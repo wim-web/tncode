@@ -4793,6 +4793,10 @@ struct WorkspaceView: View {
                     ForEach(ChatVisualization.references(in: text), id: \.line) { match in
                         ChatVisualizationPreview(reference: match.reference)
                     }
+                    let images = ChatMarkdownBlock.imageReferences(in: text)
+                    ForEach(images.indices, id: \.self) { index in
+                        ChatMarkdownImagePreview(reference: images[index])
+                    }
                 }
             } else if role == .assistant {
                 ChatMarkdownView(text: text)
