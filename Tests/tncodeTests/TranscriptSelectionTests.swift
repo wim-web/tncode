@@ -148,6 +148,36 @@ final class TranscriptSelectionTests: XCTestCase {
         XCTAssertTrue(cells.allSatisfy { $0.frame.width > 0 && $0.frame.width < 50 && $0.frame.height > 0 })
     }
 
+    func testMarkdownDisplaysImagePixelsBetweenReplyParagraphs() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let square = ImageRenderer(content: Color(red: 1, green: 0, blue: 1).frame(width: 48, height: 48))
+        let png = NSBitmapImageRep(cgImage: try XCTUnwrap(square.cgImage))
+        try XCTUnwrap(png.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("tile.png"))
+
+        let host = NSHostingView(rootView: ChatMarkdownView(text: "Before\n\n![Tile](tile.png)\n\nAfter")
+            .environment(\.chatVisualizationDirectory, folder.path))
+        host.frame = NSRect(x: 0, y: 0, width: 240, height: 200)
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            let runs = textRuns(in: host)
+            let before = try XCTUnwrap(runs.first { $0.string == "Before" })
+            let after = try XCTUnwrap(runs.first { $0.string == "After" })
+            let midY = (before.convert(before.bounds, to: host).midY + after.convert(after.bounds, to: host).midY) / 2
+            let pixels = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: pixels)
+            let y = Int(midY / host.bounds.height * CGFloat(pixels.pixelsHigh))
+            for x in stride(from: 0, to: pixels.pixelsWide, by: 4) {
+                if let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                   color.redComponent > 0.9, color.greenComponent < 0.45, color.blueComponent > 0.9 { return }
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("The magenta image never appeared between the surrounding paragraphs.")
+    }
+
     func testSizingTranscriptTextPreservesWrappingBlankLinesAndSelection() {
         _ = NSApplication.shared
         let view = TranscriptRunView()

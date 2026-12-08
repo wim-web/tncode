@@ -41,6 +41,22 @@ enum ChatMarkdownBlock: Equatable {
                 index += 1
                 continue
             }
+            if paragraph.isEmpty, !trimmed.isEmpty, Self.indentedCode(line) != nil {
+                var code: [String] = []
+                while index < lines.count {
+                    if let content = Self.indentedCode(lines[index]) {
+                        code.append(content)
+                    } else if lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
+                        code.append("")
+                    } else {
+                        break
+                    }
+                    index += 1
+                }
+                while code.last == "" { code.removeLast() }
+                blocks.append(.code(language: nil, text: code.joined(separator: "\n")))
+                continue
+            }
             if let fence = Self.fence(trimmed) {
                 flushParagraph()
                 let language = String(trimmed.dropFirst(fence.count)).trimmingCharacters(in: .whitespaces)
@@ -142,6 +158,19 @@ enum ChatMarkdownBlock: Equatable {
         return fence.count >= 3 ? String(fence) : nil
     }
 
+    private static func indentedCode(_ line: String) -> String? {
+        var columns = 0
+        for index in line.indices {
+            switch line[index] {
+            case " ": columns += 1
+            case "\t": columns = 4
+            default: return nil
+            }
+            if columns == 4 { return String(line[line.index(after: index)...]) }
+        }
+        return nil
+    }
+
     private static func heading(_ line: String) -> ChatMarkdownBlock? {
         let hashes = line.prefix { $0 == "#" }.count
         guard (1...6).contains(hashes), line.dropFirst(hashes).first == " " else { return nil }
@@ -192,6 +221,20 @@ extension ChatMarkdownBlock {
     static func inline(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(text)
+    }
+
+    static func imageReferences(in text: String) -> [ChatMarkdownImageReference] {
+        guard text.contains("![") else { return [] }
+        return parse(text).flatMap { block -> [String] in
+            switch block {
+            case .paragraph(let text), .heading(_, let text), .quote(let text): [text]
+            case .list(_, _, let items): items.map(\.text)
+            case .table(let header, let rows): header + rows.flatMap { $0 }
+            case .code, .rule, .visualization: []
+            }
+        }.flatMap { text in
+            ChatMarkdownInlinePart.parts(in: text).compactMap(\.image)
+        }
     }
 
     static func bullet(depth: Int) -> String { ["•", "◦", "▪"][min(depth, 2)] }
@@ -305,9 +348,9 @@ private struct ChatMarkdownBlockView: View, Equatable {
         case .paragraph(let text):
             inline(text)
         case .heading(let level, let text):
-            SelectableTranscriptText(ChatMarkdownBlock.inline(text), color: level == 6 ? palette.mutedForeground : palette.foreground,
-                                     size: Self.headingSize(level), weight: .semibold,
-                                     spacing: Self.headingSize(level) * 0.1 * typography.scale)
+            ChatMarkdownInlineView(text: text, color: level == 6 ? palette.mutedForeground : palette.foreground,
+                                   size: Self.headingSize(level), weight: .semibold,
+                                   spacing: Self.headingSize(level) * 0.1 * typography.scale)
                 .fixedSize(horizontal: false, vertical: true)
         case .list(let ordered, let start, let items):
             VStack(alignment: .leading, spacing: 4) {
@@ -361,8 +404,8 @@ private struct ChatMarkdownBlockView: View, Equatable {
     /// 14/22.75: CSS half-leading appears above the first and below the last line.
     private func inline(_ text: String, line: Int = 0, cell: Int = 0) -> some View {
         let spacing = T3Type.bodyLineSpacing * typography.scale
-        return SelectableTranscriptText(ChatMarkdownBlock.inline(text), color: palette.foreground.opacity(emphasis),
-                                        spacing: spacing, line: line, cell: cell)
+        return ChatMarkdownInlineView(text: text, color: palette.foreground.opacity(emphasis),
+                                     spacing: spacing, line: line, cell: cell)
             .padding(.vertical, spacing / 2)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -462,8 +505,8 @@ private struct ChatMarkdownTable: View {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(header.enumerated()), id: \.offset) { index, cell in
-                        SelectableTranscriptText(ChatMarkdownBlock.inline(cell), color: palette.foreground.opacity(emphasis),
-                                                 weight: .semibold, cell: index)
+                        ChatMarkdownInlineView(text: cell, color: palette.foreground.opacity(emphasis),
+                                               weight: .semibold, cell: index)
                             .padding(.leading, index == 0 ? 0 : 12)
                             .padding(.trailing, index == header.count - 1 ? 0 : 12)
                             .padding(.vertical, 8.8)
@@ -473,8 +516,8 @@ private struct ChatMarkdownTable: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
-                            SelectableTranscriptText(ChatMarkdownBlock.inline(cell), color: palette.foreground.opacity(emphasis),
-                                                     line: rowIndex + 1, cell: index)
+                            ChatMarkdownInlineView(text: cell, color: palette.foreground.opacity(emphasis),
+                                                   line: rowIndex + 1, cell: index)
                                 .padding(.leading, index == 0 ? 0 : 12)
                                 .padding(.trailing, index == row.count - 1 ? 0 : 12)
                                 .padding(.vertical, 7.2)

@@ -555,10 +555,11 @@ struct PullRequestMarkdownBlock {
         return (alert, marker.0.count)
     }
 
-    private static func linkedImage(in source: ArraySlice<UInt8>) -> URL? {
+    static func linkedImage(in source: ArraySlice<UInt8>, wholeLabel: Bool = false) -> URL? {
         guard source.starts(with: "![".utf8) else { return nil }
         let markup = String(decoding: source, as: UTF8.self)
-        return (try? AttributedString(markdown: markup))?.runs.first?.imageURL
+        guard let parsed = try? AttributedString(markdown: markup), !wholeLabel || parsed.runs.count == 1 else { return nil }
+        return parsed.runs.first?.imageURL
     }
 
     private static func inlineRun(
