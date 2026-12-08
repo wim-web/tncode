@@ -2586,7 +2586,7 @@ final class WorkspaceModel: ObservableObject {
         if let hint = link.modelHint {
             let inherited = workspace.newThreadModel(in: project)
             let profiles = [inherited, workspace.model].filter { $0.provider.rawValue == hint.provider }
-            let options = composerModelOptions(profiles: profiles, lockedAccount: nil, includeCatalog: hint.model != nil)
+            let options = composerModelOptions(profiles: profiles, startedOnAgent: nil, includeCatalog: hint.model != nil)
             if let match = options.first(where: {
                 $0.unavailableReason == nil && (hint.model == nil || $0.settings.model == hint.model)
             }), match.id != inherited.identity {
@@ -3846,6 +3846,11 @@ final class WorkspaceModel: ObservableObject {
         modelCatalog[settings.provider]?[settings.model] ?? settings.displayModel
     }
 
+    /// An instance's name from Settings › Providers, else its provider's own.
+    func providerTitle(_ provider: Provider) -> String {
+        provider.instanceTitle(displayName: workspace.preferences(for: provider).displayName)
+    }
+
     /// Saved Pi sign-ins the pickers offer: those of providers listed in Settings › Providers. ChatGPT has one
     /// entry, so Pi's second ChatGPT sign-in is left out.
     private var offeredPiLogins: [ModelSettings] {
@@ -3865,7 +3870,7 @@ final class WorkspaceModel: ObservableObject {
         profiles += instanceOrder.flatMap { provider in
             (workspace.preferences(for: provider).customModels ?? []).compactMap { instanceModel(provider, id: $0) }
         }
-        return composerModelOptions(profiles: profiles, lockedAccount: nil)
+        return composerModelOptions(profiles: profiles, startedOnAgent: nil)
     }
 
     // MARK: Providers
@@ -4386,11 +4391,15 @@ final class WorkspaceModel: ObservableObject {
             !gitMutationInProgress && !preparingWorktree && forkRequest == nil && pendingThreadLink == nil
     }
 
-    private var lockedModelAccount: String? {
-        if let owner = conversation?.historyModel { return owner.account }
+    /// Whether a started thread runs on an agent's own program or on Pi, or nil for a thread with nothing sent.
+    /// T3 Code switches providers in a started thread through a context handoff, and so does a thread here between
+    /// agents (agent-transcript.mjs), while Pi changes model and account inside its own session. Each keeps the
+    /// thread's history in its own form, so a started thread stays on the side it started on.
+    private var startedOnAgent: Bool? {
+        if let owner = conversation?.historyModel { return owner.provider.isAgent }
         guard phase.isRunning || messages.contains(where: { $0.role == .user }) ||
                 (phase == .closed && (conversation?.isDraft == false || !threadHasNoSavedHistory)) else { return nil }
-        return connectedModel?.account ?? ((try? effectiveModel.validated()) ?? effectiveModel).account
+        return (connectedModel ?? ((try? effectiveModel.validated()) ?? effectiveModel)).provider.isAgent
     }
 
     private var inheritedModel: ModelSettings { project?.modelOverride ?? workspace.model }
@@ -4402,10 +4411,10 @@ final class WorkspaceModel: ObservableObject {
         }
         return composerModelOptions(profiles: [effectiveModel, inheritedModel, workspace.model] + offeredAgents
                                         + offeredPiLogins + offeredPiKeys + custom,
-                                    lockedAccount: lockedModelAccount)
+                                    startedOnAgent: startedOnAgent)
     }
 
-    private func composerModelOptions(profiles: [ModelSettings], lockedAccount: String?, includeCatalog: Bool = true) -> [ComposerModelOption] {
+    private func composerModelOptions(profiles: [ModelSettings], startedOnAgent: Bool?, includeCatalog: Bool = true) -> [ComposerModelOption] {
         var seen = Set<ModelSettings.Identity>()
         var hasCredential: [String: Bool] = [:]
         var options: [ComposerModelOption] = []
@@ -4422,7 +4431,7 @@ final class WorkspaceModel: ObservableObject {
             let reason: String?
             if validated == nil {
                 reason = String(localized: "Check this model’s configuration in Settings.")
-            } else if let lockedAccount, settings.account != lockedAccount {
+            } else if let startedOnAgent, settings.provider.isAgent != startedOnAgent {
                 reason = String(localized: "Start a new thread to switch providers.")
             } else if settings.provider.isAgent {
                 // The agent checks its own models, custom ones included.
@@ -4465,7 +4474,7 @@ final class WorkspaceModel: ObservableObject {
 
     /// The picker's provider rail: one entry per account, in a fixed provider order.
     func composerModelProviders() -> [ComposerModelProvider] {
-        let lockedAccount = lockedModelAccount
+        let startedOnAgent = startedOnAgent
         var providers: [ComposerModelProvider] = []
         for option in composerModelOptions() {
             if let index = providers.firstIndex(where: { $0.account == option.settings.account }) {
@@ -4473,7 +4482,7 @@ final class WorkspaceModel: ObservableObject {
             } else {
                 providers.append(.init(account: option.settings.account, provider: option.settings.provider,
                                        endpoint: option.settings.endpoint, options: [option],
-                                       locked: lockedAccount.map { $0 != option.settings.account } ?? false))
+                                       locked: startedOnAgent.map { $0 != option.settings.provider.isAgent } ?? false))
             }
         }
         for index in providers.indices where !providers[index].locked {
@@ -4541,7 +4550,7 @@ final class WorkspaceModel: ObservableObject {
     func chooseComposerModel(_ option: ComposerModelOption, in scope: DraftProjectScope) -> Bool {
         guard canChooseComposerModel, scope == draftProjectScope, conversation != nil else { return false }
         guard option.unavailableReason == nil,
-              lockedModelAccount.map({ $0 == option.settings.account }) ?? true else { return false }
+              startedOnAgent.map({ $0 == option.settings.provider.isAgent }) ?? true else { return false }
         if effectiveModel.identity == option.id { return true }
         guard hasCredential(for: option.settings) else {
             error = option.settings.provider.missingCredentialMessage
@@ -5192,6 +5201,37 @@ final class WorkspaceModel: ObservableObject {
             composerDidSubmit.send(id)
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    /// Sends a thread how a command run from its chat ended (ChatCommand.report), as its next message: at once when
+    /// the thread is idle, else after its turn, through its queue. Behind messages already waiting in a paused queue
+    /// it waits with them. A thread that is not open gets it in the background, as its queue is sent wherever the
+    /// user is.
+    func sendTerminalReport(_ text: String, to threadID: UUID) {
+        let item = QueuedMessage(text: text)
+        if conversation?.id == threadID {
+            guard canUseQueue else { return }
+            let first = queuedMessages.isEmpty
+            do {
+                try saveThread(threadID) { $0.queuedMessages = ($0.queuedMessages ?? []) + [item] }
+                if first, canStartQueuedMessage { startQueuedMessage(item) } else { drainQueue() }
+            } catch {
+                self.error = error.localizedDescription
+            }
+            return
+        }
+        guard let project = workspace.projects.first(where: { project in
+            project.detached != true && project.conversations.contains { $0.id == threadID }
+        }) else { return }
+        let key = ThreadKey(projectID: project.id, threadID: threadID)
+        guard let state = pullRequestThread(key) else { return }
+        let first = (state.thread.queuedMessages ?? []).isEmpty
+        do {
+            try savePullRequestThread(key) { $0.queuedMessages = ($0.queuedMessages ?? []) + [item] }
+            drainBackgroundQueue(key, history: [], delivery: QueueDelivery(paused: !first))
+        } catch {
+            parkedErrors[threadID] = error.localizedDescription
         }
     }
 

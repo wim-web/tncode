@@ -1,12 +1,15 @@
 import SwiftUI
 
-/// A turn that carried the thread's history into a fresh session of its agent, because the agent no longer held the
-/// conversation, as the transcript keeps it (agent-transcript.mjs, T3 Code's "Recovered context" handoff turn item):
-/// the agent and model the turn went to, and the model of the turn before it when the transcript knows it.
+/// A turn that carried the thread's history into its agent's session, as the transcript keeps it
+/// (agent-transcript.mjs): because the agent no longer held the conversation (T3 Code's "Recovered context" handoff
+/// turn item), or because the thread moved here from another agent (its "Provider handoff"). It names the agent and
+/// model the turn went to, the model of the turn before it when the transcript knows it, and that turn's agent when
+/// it was another one.
 struct TranscriptHandoff: Codable, Equatable {
     let provider: Provider
     let model: String
     var fromModel: String? = nil
+    var fromProvider: Provider? = nil
 }
 
 /// T3 Code's context handoff row in the timeline: a hairline on each side of the arrow-right-left glyph, Context
@@ -23,14 +26,23 @@ struct TranscriptHandoffRow: View {
         let from: Endpoint
         let to: Endpoint
 
-        init(_ handoff: TranscriptHandoff, modelName: (ModelSettings) -> String) {
-            func endpoint(_ model: String?) -> Endpoint {
-                guard let model, !model.isEmpty else { return Endpoint(provider: handoff.provider, label: handoff.provider.label) }
-                return Endpoint(provider: handoff.provider,
-                                label: modelName(ModelSettings(provider: handoff.provider, model: model)))
+        /// `providerName` gives an account its name from Settings › Providers, which tells two accounts of one
+        /// agent apart when both ends run the same model.
+        init(_ handoff: TranscriptHandoff, providerName: (Provider) -> String = { $0.label },
+             modelName: (ModelSettings) -> String) {
+            func endpoint(_ provider: Provider, _ model: String?) -> Endpoint {
+                guard let model, !model.isEmpty else { return Endpoint(provider: provider, label: providerName(provider)) }
+                return Endpoint(provider: provider, label: modelName(ModelSettings(provider: provider, model: model)))
             }
-            from = endpoint(handoff.fromModel)
-            to = endpoint(handoff.model)
+            let source = handoff.fromProvider ?? handoff.provider
+            var from = endpoint(source, handoff.fromModel)
+            var to = endpoint(handoff.provider, handoff.model)
+            if source != handoff.provider, from.label == to.label {
+                from = Endpoint(provider: source, label: "\(providerName(source)) · \(from.label)")
+                to = Endpoint(provider: handoff.provider, label: "\(providerName(handoff.provider)) · \(to.label)")
+            }
+            self.from = from
+            self.to = to
         }
 
         /// The row's text for VoiceOver.

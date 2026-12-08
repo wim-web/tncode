@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  agentHistory, agentMessagesFile, agentThreadFile, forkBoundary, forkPoint, readAgentThread, writeFork,
+  agentHistory, agentMessagesFile, agentThreadFile, forkBoundary, forkPoint, openAgentTranscript, readAgentThread, writeFork,
 } from "./agent-transcript.mjs";
 
 const user = (id, extra = {}) => ({ id, at: 1, role: "user", text: `ask ${id}`, model: "gpt-test", ...extra });
@@ -162,4 +162,35 @@ test("the agent cuts its session where the source's history now puts the fork's 
   assert.deepEqual(forkBoundary(child, fork, copied), { session: "s1", cursor: "c1", latest: false });
   save(source, [user("u9"), reply("r9", { session: "s1", cursor: "c9" })]);
   assert.deepEqual(forkBoundary(child, fork, copied), { session: "s1", cursor: "c1", latest: false });
+});
+
+test("only the agent that ran a reply's turn copies its session for a fork", (t) => {
+  const thread = randomUUID();
+  const records = [
+    user("u1"), reply("r1", { session: "old", cursor: "c1" }),
+    user("u2", { provider: "claude" }), reply("r2", { provider: "claude", session: "c-1", cursor: "c2" }),
+    user("u3", { provider: "codex" }), reply("r3", { provider: "codex", session: "x-1", cursor: "c3" }),
+  ];
+  // The thread runs on Codex now: Claude's session is not one it can copy, so that fork starts from the history.
+  const point = (messageID, moved = true) =>
+    forkPoint({ records, messageID, thread, session: "x-1", agent: "codex", moved });
+  assert.deepEqual(point("r3"), { thread, message: "r3", session: "x-1" });
+  assert.deepEqual(point("r2"), { thread, message: "r2" });
+  // A reply saved before replies named their agent may be the other agent's once the thread has moved.
+  assert.deepEqual(point("r1"), { thread, message: "r1" });
+  assert.deepEqual(point("r1", false), { thread, message: "r1", session: "old" });
+
+  // A fork that opens on another agent keeps its reply and drops the session only its source's agent could copy.
+  const store = sessions(t);
+  const fork = randomUUID();
+  store.save(fork, records.slice(0, 4));
+  writeFileSync(join(store.folder(fork), agentThreadFile),
+    JSON.stringify({ version: 1, agent: "claude", session: null, fork: { thread, message: "r2", session: "c-1" } }) + "\n");
+  const moved = openAgentTranscript(store.folder(fork), { agent: "codex" });
+  assert.deepEqual(moved.fork, { thread, message: "r2" });
+  assert.equal(moved.moved, true);
+  assert.deepEqual(moved.catchUp, { after: undefined, from: "claude" });
+  assert.deepEqual(readAgentThread(store.folder(fork)),
+    { agent: "codex", session: undefined, others: { claude: { session: undefined, seen: "r2" } },
+      fork: { thread, message: "r2" }, catchUp: { after: undefined, from: "claude" } });
 });

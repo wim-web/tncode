@@ -24,20 +24,42 @@ export async function withModelRoutingFixture(node, worker, runTests) {
     ["route-b", "inherited-side-marker", "inherited-first-marker"],
   ];
   const promptLink = [["route-b", "prompt-link-marker", "prompt-link-marker"]];
-  const markers = new Set([...expected, ...inherited, ...promptLink].map(([, marker]) => marker));
+  // A started thread moves to the other account only for a model picked in it, and takes its history along.
+  const picked = [["route-a", "picked-first-marker", "picked-first-marker"]];
+  const moved = [["route-foreign", "picked-account-marker", "picked-first-marker"]];
+  const markers = new Set([...expected, ...inherited, ...promptLink, ...picked].map(([, marker]) => marker));
   const routes = [];
+  const foreignRoutes = [];
   const sideQuestion = "You are in a side chat beside the main thread. Answer the user's question without continuing the main thread's task.\n\ninherited-side-marker";
   let sideHistory;
   let selectedMarkerOnA = 0;
   let foreignRequests = 0;
-  const foreign = createServer((request, response) => {
-    foreignRequests++;
-    response.writeHead(403).end();
+  const userTexts = (body) => (body.messages ?? []).filter(({ role }) => role === "user").map(({ content }) =>
+    typeof content === "string" ? content : content.map(({ text }) => text).join(""));
+  function reply(response, body, usage) {
+    usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    for (const [delta, finish_reason] of [[{ role: "assistant", content: "Fixture reply" }, null], [{}, "stop"]]) {
+      response.write(`data: ${JSON.stringify({
+        id: "fixture", object: "chat.completion.chunk", created: 1, model: body.model,
+        choices: [{ index: 0, delta, finish_reason }], usage,
+      })}\n\n`);
+    }
+    response.end("data: [DONE]\n\n");
+  }
+  const foreign = createServer(async (request, response) => {
+    const body = await new Response(request).json().catch(() => ({}));
+    const users = userTexts(body);
+    if (users.at(-1) !== "picked-account-marker") {
+      foreignRequests++;
+      return response.writeHead(403).end();
+    }
+    foreignRoutes.push([body.model, users.at(-1), users[0]]);
+    reply(response, body, { prompt_tokens: 100, completion_tokens: 5 });
   });
   const owner = createServer(async (request, response) => {
     const body = await new Response(request).json();
-    const users = body.messages.filter(({ role }) => role === "user").map(({ content }) =>
-      typeof content === "string" ? content : content.map(({ text }) => text).join(""));
+    const users = userTexts(body);
     const latest = users.at(-1);
     const marker = latest === sideQuestion ? "inherited-side-marker" : latest?.split("\n")[0];
     if (latest === sideQuestion) sideHistory = users;
@@ -52,16 +74,7 @@ export async function withModelRoutingFixture(node, worker, runTests) {
       while (!response.destroyed && !existsSync(release)) await delay(20);
       if (response.destroyed) return;
     }
-    const usage = { prompt_tokens: marker === "compaction-marker" ? 55_000 : 100, completion_tokens: 5 };
-    usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
-    response.writeHead(200, { "Content-Type": "text/event-stream" });
-    for (const [delta, finish_reason] of [[{ role: "assistant", content: "Fixture reply" }, null], [{}, "stop"]]) {
-      response.write(`data: ${JSON.stringify({
-        id: "fixture", object: "chat.completion.chunk", created: 1, model: body.model,
-        choices: [{ index: 0, delta, finish_reason }], usage,
-      })}\n\n`);
-    }
-    response.end("data: [DONE]\n\n");
+    reply(response, body, { prompt_tokens: marker === "compaction-marker" ? 55_000 : 100, completion_tokens: 5 });
   });
 
   async function listen(server) {
@@ -78,10 +91,12 @@ export async function withModelRoutingFixture(node, worker, runTests) {
     assert.equal(foreignRequests, 0);
     assert.equal(selectedMarkerOnA, 0);
     assert.deepEqual(sideHistory, ["inherited-first-marker", "inherited-model-marker", "inherited-resumed-marker", sideQuestion]);
-    for (const sequence of [expected, inherited, promptLink]) {
+    for (const sequence of [expected, inherited, promptLink, picked]) {
       assert.deepEqual(routes.filter(([, marker]) => sequence.some(([, text]) => text === marker)), sequence);
     }
-    console.log("Verified eleven requests across queue delivery, settings reset, relaunch, side chat and prompt links. Zero foreign requests.");
+    assert.deepEqual(foreignRoutes, moved);
+    console.log("Verified thirteen requests across queue delivery, settings reset, relaunch, side chat, prompt links " +
+      "and a picked account. Zero other foreign requests.");
   } finally {
     for (const server of [owner, foreign]) {
       server.closeAllConnections();

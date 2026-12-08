@@ -329,11 +329,102 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
   const done = await reopened.next((event) => event.type === "finished");
   assert.equal(done.messages.at(-1).text, "gpt-test | auto | high | fake-session-1 | images=0 | tncode | loopback | again");
 
-  // The thread belongs to Codex; another agent cannot open it.
+  // Another agent opens the thread with the same history.
   reopened.close();
+  await reopened.exited;
   const other = startWorker(t, home);
   other.send(openCommand(home, threadID, { config: { provider: "claude", model: "claude-test" } }));
-  assert.equal((await other.next((event) => event.type === "fatal")).error, "This conversation was made with another agent.");
+  assert.deepEqual((await other.next((event) => event.type === "ready")).messages, done.messages);
+});
+
+test("a thread moves to another agent and back, and each is handed what it has not seen", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID().toUpperCase();
+  const codex = openCommand(home, threadID);
+  const claude = openCommand(home, threadID, { config: { provider: "claude", model: "claude-test" } });
+  const threadFile = join(codex.sessionDir, agentThreadFile);
+  const savedThread = () => JSON.parse(readFileSync(threadFile, "utf8"));
+  const savedRecords = () => readFileSync(join(codex.sessionDir, agentMessagesFile), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  let worker;
+  const openOn = async (command) => {
+    if (worker) {
+      worker.close();
+      await worker.exited;
+    }
+    worker = startWorker(t, home);
+    worker.send(command);
+    return worker.next((event) => event.type === "ready");
+  };
+  const send = (text) => {
+    worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text });
+    return worker.next((event) => event.type === "finished");
+  };
+
+  await openOn(codex);
+  await send("one");
+  const seenByCodex = savedRecords().at(-1).id;
+
+  // Claude starts with none of the thread: it keeps Codex's session for a way back and is owed everything.
+  const moved = await openOn(claude);
+  assert.deepEqual(moved.messages.map(({ text }) => text.split(" | ").at(-1)), ["one", "one"]);
+  assert.deepEqual(savedThread(), {
+    version: 1, agent: "claude", session: "fake-session-1", catchUp: { after: null, from: "codex" },
+    others: { codex: { session: "fake-session-1", seen: seenByCodex } },
+  });
+  // A native command leaves the handoff for the next message.
+  assert.equal((await send("/status")).messages.at(-2).handoffs, undefined);
+  const first = await send("two");
+  const firstPrompt = first.messages.at(-1).text;
+  assert.ok(firstPrompt.startsWith("claude-test | auto | default | new | images=0 | tncode | loopback | " +
+    `Context handoff (full_thread_summary):\nProvider context handoff. Thread: ${threadID}. Covered app runs: 1-2.`), firstPrompt);
+  assert.ok(firstPrompt.includes("; item=1; status=completed]\none\n\n"));
+  assert.ok(firstPrompt.endsWith("\n\nUser message:\ntwo"));
+  assert.deepEqual(first.messages.at(-2).handoffs,
+    [{ provider: "claude", model: "claude-test", fromModel: "gpt-test", fromProvider: "codex" }]);
+  assert.equal(savedThread().catchUp, undefined);
+  // Once told, Claude's session holds the thread.
+  assert.equal((await send("three")).messages.at(-1).text, "claude-test | auto | default | new | images=0 | tncode | loopback | three");
+  const seenByClaude = savedRecords().at(-1).id;
+
+  // Codex takes its own session back and is handed only what Claude's turns added.
+  await openOn(codex);
+  assert.deepEqual(savedThread(), {
+    version: 1, agent: "codex", session: "fake-session-1", catchUp: { after: seenByCodex, from: "claude" },
+    others: { claude: { session: "fake-session-1", seen: seenByClaude } },
+  });
+  const back = await send("four");
+  const backPrompt = back.messages.at(-1).text;
+  assert.ok(backPrompt.startsWith("gpt-test | auto | high | fake-session-1 | images=0 | tncode | loopback | " +
+    `Context handoff (delta_since_target_last_seen):\nProvider context handoff. Thread: ${threadID}. Covered app runs: 2-4.`), backPrompt);
+  assert.ok(backPrompt.includes("\nSource item range: 3 through 8.\n"), backPrompt);
+  assert.ok(backPrompt.includes("; item=3; status=completed]\n/status\n\n"));
+  assert.ok(backPrompt.includes("; item=7; status=completed]\nthree\n\n"));
+  assert.deepEqual(back.messages.at(-2).handoffs,
+    [{ provider: "codex", model: "gpt-test", fromModel: "claude-test", fromProvider: "claude" }]);
+  const seenAgainByCodex = savedRecords().at(-1).id;
+
+  // A move that sends nothing costs nothing: back on Codex, its session still holds everything.
+  await openOn(claude);
+  assert.deepEqual(savedThread().catchUp, { after: seenByClaude, from: "codex" });
+  await openOn(codex);
+  assert.deepEqual(savedThread(), {
+    version: 1, agent: "codex", session: "fake-session-1",
+    others: { claude: { session: "fake-session-1", seen: seenByClaude } },
+  });
+  const plain = await send("five");
+  assert.equal(plain.messages.at(-1).text, "gpt-test | auto | high | fake-session-1 | images=0 | tncode | loopback | five");
+  assert.equal(plain.messages.at(-2).handoffs, undefined);
+
+  // A fresh context starts the next agent without the thread.
+  await openOn(claude);
+  assert.notEqual(savedThread().others.codex.seen, seenAgainByCodex);
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "six", freshContext: true });
+  const fresh = await worker.next((event) => event.type === "finished");
+  assert.ok(fresh.messages.at(-1).text.endsWith(" | six"));
+  assert.equal(fresh.messages.at(-2).handoffs, undefined);
+  assert.equal(savedThread().catchUp, undefined);
+  worker.close();
 });
 
 test("a fresh context starts the agent's new session, and a scheduled task's message keeps the task", async (t) => {
@@ -686,12 +777,15 @@ test("an unsent draft moves to another agent, and its first message claims it", 
   await switched.exited;
   assert.deepEqual(JSON.parse(readFileSync(threadFile, "utf8")), { version: 1, agent: "claude", session: "fake-session-1" });
 
+  // With a message sent, the thread moves to another agent and keeps the one it left.
   const back = startWorker(t, home);
   back.send(codex);
-  assert.equal((await back.next((event) => event.type === "fatal")).error, "This conversation was made with another agent.");
+  await back.next((event) => event.type === "ready");
+  const moved = JSON.parse(readFileSync(threadFile, "utf8"));
+  assert.deepEqual([moved.agent, moved.catchUp, Object.keys(moved.others)], ["codex", { after: null, from: "claude" }, ["claude"]]);
 });
 
-test("a named Claude thread reopens only with its selected account", { timeout: 15_000 }, async (t) => {
+test("a named Claude thread reopens with its account and moves to another with a handoff", { timeout: 15_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const account = randomUUID();
@@ -726,8 +820,15 @@ test("a named Claude thread reopens only with its selected account", { timeout: 
   await reopened.exited;
 
   const another = startWorker(t, home);
-  another.send({ ...command, config: { ...config, provider: `claude:${randomUUID()}` }, runtime: { home: "~/.claude-personal" } });
-  assert.equal((await another.next((event) => event.type === "fatal")).error, "This conversation was made with another agent.");
+  // Another account is another agent: the thread moves to it and is handed over, as it is between providers.
+  const other = `claude:${randomUUID()}`;
+  another.send({ ...command, config: { ...config, provider: other }, runtime: { home: "~/.claude-personal" } });
+  await another.next((event) => event.type === "ready");
+  another.send({ type: "prompt", turnID: randomUUID(), text: "carry on" });
+  const carried = await another.next((event) => event.type === "finished");
+  assert.ok(carried.messages.at(-1).text.includes(" | Context handoff (full_thread_summary):\n"));
+  assert.deepEqual(carried.messages.at(-2).handoffs,
+    [{ provider: other, model: config.model, fromModel: config.model, fromProvider: config.provider }]);
 });
 
 test("agent-status reports each agent's program and leaves out what the app does not read", async (t) => {

@@ -58,6 +58,7 @@ struct ThreadTerminal: View {
             view.isHidden = true
             view.setAccessibilityRole(.textArea)
             view.setAccessibilityLabel(String(localized: "Terminal \(terminal.number)"))
+            view.number = terminal.number
             view.start(in: terminal.location)
             return view
         }
@@ -110,6 +111,46 @@ final class TerminalSessionView: LocalProcessTerminalView {
     var onHide: (() -> Void)?
     private var presented = false
     private var focusRequest: Int?
+    /// The terminal's number in its thread, which the drawer and the right panel count together.
+    var number = 0
+    private var marks: TerminalOscObservation?
+    /// Follows the shell's commands, for the ones a reply's Run in terminal types here (TerminalCommandRun.swift).
+    private(set) lazy var commands = TerminalCommandTracker(
+        snapshot: { [weak self] in self?.terminalContentSnapshot(region: $0) },
+        type: { [weak self] in self?.send(txt: $0) })
+
+    private struct PaneKey: Hashable {
+        let thread: UUID
+        let number: Int
+    }
+
+    /// Commands waiting for a terminal the drawer has yet to show.
+    private static var pendingRuns: [PaneKey: (command: String, completion: (TerminalCommandTracker.Result?) -> Void)] = [:]
+
+    private static func session(in thread: UUID, pane: Int) -> TerminalSessionView? {
+        sessions.allObjects.first { $0.threadID == thread && $0.number == pane }
+    }
+
+    /// Whether a command typed into this terminal now would reach its shell's prompt: the shell runs and has no
+    /// command under way. A terminal not shown yet starts with a prompt.
+    static func canRunCommand(in thread: UUID, pane: Int) -> Bool {
+        guard let session = session(in: thread, pane: pane) else { return true }
+        guard session.process.running else { return false }
+        return session.commands.isIdle ?? !shellHasChildren(session.process.shellPid)
+    }
+
+    /// Types `command` at the prompt of a thread's terminal, also one that opens after this call. `completion` gets
+    /// how the command ended, or nil when the shell does not say or the terminal closed first.
+    static func runCommand(_ command: String, in thread: UUID, pane: Int,
+                           completion: @escaping (TerminalCommandTracker.Result?) -> Void) {
+        if let session = session(in: thread, pane: pane) {
+            session.commands.run(command, completion: completion)
+        } else {
+            let key = PaneKey(thread: thread, number: pane)
+            pendingRuns.removeValue(forKey: key)?.completion(nil)
+            pendingRuns[key] = (command, completion)
+        }
+    }
 
     static func hasRunningJobs(in thread: UUID) -> Bool {
         sessions.allObjects.contains { view in
@@ -143,6 +184,7 @@ final class TerminalSessionView: LocalProcessTerminalView {
     }
 
     func closeSession() {
+        commands.cancel()
         let process: LocalProcess = process
         guard case let .success(descriptor?) = process.duplicatePrimaryDescriptor() else {
             process.terminate()
@@ -259,7 +301,12 @@ final class TerminalSessionView: LocalProcessTerminalView {
         } ?? "/bin/zsh"
         threadID = location.thread
         Self.sessions.add(self)
-        startProcess(executable: shell, args: ["-l"], environment: [
+        let launch = TerminalShellIntegration.launch(shell: shell)
+        marks = observeOscEvents(codes: [TerminalShellIntegration.oscCode]) { [weak self] event in
+            guard let mark = TerminalShellIntegration.Mark(event.payload) else { return }
+            DispatchQueue.main.async { self?.commands.receive(mark, cursor: event.cursor) }
+        }
+        startProcess(executable: shell, args: launch.arguments, environment: launch.environment + [
             "HOME=\(NSHomeDirectory())",
             "USER=\(user)",
             "LOGNAME=\(user)",
@@ -272,10 +319,14 @@ final class TerminalSessionView: LocalProcessTerminalView {
             "\(ThreadServerDiscovery.threadVariable)=\(location.thread.uuidString)"
         ], currentDirectory: directory)
         TerminalActivity.shared.watch()
+        if let waiting = Self.pendingRuns.removeValue(forKey: PaneKey(thread: location.thread, number: number)) {
+            commands.run(waiting.command, completion: waiting.completion)
+        }
     }
 
     override func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
         super.processTerminated(source, exitCode: exitCode)
+        commands.cancel()
         TerminalActivity.shared.refresh()
         feed(text: "\r\n[" + String(localized: "Shell exited. Close this terminal to start another.") + "]\r\n")
     }

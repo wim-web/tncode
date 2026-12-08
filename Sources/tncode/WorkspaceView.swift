@@ -454,6 +454,7 @@ struct WorkspaceView: View {
                     }
                     detail(viewport: window.size)
                         .environment(\.openWorkspaceContentLink, openWorkspaceContentLink)
+                        .environment(\.openWorkspaceFile, openWorkspaceFile)
                         .environment(\.pullRequestWorkspace, model)
                 }
                 .accessibilityHidden(showingSidebarFilters)
@@ -2420,6 +2421,19 @@ struct WorkspaceView: View {
         }
     }
 
+    /// T3 Code's openFileInPanel for a chat file link: a file inside the open thread's workspace shows in its Files
+    /// panel, at the link's line. Anything else is left to the default app.
+    private func openWorkspaceFile(_ target: ChatFileLink.Target) -> Bool {
+        guard let location = selectedFilesLocation,
+              let path = ChatFileLink.workspacePath(of: target.path, in: location.directory),
+              (try? WorkspaceFiles(directory: location.directory).fileURL(path)) != nil else { return false }
+        if utilityPage != nil { showsPanelOnUtilityPage = true }
+        selectedFiles[location] = path
+        fileLineReveal = target.line.map { WorkspaceFileLineReveal(target: .init(location: location, path: path), line: $0) }
+        rightPanels[location.threadID, default: .init()].show(.files)
+        return true
+    }
+
     private var selectedPullRequestDiscovery: ThreadPullRequestDiscoveryRequest? {
         guard !model.showingWelcome, let scope = model.gitHubScope, model.conversation?.isDraft != true else { return nil }
         return model.pullRequestDiscoveryRequest(in: scope)
@@ -3913,6 +3927,38 @@ struct WorkspaceView: View {
         }
     }
 
+    /// Run in terminal for the open thread's replies, where the thread has a folder to run in.
+    private var chatCommandRunner: (@MainActor (String) -> Void)? {
+        guard activeTerminal != nil else { return nil }
+        return { runChatCommand($0) }
+    }
+
+    /// T3 Code's Run in terminal for a reply's command: the thread's terminal drawer opens with the keys, and the
+    /// command is typed at the prompt of the selected terminal, or of a new one when that one is busy. Once the
+    /// command ends, the thread gets its exit code and output as its next message.
+    private func runChatCommand(_ command: String) {
+        guard let location = activeTerminal else { return }
+        focusedComposer = nil
+        let pane: Int
+        if let index = openTerminals.firstIndex(where: { $0.id == location }) {
+            openTerminals[index].isOpen = true
+            let active = openTerminals[index].activePane
+            if TerminalSessionView.canRunCommand(in: location.thread, pane: active) {
+                openTerminals[index].select(active)
+            } else {
+                openTerminals[index].newTab(allocating: nextTerminalNumber(at: location))
+            }
+            pane = openTerminals[index].activePane
+        } else {
+            pane = nextTerminalNumber(at: location)
+            openTerminals.append(ThreadTerminalDrawerState(id: location, firstPane: pane))
+        }
+        TerminalSessionView.runCommand(command, in: location.thread, pane: pane) { [model] result in
+            guard let result else { return }
+            model.sendTerminalReport(ChatCommand.report(command, result: result), to: location.thread)
+        }
+    }
+
     private func nextTerminalNumber(at location: ThreadTerminalLocation) -> Int {
         let drawer = openTerminals.first { $0.id == location }
         return max(drawer?.nextNumber ?? 1, rightPanels[location.thread]?.nextNumber ?? 1)
@@ -4294,7 +4340,7 @@ struct WorkspaceView: View {
                         let selection: ThreadFindSession.Selection? = isMatch ? target : nil
                         let canFork: Bool = message.role == .assistant && endsTurn && model.canForkResponse(message)
                         let handoffs: [TranscriptHandoffRow.Content] = (message.handoffs ?? []).map {
-                            TranscriptHandoffRow.Content($0, modelName: model.modelName)
+                            TranscriptHandoffRow.Content($0, providerName: model.providerTitle, modelName: model.modelName)
                         }
                         let inputs = TranscriptRowInputs(
                             message: message, index: index, endsTurn: endsTurn, selection: selection,
@@ -4387,6 +4433,7 @@ struct WorkspaceView: View {
                 }
             }
             .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
+            .environment(\.runChatCommand, chatCommandRunner)
             .accessibilityIdentifier("transcript")
             .onChange(of: target?.messageID, initial: true) { _, id in
                 if let id { reader.scrollTo(id, anchor: .center) }

@@ -13,14 +13,23 @@ import { agentProviderKind } from "./agent-provider.mjs";
 // record notes a turn that carried the thread's history into a fresh session of the agent, because the agent no
 // longer held the conversation (T3 Code's "Recovered context" handoff turn item): the turn's user message, the model
 // it went to, and the model of the turn before it when the transcript knows it (`fromModel`). A user message keeps
-// the model it went to (`model`).
+// the model it went to (`model`) and that model's agent (`provider`).
 //
-// A turn's reply keeps where the agent holds the turn: the agent's session it ran in (`session`) and the agent's own
-// mark for its end (`cursor`, what the adapter's turn() returned). A fork copies its source's messages up to a reply
-// (T3 Code's fork from a run); each copied message names the thread it came from (`thread`), and the fork's thread
-// file names the reply it ends with until the fork's first turn (`fork`: that reply, the thread that ran its turn and
-// the agent's session that holds it). That turn makes the fork's own session from it: a copy the agent cuts after the
-// reply, or else a new session that gets the copied history as context (agent-worker.mjs).
+// A turn's reply keeps where the agent holds the turn: the agent it ran on (`provider`), the agent's session it ran in
+// (`session`) and the agent's own mark for its end (`cursor`, what the adapter's turn() returned). A fork copies its
+// source's messages up to a reply (T3 Code's fork from a run); each copied message names the thread it came from
+// (`thread`), and the fork's thread file names the reply it ends with until the fork's first turn (`fork`: that reply,
+// the thread that ran its turn and the agent's session that holds it). That turn makes the fork's own session from it:
+// a copy the agent cuts after the reply, or else a new session that gets the copied history as context
+// (agent-worker.mjs).
+//
+// A thread may move to another agent, as T3 Code switches providers through a context handoff: the folder's
+// agent-thread.json names the agent the thread runs on now and its session (`agent`, `session`), keeps each agent it
+// ran on before with its session and the last message that session saw (`others`), and, until the handoff has gone
+// out, what the current agent's session has yet to be told (`catchUp`): the messages after `after`, or the whole
+// thread for null, and the agent the thread came from (`from`). A `handoff` record of such a turn names that agent
+// (`fromProvider`). Only the agent that ran a reply's turn can copy its session, so a fork that opens on another agent
+// starts from the copied history.
 
 export const agentThreadFile = "agent-thread.json";
 export const agentMessagesFile = "messages.ndjson";
@@ -41,17 +50,34 @@ const isCompaction = (record) => record?.kind === "compaction" && typeof record.
 const isHandoff = (record) => record?.kind === "handoff" && typeof record.turn === "string" && record.turn !== "" &&
   agentProviderKind(record.provider) && typeof record.model === "string" && record.model !== "";
 
-/** The agent and its session for a thread folder, or undefined when the folder has no agent thread. */
+/**
+ * The agent a thread folder runs on and its session, the agents it ran on before (`others`) and the handoff its
+ * current agent is owed (`catchUp`), or undefined when the folder has no agent thread.
+ */
 export function readAgentThread(sessionDir) {
   const path = join(sessionDir, agentThreadFile);
   if (!existsSync(path)) return;
   try {
     const value = JSON.parse(readFileSync(path, "utf8"));
     if (!agentProviderKind(value?.agent)) return;
+    const agent = value.agent.toLowerCase();
     const fork = validID(value.fork?.thread) && filled(value.fork.message)
       ? { thread: value.fork.thread, message: value.fork.message, ...(filled(value.fork.session) && { session: value.fork.session }) }
       : undefined;
-    return { agent: value.agent.toLowerCase(), session: filled(value.session), ...(fork && { fork }) };
+    const others = {};
+    if (value.others && typeof value.others === "object" && !Array.isArray(value.others)) {
+      for (const [name, entry] of Object.entries(value.others)) {
+        const other = name.toLowerCase();
+        if (!agentProviderKind(other) || other === agent || !entry || typeof entry !== "object") continue;
+        others[other] = { session: filled(entry.session), seen: filled(entry.seen) };
+      }
+    }
+    const owed = value.catchUp && typeof value.catchUp === "object" ? value.catchUp : undefined;
+    const from = filled(owed?.from)?.toLowerCase();
+    return {
+      agent, session: filled(value.session), ...(Object.keys(others).length && { others }), ...(fork && { fork }),
+      ...(owed && { catchUp: { after: filled(owed.after), ...(agentProviderKind(from) && { from }) } }),
+    };
   } catch {
     return;
   }
@@ -101,8 +127,10 @@ export function agentHistory(records) {
   for (const record of records) {
     if (isHandoff(record)) {
       const fromModel = typeof record.fromModel === "string" && record.fromModel ? record.fromModel : undefined;
+      const fromProvider = agentProviderKind(record.fromProvider) && record.fromProvider !== record.provider
+        ? record.fromProvider : undefined;
       handoffs.set(record.turn, [...(handoffs.get(record.turn) ?? []),
-        { provider: record.provider, model: record.model, ...(fromModel && { fromModel }) }]);
+        { provider: record.provider, model: record.model, ...(fromModel && { fromModel }), ...(fromProvider && { fromProvider }) }]);
       continue;
     }
     if (!isCompaction(record)) continue;
@@ -131,27 +159,48 @@ export function agentHistory(records) {
 }
 
 /**
- * Opens the thread folder's history for `agent`. Throws when the folder holds Pi's history or another agent's.
+ * Opens the thread folder's history for `agent`. Throws when the folder holds Pi's history.
  *
- * The thread belongs to its agent from its first message, as the app locks the model picker then: an unsent draft
- * may move to another agent or to Pi, so the folder names its agent only once it has a message.
+ * An unsent draft may move to another agent or to Pi, so the folder names its agent only once it has a message. A
+ * thread with messages that opens on another agent moves to it, as T3 Code switches providers: the agent it leaves
+ * keeps its session and the last message it saw, and the one it moves to takes its own session back when it has one
+ * and is owed the messages since (`catchUp`), which the worker hands over with the next message.
  */
 export function openAgentTranscript(sessionDir, { agent }) {
-  // The app's model picker locks on the same file (WorkspaceStore.hasSavedHistory).
+  // The app's model picker reads the same file for a started thread (WorkspaceStore.hasSavedHistory).
   let claimed = existsSync(join(sessionDir, agentMessagesFile));
   const saved = claimed ? readAgentThread(sessionDir) : undefined;
-  if (saved && saved.agent !== agent) throw new Error("This conversation was made with another agent.");
   if (readdirSync(sessionDir).some((name) => name.endsWith(".jsonl"))) {
     throw new Error("This conversation was made with Pi.");
   }
   let session = saved?.session;
   let fork = saved?.fork;
-  const writeThread = () => writeFileSync(join(sessionDir, agentThreadFile),
-    JSON.stringify({ version: 1, agent, session: session ?? null, ...(fork && { fork }) }) + "\n", { mode: 0o600, flush: true });
+  let catchUp = saved?.catchUp;
+  const others = { ...saved?.others };
+  let records = readAgentRecords(sessionDir);
+  const writeThread = () => writeFileSync(join(sessionDir, agentThreadFile), JSON.stringify({
+    version: 1, agent, session: session ?? null, ...(fork && { fork }),
+    ...(catchUp && { catchUp: { after: catchUp.after ?? null, ...(catchUp.from && { from: catchUp.from }) } }),
+    ...(Object.keys(others).length && { others: Object.fromEntries(Object.entries(others).map(([name, entry]) =>
+      [name, { session: entry.session ?? null, seen: entry.seen ?? null }])) }),
+  }) + "\n", { mode: 0o600, flush: true });
   // Earlier versions named the agent when the draft opened; with no message yet, the draft is still unclaimed.
   if (!claimed) rmSync(join(sessionDir, agentThreadFile), { force: true });
   else if (!saved) writeThread();
-  let records = readAgentRecords(sessionDir);
+  else if (saved.agent !== agent) {
+    const last = records.findLast(isMessage)?.id;
+    // An agent that never took its handoff has seen only what it had seen before.
+    others[saved.agent] = { session: saved.session, seen: saved.catchUp ? saved.catchUp.after : last };
+    const own = others[agent];
+    delete others[agent];
+    session = own?.session;
+    const after = session ? own.seen : undefined;
+    const from = saved.catchUp ? saved.catchUp.from : saved.agent;
+    catchUp = after === last ? undefined : { after, ...(from && from !== agent && { from }) };
+    // The session a pending fork would copy is the other agent's.
+    if (fork) fork = { thread: fork.thread, message: fork.message };
+    writeThread();
+  }
 
   return {
     get session() { return session; },
@@ -165,6 +214,16 @@ export function openAgentTranscript(sessionDir, { agent }) {
     settleFork() {
       if (!fork) return;
       fork = undefined;
+      if (claimed) writeThread();
+    },
+    /** Whether the thread has run on another agent, so an older message's session may be that agent's. */
+    get moved() { return Object.keys(others).length > 0 || Boolean(catchUp); },
+    /** What the agent's session has yet to be told after a move from another agent, or undefined. */
+    get catchUp() { return catchUp; },
+    /** The handoff went out, or the agent starts over without one. */
+    settleCatchUp() {
+      if (!catchUp) return;
+      catchUp = undefined;
       if (claimed) writeThread();
     },
     records: () => records,
@@ -196,15 +255,17 @@ function startsSession(record, handedOver) {
  * can end with. `session` is the agent's session that holds the reply's turn: the one the reply names, or for a reply
  * saved before replies named theirs, the thread's own while that reply is still its latest message. `holdsHistory`
  * says whether the thread's session holds its conversation at all; `pending` is the thread's own unsettled fork,
- * which a fork from the same reply shares.
+ * which a fork from the same reply shares. `agent` is the agent the thread runs on and `moved` whether it has run on
+ * another: a reply another agent ran, or may have run, names a session this agent cannot copy.
  */
-export function forkPoint({ records, messageID, thread, session, holdsHistory = true, pending }) {
+export function forkPoint({ records, messageID, thread, session, holdsHistory = true, pending, agent, moved = false }) {
   const messages = records.filter(isMessage);
   const reply = messages.find(({ id }) => id === messageID);
   if (!isForkPoint(reply)) return;
   const owner = validID(reply.thread) ? reply.thread : thread;
   const point = (held) => ({ thread: owner, message: messageID, ...(filled(held) && { session: held }) });
-  if (filled(reply.session)) return point(reply.session);
+  const ranHere = filled(reply.provider) ? reply.provider === agent : !moved;
+  if (filled(reply.session)) return point(ranHere ? reply.session : undefined);
   if (pending?.message === messageID) return { ...pending };
   const own = !validID(reply.thread) && !pending && messages.at(-1) === reply;
   return point(own && holdsHistory ? session : undefined);

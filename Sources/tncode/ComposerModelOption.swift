@@ -27,7 +27,8 @@ struct ComposerModelProvider: Identifiable {
     let provider: Provider
     let endpoint: String
     var options: [ComposerModelOption]
-    /// Another account owns this thread's history.
+    /// The thread's history is kept the other way: an agent's account in a thread started on Pi, or Pi's in one
+    /// started on an agent.
     let locked: Bool
     /// The account cannot run yet; the picker offers its setup instead of its models.
     var setupReason: String?

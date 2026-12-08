@@ -100,9 +100,9 @@ export function selectHistory({ messages, coverage, budget }) {
  * T3 Code's handoffCoverage under the line deliverContextHandoffs puts before it, pointing at read_thread, whose
  * positions number the items.
  */
-function handoffCoverage({ threadID, runs, items }) {
+function handoffCoverage({ threadID, runs, items, strategy }) {
   return [
-    "Context handoff (full_thread_summary):",
+    `Context handoff (${strategy}):`,
     `Provider context handoff. Thread: ${threadID}. Covered app runs: ${runs.from}-${runs.to}.`,
     `Source item range: ${items.at(0)?.itemId ?? "none"} through ${items.at(-1)?.itemId ?? "none"}.`,
     `Recover an omitted item only when the request needs it, with ${readThreadTool}({threadId:"${threadID}",` +
@@ -116,9 +116,12 @@ function handoffCoverage({ threadID, runs, items }) {
  * which a scheduled task's fresh session does not move), up to the message being sent. Item IDs are the positions
  * read_thread gives the same messages, so they count every message the thread shows.
  */
-function recoveryItems(records, threadID) {
+function recoveryItems(records, threadID, after) {
   const shown = records.filter((record) => (record.role === "user" || record.role === "assistant") &&
     typeof record.text === "string" && record.text.trim() && !record.idleCompaction);
+  // The messages a session already holds end at `after`, wherever that record falls among the ones shown.
+  const seen = typeof after === "string" ? records.findIndex((record) => record.id === after) : -1;
+  const unseen = new Set(records.slice(seen + 1));
   let run = 0;
   let boundary = 0;
   const items = shown.map((record, index) => {
@@ -134,21 +137,25 @@ function recoveryItems(records, threadID) {
       threadId: threadID,
       itemId: String(index + 1),
       status: record.incompleteReply ? "interrupted" : "completed",
+      unseen: unseen.has(record),
     };
   });
-  const from = Math.max(1, boundary);
-  return { items: items.filter((item) => item.run >= from), runs: { from, to: Math.max(from, run) } };
+  const kept = items.filter((item) => item.run >= Math.max(1, boundary) && item.unseen).map(({ unseen: _, ...item }) => item);
+  const from = kept.at(0)?.run ?? Math.max(1, boundary);
+  return { items: kept, runs: { from, to: Math.max(from, kept.at(-1)?.run ?? run) }, delta: seen >= 0 };
 }
 
 /**
  * The context block for the message that starts the fresh session, from the history saved before it, or undefined
  * when there is nothing to hand over. Throws handoffBudgetError when not even the block's header fits.
  */
-export function recoveryContext({ threadID, records, userText, attachments, modelContextWindow }) {
-  const { items, runs } = recoveryItems(records, threadID);
+export function recoveryContext({ threadID, records, after, userText, attachments, modelContextWindow }) {
+  const { items, runs, delta } = recoveryItems(records, threadID, after);
   if (!items.length) return undefined;
   const budget = handoffBudget({ modelContextWindow, userText, attachments });
-  const selected = selectHistory({ messages: items, coverage: handoffCoverage({ threadID, runs, items }), budget });
+  // T3 Code's strategies: the whole thread for a session that holds none of it, else what it has not seen.
+  const strategy = delta ? "delta_since_target_last_seen" : "full_thread_summary";
+  const selected = selectHistory({ messages: items, coverage: handoffCoverage({ threadID, runs, items, strategy }), budget });
   if (historyCost(selected.messages, selected.context) > budget) throw new Error(handoffBudgetError);
   return renderHistory(selected.messages, selected.context);
 }

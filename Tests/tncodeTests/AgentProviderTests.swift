@@ -63,7 +63,12 @@ final class AgentProviderTests: XCTestCase {
         model.draft = "Hello Claude"
         model.send()
         XCTAssertEqual(model.conversation?.historyModel?.provider, work)
-        XCTAssertTrue(model.composerModelProviders().first { $0.provider == main }?.locked == true)
+        // T3 Code's provider switch: a started thread may move to another account or agent, and only Pi's
+        // accounts, which keep the history another way, are held back.
+        let started = model.composerModelProviders()
+        XCTAssertTrue(started.filter { $0.provider.isAgent }.allSatisfy { !$0.locked })
+        XCTAssertTrue(started.filter { !$0.provider.isAgent }.allSatisfy(\.locked))
+        XCTAssertNil(model.composerModelOptions().first { $0.settings.provider == main }?.unavailableReason)
         XCTAssertThrowsError(try model.removeClaudeAccount(work))
         try model.removeClaudeAccount(main)
 
@@ -396,6 +401,77 @@ final class AgentProviderTests: XCTestCase {
         // The next message resumes the conversation in the new process.
         model.resumeQueuedMessages()
         XCTAssertEqual(second.commands.compactMap { $0 as? SendPrompt }.map(\.text), ["Then fix it"])
+        _ = model.terminate()
+    }
+
+    /// T3 Code's provider switch: a model of another agent picked in a started thread opens the thread on that
+    /// agent, and the next message makes it the history's owner. Pi keeps a thread's history another way.
+    func testAStartedThreadMovesToAnotherAgentPickedInItAndStaysOffPi() throws {
+        let fixture = try AgentFixture(model: #"{"provider": "codex", "model": "gpt-6.2-sol"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        model.connect()
+        let first = fixture.worker
+        first.emit(.ready([]))
+        let prompt = try startTurn("Explain the change", in: model, worker: first)
+        let user = ChatMessage(id: prompt.turnID.uuidString, role: .user, text: "Explain the change")
+        let reply = ChatMessage(id: "reply", role: .assistant, text: "Done")
+        first.emit(.finished(turnID: prompt.turnID, [user, reply], error: nil))
+        XCTAssertEqual(model.conversation?.historyModel?.provider, .codex)
+        let scope = try XCTUnwrap(model.draftProjectScope)
+        let starts = fixture.started.count
+
+        let pi = ModelSettings(provider: .piAnthropic, model: Provider.piAnthropic.defaultModel)
+        XCTAssertFalse(model.chooseComposerModel(.init(settings: pi, name: "Pi", unavailableReason: nil), in: scope))
+        XCTAssertTrue(model.composerModelOptions().filter { !$0.settings.provider.isAgent }
+            .allSatisfy { $0.unavailableReason != nil })
+        XCTAssertEqual(fixture.started.count, starts)
+
+        let claude = ModelSettings(provider: .claude, model: Provider.claude.defaultModel)
+        XCTAssertTrue(model.chooseComposerModel(.init(settings: claude, name: "Claude", unavailableReason: nil), in: scope))
+        XCTAssertTrue(first.closed)
+        XCTAssertEqual(fixture.started.last?.script, "agent-worker.mjs")
+        let second = fixture.worker
+        XCTAssertFalse(second === first)
+        let reopened = try XCTUnwrap(second.commands.compactMap { $0 as? OpenConversation }.last)
+        XCTAssertEqual(reopened.threadID, model.conversation?.id.uuidString)
+        XCTAssertEqual(reopened.config?.provider, .claude)
+        // Until a message goes out the history is still Codex's, and the thread can go back to it.
+        XCTAssertEqual(model.conversation?.historyModel?.provider, .codex)
+        XCTAssertEqual(model.effectiveModel.provider, .claude)
+        second.emit(.ready([user, reply]))
+        XCTAssertEqual(model.messages.map(\.text), ["Explain the change", "Done"])
+        _ = try startTurn("Carry on", in: model, worker: second)
+        XCTAssertEqual(model.conversation?.historyModel?.provider, .claude)
+        _ = model.terminate()
+    }
+
+    /// A command run from a reply reports back on its own: the thread gets the report as its next message, at once
+    /// when it is idle and after the turn when one runs.
+    func testACommandsReportGoesToTheThreadAsItsNextMessage() throws {
+        let fixture = try AgentFixture(model: #"{"provider": "codex", "model": "gpt-6.2-sol"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        model.connect()
+        let worker = fixture.worker
+        worker.emit(.ready([]))
+        let thread = try XCTUnwrap(model.conversation?.id)
+
+        model.sendTerminalReport("The build failed.", to: thread)
+        let first = try XCTUnwrap(worker.commands.compactMap { $0 as? SendPrompt }.last)
+        XCTAssertEqual(first.text, "The build failed.")
+        XCTAssertEqual(model.phase, .running)
+
+        model.sendTerminalReport("The tests passed.", to: thread)
+        XCTAssertEqual(worker.commands.compactMap { $0 as? SendPrompt }.count, 1, "A running turn is not interrupted.")
+        XCTAssertEqual(model.queuedMessages.map(\.text).last, "The tests passed.")
+        let user = ChatMessage(id: "u1", role: .user, text: "The build failed.", queuedID: first.queuedID)
+        worker.emit(.finished(turnID: first.turnID, [user, ChatMessage(id: "a1", role: .assistant, text: "Fixed.")], error: nil))
+        XCTAssertEqual(worker.commands.compactMap { $0 as? SendPrompt }.map(\.text), ["The build failed.", "The tests passed."])
+
+        // A thread that is gone takes nothing.
+        model.sendTerminalReport("Nobody listens.", to: UUID())
+        XCTAssertEqual(worker.commands.compactMap { $0 as? SendPrompt }.count, 2)
         _ = model.terminate()
     }
 
