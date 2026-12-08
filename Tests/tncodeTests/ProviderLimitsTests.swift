@@ -120,8 +120,7 @@ final class ProviderLimitsTests: XCTestCase {
             let reply = run == 1
                 ? #"{"type":"limits","provider":"anthropic","windows":[{"id":"five_hour","kind":"session","usedPercent":10}]}"# + "\n" + #"{"type":"done"}"#
                 : ""
-            return try ProviderLimitsStore.Helper(config: directory, cwd: directory.path, executable: URL(filePath: "/bin/echo"),
-                                                  arguments: [reply], loginDirectory: directory)
+            return try Self.helper(replying: reply, in: directory)
         })
         store.refresh([.piAnthropic], automatic: false)
         try await until("the reading") { !store.refreshing }
@@ -341,9 +340,7 @@ final class ProviderLimitsTests: XCTestCase {
             return String(decoding: try JSONSerialization.data(withJSONObject: event), as: UTF8.self)
         }
         let store = ProviderLimitsStore(loginDirectory: FileManager.default.temporaryDirectory, now: { now }, makeHelper: { directory in
-            try ProviderLimitsStore.Helper(config: directory, cwd: directory.path, executable: URL(filePath: "/bin/echo"),
-                                           arguments: [(lines + [#"{"type":"done"}"#]).joined(separator: "\n")],
-                                           loginDirectory: directory)
+            try Self.helper(replying: (lines + [#"{"type":"done"}"#]).joined(separator: "\n"), in: directory)
         })
         store.refresh(readings.map(\.provider), automatic: false)
         try await until("the sample readings") { !store.refreshing }
@@ -351,6 +348,14 @@ final class ProviderLimitsTests: XCTestCase {
     }
 
     // MARK: - Fixtures
+
+    /// A helper that prints `reply` once it has read the request, as limits.mjs does.
+    /// One that exits without reading can close the pipe before the store writes the request, and the reply is lost.
+    private static func helper(replying reply: String, in directory: URL) throws -> ProviderLimitsStore.Helper {
+        try ProviderLimitsStore.Helper(config: directory, cwd: directory.path, executable: URL(filePath: "/bin/sh"),
+                                       arguments: ["-c", #"read -r request; printf '%s\n' "$1""#, "limits-helper", reply],
+                                       loginDirectory: directory)
+    }
 
     private static func sampleReadings(at now: Date) -> [ProviderLimits] {
         [
