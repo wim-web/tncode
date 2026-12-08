@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Addresses follow reading order even when a lazy row has scrolled out of the view hierarchy.
@@ -298,6 +299,14 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
     let bottomInset: CGFloat
     let pasteboard: NSPasteboard
     let document: TranscriptSelectionDocument
+    var tracksDocumentEnd = true
+
+    func followingComposerSubmissions(_ submissions: PassthroughSubject<UUID, Never>) -> some SwiftUI.View {
+        onReceive(submissions) { id in
+            guard let surface = owner.surface, surface.thread == id else { return }
+            surface.followAfterSubmission()
+        }
+    }
 
     final class View: NSView, NSUserInterfaceValidations {
         weak var owner: TranscriptSelectionController?
@@ -305,6 +314,10 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
             didSet { if thread != oldValue { followsLatest = true } }
         }
         private(set) var followsLatest = true
+        private var tracksDocumentEnd = false
+        private weak var observedDocument: NSView?
+        private weak var observedClip: NSClipView?
+        private var scrollPending = false
         var bottomInset: CGFloat = 0
         var pasteboard: NSPasteboard = .general
         var document: TranscriptSelectionDocument?
@@ -312,6 +325,61 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         var openLink: ((URL) -> Void)? { pullRequestActions?.openWorkspace }
         override var acceptsFirstResponder: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            scheduleTailScroll()
+        }
+
+        func followAfterSubmission() {
+            owner?.clear()
+            followsLatest = true
+            scheduleTailScroll()
+        }
+
+        fileprivate func updateTailTracking(enabled: Bool, openedThread: Bool) {
+            let changed = tracksDocumentEnd != enabled
+            tracksDocumentEnd = enabled
+            if document?.foundMessageID != nil { followsLatest = false }
+            if changed || openedThread { scheduleTailScroll() }
+        }
+
+        // SwiftUI can publish a reply before AppKit has installed its final height.
+        // Follow changes to the actual document and viewport after the layout pass.
+        private func scheduleTailScroll() {
+            guard tracksDocumentEnd, !scrollPending else { return }
+            scrollPending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.scrollPending = false
+                guard self.tracksDocumentEnd, self.owner?.surface === self,
+                      let scroll = self.enclosingScrollView, let document = scroll.documentView else { return }
+                self.observeSizes(document: document, clip: scroll.contentView)
+                guard self.owner?.holdsScrollPosition == false else { return }
+                let visible = scroll.documentVisibleRect
+                guard visible.height > 0, document.bounds.height > visible.height else { return }
+                let bottom = document.isFlipped ? document.bounds.maxY - 1 : document.bounds.minY
+                let end = NSRect(x: visible.midX, y: bottom, width: 1, height: 1)
+                if !visible.contains(end) { document.scrollToVisible(end) }
+            }
+        }
+
+        @objc private func scrollGeometryChanged(_ notification: Notification) { scheduleTailScroll() }
+
+        private func observeSizes(document: NSView, clip: NSClipView) {
+            guard observedDocument !== document || observedClip !== clip else { return }
+            let center = NotificationCenter.default
+            for case let view? in [observedDocument, observedClip] {
+                center.removeObserver(self, name: NSView.frameDidChangeNotification, object: view)
+            }
+            observedDocument = document
+            observedClip = clip
+            for view in [document, clip] {
+                view.postsFrameChangedNotifications = true
+                center.addObserver(self, selector: #selector(scrollGeometryChanged(_:)),
+                                   name: NSView.frameDidChangeNotification, object: view)
+            }
+        }
 
         @objc func didLiveScroll(_ notification: Notification) {
             guard let scroll = notification.object as? NSScrollView, scroll === enclosingScrollView,
@@ -344,7 +412,8 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ view: View, context: Context) {
-        if view.thread != thread { owner.clear() }
+        let openedThread = view.thread != thread
+        if openedThread { owner.clear() }
         view.thread = thread
         view.owner = owner
         view.bottomInset = bottomInset
@@ -353,10 +422,12 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         view.document = document
         view.pullRequestActions = PullRequestLinkActions(environment: context.environment, pasteboard: pasteboard)
         owner.surface = view
+        view.updateTailTracking(enabled: tracksDocumentEnd, openedThread: openedThread)
     }
 
     static func dismantleNSView(_ view: View, coordinator: ()) {
         NotificationCenter.default.removeObserver(view, name: NSScrollView.didLiveScrollNotification, object: nil)
+        NotificationCenter.default.removeObserver(view, name: NSView.frameDidChangeNotification, object: nil)
         if let owner = view.owner, owner.surface === view {
             owner.clear()
             owner.surface = nil

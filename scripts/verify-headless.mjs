@@ -93,7 +93,10 @@ async function verify() {
     "PullRequestDetailsSnapshotTests/testOpeningTabsWhileOlderHistoryIsPending", // TNCODE_DESIGN_SNAPSHOTS
     "ComposerViewUpdateTests/testWhatTheViewShowsFromTheDraftFollowsTyping", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTranscriptRowsHostNoSwiftUITextSelection", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testOpeningThreadsShowsTheirLastReplyAboveTheComposer", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testSendingWhileReadingHistoryFollowsTheTurnUntilTheNextUserScroll", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTheComposerGrowsAndShrinksWithItsLines", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testScrollingALongDraftRevealsBothEndsWithoutMovingTheCaretOrHistory", // TNCODE_DESIGN_SNAPSHOTS
     "WorkspacePerformanceTests/testMeasureWorkspaceUpdates", // scripts/measure-workspace-performance.mjs
     "SettingsPerformanceTests/testMeasureSettingsScroll", // scripts/measure-settings-performance.mjs
     "EnvironmentIdentificationTests/testRenderStageArtworkSnapshots", // TNCODE_STAGE_SNAPSHOTS

@@ -6,6 +6,7 @@ import Foundation
 final class WorkspaceModel: ObservableObject {
     enum SidebarCommand { case newThread, newScratchThread, commandPalette }
     let sidebarCommand = PassthroughSubject<SidebarCommand, Never>()
+    let composerDidSubmit = PassthroughSubject<UUID, Never>()
 
     enum NavigationDirection: Hashable {
         case back, forward
@@ -5148,10 +5149,12 @@ final class WorkspaceModel: ObservableObject {
                     $0.worktreeLaunch = launch
                 }
                 try startWorktreeLaunch(launch, in: conversation)
+                composerDidSubmit.send(conversation.id)
                 return
             }
             if compactsBeforeSending(text, at: now()) {
                 try compactBeforeSending(text, attachments: attachments, in: conversation, using: process)
+                composerDidSubmit.send(conversation.id)
                 return
             }
             let submission = Conversation.ComposerSubmission(
@@ -5165,6 +5168,7 @@ final class WorkspaceModel: ObservableObject {
         }
         do {
             try beginTurn(text, using: process, submissionID: submissionID, attachments: attachments)
+            composerDidSubmit.send(conversation.id)
         } catch {
             self.error = String(localized: "Pi is unavailable. Reconnect to send your message.")
             shutdown()
@@ -5188,6 +5192,7 @@ final class WorkspaceModel: ObservableObject {
             fileMentionDrag = nil
             error = nil
             if steering { sendQueuedMessageNow(item.id) }
+            composerDidSubmit.send(id)
         } catch {
             self.error = error.localizedDescription
         }
@@ -7059,6 +7064,7 @@ extension WorkspaceModel {
                 return
             }
             session.turnID = id
+            composerDidSubmit.send(scope.id)
             session.error = nil
             session.phase = .running
         } catch {
@@ -10069,6 +10075,7 @@ extension WorkspaceModel {
             try sendPrompt(SendPrompt(turnID: turn.turnID, text: text,
                                       threadContexts: mentioned.isEmpty ? nil : mentioned),
                            to: turn.worker, in: turn.thread)
+            composerDidSubmit.send(id)
             turn.phase = .running
             turn.messages = history
             turn.supportsImages = supportsImages
