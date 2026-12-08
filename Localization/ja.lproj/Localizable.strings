@@ -209,6 +209,12 @@
 "Enable word wrap" = "折り返しを有効にする";
 "Toggle word wrap" = "折り返しの切り替え";
 "Copy code" = "コードをコピー";
+"Run in terminal" = "ターミナルで実行";
+"I ran this command in the thread's terminal:" = "このコマンドをスレッドのターミナルで実行しました:";
+"It exited with code %lld." = "終了コードは %lld でした。";
+"It finished." = "実行が終わりました。";
+"It printed nothing." = "出力はありませんでした。";
+"Its output:" = "出力:";
 
 /* ChatSettings.swift */
 "Enter" = "Enter";

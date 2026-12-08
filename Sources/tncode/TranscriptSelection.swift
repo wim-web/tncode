@@ -182,7 +182,12 @@ final class TranscriptSelectionController {
                 }
                 return { [weak surface] in surface?.pullRequestActions?.open(url, in: destination) }
             }
-            return { [weak surface] in ChatFileLink.open(url) { surface?.openLink?($0) } }
+            // T3 Code's file link: a click shows the file in the right panel, a ⌘-click opens it in its own app.
+            let external = event.modifierFlags.contains(.command)
+            return { [weak surface] in
+                ChatFileLink.open(url, directory: surface?.directory,
+                                  openInWorkspace: { !external && surface?.openFile?($0) == true }) { surface?.openLink?($0) }
+            }
         }
         press = (event.locationInWindow, open)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
@@ -323,6 +328,9 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         var document: TranscriptSelectionDocument?
         var pullRequestActions: PullRequestLinkActions?
         var openLink: ((URL) -> Void)? { pullRequestActions?.openWorkspace }
+        /// The thread's folder, which a relative file link is read against.
+        var directory: String?
+        var openFile: (@MainActor (ChatFileLink.Target) -> Bool)?
         override var acceptsFirstResponder: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -421,6 +429,8 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         owner.update(from: view.document, to: document)
         view.document = document
         view.pullRequestActions = PullRequestLinkActions(environment: context.environment, pasteboard: pasteboard)
+        view.directory = context.environment.chatVisualizationDirectory
+        view.openFile = context.environment.openWorkspaceFile
         owner.surface = view
         view.updateTailTracking(enabled: tracksDocumentEnd, openedThread: openedThread)
     }

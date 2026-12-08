@@ -61,19 +61,22 @@ struct PullRequestSyntaxText: View {
     let code: String
     let language: String?
     let palette: T3Palette
-    @State private var highlight = HighlightCache()
+    @State private var highlight = PullRequestMarkdownSyntax.Cache()
 
     var body: some View {
         Text(highlight.value(for: code, language: language, palette: palette))
             .t3CodeFont()
             .foregroundStyle(palette.foreground)
     }
+}
 
-    private final class HighlightCache {
-        struct Input: Equatable {
+enum PullRequestMarkdownSyntax {
+    /// The last highlighted text of one view, so a view that updates with the same code does not tokenize it again.
+    final class Cache {
+        private struct Input: Equatable {
             let code: String
             let language: String?
-            let colors: PullRequestMarkdownSyntax.Colors
+            let colors: Colors
         }
 
         private var input: Input?
@@ -88,14 +91,15 @@ struct PullRequestSyntaxText: View {
             return text
         }
     }
-}
 
-enum PullRequestMarkdownSyntax {
     struct Colors: Equatable {
         let keyword: Color
         let declaration: Color
         let literal: Color
         let comment: Color
+        /// A diff's added and removed lines.
+        let added: Color
+        let removed: Color
 
         init(_ palette: T3Palette) {
             if palette.isDefaultTheme {
@@ -108,19 +112,29 @@ enum PullRequestMarkdownSyntax {
                 literal = palette.success
             }
             comment = palette.mutedForeground
+            added = palette.success
+            removed = palette.destructiveForeground
         }
     }
 
     private static let slashComments = #"\/\/[^\r\n]*|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|\z)"#
     private static let hashComment = #"#[^\r\n]*"#
     private static let tokens = #"(?<string>"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|`[^`\r\n]*`)|\b(?<number>(?:0[xX][\da-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?))\b|(?<operator>[=+\-!<>%*&|^~]+)|(?<assignment>\b[A-Za-z_][A-Za-z_0-9]*\b(?=[ \t]*=(?![=>])))|(?<word>\b[A-Za-z_][A-Za-z_0-9]*\b)"#
+    private static let dashComment = #"--[^\r\n]*"#
     private static let slashLanguages: Set<String> = [
-        "swift", "c", "cpp", "c++", "h", "objc", "cs", "csharp", "go", "java", "js", "javascript",
-        "jsx", "json", "jsonc", "kotlin", "kt", "php", "rust", "rs", "ts", "typescript", "tsx",
+        "swift", "c", "cpp", "c++", "cc", "cxx", "h", "hpp", "objc", "objective-c", "m", "mm", "cs", "csharp", "go",
+        "golang", "java", "js", "javascript", "mjs", "cjs", "jsx", "json", "jsonc", "json5", "kotlin", "kt", "kts", "php",
+        "rust", "rs", "ts", "typescript", "mts", "cts", "tsx", "dart", "scala", "groovy", "gradle", "zig", "proto",
+        "protobuf", "css", "scss", "less", "glsl", "metal",
     ]
     private static let hashLanguages: Set<String> = [
-        "bash", "fish", "py", "python", "rb", "ruby", "sh", "shell", "toml", "yaml", "yml", "zsh",
+        "bash", "fish", "py", "python", "rb", "ruby", "sh", "shell", "shellscript", "console", "toml", "yaml", "yml", "zsh",
+        "perl", "pl", "r", "dockerfile", "docker", "makefile", "make", "ini", "conf", "properties", "env", "dotenv", "nix",
+        "elixir", "ex", "exs", "powershell", "pwsh", "ps1", "tcl", "graphql", "gql", "hcl", "terraform", "tf", "cmake", "jq",
+        "gitignore",
     ]
+    private static let dashLanguages: Set<String> = ["sql", "postgres", "postgresql", "mysql", "sqlite", "plsql", "lua", "haskell", "hs", "elm", "ada"]
+    private static let diffLanguages: Set<String> = ["diff", "patch", "udiff"]
     private static let declarations: Set<String> = [
         "class", "const", "def", "enum", "func", "function", "let", "struct", "typealias", "var",
     ]
@@ -129,21 +143,63 @@ enum PullRequestMarkdownSyntax {
         "extends", "extern", "false", "finally", "fn", "for", "from", "guard", "if", "impl", "import",
         "in", "interface", "nil", "null", "None", "package", "private", "protocol", "pub", "public",
         "return", "static", "switch", "throw", "throws", "trait", "true", "try", "undefined", "use", "while",
+        "actor", "as", "assert", "elif", "except", "extension", "fileprivate", "final", "inout", "internal", "is",
+        "lambda", "match", "mut", "mutating", "namespace", "new", "nullptr", "override", "pass", "raise", "self", "super",
+        "then", "this", "typeof", "instanceof", "unsafe", "void", "with", "yield", "True", "False", "fi", "done", "esac",
+        "local", "end", "elsif", "unless", "until", "not", "and", "or",
     ])
+    /// SQL's words, which it writes in either case.
+    private static let sqlKeywords: Set<String> = [
+        "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create", "alter", "drop",
+        "table", "index", "view", "join", "left", "right", "inner", "outer", "full", "cross", "on", "group", "by", "order",
+        "having", "limit", "offset", "union", "all", "distinct", "as", "and", "or", "not", "null", "is", "in", "like",
+        "between", "exists", "case", "when", "then", "else", "end", "primary", "key", "foreign", "references", "default",
+        "constraint", "unique", "begin", "commit", "rollback", "transaction", "with", "returning", "asc", "desc", "true",
+        "false", "if", "add", "column", "database", "schema", "grant", "explain", "analyze",
+    ]
 
     private static let slashTokenizer = tokenizer(comment: slashComments)
     private static let hashTokenizer = tokenizer(comment: hashComment)
+    private static let dashTokenizer = tokenizer(comment: dashComment)
+
+    /// A fence's language: the first word of its info string, as in `swift title="Foo.swift"` or `ts {1,3}`.
+    static func languageName(_ info: String?) -> String? {
+        info?.split(whereSeparator: { $0.isWhitespace || $0 == "{" || $0 == "," || $0 == ":" }).first.map { $0.lowercased() }
+    }
+
+    /// A unified diff: added lines, removed lines, and hunk and file headers.
+    private static func highlightDiff(_ code: String, colors: Colors) -> AttributedString {
+        var fragments: [AttributedString] = []
+        let lines = code.split(separator: "\n", omittingEmptySubsequences: false)
+        for (index, line) in lines.enumerated() {
+            var text = AttributedString(String(line) + (index < lines.count - 1 ? "\n" : ""))
+            if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
+                text.foregroundColor = colors.comment
+            } else if line.hasPrefix("@@") {
+                text.foregroundColor = colors.literal
+            } else if line.hasPrefix("+") {
+                text.foregroundColor = colors.added
+            } else if line.hasPrefix("-") {
+                text.foregroundColor = colors.removed
+            }
+            fragments.append(text)
+        }
+        return PullRequestMarkdownBlock.joined(fragments[...])
+    }
 
     private static func tokenizer(comment: String) -> NSRegularExpression? {
         try? NSRegularExpression(pattern: "(?<comment>" + comment + ")|" + tokens)
     }
 
     static func highlight(_ code: String, language: String?, colors: Colors) -> AttributedString {
-        guard code.utf8.count <= 24 * 1024, let language = language?.lowercased() else {
+        guard code.utf8.count <= 24 * 1024, let language = languageName(language) else {
             return AttributedString(code)
         }
+        if diffLanguages.contains(language) { return highlightDiff(code, colors: colors) }
+        let sql = dashLanguages.contains(language) && !["lua", "haskell", "hs", "elm", "ada"].contains(language)
         let tokenizer = slashLanguages.contains(language) ? slashTokenizer
-            : hashLanguages.contains(language) ? hashTokenizer : nil
+            : hashLanguages.contains(language) ? hashTokenizer
+            : dashLanguages.contains(language) ? dashTokenizer : nil
         guard let tokenizer else { return AttributedString(code) }
         var fragments: [AttributedString] = []
         var start = code.startIndex
@@ -158,7 +214,7 @@ enum PullRequestMarkdownSyntax {
                 followsDeclaration = false
             } else if match.range(withName: "word").location != NSNotFound {
                 let word = String(code[range])
-                if keywords.contains(word) {
+                if sql ? sqlKeywords.contains(word.lowercased()) : keywords.contains(word) {
                     followsDeclaration = declarations.contains(word)
                     color = colors.keyword
                 } else if followsDeclaration {

@@ -21,6 +21,8 @@ struct SelectableTranscriptText: NSViewRepresentable {
     @Environment(\.t3Typography) private var typography
     @Environment(\.t3Themes) private var themes
     @Environment(\.colorScheme) private var colorScheme
+    /// The thread's folder, which a file path in the text is read against (ChatFileLink).
+    @Environment(\.chatVisualizationDirectory) private var directory
 
     init(_ text: AttributedString, color: Color, size: CGFloat = T3Type.body, weight: Font.Weight = .regular,
          spacing: CGFloat = 0, code: Bool = false, monospaced: Bool = false, line: Int = 0, cell: Int = 0) {
@@ -46,6 +48,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
         let code: Bool
         let monospaced: Bool
         let linkifiesPullRequests: Bool
+        let directory: String?
         let typography: T3Typography
         let themes: T3ThemeChoice
         let colorScheme: ColorScheme
@@ -70,7 +73,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
         // TextKit resolves fonts and Markdown intents in its storage after assignment.
         let input = RenderInput(characters: String(text.characters[...]) as NSString, runs: text.runs, color: color,
                                 size: size, weight: weight, spacing: spacing, code: code, monospaced: monospaced,
-                                linkifiesPullRequests: row != nil && !code, typography: typography,
+                                linkifiesPullRequests: row != nil && !code, directory: directory, typography: typography,
                                 themes: themes, colorScheme: colorScheme)
         if view.rendered != input {
             view.rendered = input
@@ -84,12 +87,20 @@ struct SelectableTranscriptText: NSViewRepresentable {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = spacing
         let content = NSMutableAttributedString(attributedString: NSAttributedString(text))
-        if linkifiesPullRequests { PullRequestChatLink.addMissingLinks(to: content) }
+        if linkifiesPullRequests {
+            PullRequestChatLink.addMissingLinks(to: content)
+            ChatFileLink.addMissingLinks(to: content, directory: directory)
+        }
         let full = NSRange(location: 0, length: content.length)
         let font = code ? typography.codeNSFont
             : monospaced ? typography.monospacedNSFont(size: size, weight: weight)
             : typography.interfaceNSFont(size: size, weight: weight)
         content.addAttributes([.paragraphStyle: paragraph, .foregroundColor: NSColor(color), .font: font], range: full)
+        // A run's own colour, such as a highlighted token's in a code block, stands over the text's.
+        for run in text.runs {
+            guard let tint = run.foregroundColor else { continue }
+            content.addAttribute(.foregroundColor, value: NSColor(tint), range: NSRange(run.range, in: text))
+        }
         content.enumerateAttribute(.link, in: full) { value, range, _ in
             if value != nil { content.addAttribute(.foregroundColor, value: NSColor(palette.link), range: range) }
         }

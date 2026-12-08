@@ -512,7 +512,8 @@ function forkConversation({ threadID: forkID, messageID }) {
   const thread = basename(sessionDir);
   const point = forkPoint({
     records, messageID, thread, session: transcript.session, pending: transcript.fork,
-    holdsHistory: !recoveryOwed && agent.lostSession !== true,
+    holdsHistory: !recoveryOwed && !transcript.catchUp && agent.lostSession !== true,
+    agent: agentConfig.provider, moved: transcript.moved,
   });
   if (!point) return finish("Choose a completed response to fork from.");
   try {
@@ -585,6 +586,7 @@ async function prompt(command) {
       recoveryOwed = false;
       // A fork that starts over takes nothing from its source.
       transcript.settleFork();
+      transcript.settleCatchUp();
     } else {
       if (transcript.fork && await takeFork()) recoveryOwed = true;
       // Only a start that has work to do waits, so a turn reaches its input mode as soon as before.
@@ -594,10 +596,14 @@ async function prompt(command) {
     }
     let recovery;
     const earlier = transcript.records();
-    if (recoveryOwed && !isSlashCommand(text)) {
+    // T3 Code's provider switch: a thread that moved here from another agent hands this agent's session what it has
+    // not seen, which is the whole thread for a session that starts with it and the messages since for one resumed.
+    const catchUp = transcript.catchUp;
+    if ((recoveryOwed || catchUp) && !isSlashCommand(text)) {
       try {
         recovery = { context: recoveryContext({
-          threadID, records: earlier, userText: text, attachments: prepared.attachments,
+          threadID, records: earlier, after: recoveryOwed ? undefined : catchUp.after,
+          userText: text, attachments: prepared.attachments,
           modelContextWindow: Number.isInteger(agent.contextWindow) && agent.contextWindow > 0 ? agent.contextWindow : undefined,
         }) };
       } catch (budgetError) {
@@ -635,7 +641,7 @@ async function prompt(command) {
     const idleCompaction = compacts && idleCompactionReasons.includes(command.idleCompaction)
       ? command.idleCompaction : undefined;
     run.userRecord = transcript.append({
-      role: "user", text, model: agentConfig.model, queuedID, submissionID, automationTaskID,
+      role: "user", text, model: agentConfig.model, provider: agentConfig.provider, queuedID, submissionID, automationTaskID,
       attachments: prepared.attachments, idleCompaction,
       // Where T3 Code's context boundary falls: the history a recovery hands over starts at the latest one.
       ...(command.freshContext === true && { freshContext: true }),
@@ -643,15 +649,26 @@ async function prompt(command) {
     // T3 Code's "Recovered context" turn item, shown with the message as the context handoff from the model of the
     // turn before it.
     if (recovery?.context) {
-      const fromModel = earlier.findLast((record) => record.role === "user" && typeof record.model === "string")?.model;
-      transcript.append({ kind: "handoff", turn: run.userRecord, ...agentConfig, ...(fromModel && { fromModel }) });
+      // The turn the thread came from: after a move, the last one on another agent, which a native command sent here
+      // since does not hide. Messages name their agent; an older one without it ran on the agent the move left.
+      const previous = earlier.findLast((record) => record.role === "user" && typeof record.model === "string" &&
+        !(catchUp && record.provider === agentConfig.provider));
+      const fromModel = previous?.model;
+      const fromProvider = typeof previous?.provider === "string" ? previous.provider : catchUp?.from;
+      transcript.append({
+        kind: "handoff", turn: run.userRecord, ...agentConfig, ...(fromModel && { fromModel }),
+        ...(fromProvider && fromProvider !== agentConfig.provider && { fromProvider }),
+      });
     }
     emit({ type: "history", messages: transcript.history() });
     if (recovery?.error) {
       error = recovery.error;
       return;
     }
-    if (recovery) recoveryOwed = false;
+    if (recovery) {
+      recoveryOwed = false;
+      transcript.settleCatchUp();
+    }
     // The history a fork starts with reaches its session with this turn.
     run.carriesFork = Boolean(recovery && transcript.fork);
     if (run.cancelled) return;
@@ -686,7 +703,7 @@ async function prompt(command) {
       transcript.append({
         role: "assistant", text: reply, incompleteReply: run.cancelled || error ? "interrupted" : undefined,
         // Where the agent holds the turn, for a fork from this reply.
-        session: transcript.session, cursor: run.cursor,
+        provider: agentConfig.provider, session: transcript.session, cursor: run.cursor,
       });
     }
     // A turn the agent never took leaves the fork's history owed to the next one.

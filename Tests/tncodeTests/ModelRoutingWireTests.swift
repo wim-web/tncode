@@ -214,8 +214,10 @@ final class ModelRoutingWireTests: XCTestCase {
         try await wait("history receipt") { model.phase == .ready && model.messages.count == 2 }
         let scope = try XCTUnwrap(model.draftProjectScope)
         let foreignChoice = try XCTUnwrap(model.composerModelOptions().first { $0.id == foreign.identity })
-        XCTAssertNotNil(foreignChoice.unavailableReason)
-        XCTAssertFalse(model.chooseComposerModel(foreignChoice, in: scope))
+        // The project's other account is offered, as T3 Code offers every provider in a started thread, and the
+        // thread stays on its own until that one is picked in it.
+        XCTAssertNil(foreignChoice.unavailableReason)
+        XCTAssertEqual(model.effectiveModel, a)
         try await wait("ready for the next turn") { model.phase == .ready }
 
         model.draft = "compaction-marker\n" + String(repeating: "context ", count: 14_000)
@@ -247,5 +249,54 @@ final class ModelRoutingWireTests: XCTestCase {
         try Data().write(to: URL(fileURLWithPath: release))
         try await wait("ordinary queue drained") { model.phase == .ready && model.queuedMessages.isEmpty }
         XCTAssertEqual(model.messages.compactMap(\.queuedID), [ordinaryID])
+    }
+
+    /// T3 Code's provider switch on Pi: another account's model picked in a started thread takes the thread there,
+    /// and Pi's session carries the earlier messages along.
+    func testAStartedThreadMovesToAnotherAccountPickedInIt() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let endpoint = env["PI_ROUTING_OWNER"], let otherEndpoint = env["PI_ROUTING_OTHER"],
+              let node = env["PI_ROUTING_NODE"], let worker = env["PI_ROUTING_WORKER"] else {
+            throw XCTSkip("Run scripts/verify-model-routing.mjs for the loopback integration.")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = root.appendingPathComponent("store")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = ModelSettings(provider: .local, model: "route-a", endpoint: endpoint)
+        let other = ModelSettings(provider: .local, model: "route-foreign", endpoint: otherEndpoint)
+        let thread = Conversation(id: UUID(), title: "Fixture", isDraft: true, modelSelection: first)
+        let project = Project(id: UUID(), path: root.path, title: "Fixture", conversations: [thread],
+                              selectedConversation: thread.id, modelOverride: other)
+        try WorkspaceStore(root: store).save(Workspace(projects: [project], selectedProject: project.id,
+                                                       model: first, welcomeCompleted: true))
+        let model = WorkspaceModel(root: store, keychainService: UUID().uuidString, credentialExists: { _ in true },
+                                   readCredential: { _ in "routing-fixture-key" }, makeProcess: { config, cwd in
+            try PiProcess(config: config, cwd: cwd, executable: URL(fileURLWithPath: node), arguments: [worker])
+        })
+        defer { model.shutdown() }
+        func wait(_ stage: String, until done: () -> Bool) async throws {
+            for _ in 0..<500 {
+                if let error = model.error { throw WorkspaceError(error) }
+                if done() { return }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            throw WorkspaceError("Timed out waiting for \(stage) (\(model.phase)).")
+        }
+        model.connect()
+        try await wait("first account ready") { model.phase == .ready }
+        model.draft = "picked-first-marker"
+        model.send()
+        try await wait("first reply") { model.phase == .ready && model.messages.count == 2 }
+        XCTAssertEqual(model.conversation?.historyModel, first)
+
+        let choice = try XCTUnwrap(model.composerModelOptions().first { $0.id == other.identity })
+        XCTAssertNil(choice.unavailableReason)
+        XCTAssertTrue(model.chooseComposerModel(choice, in: try XCTUnwrap(model.draftProjectScope)))
+        try await wait("other account ready") { model.phase == .ready && model.effectiveModel == other }
+        XCTAssertEqual(model.messages.count, 2)
+        model.draft = "picked-account-marker"
+        model.send()
+        try await wait("reply from the other account") { model.phase == .ready && model.messages.count == 4 }
+        XCTAssertEqual(model.conversation?.historyModel, other)
     }
 }

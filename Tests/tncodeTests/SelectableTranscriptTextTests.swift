@@ -62,6 +62,25 @@ final class SelectableTranscriptTextTests: XCTestCase {
                        T3Typography(interfaceSize: 20).interfaceNSFont(size: T3Type.body).pointSize)
     }
 
+    func testHighlightedCodeKeepsItsTokenColoursUnderTheTextColour() throws {
+        _ = NSApplication.shared
+        let source = "let limit = 5 // café"
+        let colors = PullRequestMarkdownSyntax.Colors(T3Palette(.dark))
+        let code = PullRequestMarkdownSyntax.highlight(source, language: "swift", colors: colors)
+        let host = NSHostingView(rootView: SelectableTranscriptText(code, color: .white, code: true))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 60)
+        host.layoutSubtreeIfNeeded()
+        let storage = try XCTUnwrap(textRun(in: host)?.textStorage)
+        XCTAssertEqual(storage.string, source)
+        func color(of token: String) -> NSColor? {
+            storage.attribute(.foregroundColor, at: (source as NSString).range(of: token).location, effectiveRange: nil) as? NSColor
+        }
+        XCTAssertEqual(color(of: "let"), NSColor(colors.keyword))
+        XCTAssertEqual(color(of: "5"), NSColor(colors.literal))
+        XCTAssertEqual(color(of: "// café"), NSColor(colors.comment))
+        XCTAssertEqual(color(of: " = "), NSColor(Color.white))
+    }
+
     func testReplacementWithDecomposedTextUpdatesSelectionOffsets() throws {
         _ = NSApplication.shared
         func row(_ characters: String, line: Int) -> SelectableTranscriptText {

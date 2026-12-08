@@ -350,7 +350,7 @@ final class QueuedMessageTests: XCTestCase {
     }
 
     @MainActor
-    func testSubmittedThreadKeepsAccountAfterStopAndFailedReopen() async throws {
+    func testSubmittedThreadKeepsAccountUntilAnotherIsPickedInIt() async throws {
         let fixture = try QueueFixture()
         defer { fixture.cleanUp() }
         var owner: ModelSettings
@@ -366,11 +366,9 @@ final class QueuedMessageTests: XCTestCase {
             worker.emit(.ready([]))
             let active = try worker.start("Owner's history", in: model)
             fixture.append(["After Stop"], in: model)
-            XCTAssertFalse(model.chooseComposerModel(inherited, in: scope))
             model.cancel()
             worker.finish(active)
             XCTAssertTrue(model.queuePaused)
-            XCTAssertFalse(model.chooseComposerModel(inherited, in: scope))
             XCTAssertEqual(model.effectiveModel, owner)
             model.shutdown()
         }
@@ -384,11 +382,16 @@ final class QueuedMessageTests: XCTestCase {
         XCTAssertEqual(reopened.phase, .closed)
         XCTAssertTrue(reopened.messages.isEmpty)
         let scope = try XCTUnwrap(reopened.draftProjectScope)
-        let inherited = try XCTUnwrap(reopened.composerModelOptions().first { $0.settings.account != owner.account })
-        XCTAssertNotNil(inherited.unavailableReason)
-        XCTAssertFalse(reopened.chooseComposerModel(inherited, in: scope))
+        // The thread stays on the account its history belongs to, whatever new threads would start on.
+        XCTAssertEqual(reopened.effectiveModel, owner)
         XCTAssertEqual(reopened.conversation?.modelSelection, owner)
         XCTAssertEqual(reopened.queuedMessages.map(\.text), ["After Stop"])
+        // T3 Code's provider switch: another account is offered, and picking it in the thread moves the thread.
+        let inherited = try XCTUnwrap(reopened.composerModelOptions().first { $0.settings.account != owner.account })
+        XCTAssertNil(inherited.unavailableReason)
+        XCTAssertTrue(reopened.chooseComposerModel(inherited, in: scope))
+        XCTAssertEqual(reopened.effectiveModel, inherited.settings)
+        XCTAssertTrue(reopened.chooseComposerModel(.init(settings: owner, name: "Owner", unavailableReason: nil), in: scope))
 
         var sameAccount = owner
         sameAccount.model = "replacement-model"

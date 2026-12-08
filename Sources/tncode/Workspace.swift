@@ -803,16 +803,18 @@ struct Workspace: Codable {
     }
 
     /// A thread's own choice; else, for a draft not sent yet, the model new threads start with; else its project's,
-    /// else the workspace default. `selectable` stands in for a choice whose provider is turned off. A thread whose
-    /// history belongs to another account stays on that account.
+    /// else the workspace default. `selectable` stands in for a choice whose provider is turned off. A started thread
+    /// leaves the account its history belongs to only for a model picked in it, and only for one of the same kind,
+    /// an agent's or Pi's: a default that changed elsewhere, or a stand-in, does not move it.
     func modelSettings(for thread: Conversation?, in project: Project,
                        selectable: (ModelSettings) -> ModelSettings = { $0 }) -> ModelSettings {
         let inherited = thread?.awaitsFirstSend == false ? project.modelOverride ?? model : newThreadModel(in: project)
         let choice = selectable(thread?.modelSelection ?? inherited)
-        if let owner = thread?.historyModel, (try? choice.validated())?.account != owner.account {
-            return owner
-        }
-        return choice
+        guard let owner = thread?.historyModel else { return choice }
+        guard let validated = try? choice.validated() else { return owner }
+        if validated.account == owner.account { return choice }
+        let picked = thread?.modelSelection.flatMap { try? $0.validated() }
+        return picked?.account == validated.account && validated.provider.isAgent == owner.provider.isAgent ? choice : owner
     }
 
     /// The model a new draft starts with: the last composer pick and the project's own model, in the order

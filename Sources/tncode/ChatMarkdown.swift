@@ -7,7 +7,8 @@ enum ChatMarkdownBlock: Equatable {
     case paragraph(String)
     case heading(level: Int, text: String)
     case list(ordered: Bool, start: Int, items: [ListItem])
-    case code(language: String?, text: String)
+    /// `closed` is false for a fence the reply has not ended yet.
+    case code(language: String?, text: String, closed: Bool = true)
     case quote(String)
     case rule
     case table(header: [String], rows: [[String]])
@@ -44,15 +45,20 @@ enum ChatMarkdownBlock: Equatable {
                 flushParagraph()
                 let language = String(trimmed.dropFirst(fence.count)).trimmingCharacters(in: .whitespaces)
                 var code: [String] = []
+                var closed = false
                 index += 1
                 while index < lines.count {
                     let closing = lines[index].trimmingCharacters(in: .whitespaces)
-                    if closing.hasPrefix(fence), closing.dropFirst(fence.count).allSatisfy({ $0 == fence.first }) { break }
+                    if closing.hasPrefix(fence), closing.dropFirst(fence.count).allSatisfy({ $0 == fence.first }) {
+                        closed = true
+                        break
+                    }
                     code.append(lines[index])
                     index += 1
                 }
                 index += 1
-                blocks.append(.code(language: language.isEmpty ? nil : language, text: code.joined(separator: "\n")))
+                blocks.append(.code(language: language.isEmpty ? nil : language, text: code.joined(separator: "\n"),
+                                    closed: closed))
                 continue
             }
             if trimmed.isEmpty {
@@ -212,7 +218,7 @@ extension ChatMarkdownBlock {
             return [part(reference.label)]
         case .paragraph(let text), .heading(_, let text), .quote(let text):
             return [part(rendered(text))]
-        case .code(_, let text):
+        case .code(_, let text, _):
             return [part(text)]
         case .rule:
             return []
@@ -328,8 +334,8 @@ private struct ChatMarkdownBlockView: View, Equatable {
                     .padding(.leading, CGFloat(item.depth) * 20)
                 }
             }
-        case .code(let language, let text):
-            ChatCodeBlock(language: language, code: text, palette: palette)
+        case .code(let language, let text, let closed):
+            ChatCodeBlock(language: language, code: text, closed: closed, palette: palette)
         case .quote(let text):
             inline(text)
                 .padding(.leading, 12.8)
@@ -365,10 +371,13 @@ private struct ChatMarkdownBlockView: View, Equatable {
 private struct ChatCodeBlock: View {
     let language: String?
     let code: String
+    let closed: Bool
     let palette: T3Palette
     @Environment(\.t3Typography) private var typography
+    @Environment(\.runChatCommand) private var runCommand
     @State private var copied = false
     @State private var wraps = true
+    @State private var highlight = PullRequestMarkdownSyntax.Cache()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -386,6 +395,16 @@ private struct ChatCodeBlock: View {
                 .help(Text(localized: wrapLabel))
                 .accessibilityLabel(Text(localized: wrapLabel))
                 .accessibilityAddTraits(wraps ? .isSelected : [])
+                // MarkdownCodeBlock.tsx: a finished one-line shell fence runs in the thread's terminal.
+                if let runCommand, let command = ChatCommand.runnable(language: language, code: code, closed: closed) {
+                    Button { runCommand(command) } label: {
+                        Image(systemName: "play").t3Font(size: 11)
+                    }
+                    .buttonStyle(T3IconButtonStyle(size: 24))
+                    .help(Text(localized: "Run in terminal"))
+                    .accessibilityLabel(Text(localized: "Run in terminal"))
+                    .accessibilityIdentifier("run-code-in-terminal")
+                }
                 let copyLabel = copied ? "Copied" : "Copy code"
                 Button {
                     NSPasteboard.general.clearContents()
@@ -423,7 +442,7 @@ private struct ChatCodeBlock: View {
 
     /// The code size in a `leading-snug` (1.375) line box; SF Mono's own line is 15.5 at 13pt.
     private var codeText: some View {
-        SelectableTranscriptText(AttributedString(code), color: palette.foreground,
+        SelectableTranscriptText(highlight.value(for: code, language: language, palette: palette), color: palette.foreground,
                                  spacing: CGFloat(typography.codeSize) * (1.375 - 15.5 / 13), code: true)
             .padding(.horizontal, 14.4)
             .padding(.top, 6)

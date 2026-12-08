@@ -89,6 +89,37 @@ final class PullRequestMarkdownTests: XCTestCase {
                        AttributedString(generated))
     }
 
+    func testFenceHighlightReadsTheInfoStringAndColoursDiffsSQLAndShell() {
+        let colors = PullRequestMarkdownSyntax.Colors(T3Palette(.dark))
+        func runs(_ text: AttributedString, _ color: Color) -> [String] {
+            text.runs.filter { $0.foregroundColor == color }.map { String(text[$0.range].characters) }
+        }
+        // The language is the info string's first word, whatever follows it.
+        let titled = PullRequestMarkdownSyntax.highlight("let a = 1", language: #"swift title="Foo.swift""#, colors: colors)
+        XCTAssertEqual(runs(titled, colors.keyword), ["let"])
+        XCTAssertEqual(PullRequestMarkdownSyntax.languageName("TS {1,3}"), "ts")
+        XCTAssertNil(PullRequestMarkdownSyntax.languageName("  "))
+
+        let diff = "diff --git a/a.swift b/a.swift\n--- a/a.swift\n+++ b/a.swift\n@@ -1,2 +1,2 @@\n let a = 1\n-let b = 2\n+let b = 3"
+        let patch = PullRequestMarkdownSyntax.highlight(diff, language: "diff", colors: colors)
+        XCTAssertEqual(String(patch.characters), diff)
+        XCTAssertEqual(runs(patch, colors.added), ["+let b = 3"])
+        XCTAssertEqual(runs(patch, colors.removed), ["-let b = 2\n"])
+        XCTAssertEqual(runs(patch, colors.literal), ["@@ -1,2 +1,2 @@\n"])
+        XCTAssertEqual(runs(patch, colors.comment).joined(), "diff --git a/a.swift b/a.swift\n--- a/a.swift\n+++ b/a.swift\n")
+
+        let query = "SELECT name FROM users -- everyone\nwhere id = 7"
+        let sql = PullRequestMarkdownSyntax.highlight(query, language: "sql", colors: colors)
+        XCTAssertEqual(String(sql.characters), query)
+        XCTAssertEqual(runs(sql, colors.keyword), ["SELECT", "FROM", "where"])
+        XCTAssertEqual(runs(sql, colors.comment), ["-- everyone"])
+
+        let shell = PullRequestMarkdownSyntax.highlight("# build\nif swift build; then echo \"ok\"; fi", language: "zsh", colors: colors)
+        XCTAssertEqual(runs(shell, colors.comment), ["# build"])
+        XCTAssertEqual(runs(shell, colors.keyword), ["if", "then", "fi"])
+        XCTAssertEqual(runs(shell, colors.literal), ["\"ok\""])
+    }
+
     func testLinksAndImagesContainOnlySafeDestinations() throws {
         let blocks = PullRequestMarkdownBlock.parse("""
         See #17, another/project#28, [fragment](#discussion_r1), [file](./docs/guide.md), [root](/fixture/workspace/pull/5).

@@ -33,4 +33,28 @@ final class TranscriptHandoffTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(ChatMessage.self, from: Data(#"{"id": "a", "role": "user", "text": "x"}"#.utf8))
             .handoffs)
     }
+
+    /// T3 Code's provider switch: the row runs from the agent the thread left to the one it moved to.
+    func testAThreadThatMovedBetweenAgentsNamesBothAgents() throws {
+        let account = UUID()
+        let work = Provider.claudeAccount(account)
+        let message = try JSONDecoder().decode(ChatMessage.self, from: Data(#"""
+        {"id": "u1", "role": "user", "text": "carry on", "handoffs": [
+          {"provider": "codex", "model": "gpt-6.2-sol", "fromModel": "claude-opus-5-5", "fromProvider": "claude"},
+          {"provider": "claude:\#(account.uuidString.lowercased())", "model": "claude-opus-5-5", "fromModel": "claude-opus-5-5",
+           "fromProvider": "claude"}]}
+        """#.utf8))
+        let handoffs = try XCTUnwrap(message.handoffs)
+        XCTAssertEqual(handoffs.map(\.fromProvider), [.claude, .claude])
+        let names = ["claude-opus-5-5": "Opus 5.5", "gpt-6.2-sol": "GPT-6.2 Sol"]
+        let name: (ModelSettings) -> String = { names[$0.model] ?? $0.model }
+        let moved = TranscriptHandoffRow.Content(handoffs[0], modelName: name)
+        XCTAssertEqual(moved.from, .init(provider: .claude, label: "Opus 5.5"))
+        XCTAssertEqual(moved.to, .init(provider: .codex, label: "GPT-6.2 Sol"))
+        // Two accounts on one model would read the same, so each end leads with its account.
+        let accounts = TranscriptHandoffRow.Content(handoffs[1], providerName: { $0 == work ? "Work Claude" : $0.label },
+                                                    modelName: name)
+        XCTAssertEqual(accounts.from, .init(provider: .claude, label: "Claude · Opus 5.5"))
+        XCTAssertEqual(accounts.to, .init(provider: work, label: "Work Claude · Opus 5.5"))
+    }
 }

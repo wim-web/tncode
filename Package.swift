@@ -11,6 +11,9 @@ let package = Package(
         .executableTarget(name: "tncode", dependencies: [
             .product(name: "SwiftTerm", package: "SwiftTerm")
         ]),
-        .testTarget(name: "tncodeTests", dependencies: ["tncode"])
+        .testTarget(name: "tncodeTests", dependencies: [
+            "tncode",
+            .product(name: "SwiftTerm", package: "SwiftTerm")
+        ])
     ]
 )
