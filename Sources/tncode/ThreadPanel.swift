@@ -84,7 +84,7 @@ struct ThreadPanelPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PanelTranscript(threadID: thread.id, messages: session.messages, partial: session.partial,
+            PanelTranscript(threadID: thread.id, submissions: model.composerDidSubmit, messages: session.messages, partial: session.partial,
                             pasteboard: pasteboard, identifier: "thread-panel") {
                 if let parent {
                     PanelParentDivider(label: "Subagent of", glyph: .bot, parentTitle: parent.title,

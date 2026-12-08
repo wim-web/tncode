@@ -162,9 +162,13 @@ final class ModelRoutingWireTests: XCTestCase {
         let child = try XCTUnwrap(model.sideChat(scope))
         guard child.model == second else { return XCTFail("Side chat must use the parent’s account.") }
         try await wait(model) { model.sideChatSession(scope)?.phase == .ready }
+        var submittedThreads: [UUID] = []
+        let observation = model.composerDidSubmit.sink { submittedThreads.append($0) }
+        defer { observation.cancel() }
         model.editSideChat("inherited-side-marker", in: scope)
         model.sendSideChat(scope)
         try await wait(model) { model.sideChatSession(scope)?.messages.last?.role == .assistant }
+        XCTAssertEqual(submittedThreads, [scope.id])
         XCTAssertEqual(model.messages.filter { $0.role == .user }.count, 3)
     }
 

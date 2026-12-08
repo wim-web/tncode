@@ -122,6 +122,9 @@ final class ThreadPanelTests: XCTestCase {
         model.editThreadPanelDraft("Check again", in: fixture.childID)
         XCTAssertEqual(model.panelThread(fixture.childID)?.thread.composerText, "Check again")
         XCTAssertTrue(model.canSendThreadPanel(fixture.childID))
+        var submitted: [UUID] = []
+        let observation = model.composerDidSubmit.sink { submitted.append($0) }
+        defer { observation.cancel() }
         let before = fixture.workers.count
         model.sendThreadPanel(fixture.childID)
         XCTAssertEqual(fixture.workers.count, before + 1)
@@ -135,6 +138,7 @@ final class ThreadPanelTests: XCTestCase {
         worker.emit(.ready(worker.history))
         let prompt = try XCTUnwrap(worker.prompts.last)
         XCTAssertEqual(prompt.text, "Check again")
+        XCTAssertEqual(submitted, [fixture.childID])
         XCTAssertEqual(session.phase, .running)
         worker.emit(.partial("Still base"))
         XCTAssertEqual(session.partial, "Still base")

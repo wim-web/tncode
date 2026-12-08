@@ -294,6 +294,19 @@ struct ComposerTextField: NSViewRepresentable {
             super.isEnabled = enabled
         }
 
+        override func scrollWheel(with event: NSEvent) {
+            // AppKit puts the multiline field editor in a clip view without a scroll view to handle wheel events.
+            guard event.scrollingDeltaY != 0, let editor = currentEditor() as? Editor,
+                  let clip = editor.superview as? NSClipView,
+                  editor.frame.height > clip.bounds.height, let font, let layout = editor.layoutManager else {
+                return super.scrollWheel(with: event)
+            }
+            var viewport = clip.bounds
+            let step = event.hasPreciseScrollingDeltas ? 1 : layout.defaultLineHeight(for: font)
+            viewport.origin.y -= event.scrollingDeltaY * step
+            clip.scroll(to: clip.constrainBoundsRect(viewport).origin)
+        }
+
         override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
             drop?.operation(for: sender) ?? super.draggingEntered(sender)
         }
