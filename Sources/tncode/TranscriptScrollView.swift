@@ -171,6 +171,11 @@ struct TranscriptScrollView<HeaderKey: Equatable, RowKey: Equatable, FooterKey: 
         context.coordinator.makeScrollView(accessibilityID: accessibilityID)
     }
 
+    // The viewport takes its parent’s proposed size regardless of which message views are mounted.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.update(from: self, environment: context.environment)
     }
