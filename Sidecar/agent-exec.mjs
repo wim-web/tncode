@@ -43,12 +43,22 @@ function trusted(path, project, { explicit = false } = {}) {
   }
 }
 
+/** `~` and paths starting with `~/` in a setting, from the home folder; other paths as they are. */
+export function expandHome(path, env = process.env) {
+  return path === "~" || path.startsWith("~/") ? join(env.HOME || homedir(), path.slice(1)) : path;
+}
+
+/**
+ * The program at `candidate` when it may run: `path` to start it by and the `real` file it resolves to. It starts by
+ * the name it was found under, as a shell starts it, so a launcher that picks the program by that name (an aqua or
+ * mise shim, for one) runs it and can install it on first use.
+ */
 function executable(candidate, project, explicit = false) {
-  const path = canonical(candidate);
-  if (!path || !trusted(resolve(candidate), project, { explicit }) || !trusted(path, project, { explicit })) return;
+  const real = canonical(candidate);
+  if (!real || !trusted(resolve(candidate), project, { explicit }) || !trusted(real, project, { explicit })) return;
   try {
-    accessSync(path, constants.X_OK);
-    return statSync(path).isFile() ? path : undefined;
+    accessSync(real, constants.X_OK);
+    return statSync(real).isFile() ? { path: resolve(candidate), real } : undefined;
   } catch {
     return undefined;
   }
@@ -85,30 +95,13 @@ export function searchFolders(env = process.env, cwd) {
   };
 }
 
-// aqua and mise put a shim on PATH that picks a version from the current folder's config. Ask them, from the home
-// folder, which program the shim runs, so a project's config cannot swap the agent.
-function throughShim(path, name, { home, folders, project }) {
-  const shim = basename(path);
-  const tool = shim.startsWith("aqua-proxy") ? "aqua" : shim === "mise" ? "mise" : undefined;
-  if (!tool) return path;
-  const runner = folders.map((folder) => join(folder, tool)).find((candidate) => executable(candidate, project));
-  const sibling = tool === "aqua" ? executable(join(home ?? homedir(), ".local/share/aquaproj-aqua/bin/aqua")) : undefined;
-  const command = runner ? executable(runner, project) : sibling;
-  if (!command) return;
-  const result = spawnSync(command, ["which", name], {
-    cwd: home ?? homedir(), encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"],
-  });
-  const found = result.status === 0 ? result.stdout.trim().split("\n").at(-1) : undefined;
-  const real = found && executable(found, project);
-  return real && !["aqua-proxy", "mise"].some((shimName) => basename(real).startsWith(shimName)) ? real : undefined;
-}
-
 const nativeHeaders = new Set([
   0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca, // Mach-O
   0x7f454c46, // ELF
 ]);
 
-// A launcher from PATH can set its own CLAUDE_CONFIG_DIR. A native executable or the npm CLI takes ours.
+// A launcher script from PATH can set its own CLAUDE_CONFIG_DIR. A native executable or the npm CLI takes ours, as do
+// native launchers that only pick the program (aqua, mise). `path` is the file the program resolves to.
 function isDirectClaude(path) {
   const npm = path.endsWith("/node_modules/@anthropic-ai/claude-code/cli.js");
   try {
@@ -127,34 +120,33 @@ function isDirectClaude(path) {
 }
 
 /**
- * The agent program to run: the Binary path setting when there is one, else `name` on the search folders.
- * Throws an AgentError with code `not_installed` or `invalid_executable`.
+ * The agent program to run: the Binary path setting when there is one (`~/` is the home folder), else `name` on the
+ * search folders. Throws an AgentError with code `not_installed` or `invalid_executable`.
  */
 export function findAgent(name, { binaryPath, cwd, env = process.env, label = name, namedClaude = false } = {}) {
   const search = searchFolders(env, cwd);
   if (binaryPath) {
-    const explicit = isAbsolute(binaryPath)
-      ? executable(binaryPath, search.project, true)
-      : search.folders.map((folder) => executable(join(folder, binaryPath), search.project)).find(Boolean);
-    const path = explicit && throughShim(explicit, basename(binaryPath), search);
-    if (!path) throw new AgentError("invalid_executable", `The configured ${label} executable is unavailable.`);
-    if (namedClaude && !isDirectClaude(path)) {
+    const requested = expandHome(binaryPath, env);
+    const found = isAbsolute(requested)
+      ? executable(requested, search.project, true)
+      : search.folders.map((folder) => executable(join(folder, requested), search.project)).find(Boolean);
+    if (!found) throw new AgentError("invalid_executable", `The configured ${label} executable is unavailable.`);
+    if (namedClaude && !isDirectClaude(found.real)) {
       throw new AgentError("invalid_executable", "Choose a Claude Code executable installed by Anthropic for this account.");
     }
-    return { path, folders: search.folders };
+    return { path: found.path, folders: search.folders };
   }
   for (const folder of search.folders) {
-    const candidate = executable(join(folder, name), search.project);
-    const path = candidate && throughShim(candidate, name, search);
-    if (path && (!namedClaude || isDirectClaude(path))) return { path, folders: search.folders };
+    const found = executable(join(folder, name), search.project);
+    if (found && (!namedClaude || isDirectClaude(found.real))) return { path: found.path, folders: search.folders };
   }
   if (namedClaude) {
     // The native installer keeps versioned binaries here even when the user replaces its PATH symlink.
     const dataHome = isAbsolute(env.XDG_DATA_HOME ?? "") ? env.XDG_DATA_HOME : join(search.home ?? homedir(), ".local", "share");
     const versions = join(dataHome, "claude", "versions");
     for (const version of installedVersions(versions)) {
-      const path = executable(join(versions, version), search.project);
-      if (path && isDirectClaude(path)) return { path, folders: search.folders };
+      const found = executable(join(versions, version), search.project);
+      if (found && isDirectClaude(found.real)) return { path: found.path, folders: search.folders };
     }
     throw new AgentError("not_installed", "Set Binary path to the Claude Code executable to use this configuration directory.");
   }
@@ -238,9 +230,8 @@ export function claudeEnvironment(runtime, folders) {
   }
   const configDir = runtime.home?.trim();
   if (configDir) {
-    const userHome = env.HOME || homedir();
-    const path = configDir === "~" ? userHome : configDir.startsWith("~/") ? join(userHome, configDir.slice(2)) : configDir;
-    env.CLAUDE_CONFIG_DIR = runtime.namedClaude ? resolve(userHome, path) : resolve(path);
+    const path = expandHome(configDir, env);
+    env.CLAUDE_CONFIG_DIR = runtime.namedClaude ? resolve(env.HOME || homedir(), path) : resolve(path);
   }
   return env;
 }
