@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Settings → Threads (T3 Code's ThreadsSettingsPanel): New projects, New threads, Snooze and Text generation.
-/// The scope sentence picks All projects or one project; New threads and Text generation then edit that project's
-/// override.
+/// The scope sentence picks All projects or one project; New threads and Response streaming edit that project's
+/// override. Automatic thread titles apply to all projects.
 struct ThreadsSettingsView: View {
     @ObservedObject var model: WorkspaceModel
     @ObservedObject var request: SettingsRequest
@@ -49,10 +49,12 @@ struct ThreadsSettingsView: View {
                 ToolApprovalSettingsView(model: model, settingsFocus: settingsFocus)
                 SnoozeOptionsSettingsView(model: model, settingsFocus: settingsFocus)
             }
-            // T3 Code's section also has the text generation model and thread title instructions, which tncode does
-            // not have.
             SettingsSection("Text generation") {
                 ResponseStreamingRow(model: model, project: project, settingsFocus: settingsFocus)
+                if project == nil {
+                    SettingsDivider()
+                    ThreadTitleSettingsRows(model: model, settingsFocus: settingsFocus)
+                }
             }
         }
     }
@@ -587,6 +589,7 @@ struct SettingsModelPickerButton: View {
     let current: ModelSettings
     /// The level the model runs at when none is chosen; nil is the model's own default.
     var defaultLevel: ModelSettings.ThinkingLevel?
+    var excludedProviders: Set<Provider> = []
     let choose: (ComposerModelOption) -> Void
     var chooseLevel: ((ModelSettings.ThinkingLevel) -> Void)?
     /// Saves the settings with one of the model's options chosen.
@@ -609,7 +612,7 @@ struct SettingsModelPickerButton: View {
         .accessibilityLabel(Text("\(NSLocalizedString(title, comment: "")): \(name)"))
         .t3Popup(isPresented: $picking, placement: T3PopupPlacement(align: .start)) {
             ComposerModelPicker(
-                providers: model.defaultModelProviders(current: current),
+                providers: model.defaultModelProviders(current: current).filter { !excludedProviders.contains($0.provider) },
                 favorites: model.favoriteModels, current: current, currentName: name,
                 effort: model.effort(for: current, defaultLevel: defaultLevel),
                 options: model.modelOptions(for: current), disabled: false,

@@ -529,6 +529,30 @@ struct Conversation: Codable, Identifiable {
         var isWorking: Bool { status?.isWorking == true }
     }
 
+    struct AutomaticTitleHistory: Codable {
+        var messageCount = 0
+        var recentMessageIDs: [String] = []
+
+        mutating func record(_ messages: [ChatMessage], interval: Int) -> Bool {
+            let previousCount = messageCount
+            messageCount += messages.count
+            let ids = recentMessageIDs + messages.map(\.id)
+            recentMessageIDs = Array(ids.prefix(1)) + ids.dropFirst().suffix(3)
+            return previousCount == 0 || (interval > 0 && (messageCount - 1) / interval > (previousCount - 1) / interval)
+        }
+    }
+
+    enum TitleHistory: Codable {
+        case automatic(AutomaticTitleHistory)
+        case manual
+    }
+
+    enum TitleUpdate {
+        case unchanged
+        case recorded
+        case generate([String])
+    }
+
     let id: UUID
     var title: String
     var archived = false
@@ -567,11 +591,62 @@ struct Conversation: Codable, Identifiable {
     var providerSubagent: ProviderSubagent?
     /// Merge-backs from this thread's forks, oldest first (T3 Code's context transfers into the thread).
     var contextTransfers: [ContextTransfer]?
+    var titleHistory: TitleHistory?
+
+    private var hasUntitledTitle: Bool { ["New thread", "New conversation"].contains(title) }
+
+    var automaticTitleHistory: AutomaticTitleHistory? {
+        switch titleHistory {
+        case .automatic(let history): history
+        case .manual: nil
+        case nil: hasUntitledTitle ? .init() : nil
+        }
+    }
+
+    private static func titleFromPrompt(_ text: String) -> String {
+        String((text.split(whereSeparator: \.isNewline).first ?? Substring(text)).prefix(54))
+    }
+
+    /// Earlier workspaces only stored the title. Recognize the first-prompt fallback, then count later sends from it.
+    private func legacyTitleHistory(in history: [ChatMessage]) -> AutomaticTitleHistory? {
+        guard titleHistory == nil, forkOrigin == nil, automationRun == nil,
+              delegatedFrom == nil, providerSubagent == nil,
+              let first = history.first(where: {
+                  $0.role == .user && $0.automationTaskID == nil && $0.idleCompaction == nil
+                      && !IdleCompaction.isCommand($0.text, attachments: $0.attachments?.count ?? 0)
+              }),
+              !first.text.isEmpty, title == Self.titleFromPrompt(first.text) else { return nil }
+        return .init(messageCount: 1, recentMessageIDs: [first.id])
+    }
+
+    mutating func trackTitleMessages(in history: [ChatMessage], settings: ThreadTitleSettings,
+                                     composerMessageID: String? = nil, panelSubmissionID: UUID? = nil) -> TitleUpdate {
+        guard var tracking = automaticTitleHistory ?? legacyTitleHistory(in: history) else { return .unchanged }
+        let queued = Set((queuedMessages ?? []).filter { $0.isTerminalReport != true }.map(\.id))
+        let latest = tracking.recentMessageIDs.last.flatMap { id in history.lastIndex { $0.id == id } }
+        let remaining = latest.map { history.suffix(from: history.index(after: $0)) } ?? history[...]
+        let recorded = remaining.filter { message in
+            guard message.role == .user, !tracking.recentMessageIDs.contains(message.id),
+                  !IdleCompaction.isCommand(message.text, attachments: message.attachments?.count ?? 0)
+            else { return false }
+            return message.id == composerMessageID || message.queuedID.map(queued.contains) == true
+                || (panelSubmissionID != nil && message.submissionID == panelSubmissionID)
+        }
+        guard !recorded.isEmpty else { return .unchanged }
+        let shouldGenerate = tracking.record(recorded, interval: settings.interval)
+        titleHistory = .automatic(tracking)
+        guard settings.enabled, shouldGenerate else { return .recorded }
+        let contextIDs = Set(tracking.recentMessageIDs)
+        return .generate(history.compactMap { message -> String? in
+            guard contextIDs.contains(message.id) else { return nil }
+            return message.text.isEmpty ? message.attachments?.map(\.name).joined(separator: ", ") : message.text
+        })
+    }
 
     var workingLocation: ThreadLocation { location ?? .project }
     /// Untitled drafts store the English placeholder title; show it in the interface language.
     var displayTitle: String {
-        ["New thread", "New conversation"].contains(title) ? String(localized: "New thread") : title
+        hasUntitledTitle ? String(localized: "New thread") : title
     }
     var threadShelf: ThreadShelf { shelf ?? .active }
     var pullRequestLinks: [ThreadPullRequestLink] { linkedPullRequests ?? [] }
@@ -610,8 +685,9 @@ struct Conversation: Codable, Identifiable {
         sidebarAnchorAt = sidebarAnchorAt ?? lastActiveAt ?? now
         lastActiveAt = now
         if threadShelf == .settled { shelf = .active }
-        if !text.isEmpty, ["New thread", "New conversation"].contains(title) {
-            title = String((text.split(whereSeparator: \.isNewline).first ?? Substring(text)).prefix(54))
+        if hasUntitledTitle, let tracking = automaticTitleHistory, tracking.messageCount == 0 {
+            titleHistory = .automatic(tracking)
+            if !text.isEmpty { title = Self.titleFromPrompt(text) }
         }
     }
 }
@@ -856,6 +932,7 @@ struct Workspace: Codable {
     var newThreadModelPriority: NewThreadModelPriority?
     var commitWriting: CommitWritingSettings?
     var pullRequestGuide: PullRequestGuideSettings?
+    var threadTitles: ThreadTitleSettings?
     var threadPullRequestPreferences: ThreadPullRequestPreferences?
     var welcomeCompleted: Bool?
     var addProjectBaseDirectory: String?
@@ -960,6 +1037,9 @@ struct Workspace: Codable {
         .init(name: { String(localized: "Response streaming") },
               isChanged: { $0.responseStreamingMode != nil },
               reset: { $0.responseStreamingMode = nil }),
+        .init(name: { String(localized: "Automatic thread titles") },
+              isChanged: { $0.threadTitles.map { $0 != .init() } ?? false },
+              reset: { $0.threadTitles = nil }),
         .init(name: { String(localized: "Archive confirmation") },
               isChanged: { $0.confirmThreadArchive == true },
               reset: { $0.confirmThreadArchive = nil }),

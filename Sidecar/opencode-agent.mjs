@@ -1687,7 +1687,7 @@ export function generationFailure(error) {
  * folder whose every tool request is refused, its text read from the event stream, removed afterwards.
  */
 export async function generateOpenCodeText(options) {
-  const { model, effort, modelOptions = {}, runtime = {}, cwd, systemPrompt, prompt, signal } = options;
+  const { model, effort, modelOptions = {}, runtime = {}, cwd, systemPrompt, prompt, signal, promptOnly } = options;
   const parsed = parseModel(model);
   if (!parsed) throw new AgentError("invalid_model", "OpenCode model selection must use the 'provider/model' format.");
   const cancelled = () => new AgentError("cancelled", "Commit message generation was interrupted or timed out.");
@@ -1736,7 +1736,7 @@ export async function generateOpenCodeText(options) {
       } catch { /* the model's default */ }
       const session = await server.client.session.create({
         title: "tncode text generation", location: { directory: cwd }, model: { ...parsed, ...(variant && { variant }) },
-        permissions: [{ action: "*", resource: "*", effect: "ask" }],
+        permissions: [rule("*", promptOnly ? "deny" : "ask")],
       }, timeout(requestTimeoutMs));
       sessionID = session.id;
       await server.client.session.prompt({

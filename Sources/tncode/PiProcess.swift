@@ -173,6 +173,7 @@ enum PiEvent: Decodable {
     case finished(turnID: UUID, [ChatMessage], error: String?, handled: Bool = false)
     case commitMessage(String)
     case reviewGuide(String)
+    case threadTitle(String)
     /// pull-request-content.mjs: the title and body Git actions open a pull request with.
     case pullRequestContent(title: String, body: String)
     case fatal(String)
@@ -187,7 +188,7 @@ enum PiEvent: Decodable {
     private enum Capability: String, CodingKey { case supportsImages }
     private enum Kind: String, Decodable {
         case credential, modelCatalog, ready, history, sentImage, sentFile, partial, activity, toolApproval, finished, fatal
-        case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage, reviewGuide, pullRequestContent
+        case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage, reviewGuide, pullRequestContent, threadTitle
         case inputMode, queueRejected, compactionSkipped, resumeCompactionDismissed, forked
         case toolApprovalEnded, notice, extensionStatus, contextUsage, contextCompaction, contextWindow
         case pullRequestTool, pullRequestToolCancelled
@@ -284,6 +285,7 @@ enum PiEvent: Decodable {
                              handled: try fields.decodeIfPresent(Bool.self, forKey: .handled) ?? false)
         case .commitMessage: self = .commitMessage(try fields.decode(String.self, forKey: .text))
         case .reviewGuide: self = .reviewGuide(try fields.decode(String.self, forKey: .text))
+        case .threadTitle: self = .threadTitle(try fields.decode(String.self, forKey: .text))
         case .pullRequestContent:
             self = .pullRequestContent(title: try fields.decode(String.self, forKey: .title),
                                        body: try fields.decode(String.self, forKey: .body))
@@ -495,6 +497,13 @@ struct GeneratePullRequestGuide: Encodable {
     let config: ModelSettings
     let context: String
     let instructions: String
+    let runtime: AgentRuntime?
+}
+
+struct GenerateThreadTitle: Encodable {
+    let type = "generateThreadTitle"
+    let config: ModelSettings
+    let messages: [String]
     let runtime: AgentRuntime?
 }
 

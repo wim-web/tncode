@@ -3366,6 +3366,16 @@
 "Click to keep full history" = "クリックすると完全な履歴を維持します";
 "Compact %@ tokens of history before sending" = "送信前に履歴の %@ トークンを圧縮";
 "Text generation" = "テキスト生成";
+"Automatic thread titles" = "スレッドタイトルの自動生成";
+"Generate titles from the conversation. Manually named threads keep their titles." = "会話の内容からタイトルを生成します。手動で付けたタイトルは維持します。";
+"Thread title update interval" = "スレッドタイトルの更新間隔";
+"Generate a title after the first message, then after this many additional messages. Use 0 for the first message only." = "最初のメッセージの後にタイトルを生成し、その後は指定した件数のメッセージごとに更新します。初回のみ生成する場合は 0 を指定します。";
+"Enter zero or a positive whole number." = "0 以上の整数を入力してください。";
+"Thread title model" = "スレッドタイトル生成モデル";
+"By default, use the thread’s model. GitHub Copilot does not support automatic thread titles." = "デフォルトではスレッドで使用中のモデルを使います。GitHub Copilot はタイトルの自動生成に対応していません。";
+"GitHub Copilot does not support automatic thread titles." = "GitHub Copilot はスレッドタイトルの自動生成に対応していません。";
+"Set up a supported provider to use a separate model." = "別のモデルを使うには、対応するプロバイダーを設定してください。";
+"Use a separate thread title model" = "タイトル生成に別のモデルを使う";
 "Response streaming" = "応答のストリーミング";
 "Reset response streaming to default" = "応答のストリーミングをデフォルトにリセット";
 "Wait for the full response" = "応答全体を待つ";
