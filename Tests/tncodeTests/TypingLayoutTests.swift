@@ -253,6 +253,169 @@ final class TypingLayoutTests: XCTestCase {
         try scroll(3, units: .line)
         XCTAssertTrue(workspace.window.firstResponder === responder)
     }
+
+    /// AppKit shows a text field's editor in a clip view that follows the caret and takes no wheel, and draws the
+    /// text from its first line again once the editor has gone, as it goes when a click on the transcript takes
+    /// the keyboard. A draft longer than the composer scrolls under the wheel and stays where it was scrolled to,
+    /// with the keyboard and without it.
+    func testALongDraftScrollsAndKeepsItsPlaceWithoutTheKeyboard() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        let field = try XCTUnwrap(workspace.composerField as? ComposerTextField.Field, "The composer field is missing.")
+        // A paragraph that wraps, Japanese text and a mention: each is drawn the same with the editor and without.
+        let link = ThreadLink(workspaceID: UUID(), root: URL(fileURLWithPath: "/tmp/project"), projectID: UUID(),
+                              threadID: UUID()).text
+        let draft = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 40)
+            + "\n" + String(repeating: "これは長い下書きです。", count: 30)
+            + "\nSee \(ComposerThreadMention.text(title: "Fix the login", link: link)) for more\n"
+            + String(repeating: "tail words here ", count: 80)
+        workspace.model.draft = draft
+        workspace.settle()
+        XCTAssertTrue(field.stringValue.contains("\u{FFFC}"), "The draft's mention is not shown as one.")
+        // The wheel's events go to the view under the pointer.
+        let centre = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: workspace.host.superview)
+        XCTAssertEqual(workspace.host.hitTest(centre)?.isDescendant(of: field), true, "The composer is covered.")
+
+        // Without the keyboard, which the composer of an opened thread has.
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        XCTAssertNil(field.currentEditor())
+        XCTAssertEqual(field.scrollOffset, 0)
+        field.scrollWheel(with: try wheel(-60))
+        XCTAssertEqual(field.scrollOffset, 60, accuracy: 0.5, "The wheel did not scroll the draft.")
+        field.scrollWheel(with: try wheel(200))
+        XCTAssertEqual(field.scrollOffset, 0, "The draft scrolled past its first line.")
+        field.scrollWheel(with: try wheel(-60))
+        let nearTop = try pixels(of: field)
+
+        // The keyboard comes and the editor shows the same lines.
+        XCTAssertTrue(workspace.window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        workspace.settle()
+        XCTAssertEqual(field.scrollOffset, 60, accuracy: 0.5, "The editor started somewhere else.")
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(try pixels(of: field) == nearTop, "The editor shows other lines than the field did.")
+
+        // The wheel scrolls the editor, here to the line with the mention.
+        let layout = try XCTUnwrap(editor.layoutManager)
+        let mention = layout.glyphIndexForCharacter(at: (editor.string as NSString).range(of: "\u{FFFC}").location)
+        let place = (layout.lineFragmentRect(forGlyphAt: mention, effectiveRange: nil).minY - 20).rounded()
+        editor.scrollWheel(with: try wheel(Int32(field.scrollOffset - place)))
+        workspace.settle()
+        XCTAssertEqual(field.scrollOffset, place, accuracy: 0.5, "The wheel did not scroll the editor.")
+        let editing = try pixels(of: field)
+        XCTAssertFalse(editing == nearTop)
+
+        // The keyboard goes, as it does when a click on the transcript's text takes it.
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        XCTAssertNil(field.currentEditor())
+        XCTAssertEqual(field.scrollOffset, place, accuracy: 0.5, "The draft went back to its first line.")
+        XCTAssertTrue(try pixels(of: field) == editing, "The draft is not drawn as the editor showed it.")
+
+        // It scrolls on from there, as far as its last line, where the editor ends too.
+        field.scrollWheel(with: try wheel(-100_000))
+        let end = field.scrollOffset
+        XCTAssertGreaterThan(end, place)
+        let resting = try pixels(of: field)
+        XCTAssertTrue(workspace.window.makeFirstResponder(field))
+        workspace.settle()
+        XCTAssertEqual(field.scrollOffset, end, accuracy: 0.5, "The editor does not end where the draft ends.")
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(try pixels(of: field) == resting, "The editor shows other lines than the field did.")
+        editor.scrollWheel(with: try wheel(-100))
+        XCTAssertEqual(field.scrollOffset, end, accuracy: 0.5, "The draft scrolled past its last line.")
+        // A mouse wheel counts lines.
+        let line = ceil(NSLayoutManager().defaultLineHeight(for: try XCTUnwrap(field.font)))
+        editor.scrollWheel(with: try wheel(2, units: .line))
+        XCTAssertEqual(field.scrollOffset, end - 2 * line, accuracy: 0.5)
+
+        // Another draft starts at its first line, and the editor of this far longer one starts where it was left too.
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        XCTAssertGreaterThan(field.scrollOffset, 0)
+        workspace.model.draft = Self.longDraft
+        // The model is quiet about a draft whose facts stay as they were, since typing is what changes it so.
+        workspace.model.objectWillChange.send()
+        workspace.settle()
+        XCTAssertEqual(field.scrollOffset, 0, "Another draft was shown from the place the last one was left at.")
+        field.scrollWheel(with: try wheel(-100_000))
+        let far = field.scrollOffset
+        XCTAssertGreaterThan(far, end)
+        let long = try pixels(of: field)
+        XCTAssertTrue(workspace.window.makeFirstResponder(field))
+        XCTAssertEqual(field.scrollOffset, far, accuracy: 0.5, "The editor of a long draft started somewhere else.")
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(try pixels(of: field) == long, "The editor shows other lines of a long draft than the field did.")
+
+        // A draft that fits leaves the wheel to the views behind the composer.
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        workspace.model.draft = "A short draft"
+        workspace.model.objectWillChange.send()
+        workspace.settle()
+        XCTAssertFalse(field.scrollText(with: try wheel(-60)))
+        XCTAssertEqual(field.scrollOffset, 0)
+    }
+
+    /// A click into a draft that was scrolled starts the editor at the lines the field showed, so the caret goes to
+    /// the line under the pointer. The draft is one the editor lays out bit by bit.
+    func testAClickLandsOnTheLineAScrolledDraftShows() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        let field = try XCTUnwrap(workspace.composerField as? ComposerTextField.Field, "The composer field is missing.")
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        workspace.model.draft = Self.longDraft
+        workspace.settle()
+        XCTAssertNil(field.currentEditor())
+        field.scrollWheel(with: try wheel(-2000))
+        XCTAssertEqual(field.scrollOffset, 2000, accuracy: 0.5)
+        let resting = try pixels(of: field)
+
+        // The button goes up at once, which ends the editor's tracking of the pointer.
+        let pointer = NSPoint(x: 30, y: 60)
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: field.convert(pointer, to: nil), modifierFlags: [],
+                                             timestamp: 0, windowNumber: workspace.window.windowNumber, context: nil,
+                                             eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+        }
+        NSApp.postEvent(try mouse(.leftMouseUp), atStart: true)
+        field.mouseDown(with: try mouse(.leftMouseDown))
+        workspace.settle()
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView, "The click did not start editing.")
+        XCTAssertEqual(field.scrollOffset, 2000, accuracy: 0.5, "The click moved the draft.")
+        let caret = editor.selectedRange()
+        XCTAssertEqual(caret.length, 0)
+        let layout = try XCTUnwrap(editor.layoutManager)
+        let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: caret.location),
+                                           effectiveRange: nil)
+        let shown = 2000 + pointer.y
+        XCTAssertTrue(line.minY <= shown && shown < line.maxY,
+                      "The caret is on the line at \(line.minY), the pointer on the one at \(shown).")
+
+        XCTAssertTrue(workspace.window.makeFirstResponder(nil))
+        workspace.settle()
+        XCTAssertTrue(try pixels(of: field) == resting, "The draft moved when the click's editor went.")
+    }
+
+    /// Ten paragraphs of some forty lines each, about 31 KB.
+    private static let longDraft = String(
+        repeating: String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 70) + "\n", count: 10)
+
+    /// A wheel event as a trackpad sends it, in points, or as a mouse wheel does, in lines.
+    private func wheel(_ delta: Int32, units: CGScrollEventUnit = .pixel) throws -> NSEvent {
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 1, wheel1: delta,
+                                          wheel2: 0, wheel3: 0))
+        return try XCTUnwrap(NSEvent(cgEvent: event))
+    }
+
+    /// What `view` shows, the views in it included.
+    private func pixels(of view: NSView) throws -> Data {
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return Data(bytes: try XCTUnwrap(bitmap.bitmapData), count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+    }
 }
 
 /// The workspace view with a controllable worker, drawn in a window that is never shown.

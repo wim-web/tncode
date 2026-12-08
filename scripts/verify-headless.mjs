@@ -98,6 +98,8 @@ async function verify() {
     "TypingLayoutTests/testSideChatEnablesSendAndUpdatesTheSelectableReply", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTheComposerGrowsAndShrinksWithItsLines", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testScrollingALongDraftRevealsBothEndsWithoutMovingTheCaretOrHistory", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testALongDraftScrollsAndKeepsItsPlaceWithoutTheKeyboard", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testAClickLandsOnTheLineAScrolledDraftShows", // TNCODE_DESIGN_SNAPSHOTS
     "WorkspacePerformanceTests/testMeasureWorkspaceUpdates", // scripts/measure-workspace-performance.mjs
     "SettingsPerformanceTests/testMeasureSettingsScroll", // scripts/measure-settings-performance.mjs
     "EnvironmentIdentificationTests/testRenderStageArtworkSnapshots", // TNCODE_STAGE_SNAPSHOTS
