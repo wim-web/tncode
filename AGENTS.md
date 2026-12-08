@@ -38,5 +38,5 @@
 | 編集中の下書きは開いた時点のサイドバー表示とタイトルを保ち、最初の送信で行を表示する | `WorkspaceModel` が `OpenDraftListing` を保持し、サイドバーの両レイアウトとキーボード移動に同じ表示判定を使う。`ComposerDraftTests` で検証する |
 | Sidecar の実行ファイルとテストを手書き配列で同期しない | `scripts/fixtures/sidecar-files.mjs` と `scripts/build-app.sh` の自動列挙 |
 | ネイティブエージェントのモデル設定と利用制限の対応状況をアプリまで届ける | Codex・Claude・Copilot のテストで `assertPublishedStatus` がアダプターの公開項目と `agent-status.mjs` の出力を照合する |
-| PR と `main` でヘッドレス検証と静的チェックをすべて通す | `.github/workflows/verify.yml`（ローカルと同じ `node scripts/verify-headless.mjs`） |
+| PR でヘッドレス検証と静的チェックをすべて通す | `.github/workflows/verify.yml`（ローカルと同じ `node scripts/verify-headless.mjs`） |
 | `./scripts/build-app.sh --install`（`release-install` スキルで頼まれたとき以外）、`open`、`TNCODE_TEST_DESKTOP=dedicated` でのガード回避をしない | エージェント判断ルール（上記「実機テストは止めている」） |

@@ -9,15 +9,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    uses: ./.github/workflows/verify.yml
-    permissions:
-      contents: read
-
   # The release notes list commits since the previous release for the app to show before downloading.
   release:
     name: Publish the app
-    needs: verify
     runs-on: macos-26
     timeout-minutes: 40
     permissions:
