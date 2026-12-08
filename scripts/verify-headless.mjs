@@ -95,6 +95,9 @@ async function verify() {
     "ComposerViewUpdateTests/testWhatTheViewShowsFromTheDraftFollowsTyping", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTranscriptRowsHostNoSwiftUITextSelection", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testOpeningThreadsShowsTheirLastReplyAboveTheComposer", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testSwitchingBetweenLongShortAndDraftThreadsAlwaysShowsTheChat", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testResizingTheWindowKeepsBothTailAndScrolledHistoryInPlace", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testScrollingUpKeepsVisibleRowStableAndNonLiveScrollDetachesFromTail", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testSendingWhileReadingHistoryFollowsTheTurnUntilTheNextUserScroll", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testSideChatEnablesSendAndUpdatesTheSelectableReply", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTheComposerGrowsAndShrinksWithItsLines", // TNCODE_DESIGN_SNAPSHOTS

@@ -40,8 +40,10 @@ struct SideChatPane: View {
                            addToChat: { model.addSideChatToParent(scope) },
                            canDelete: session.phase != .connecting && !session.phase.isRunning,
                            delete: delete, close: close)
-            PanelTranscript(threadID: scope.id, submissions: model.composerDidSubmit, messages: session.messages, stream: session.stream,
-                            pasteboard: pasteboard, identifier: "side-chat") {
+            PanelTranscript(threadID: scope.id, submissions: model.composerDidSubmit, messages: session.messages,
+                            messagesRevision: session.messagesRevision, stream: session.stream,
+                            pasteboard: pasteboard, identifier: "side-chat",
+                            headerKey: parentTitle, footerKey: 0) {
                 PanelParentDivider(label: "Context from", glyph: .messagesSquare, parentTitle: parentTitle,
                                    identifier: "side-chat-parent")
                     .padding(.top, 4)
@@ -128,13 +130,16 @@ struct SideChatPane: View {
 /// A conversation in the right panel: the user's words in a right-aligned bubble and replies as plain Markdown, as
 /// the main transcript shows them, under a leading row and over the reply streaming in. Side chats and threads opened
 /// beside the main view show their messages this way. `identifier` prefixes the accessibility identifiers.
-struct PanelTranscript<Leading: View, Trailing: View>: View {
+struct PanelTranscript<HeaderKey: Equatable, FooterKey: Equatable, Leading: View, Trailing: View>: View {
     let threadID: UUID
     let submissions: PassthroughSubject<UUID, Never>
     let messages: [ChatMessage]
+    let messagesRevision: UInt64
     let stream: TranscriptStream
     let pasteboard: NSPasteboard
     let identifier: String
+    let headerKey: HeaderKey
+    let footerKey: FooterKey
     let leading: Leading
     let trailing: Trailing
     @Environment(\.colorScheme) private var colorScheme
@@ -142,64 +147,127 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
     @Environment(\.t3Typography) private var typography
     @State private var expandedProgress: Set<String> = []
     @State private var transcriptSelection = TranscriptSelectionController()
+    @State private var heightCache = TranscriptHeightCache()
 
-    init(threadID: UUID, submissions: PassthroughSubject<UUID, Never>, messages: [ChatMessage], stream: TranscriptStream,
+    init(threadID: UUID, submissions: PassthroughSubject<UUID, Never>, messages: [ChatMessage],
+         messagesRevision: UInt64, stream: TranscriptStream,
          pasteboard: NSPasteboard, identifier: String,
+         headerKey: HeaderKey, footerKey: FooterKey,
          @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
         self.threadID = threadID
         self.submissions = submissions
         self.messages = messages
+        self.messagesRevision = messagesRevision
         self.stream = stream
         self.pasteboard = pasteboard
         self.identifier = identifier
+        self.headerKey = headerKey
+        self.footerKey = footerKey
         self.leading = leading()
         self.trailing = trailing()
     }
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
+    private struct PanelFooterKey: Equatable {
+        let key: FooterKey
+        let messageCount: Int
+    }
+
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                leading
-                ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                    messageRow(message.text, role: message.role, attachments: message.attachments ?? [])
-                        .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: index))
-                        .modifier(TranscriptProgressDisclosure(id: message.isProgress == true ? message.id : nil,
-                                                               expanded: $expandedProgress))
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("\(identifier)-message-\(message.id)")
-                        .padding(.bottom, 16)
-                }
-                TranscriptStreamReader(stream: stream) { stream in
-                    if !stream.partial.isEmpty {
-                        messageRow(stream.partial, role: .assistant)
-                            .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: messages.count))
-                            .accessibilityIdentifier("\(identifier)-streaming-reply")
-                            .padding(.bottom, 8)
+        TranscriptScrollView(
+            threadID: threadID,
+            messages: messages,
+            messagesRevision: messagesRevision,
+            headerKey: headerKey,
+            rowKey: expandedProgress,
+            footerKey: PanelFooterKey(key: footerKey, messageCount: messages.count),
+            laneWidth: nil,
+            laneLeading: 16,
+            horizontalPadding: 16,
+            bottomInset: 0,
+            selection: transcriptSelection,
+            pasteboard: pasteboard,
+            stream: stream,
+            expandedProgress: expandedProgress,
+            foundSelection: nil,
+            tracksDocumentEnd: true,
+            submissions: submissions,
+            heightCache: heightCache,
+            accessibilityID: "\(identifier)-transcript",
+            isPanel: true,
+            header: { leading },
+            rowContent: { index, message in
+                PanelMessageRow(
+                    inputs: .init(message: message, index: index,
+                                  progressExpanded: expandedProgress.contains(message.id),
+                                  identifier: identifier, colorScheme: colorScheme,
+                                  themes: t3Themes, typography: typography),
+                    selection: transcriptSelection,
+                    expandedProgress: $expandedProgress)
+                    .equatable()
+            },
+            footer: {
+                VStack(alignment: .leading, spacing: 0) {
+                    TranscriptStreamReader(stream: stream) { stream in
+                        if !stream.partial.isEmpty {
+                            PanelMessageBody(source: stream.partial, role: .assistant, attachments: [],
+                                             palette: palette, typography: typography)
+                                .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: messages.count))
+                                .accessibilityIdentifier("\(identifier)-streaming-reply")
+                                .padding(.bottom, 8)
+                        }
                     }
-                }
-                trailing
-            }
-            .padding(.horizontal, 16)
-            .background {
-                TranscriptStreamReader(stream: stream) { stream in
-                    TranscriptSelectionSurface(owner: transcriptSelection, thread: threadID, bottomInset: 0,
-                                               pasteboard: pasteboard, document: .init(messages: messages,
-                                               partial: stream.partial, expandedProgress: expandedProgress))
-                        .followingComposerSubmissions(submissions)
+                    trailing
                 }
             }
-        }
+        )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("\(identifier)-transcript")
     }
+}
 
-    /// The main transcript's look: the user's words in a right-aligned bubble, replies as plain Markdown.
-    @ViewBuilder
-    private func messageRow(_ source: String, role: ChatMessage.Role, attachments: [SentAttachment] = []) -> some View {
+private struct PanelMessageRow: View, Equatable {
+    struct Inputs: Equatable {
+        let message: ChatMessage
+        let index: Int
+        let progressExpanded: Bool
+        let identifier: String
+        let colorScheme: ColorScheme
+        let themes: T3ThemeChoice
+        let typography: T3Typography
+    }
+
+    let inputs: Inputs
+    let selection: TranscriptSelectionController
+    let expandedProgress: Binding<Set<String>>
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.inputs == rhs.inputs }
+
+    var body: some View {
+        let message = inputs.message
+        PanelMessageBody(source: message.text, role: message.role, attachments: message.attachments ?? [],
+                         palette: T3Palette(inputs.colorScheme, inputs.themes), typography: inputs.typography)
+            .environment(\.transcriptSelectionRow, .init(owner: selection, index: inputs.index))
+            .modifier(TranscriptProgressDisclosure(id: message.isProgress == true ? message.id : nil,
+                                                   expanded: expandedProgress))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("\(inputs.identifier)-message-\(message.id)")
+            .padding(.bottom, 16)
+    }
+}
+
+/// The main transcript's look in the right panel: the user's words in a right-aligned bubble, replies as plain Markdown.
+private struct PanelMessageBody: View {
+    let source: String
+    let role: ChatMessage.Role
+    let attachments: [SentAttachment]
+    let palette: T3Palette
+    let typography: T3Typography
+
+    var body: some View {
         let text = TranscriptText.displaySource(source, role: role, format: .markdownBlocks)
-        let body = VStack(alignment: .leading, spacing: 6) {
+        let content = VStack(alignment: .leading, spacing: 6) {
             if !text.isEmpty {
                 if role == .assistant {
                     ChatMarkdownView(text: text)
@@ -220,12 +288,12 @@ struct PanelTranscript<Leading: View, Trailing: View>: View {
         if role == .user {
             HStack(spacing: 0) {
                 Spacer(minLength: 48)
-                body
+                content
                     .padding(12)
                     .background(palette.userBubble, in: RoundedRectangle(cornerRadius: 16))
             }
         } else {
-            body
+            content
                 .padding(.horizontal, 4)
                 .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)

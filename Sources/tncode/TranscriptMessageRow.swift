@@ -15,13 +15,11 @@ struct TranscriptRowInputs: Equatable {
     /// The find match this row shows, which also makes it the selected row.
     let selection: ThreadFindSession.Selection?
     let progressExpanded: Bool
-    let laneWidth: CGFloat
     let threadID: UUID
     let threadArchived: Bool
     /// The link back to the conversation this thread was forked from, shown under the message it was forked at.
     let source: ForkLink?
     let forks: [ForkLink]
-    let canFork: Bool
     let agentProvider: Bool
     /// The handoffs the message's turn started with, with the model names resolved.
     let handoffs: [TranscriptHandoffRow.Content]

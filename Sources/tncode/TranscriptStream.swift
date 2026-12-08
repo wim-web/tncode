@@ -8,14 +8,27 @@ import SwiftUI
 final class TranscriptStream {
     private(set) var partial = ""
     private(set) var activity = ""
+    @ObservationIgnored private var partialObservers: [UUID: (String) -> Void] = [:]
 
     /// Observation notifies on every assignment, so an unchanged value is not assigned.
     func setPartial(_ text: String) {
-        if partial != text { partial = text }
+        guard partial != text else { return }
+        partial = text
+        for observer in partialObservers.values { observer(text) }
     }
 
     func setActivity(_ text: String) {
         if activity != text { activity = text }
+    }
+
+    func addPartialObserver(_ observer: @escaping (String) -> Void) -> UUID {
+        let id = UUID()
+        partialObservers[id] = observer
+        return id
+    }
+
+    func removePartialObserver(_ id: UUID) {
+        partialObservers.removeValue(forKey: id)
     }
 }
 

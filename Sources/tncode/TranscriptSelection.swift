@@ -158,7 +158,9 @@ final class TranscriptSelectionController {
     private var timer: Timer?
 
     var hasSelection: Bool { range.map { $0.anchor != $0.extent } == true }
-    var holdsScrollPosition: Bool { press != nil || hasSelection || surface?.followsLatest == false }
+    /// A pressed pointer or a selection: the text under it stays where it is while a reply grows.
+    var holdsSelection: Bool { press != nil || hasSelection }
+    var holdsScrollPosition: Bool { holdsSelection || surface?.scrollController.followsTail == false }
 
     func update(from previous: TranscriptSelectionDocument?, to current: TranscriptSelectionDocument) {
         if let range, let previous, !current.preserves(range, from: previous) { clear() }
@@ -237,6 +239,8 @@ final class TranscriptSelectionController {
             bounds.origin.y += (distance > 0 ? -step : step) * (clip.isFlipped ? 1 : -1)
             clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
             scroll.reflectScrolledClipView(clip)
+            // The transcript rests where the drag leaves it.
+            surface.scrollController.userScrolled()
         }
         extend(to: point)
     }
@@ -298,12 +302,18 @@ final class TranscriptSelectionController {
 }
 
 /// Owns Copy and mouse tracking for the lifetime of the transcript, including when the starting row is recycled.
+/// As the view behind the whole transcript it also gives the transcript's `TranscriptViewport` its scroll view and
+/// the moment in each layout pass at which the scroll position is set.
 struct TranscriptSelectionSurface: NSViewRepresentable {
     let owner: TranscriptSelectionController
+    /// The viewport of a transcript whose rows are `TranscriptRow`s. Without one the surface keeps its own, which
+    /// follows the end of the document and the reader's scrolls.
+    var viewport: TranscriptViewport? = nil
     let thread: UUID
     let bottomInset: CGFloat
     let pasteboard: NSPasteboard
     let document: TranscriptSelectionDocument
+    var foundSelection: ThreadFindSession.Selection? = nil
     var tracksDocumentEnd = true
 
     func followingComposerSubmissions(_ submissions: PassthroughSubject<UUID, Never>) -> some SwiftUI.View {
@@ -315,17 +325,15 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
 
     final class View: NSView, NSUserInterfaceValidations {
         weak var owner: TranscriptSelectionController?
-        var thread: UUID? {
-            didSet { if thread != oldValue { followsLatest = true } }
-        }
-        private(set) var followsLatest = true
-        private var tracksDocumentEnd = false
-        private weak var observedDocument: NSView?
-        private weak var observedClip: NSClipView?
-        private var scrollPending = false
+        var thread: UUID?
+        fileprivate(set) var viewport = TranscriptViewport()
+        /// Set when this surface is hosted inside `TranscriptScrollView`; otherwise `viewport` owns scrolling.
+        weak var externalScrollController: (any TranscriptScrollControlling)?
+        var scrollController: any TranscriptScrollControlling { externalScrollController ?? viewport }
         var bottomInset: CGFloat = 0
         var pasteboard: NSPasteboard = .general
         var document: TranscriptSelectionDocument?
+        var foundSelection: ThreadFindSession.Selection?
         var pullRequestActions: PullRequestLinkActions?
         var openLink: ((URL) -> Void)? { pullRequestActions?.openWorkspace }
         /// The thread's folder, which a relative file link is read against.
@@ -334,68 +342,31 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
         override var acceptsFirstResponder: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            if externalScrollController == nil, superview != nil { viewport.attach(self) }
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            scheduleTailScroll()
+            if externalScrollController == nil { viewport.attach(self) }
+        }
+
+        /// AppKit lays this view out after SwiftUI has given the transcript and its document their sizes and before
+        /// the window draws, so the scroll position set here is the one the new layout is first drawn with.
+        override func layout() {
+            super.layout()
+            if externalScrollController == nil { viewport.reconcile() }
+        }
+
+        override func viewDidEndLiveResize() {
+            super.viewDidEndLiveResize()
+            if externalScrollController == nil { viewport.liveResizeEnded() }
         }
 
         func followAfterSubmission() {
             owner?.clear()
-            followsLatest = true
-            scheduleTailScroll()
-        }
-
-        fileprivate func updateTailTracking(enabled: Bool, openedThread: Bool) {
-            let changed = tracksDocumentEnd != enabled
-            tracksDocumentEnd = enabled
-            if document?.foundMessageID != nil { followsLatest = false }
-            if changed || openedThread { scheduleTailScroll() }
-        }
-
-        // SwiftUI can publish a reply before AppKit has installed its final height.
-        // Follow changes to the actual document and viewport after the layout pass.
-        private func scheduleTailScroll() {
-            guard tracksDocumentEnd, !scrollPending else { return }
-            scrollPending = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.scrollPending = false
-                guard self.tracksDocumentEnd, self.owner?.surface === self,
-                      let scroll = self.enclosingScrollView, let document = scroll.documentView else { return }
-                self.observeSizes(document: document, clip: scroll.contentView)
-                guard self.owner?.holdsScrollPosition == false else { return }
-                let visible = scroll.documentVisibleRect
-                guard visible.height > 0, document.bounds.height > visible.height else { return }
-                let bottom = document.isFlipped ? document.bounds.maxY - 1 : document.bounds.minY
-                let end = NSRect(x: visible.midX, y: bottom, width: 1, height: 1)
-                if !visible.contains(end) { document.scrollToVisible(end) }
-            }
-        }
-
-        @objc private func scrollGeometryChanged(_ notification: Notification) { scheduleTailScroll() }
-
-        private func observeSizes(document: NSView, clip: NSClipView) {
-            guard observedDocument !== document || observedClip !== clip else { return }
-            let center = NotificationCenter.default
-            for case let view? in [observedDocument, observedClip] {
-                center.removeObserver(self, name: NSView.frameDidChangeNotification, object: view)
-            }
-            observedDocument = document
-            observedClip = clip
-            for view in [document, clip] {
-                view.postsFrameChangedNotifications = true
-                center.addObserver(self, selector: #selector(scrollGeometryChanged(_:)),
-                                   name: NSView.frameDidChangeNotification, object: view)
-            }
-        }
-
-        @objc func didLiveScroll(_ notification: Notification) {
-            guard let scroll = notification.object as? NSScrollView, scroll === enclosingScrollView,
-                  let document = scroll.documentView else { return }
-            let visible = scroll.documentVisibleRect
-            let distance = document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
-            // Leave the bottom on a deliberate movement and rejoin it within a point of the end.
-            followsLatest = distance <= (followsLatest ? 2 : 1)
+            scrollController.followTail()
         }
 
         override func selectAll(_ sender: Any?) { owner?.selectAll() }
@@ -412,32 +383,42 @@ struct TranscriptSelectionSurface: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> View {
-        let view = View()
-        // A live scroll comes from the user. Layout changes as a reply grows must keep the current follow mode.
-        NotificationCenter.default.addObserver(view, selector: #selector(View.didLiveScroll(_:)),
-                                               name: NSScrollView.didLiveScrollNotification, object: nil)
-        return view
+        View()
     }
 
     func updateNSView(_ view: View, context: Context) {
-        let openedThread = view.thread != thread
-        if openedThread { owner.clear() }
+        if view.thread != thread { owner.clear() }
         view.thread = thread
         view.owner = owner
+        if let viewport, view.viewport !== viewport {
+            view.viewport.detach(view)
+            view.viewport = viewport
+        }
+        view.viewport.open(thread)
+        view.viewport.bottomInset = bottomInset
+        view.viewport.followsTailWhenAnchored = tracksDocumentEnd
+        view.viewport.holdsPosition = { [weak owner] in owner?.holdsSelection ?? false }
+        // A found message comes into view above the composer and stays there until the reader scrolls or closes Find.
+        let foundChanged = foundSelection != view.foundSelection || document.foundMessageID != view.document?.foundMessageID
+        if let found = document.foundMessageID, foundChanged {
+            view.viewport.reveal(found)
+        } else if document.foundMessageID == nil, view.document?.foundMessageID != nil {
+            view.viewport.clearReveal()
+        }
         view.bottomInset = bottomInset
         view.pasteboard = pasteboard
         owner.update(from: view.document, to: document)
         view.document = document
+        view.foundSelection = foundSelection
         view.pullRequestActions = PullRequestLinkActions(environment: context.environment, pasteboard: pasteboard)
         view.directory = context.environment.chatVisualizationDirectory
         view.openFile = context.environment.openWorkspaceFile
         owner.surface = view
-        view.updateTailTracking(enabled: tracksDocumentEnd, openedThread: openedThread)
+        view.viewport.attach(view)
     }
 
     static func dismantleNSView(_ view: View, coordinator: ()) {
-        NotificationCenter.default.removeObserver(view, name: NSScrollView.didLiveScrollNotification, object: nil)
-        NotificationCenter.default.removeObserver(view, name: NSView.frameDidChangeNotification, object: nil)
+        view.viewport.detach(view)
         if let owner = view.owner, owner.surface === view {
             owner.clear()
             owner.surface = nil
@@ -453,24 +434,39 @@ class TranscriptRunView: PullRequestLinkTextView {
     /// The current text's sizes by proposed width. SwiftUI proposes the same width many times over while it lays
     /// a transcript out, and each measurement lays out the whole text.
     private var measuredSizes: [CGFloat: CGSize] = [:]
+    private var textRevision: UInt64 = 0
+
+    /// Shared scratch TextKit stack on the main actor so measuring text at a new width never allocates an
+    /// `NSLayoutManager` or `NSTextStorage` per view or per resize frame.
+    private static let measurer: (storage: NSTextStorage, layout: NSLayoutManager, container: NSTextContainer) = {
+        let container = NSTextContainer(containerSize: CGSize(width: 1, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        let layout = NSLayoutManager()
+        layout.addTextContainer(container)
+        let storage = NSTextStorage()
+        storage.addLayoutManager(layout)
+        return (storage, layout, container)
+    }()
+    private static var nextTextRevision: UInt64 = 1
+    private static weak var lastMeasuredView: TranscriptRunView?
+    private static var lastMeasuredRevision: UInt64 = 0
 
     func measuredSize(for proposal: ProposedViewSize) -> CGSize {
         let width = min(proposal.width ?? .greatestFiniteMagnitude, .greatestFiniteMagnitude)
         if let size = measuredSizes[width] { return size }
         // The view's own container tracks its installed frame, which can differ from the proposed width.
-        let container = NSTextContainer(containerSize: CGSize(width: max(1, width), height: .greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        let layout = NSLayoutManager()
-        layout.addTextContainer(container)
-        let storage = NSTextStorage(attributedString: attributedString())
-        storage.addLayoutManager(layout)
-        let size = withExtendedLifetime(storage) {
-            layout.ensureLayout(for: container)
-            return layout.usedRect(for: container).size
+        let measurer = Self.measurer
+        if textRevision == 0 || Self.lastMeasuredView !== self || Self.lastMeasuredRevision != textRevision {
+            measurer.storage.setAttributedString(attributedString())
+            Self.lastMeasuredView = self
+            Self.lastMeasuredRevision = textRevision
         }
+        measurer.container.containerSize = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
+        measurer.layout.ensureLayout(for: measurer.container)
+        let size = measurer.layout.usedRect(for: measurer.container).size
         let measured = CGSize(width: min(width, ceil(size.width)), height: ceil(size.height))
         // A live resize proposes a new width at every step.
-        if measuredSizes.count >= 4 { measuredSizes.removeAll() }
+        if measuredSizes.count >= 4 { measuredSizes.removeAll(keepingCapacity: true) }
         measuredSizes[width] = measured
         return measured
     }
@@ -478,7 +474,9 @@ class TranscriptRunView: PullRequestLinkTextView {
     /// Replaces the text. Every change to it comes through here, so no size measured for the old text is reused.
     func setText(_ text: NSAttributedString, trackPullRequests: Bool = true) {
         textStorage?.setAttributedString(text)
-        measuredSizes.removeAll()
+        textRevision = Self.nextTextRevision
+        Self.nextTextRevision &+= 1
+        measuredSizes.removeAll(keepingCapacity: true)
         var hasPullRequest = false
         if trackPullRequests {
             text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, stop in
@@ -489,6 +487,21 @@ class TranscriptRunView: PullRequestLinkTextView {
             }
         }
         setPullRequestLinkTracking(hasPullRequest)
+    }
+
+    func resetForReuse() {
+        owner = nil
+        start = TranscriptTextPosition(row: 0)
+        findHighlight = nil
+        showDragHighlight(nil)
+        setSelectedRange(NSRange(location: 0, length: 0))
+        dismissPullRequestPreview()
+        setPullRequestLinkTracking(false)
+        if textStorage?.length ?? 0 > 0 {
+            setText(NSAttributedString(), trackPullRequests: false)
+        } else {
+            measuredSizes.removeAll(keepingCapacity: true)
+        }
     }
 
     func configure(row: TranscriptSelectionRow?, block: Int, line: Int = 0, cell: Int = 0, offset: Int = 0) {

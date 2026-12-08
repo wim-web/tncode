@@ -16,7 +16,10 @@ final class ThreadPanelSession: ObservableObject {
 
     let threadID: UUID
     @Published private(set) var phase: WorkspaceModel.Phase = .ready
-    @Published private(set) var messages: [ChatMessage] = []
+    @Published private(set) var messages: [ChatMessage] = [] {
+        didSet { messagesRevision &+= 1 }
+    }
+    private(set) var messagesRevision: UInt64 = 0
     private var snapshotRevision: FileContentRevision?
     let stream = TranscriptStream()
     @Published private(set) var approval: ToolApproval?
@@ -91,9 +94,12 @@ struct ThreadPanelPane: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            PanelTranscript(threadID: thread.id, submissions: model.composerDidSubmit, messages: session.messages, stream: session.stream,
-                            pasteboard: pasteboard, identifier: "thread-panel") {
+        let footerKey = "\(session.phase)-\(session.approval?.requestID ?? "")-\(session.question?.request.scope.requestID.uuidString ?? "")-\(model.workingSince(thread.id)?.timeIntervalSinceReferenceDate ?? 0)"
+        return VStack(spacing: 0) {
+            PanelTranscript(threadID: thread.id, submissions: model.composerDidSubmit, messages: session.messages,
+                            messagesRevision: session.messagesRevision, stream: session.stream,
+                            pasteboard: pasteboard, identifier: "thread-panel",
+                            headerKey: parent?.title ?? "", footerKey: footerKey) {
                 if let parent {
                     PanelParentDivider(label: "Subagent of", glyph: .bot, parentTitle: parent.title,
                                        actionLabel: String(localized: "Open parent thread"), action: parent.open,

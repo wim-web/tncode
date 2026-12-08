@@ -59,17 +59,48 @@ struct SelectableTranscriptText: NSViewRepresentable {
 
     final class View: TranscriptRunView {
         fileprivate var rendered: RenderInput?
+
+        fileprivate func recycleForPool() {
+            rendered = nil
+            resetForReuse()
+        }
     }
 
+    /// Reused text views avoid per-row `NSTextView` / TextKit allocation when scrolling or switching threads.
+    @MainActor private static var viewPool: [View] = []
+    private static let maxPoolSize = 256
+
     func makeNSView(context: Context) -> View {
+        while let reused = Self.viewPool.popLast() {
+            if reused.superview == nil { return reused }
+        }
         let view = View()
         view.isEditable = false
         view.isSelectable = true
         view.drawsBackground = false
+        view.allowsUndo = false
+        view.isContinuousSpellCheckingEnabled = false
+        view.isGrammarCheckingEnabled = false
+        view.isAutomaticSpellingCorrectionEnabled = false
+        view.isAutomaticLinkDetectionEnabled = false
+        view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.usesFindBar = false
+        view.usesFindPanel = false
+        view.usesRuler = false
+        view.importsGraphics = false
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.linkTextAttributes = [:]
         return view
+    }
+
+    static func dismantleNSView(_ view: View, coordinator: ()) {
+        view.recycleForPool()
+        if Self.viewPool.count < Self.maxPoolSize {
+            Self.viewPool.append(view)
+        }
     }
 
     func updateNSView(_ view: View, context: Context) {

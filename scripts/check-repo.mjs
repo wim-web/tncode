@@ -373,7 +373,7 @@ function checkLazyRowTextSelection(root, errors) {
   // The files whose views are rows of the main transcript, a side chat or a thread panel.
   const rows = ["ChatMarkdown.swift", "FoundTranscriptText.swift", "QueuedMessagesView.swift", "SecretRequest.swift",
     "SelectableTranscriptText.swift", "SideChatPane.swift", "SubagentTimeline.swift", "ThreadPanel.swift",
-    "TranscriptMessageRow.swift", "WorkspaceView.swift"];
+    "TranscriptMessageRow.swift", "TranscriptScrollView.swift", "TranscriptViewport.swift", "WorkspaceView.swift"];
 
   for (const file of rows) {
     const fullPath = join(dir, file);

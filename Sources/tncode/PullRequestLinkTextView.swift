@@ -85,6 +85,7 @@ class PullRequestLinkTextView: NSTextView {
     func dismissPullRequestPreview() {
         hover?.intent.cancel()
         hover = nil
+        middlePress = nil
         popover?.close()
         popover = nil
     }
