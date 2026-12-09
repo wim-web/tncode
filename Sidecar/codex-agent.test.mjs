@@ -554,6 +554,8 @@ test("status reports the version, account and models without starting a turn", a
   assert.deepEqual(reading, {
     installed: true,
     version: "9.9.9",
+    // Settings › Providers builds an added account's sign-in command from the program found.
+    executablePath: f.binaryPath,
     auth: "authenticated",
     authLabel: "ChatGPT Pro 200 Subscription",
     supportsLimits: true,
@@ -584,7 +586,8 @@ test("status reports the version, account and models without starting a turn", a
 
   const slow = fixture(t, { CODEX_FIXTURE_ACCOUNT: "chatgpt", CODEX_FIXTURE_MODELS: "fail" });
   assert.deepEqual(await status({ runtime: slow.runtime, cwd: slow.cwd }), {
-    installed: true, version: "9.9.9", auth: "authenticated", authLabel: "ChatGPT Pro 200 Subscription", supportsLimits: true, models: [],
+    installed: true, version: "9.9.9", executablePath: slow.binaryPath, auth: "authenticated",
+    authLabel: "ChatGPT Pro 200 Subscription", supportsLimits: true, models: [],
     error: "Codex did not return its model catalog in time.",
   });
 
@@ -686,7 +689,7 @@ test("the chosen speed and cyber access program go with every turn when the mode
 test("status says how to sign in when Codex needs an OpenAI login", async (t) => {
   const f = fixture(t);
   assert.deepEqual(await status({ runtime: f.runtime, cwd: f.cwd }), {
-    installed: true, version: "9.9.9", auth: "unauthenticated", models: [],
+    installed: true, version: "9.9.9", executablePath: f.binaryPath, auth: "unauthenticated", models: [],
     error: "Codex CLI is not authenticated. Run `codex login` and try again.",
   });
   const withHome = await status({ runtime: { ...f.runtime, home: "/tmp/codex work" }, cwd: f.cwd });

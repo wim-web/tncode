@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { claudeSignInUnsetEnv } from "./agent-exec.mjs";
-import { agentProviderKind, isNamedClaude, requireClaudeHome } from "./agent-provider.mjs";
+import { agentProviderKind, isNamedClaude, requireAccountHome } from "./agent-provider.mjs";
 
 // Checks the agents' own programs for Settings › Providers and the model pickers, as T3 Code's provider status
 // checks do: whether each is installed, its version, whether it is signed in, and its models. Never sends a prompt.
@@ -77,7 +77,7 @@ async function check({ provider, binaryPath, launchArgs, home, serverUrl, server
     ? { binaryPath: text(binaryPath), serverUrl: text(serverUrl), serverPassword: secret(serverPassword), env: process.env }
     : { namedClaude: isNamedClaude(provider), binaryPath: text(binaryPath), launchArgs: text(launchArgs),
       home: text(home), env: process.env };
-  requireClaudeHome(provider, runtime.home);
+  requireAccountHome(provider, runtime.home);
   const override = process.env.TNCODE_TEST_AGENT_STATUS;
   const module = await import(override ? pathToFileURL(override).href : modules[kind]);
   const options = { runtime, cwd: process.env.HOME || homedir(), provider };

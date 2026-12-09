@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentEnvironment, AgentError, claudeEnvironment, findAgent } from "./agent-exec.mjs";
-import { agentProviderKind, isNamedClaude, requireClaudeHome } from "./agent-provider.mjs";
+import { agentProviderKind, isNamedClaude, requireAccountHome } from "./agent-provider.mjs";
 import { compileClaudeSelection } from "./claude-models.mjs";
 
 // One-off text from an agent's own CLI, such as a commit message, as T3 Code's text generators run them:
@@ -157,9 +157,9 @@ async function claudeText({ model, effort, modelOptions, runtime, cwd, systemPro
 /** The agent's answer to `prompt` under `systemPrompt`, held to `schema`. */
 export async function generateText({ provider, ...options }) {
   const kind = agentProviderKind(provider);
+  requireAccountHome(provider, options.runtime?.home);
   if (kind === "codex") return codexText(options);
   if (kind === "claude") {
-    requireClaudeHome(provider, options.runtime?.home);
     return claudeText({ ...options, runtime: { ...options.runtime, namedClaude: isNamedClaude(provider) } });
   }
   if (kind === "opencode") {

@@ -99,8 +99,9 @@ struct ComposerModelPicker: View {
                 if showsRail { providerRail }
                 VStack(spacing: 0) {
                     searchField
-                    if !searching, let provider = selectedProvider, provider.provider.isClaude, claudeAccounts.count > 1 {
-                        claudeAccountSelect(provider)
+                    if !searching, let provider = selectedProvider, let family = provider.provider.accountFamily,
+                       accounts(of: family).count > 1 {
+                        accountSelect(provider, family: family)
                     }
                     if !rows.isEmpty {
                         modelList(rows, highlighted: highlighted?.id, jumps: jumps, searching: searching)
@@ -178,10 +179,14 @@ struct ComposerModelPicker: View {
 
     // MARK: Provider rail
 
-    private var claudeAccounts: [ComposerModelProvider] { providers.filter { $0.provider.isClaude } }
+    /// The accounts of Claude or Codex (`family`): the agent's own and the ones added in Settings › Providers.
+    private func accounts(of family: Provider) -> [ComposerModelProvider] {
+        providers.filter { $0.provider.accountFamily == family }
+    }
 
-    private func claudeRailTarget(in accounts: [ComposerModelProvider]) -> ComposerModelProvider? {
-        if let selectedProvider, selectedProvider.provider.isClaude { return selectedProvider }
+    /// The account an agent's one rail button opens: the one shown, else the thread's, else the first that is ready.
+    private func railTarget(in accounts: [ComposerModelProvider], family: Provider) -> ComposerModelProvider? {
+        if let selectedProvider, selectedProvider.provider.accountFamily == family { return selectedProvider }
         return accounts.first { $0.account == current.account }
             ?? accounts.first { !$0.locked && $0.setupReason == nil }
             ?? accounts.first { !$0.locked }
@@ -191,12 +196,10 @@ struct ComposerModelPicker: View {
     /// The agents, then Pi's accounts, as Settings → Providers groups them. In each group the providers this thread
     /// can use come first; the rest stay visible but disabled.
     private var railGroups: [[ComposerModelProvider]] {
-        let accounts = claudeAccounts
-        let firstClaude = accounts.first?.account
-        let claudeTarget = claudeRailTarget(in: accounts)
         let entries = providers.compactMap { provider -> ComposerModelProvider? in
-            guard provider.provider.isClaude else { return provider }
-            return provider.account == firstClaude ? claudeTarget : nil
+            guard let family = provider.provider.accountFamily else { return provider }
+            let accounts = accounts(of: family)
+            return provider.account == accounts.first?.account ? railTarget(in: accounts, family: family) : nil
         }
         return [entries.filter { $0.provider.isAgent }, entries.filter { !$0.provider.isAgent }]
             .map { group in group.filter { !$0.locked } + group.filter(\.locked) }
@@ -234,7 +237,7 @@ struct ComposerModelPicker: View {
     }
 
     private func railHelp(_ provider: ComposerModelProvider) -> String {
-        let title = provider.provider.isClaude && claudeAccounts.count > 1 ? Provider.claude.label : provider.title
+        let title = provider.provider.accountFamily.flatMap { accounts(of: $0).count > 1 ? $0.label : nil } ?? provider.title
         if provider.locked {
             return String(localized: "\(title) is unavailable in this thread. Start a new thread to switch providers.")
         }
@@ -274,8 +277,8 @@ struct ComposerModelPicker: View {
 
     // MARK: Search and list
 
-    private func claudeAccountSelect(_ provider: ComposerModelProvider) -> some View {
-        let accounts = claudeAccounts.filter { !$0.locked || $0.account == current.account }
+    private func accountSelect(_ provider: ComposerModelProvider, family: Provider) -> some View {
+        let accounts = accounts(of: family).filter { !$0.locked || $0.account == current.account }
         let selection = Binding(get: { provider.account }, set: { account in
             tab = .provider(account)
             searchFocused = true
@@ -287,9 +290,9 @@ struct ComposerModelPicker: View {
                 .accessibilityHidden(true)
             T3Select("Account", selection: selection, options: accounts.map { ($0.account, $0.title) },
                      align: .start, expands: true, verbatim: true, nativeAccessibility: false,
-                     optionIdentifier: { "composer-model-claude-account-\($0)" })
+                     optionIdentifier: { "composer-model-\(family.rawValue)-account-\($0)" })
                 .disabled(accounts.count < 2)
-                .accessibilityIdentifier("composer-model-claude-account")
+                .accessibilityIdentifier("composer-model-\(family.rawValue)-account")
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
@@ -321,14 +324,17 @@ struct ComposerModelPicker: View {
 
     private func modelList(_ rows: [ComposerModelOption], highlighted: ModelSettings.Identity?,
                            jumps: [ModelSettings.Identity: String], searching: Bool) -> some View {
-        let showsClaudeAccounts = (searching || tab == .favorites) && claudeAccounts.filter { !$0.locked }.count > 1
+        // Across providers, a model of an agent with several accounts says which account it is on.
+        let severalAccounts = searching || tab == .favorites
+            ? [Provider.claude, .codex].filter { accounts(of: $0).filter { !$0.locked }.count > 1 } : []
         return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(rows) { option in
                         row(option, highlighted: highlighted == option.id, jump: jumps[option.id],
                             starOnHover: tab == .favorites && !searching,
-                            accountName: showsClaudeAccounts && option.settings.provider.isClaude ? option.detail : nil)
+                            accountName: option.settings.provider.accountFamily.map(severalAccounts.contains) == true
+                                ? option.detail : nil)
                             .id(option.id)
                     }
                 }
@@ -762,7 +768,7 @@ struct ComposerModelPicker: View {
 }
 
 private extension ComposerModelProvider {
-    var railID: String { provider.isClaude ? Provider.claude.rawValue : account }
+    var railID: String { provider.accountFamily?.rawValue ?? account }
 }
 
 /// The provider's logo, as T3 Code's picker shows it.

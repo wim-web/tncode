@@ -9,7 +9,7 @@ final class AgentProviderTests: XCTestCase {
         defer { fixture.cleanUp() }
         let model = fixture.open()
         defer { model.terminate() }
-        let work = try model.addClaudeAccount(name: "Work Claude", homePath: "")
+        let work = try model.addAccount(of: .claude, name: "Work Claude", homePath: "")
 
         model.openSettings(.model, provider: work)
 
@@ -25,11 +25,11 @@ final class AgentProviderTests: XCTestCase {
         defer { model.shutdown() }
         let folder = fixture.root.resolvingSymlinksInPath()
         let workHome = folder.appending(path: "work").path
-        let main = try model.addClaudeAccount(name: "Personal Claude", homePath: "")
+        let main = try model.addAccount(of: .claude, name: "Personal Claude", homePath: "")
         let mainHome = try XCTUnwrap(model.workspace.preferences(for: main).homePath)
         XCTAssertTrue(mainHome.hasPrefix(folder.appending(path: "claude-accounts").path + "/"))
-        let work = try model.addClaudeAccount(name: "Work Claude", homePath: workHome)
-        XCTAssertThrowsError(try model.addClaudeAccount(name: "Duplicate", homePath: workHome + "/."))
+        let work = try model.addAccount(of: .claude, name: "Work Claude", homePath: workHome)
+        XCTAssertThrowsError(try model.addAccount(of: .claude, name: "Duplicate", homePath: workHome + "/."))
 
         fixture.worker.emit(.statusDone)
         let request = try XCTUnwrap(fixture.worker.commands.first as? AgentProbeRequest)
@@ -45,7 +45,7 @@ final class AgentProviderTests: XCTestCase {
         }
         fixture.worker.emit(.statusDone)
         XCTAssertEqual(model.limitsProviders, [main, work])
-        XCTAssertEqual(model.claudeSignInCommand(for: work),
+        XCTAssertEqual(model.accountSignInCommand(for: work),
                        "/usr/bin/env -u ANTHROPIC_API_KEY 'CLAUDE_CONFIG_DIR=\(workHome)' '/opt/bin/claude' auth login")
 
         model.connect()
@@ -69,8 +69,8 @@ final class AgentProviderTests: XCTestCase {
         XCTAssertTrue(started.filter { $0.provider.isAgent }.allSatisfy { !$0.locked })
         XCTAssertTrue(started.filter { !$0.provider.isAgent }.allSatisfy(\.locked))
         XCTAssertNil(model.composerModelOptions().first { $0.settings.provider == main }?.unavailableReason)
-        XCTAssertThrowsError(try model.removeClaudeAccount(work))
-        try model.removeClaudeAccount(main)
+        XCTAssertThrowsError(try model.removeAccount(work))
+        try model.removeAccount(main)
 
         let index = fixture.root.appending(path: WorkspaceStore.indexName)
         let saved = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: index))
@@ -78,6 +78,55 @@ final class AgentProviderTests: XCTestCase {
         XCTAssertEqual(saved.namedClaudeAccounts, [work])
         XCTAssertEqual(saved.preferences(for: work).homePath, workHome)
         XCTAssertEqual(saved.model.provider, .claude)
+    }
+
+    func testCodexAccountsRunOnCodexWithAHomeOfTheirOwn() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"codex","model":"gpt-6.2-sol"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let folder = fixture.root.resolvingSymlinksInPath()
+        let work = try model.addAccount(of: .codex, name: "Work Codex", homePath: "")
+        let workHome = try XCTUnwrap(model.workspace.preferences(for: work).homePath)
+        XCTAssertTrue(workHome.hasPrefix(folder.appending(path: "codex-accounts").path + "/"))
+        // Codex refuses a CODEX_HOME that does not exist, so adding the account makes the folder.
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: workHome, isDirectory: &isDirectory) && isDirectory.boolValue)
+        XCTAssertThrowsError(try model.addAccount(of: .codex, name: "Duplicate", homePath: workHome + "/."))
+        let spare = try model.addAccount(of: .codex, name: "Spare Codex", homePath: folder.appending(path: "spare").path)
+
+        XCTAssertEqual(Provider(rawValue: work.rawValue), work)
+        XCTAssertTrue(work.isCodex && work.isAgent && work.supportsPlanMode && !work.isClaude)
+        XCTAssertEqual([work.agentDriverID, work.label, work.defaultModel],
+                       [Provider.codex.agentDriverID, Provider.codex.label, Provider.codex.defaultModel])
+        XCTAssertEqual(work.logo, .openAI)
+        XCTAssertEqual(model.workspace.agentProviders, [.codex, spare, work, .claude, .copilot, .opencode])
+
+        fixture.worker.emit(.statusDone)
+        let request = try XCTUnwrap(fixture.worker.commands.first as? AgentProbeRequest)
+        XCTAssertEqual(request.agents.first { $0.provider == work }?.home, workHome)
+        let status = """
+        {"type":"agentStatus","provider":"\(work.rawValue)","installed":true,"auth":"authenticated",
+         "executablePath":"/opt/bin/codex","models":[{"id":"gpt-6.2-sol","name":"GPT"}]}
+        """
+        fixture.worker.emit(try JSONDecoder().decode(PiEvent.self, from: Data(status.utf8)))
+        fixture.worker.emit(.statusDone)
+        XCTAssertEqual(model.accountSignInCommand(for: work), "/usr/bin/env 'CODEX_HOME=\(workHome)' '/opt/bin/codex' login")
+        XCTAssertNil(model.accountSignInCommand(for: .codex))
+
+        model.connect()
+        fixture.worker.emit(.ready([]))
+        let scope = try XCTUnwrap(model.draftProjectScope)
+        let workModel = try XCTUnwrap(model.composerModelProviders().first { $0.provider == work }?.options.first)
+        XCTAssertTrue(model.chooseComposerModel(workModel, in: scope))
+        let open = try XCTUnwrap(fixture.worker.commands.first as? OpenConversation)
+        XCTAssertEqual(open.config?.provider, work)
+        XCTAssertEqual(open.runtime?.home, workHome)
+        XCTAssertNil(open.runtime?.idleCompaction)
+
+        try model.removeAccount(spare)
+        XCTAssertEqual(model.workspace.namedAccounts(of: .codex), [work])
+        XCTAssertEqual(model.workspace.namedAccounts(of: .claude), [])
     }
 
     func testAgentThreadsOpenOnTheAgentWorkerWithTheirRuntimeAndNeedNoKey() throws {

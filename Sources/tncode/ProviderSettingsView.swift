@@ -8,10 +8,10 @@ struct ProviderSettingsView: View {
     @ObservedObject var model: WorkspaceModel
     var settingsFocus: FocusState<SettingsFocus?>.Binding
     @State private var selected: Provider
-    @State private var claudeAccountsExpanded: Bool
     @State private var width: CGFloat = 0
     @State private var refreshing = false
-    @State private var addingClaudeAccount = false
+    /// The agent an account is being added to: Claude or Codex.
+    @State private var addingAccount: Provider?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @Environment(\.settingsViewportHeight) private var viewportHeight
@@ -23,7 +23,6 @@ struct ProviderSettingsView: View {
         let order = model.instanceOrder
         let selection = order.contains(current) ? current : model.piInstances.first ?? order[0]
         _selected = State(initialValue: selection)
-        _claudeAccountsExpanded = State(initialValue: selection.isNamedClaudeAccount)
     }
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
@@ -37,10 +36,9 @@ struct ProviderSettingsView: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .task { if model.providersCheckedAt == nil { model.refreshProviders() } }
-        .sheet(isPresented: $addingClaudeAccount) {
-            AddClaudeAccountSheet { name, home in
-                selected = try model.addClaudeAccount(name: name, homePath: home)
-                claudeAccountsExpanded = true
+        .sheet(item: $addingAccount) { family in
+            AddAccountSheet(family: family) { name, home in
+                selected = try model.addAccount(of: family, name: name, homePath: home)
             }
         }
         .accessibilityElement(children: .contain)
@@ -117,12 +115,13 @@ struct ProviderSettingsView: View {
     }
 
     /// The agents that run on their own program, then the Pi providers added from Pi's catalog, each under its
-    /// heading. Add provider closes the Pi list, as T3 Code's Add provider follows its instances.
+    /// heading. Every account added to Claude or Codex is a row of its own after it, at the same level as the
+    /// other agents.
+    /// Add provider closes the Pi list, as T3 Code's Add provider follows its instances.
     @ViewBuilder
     private var instanceList: some View {
-        let namedClaudeAccounts = model.workspace.namedClaudeAccounts
         let groups: [(title: String, providers: [Provider])] = [
-            (String(localized: "Agents"), Provider.agentInstances), ("Pi", model.piInstances),
+            (String(localized: "Agents"), model.workspace.agentProviders), ("Pi", model.piInstances),
         ]
         let rows = VStack(alignment: .leading, spacing: 0) {
             ForEach(groups, id: \.title) { group in
@@ -135,21 +134,8 @@ struct ProviderSettingsView: View {
                     .accessibilityAddTraits(.isHeader)
                 ForEach(Array(group.providers.enumerated()), id: \.element) { index, provider in
                     if index > 0 { Rectangle().fill(palette.border.opacity(0.5)).frame(height: 1) }
-                    let hasClaudeChildren = provider == .claude && !namedClaudeAccounts.isEmpty
-                    let selectedChildIsHidden = hasClaudeChildren && selected.isNamedClaudeAccount && !claudeAccountsExpanded
-                    ProviderInstanceListRow(model: model, provider: provider,
-                                            selected: provider == selected || selectedChildIsHidden,
-                                            expanded: hasClaudeChildren ? $claudeAccountsExpanded : nil) {
+                    ProviderInstanceListRow(model: model, provider: provider, selected: provider == selected) {
                         selected = provider
-                    }
-                    if hasClaudeChildren && claudeAccountsExpanded {
-                        ForEach(namedClaudeAccounts) { account in
-                            Rectangle().fill(palette.border.opacity(0.5)).frame(height: 1)
-                                .padding(.leading, 22)
-                            ProviderInstanceListRow(model: model, provider: account, selected: account == selected) {
-                                selected = account
-                            }
-                        }
                     }
                 }
             }
@@ -172,10 +158,10 @@ struct ProviderSettingsView: View {
 
     private var editor: some View {
         ProviderInstanceEditor(model: model, provider: selected, settingsFocus: settingsFocus,
-                               onAddClaudeAccount: { addingClaudeAccount = true },
+                               onAddAccount: { addingAccount = selected.accountFamily },
                                onRemove: {
-                                   selected = selected.isNamedClaudeAccount ? .claude
-                                       : model.piInstances.first ?? Provider.agentInstances[0]
+                                   selected = selected.accountFamily
+                                       ?? model.piInstances.first ?? Provider.agentInstances[0]
                                })
             .id(selected)
             .padding(.vertical, 16)
@@ -183,7 +169,9 @@ struct ProviderSettingsView: View {
     }
 }
 
-private struct AddClaudeAccountSheet: View {
+/// Adds an account beside Claude's or Codex's own: its name, and the home folder that holds its sign-in.
+private struct AddAccountSheet: View {
+    let family: Provider
     let add: (String, String) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -192,19 +180,22 @@ private struct AddClaudeAccountSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Add Claude account").t3Font(size: 16, weight: .semibold)
+            let label = family.label
+            Text("Add \(label) account").t3Font(size: 16, weight: .semibold)
             TextField("Display name", text: $name, prompt: Text("Display name"))
                 .textFieldStyle(T3TextFieldStyle())
-            TextField("CLAUDE_CONFIG_DIR path", text: $home, prompt: Text("Existing config directory (optional)"))
+            TextField(text: $home, prompt: Text("Existing config directory (optional)")) {
+                Text(localized: family == .codex ? "CODEX_HOME path" : "CLAUDE_CONFIG_DIR path")
+            }
                 .textFieldStyle(T3TextFieldStyle())
-            Text("Leave the directory blank to create a new Claude profile.")
+            Text("Leave the directory blank to create a new \(label) profile.")
                 .t3Font(size: 12)
                 .foregroundStyle(.secondary)
             if let error { SettingsMessage(error) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Add Claude account") {
+                Button("Add \(family.label) account") {
                     do {
                         try add(name, home)
                         dismiss()
@@ -253,7 +244,6 @@ private struct ProviderInstanceListRow: View {
     @ObservedObject var model: WorkspaceModel
     let provider: Provider
     let selected: Bool
-    var expanded: Binding<Bool>?
     let select: () -> Void
     @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
@@ -301,21 +291,6 @@ private struct ProviderInstanceListRow: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityLabel(Text("Select \(name)"))
             .accessibilityAction(.default, select)
-            if let expanded {
-                let title = expanded.wrappedValue ? String(localized: "Hide Claude accounts")
-                    : String(localized: "Show Claude accounts")
-                Button { expanded.wrappedValue.toggle() } label: {
-                    Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
-                        .t3Font(size: 10, weight: .semibold)
-                        .foregroundStyle(palette.mutedForeground)
-                        .frame(width: 20, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(Text(verbatim: title))
-                .accessibilityLabel(Text(verbatim: title))
-                .accessibilityIdentifier("provider-claude-account-disclosure")
-            }
             SettingsSwitch(String(localized: "Enable \(name)"), isOn: Binding(
                 get: { preferences.isEnabled },
                 set: { enabled in try? model.updateProviderPreferences(provider) { $0.enabled = enabled } }
@@ -323,7 +298,6 @@ private struct ProviderInstanceListRow: View {
             .accessibilityIdentifier("provider-enabled-\(provider.rawValue)")
         }
         .padding(.horizontal, 16)
-        .padding(.leading, provider.isNamedClaudeAccount ? 22 : 0)
         .padding(.vertical, 12)
         .frame(minHeight: 72)
         .background(selected ? palette.foreground.opacity(0.06) : hovering ? palette.muted.opacity(0.25) : .clear)
@@ -587,10 +561,10 @@ private struct ProviderInstanceEditor: View {
     @ObservedObject var model: WorkspaceModel
     let provider: Provider
     var settingsFocus: FocusState<SettingsFocus?>.Binding
-    let onAddClaudeAccount: () -> Void
+    let onAddAccount: () -> Void
     let onRemove: () -> Void
     @State private var error: String?
-    @State private var waitingForClaudeSignIn = false
+    @State private var waitingForSignIn = false
 
     private var preferences: ProviderPreferences { model.workspace.preferences(for: provider) }
     private var name: String { preferences.displayName ?? provider.label }
@@ -622,10 +596,10 @@ private struct ProviderInstanceEditor: View {
                 }
             } trailing: {
                 HStack(spacing: 8) {
-                    if provider.isClaude {
-                        Button("Add Claude account…", action: onAddClaudeAccount)
+                    if let family = provider.accountFamily {
+                        Button("Add \(family.label) account…", action: onAddAccount)
                             .buttonStyle(T3SmallButtonStyle(kind: .ghost, height: 24))
-                            .accessibilityIdentifier("add-claude-account")
+                            .accessibilityIdentifier("add-\(family.rawValue)-account")
                     }
                     if preferences.isCustomized {
                         SettingsResetButton(String(localized: "Reset \(provider.label) provider settings to default"),
@@ -641,10 +615,10 @@ private struct ProviderInstanceEditor: View {
             setup
             runtime
             ProviderModelsSection(model: model, provider: provider, update: update)
-            if provider.isNamedClaudeAccount {
-                Button("Remove Claude account") {
+            if provider.isNamedAccount {
+                Button("Remove \(provider.label) account") {
                     do {
-                        try model.removeClaudeAccount(provider)
+                        try model.removeAccount(provider)
                         onRemove()
                     } catch {
                         self.error = error.localizedDescription
@@ -696,20 +670,21 @@ private struct ProviderInstanceEditor: View {
                     ProviderGuidedKeyRow(model: model, provider: provider, settingsFocus: settingsFocus)
                 }
             }
-        case .agentCLI where provider.isClaude:
-            if let command = model.claudeSignInCommand(for: provider) {
+        case .agentCLI where provider.isNamedAccount:
+            if let command = model.accountSignInCommand(for: provider) {
                 SettingsSection("Setup") {
-                    SettingsRow("Claude Code sign-in", description: "Run the copied command in Terminal to sign in to this account.") {
+                    SettingsRow(provider.isCodex ? "Codex sign-in" : "Claude Code sign-in",
+                                description: "Run the copied command in Terminal to sign in to this account.") {
                         Button("Copy sign-in command") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(command, forType: .string)
-                            waitingForClaudeSignIn = true
+                            waitingForSignIn = true
                         }
                         .buttonStyle(T3SmallButtonStyle(kind: .ghost, height: 24))
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    guard waitingForClaudeSignIn, model.agentStatuses[provider]?.auth != .authenticated else { return }
+                    guard waitingForSignIn, model.agentStatuses[provider]?.auth != .authenticated else { return }
                     model.refreshProviders()
                 }
             }
@@ -816,7 +791,7 @@ private struct AgentRuntimeSection: View {
 
     private var binaryDescription: String {
         switch provider {
-        case .codex: String(localized: "Path to the Codex binary used by this instance.")
+        case _ where provider.isCodex: String(localized: "Path to the Codex binary used by this instance.")
         case _ where provider.isClaude: String(localized: "Path to the Claude binary used by this instance.")
         case .opencode: String(localized: "Path to the OpenCode binary.")
         default: String(localized: "Path to the GitHub Copilot binary used by this instance.")
@@ -825,7 +800,7 @@ private struct AgentRuntimeSection: View {
 
     private var argumentsDescription: String {
         switch provider {
-        case .codex: String(localized: "Additional CLI arguments passed to codex app-server on session start.")
+        case _ where provider.isCodex: String(localized: "Additional CLI arguments passed to codex app-server on session start.")
         case .copilot: String(localized: "Additional CLI arguments passed to copilot --acp on session start.")
         default: String(localized: "Additional CLI arguments passed on session start.")
         }
@@ -833,7 +808,7 @@ private struct AgentRuntimeSection: View {
 
     private var binaryPlaceholder: String {
         switch provider {
-        case .codex: "codex"
+        case _ where provider.isCodex: "codex"
         case _ where provider.isClaude: "claude"
         case .opencode: "opencode"
         default: "copilot"
@@ -847,18 +822,26 @@ private struct AgentRuntimeSection: View {
                                    width: 224) { value in update { $0.binaryPath = value } }
                     .accessibilityIdentifier("provider-binary-path")
             }
-            if provider == .codex || provider.isClaude {
+            if provider.accountFamily != nil {
                 SettingsDivider()
-                SettingsRow(provider == .codex ? "CODEX_HOME path" : "CLAUDE_CONFIG_DIR path",
-                            description: provider == .codex
+                SettingsRow(provider.isCodex ? "CODEX_HOME path" : "CLAUDE_CONFIG_DIR path",
+                            description: provider.isCodex
                                 ? String(localized: "Custom Codex home and config directory.")
                                 : String(localized: "Custom Claude home and config directory. Keeps .claude.json and .claude separate.")) {
-                    if provider.isNamedClaudeAccount, let path = preferences.homePath {
-                        Text(verbatim: path).t3Font(size: 12).textSelection(.enabled)
+                    if provider.isNamedAccount, let path = preferences.homePath {
+                        // The row gives its control the width it asks for, so a full path would leave the
+                        // description one character wide. The field's width holds it; the tooltip has the rest.
+                        Text(verbatim: path)
+                            .t3Font(size: 12)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .frame(width: 224, alignment: .trailing)
+                            .help(Text(verbatim: path))
                     } else {
-                        SettingsDraftField(provider == .codex ? "CODEX_HOME path" : "CLAUDE_CONFIG_DIR path",
+                        SettingsDraftField(provider.isCodex ? "CODEX_HOME path" : "CLAUDE_CONFIG_DIR path",
                                            value: preferences.homePath ?? "",
-                                           placeholder: provider == .codex ? "~/.codex" : "~/.claude", width: 224) { value in
+                                           placeholder: provider.isCodex ? "~/.codex" : "~/.claude", width: 224) { value in
                             update { $0.homePath = value }
                         }
                         .accessibilityIdentifier("provider-home-path")

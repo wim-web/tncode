@@ -52,7 +52,7 @@ extension Provider {
     /// The instance's logo. The local endpoint and Pi's other providers have none (see `ProviderLogoMark`).
     var logo: ProviderLogo? {
         switch self {
-        case .codex, .openai, .piOpenAI, .piCodex: .openAI
+        case _ where isCodex, .openai, .piOpenAI, .piCodex: .openAI
         case _ where isClaude || self == .piAnthropic: .claude
         case .anthropic: .anthropic
         case .copilot, .piCopilot: .gitHub

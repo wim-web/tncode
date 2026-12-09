@@ -861,6 +861,36 @@ test("a named Claude thread reopens with its account and moves to another with a
     [{ provider: other, model: config.model, fromModel: config.model, fromProvider: config.provider }]);
 });
 
+test("a named Codex thread needs its CODEX_HOME and keeps its session apart from Codex's own", { timeout: 15_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const config = { provider: `codex:${randomUUID()}`, model: "gpt-test" };
+  const command = openCommand(home, randomUUID(), { config, runtime: { home: "~/.codex-work" } });
+
+  const missingHome = startWorker(t, home);
+  missingHome.send({ ...command, runtime: {} });
+  assert.match((await missingHome.next((event) => event.type === "fatal")).error, /CODEX_HOME/);
+
+  const worker = startWorker(t, home);
+  worker.send(command);
+  await worker.next((event) => event.type === "ready");
+  worker.send({ type: "prompt", turnID: randomUUID(), text: "hello" });
+  await worker.next((event) => event.type === "finished");
+  worker.close();
+  await worker.exited;
+  assert.deepEqual(JSON.parse(readFileSync(join(command.sessionDir, agentThreadFile), "utf8")),
+    { version: 1, agent: config.provider, session: "fake-session-1" });
+
+  // Codex's own account is another agent to the thread: it starts a session of its own and is handed the history.
+  const main = startWorker(t, home);
+  main.send({ ...command, config: { ...config, provider: "codex" }, runtime: {} });
+  await main.next((event) => event.type === "ready");
+  main.send({ type: "prompt", turnID: randomUUID(), text: "carry on" });
+  const carried = await main.next((event) => event.type === "finished");
+  assert.deepEqual(carried.messages.at(-2).handoffs,
+    [{ provider: "codex", model: config.model, fromModel: config.model, fromProvider: config.provider }]);
+});
+
 test("agent-status reports each agent's program and leaves out what the app does not read", async (t) => {
   const child = spawn(process.execPath, [join(import.meta.dirname, "agent-status.mjs")], {
     env: { HOME: tmpdir(), PATH: "/usr/bin:/bin", TNCODE_TEST_AGENT_STATUS: join(import.meta.dirname, "fixtures/fake-status.mjs") },
