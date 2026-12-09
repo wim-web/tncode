@@ -333,7 +333,8 @@ struct SidebarThreadRow<MenuItems: View>: View, Equatable {
     private func rowPullRequestBadge(_ badge: SidebarPullRequestBadge) -> some View {
         SidebarLinkBadge(glyph: badge.state?.glyph ?? .gitPullRequestArrow, text: badge.text,
                          color: badge.state?.color ?? palette.secondaryLabel, label: badge.label,
-                         identifier: "thread-row-pull-request-\(row.threadID)", action: openPullRequest)
+                         identifier: "thread-row-pull-request-\(row.threadID)",
+                         trailing: badge.checks.map { ($0.glyph, $0.color) }, action: openPullRequest)
     }
 
     /// The issue badge: the issue glyph and the number (or `+count`), muted.
@@ -693,6 +694,8 @@ private struct SidebarLinkBadge: View {
     let color: Color
     let label: String
     let identifier: String
+    /// A status after the text in its own color, as the pull request badge's CI.
+    var trailing: (glyph: LucideGlyph, color: Color)?
     let action: () -> Void
     @State private var hovering = false
 
@@ -705,6 +708,11 @@ private struct SidebarLinkBadge: View {
                     .monospacedDigit()
                     .underline(hovering)
                     .lineLimit(1)
+                if let trailing {
+                    LucideIcon(trailing.glyph, size: 12)
+                        .foregroundStyle(trailing.color)
+                        .padding(.leading, 2)
+                }
             }
             .foregroundStyle(color)
             .contentShape(Rectangle())
