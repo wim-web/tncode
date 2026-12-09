@@ -133,6 +133,7 @@ struct SettingsView: View {
         .accessibilityIdentifier("settings")
         .environment(\.settingsDestination, request.destination)
         .background { WindowKeyMonitor(handle: handleKey) }
+        .background { SettingsClickOutsideEndsEditing() }
         .alert("Restore default settings?", isPresented: $confirmingDeviceRestore,
                presenting: changedDeviceSettings) { _ in
             Button("Confirm", role: .destructive, action: restoreDeviceDefaults)
@@ -568,7 +569,9 @@ struct SettingsView: View {
                 worktreeDirectory = WorktreeDirectory.replacingPastedPath(previous: worktreeDirectory, next: value)
             }), prompt: Text(verbatim: (model.defaultWorktreesDirectory.path as NSString).abbreviatingWithTildeInPath))
                 .labelsHidden()
+                .textFieldStyle(T3TextFieldStyle(focused: focus == .anchor(.worktreeLocation)))
                 .frame(width: 256)
+                .settingsSaved(model.workspace.worktreesDirectory)
                 .accessibilityLabel("Worktree location")
                 .settingsTarget(.worktreeLocation, focus: $focus)
         } detail: {

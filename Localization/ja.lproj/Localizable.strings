@@ -968,6 +968,9 @@
 /* SettingsComponents.swift */
 "Reset to default" = "デフォルトにリセット";
 
+/* SettingsSaveFeedback.swift */
+"Saved" = "保存しました";
+
 /* SettingsSearch.swift */
 "General" = "一般";
 "Appearance" = "外観";

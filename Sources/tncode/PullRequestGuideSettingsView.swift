@@ -37,13 +37,14 @@ struct PullRequestGuideSettingsView: View {
                         .scrollContentBackground(.hidden)
                         .padding(6)
                         .frame(minHeight: 92)
-                        .modifier(T3FieldChrome(height: 92))
+                        .modifier(T3FieldChrome(height: 92, focused: editingInstructions))
                         .focused($editingInstructions)
                         .accessibilityLabel("Review guide instructions")
                         .onChange(of: editingInstructions) { _, editing in
                             if !editing { save { $0.instructions = instructions } }
                         }
                         .onDisappear { save { $0.instructions = instructions } }
+                        .settingsSaved(settings.instructions)
                 }
             }
             if let error { SettingsMessage(error) }

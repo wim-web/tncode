@@ -19,11 +19,13 @@ struct ProjectOverviewSettingsView: View {
             SettingsSection {
                 SettingsRow("Name", description: "The shared name for this project group in the sidebar and thread lists.") {
                     TextField("Project name", text: $title)
+                        .textFieldStyle(T3TextFieldStyle(focused: editingName))
                         .frame(width: 256)
                         .focused($editingName)
                         .onSubmit { editingName = false }
                         .onChange(of: editingName) { _, editing in if !editing { rename() } }
                         .onDisappear { rename() }
+                        .settingsSaved(project.title)
                         .accessibilityIdentifier("project-settings-name")
                 }
                 SettingsDivider()

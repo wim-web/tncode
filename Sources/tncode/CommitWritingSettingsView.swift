@@ -49,13 +49,14 @@ struct CommitWritingSettingsView: View {
                             .focused($editingInstructions)
                     }
                     .frame(minHeight: 92, maxHeight: 256)
-                    .modifier(T3FieldChrome(height: 92))
+                    .modifier(T3FieldChrome(height: 92, focused: editingInstructions))
                     .frame(maxWidth: 672, alignment: .leading)
                     .padding(.bottom, 2)
                     .onChange(of: editingInstructions) { _, editing in
                         if !editing { save { $0.customInstructions = instructions } }
                     }
                     .onDisappear { save { $0.customInstructions = instructions } }
+                    .settingsSaved(settings.customInstructions)
                     .accessibilityLabel("Custom commit and pull request instructions")
                     .accessibilityIdentifier("commit-writing-instructions")
                 }

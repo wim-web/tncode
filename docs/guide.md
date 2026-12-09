@@ -116,6 +116,8 @@ As in T3 Code, the model, effort and speed you last picked in a composer carry o
 
 Open **Settings** from the sidebar or press ⌘, to search the available controls. For example, search for **Default model** and press Return to change the model for new threads, or search for **Open source licenses** to read the packaged notices.
 
+Switches and menus in Settings save as soon as you change them. A text field saves when you click outside it or close Settings, and a single-line field also saves when you press Return. A text field you are editing shows a highlighted border. Once a change is saved, **Saved** appears briefly next to the setting's name. If a value is rejected, the field shows the stored value again, or a message under the field explains why.
+
 **Settings → Keybindings** lists the keyboard shortcuts, grouped as in T3 Code; the keys in this guide are the defaults. Select a shortcut, press the new keys, then select **Save**; Escape keeps the old one. **When** limits where a shortcut works, for example `!terminalFocus` everywhere but the terminal, and a warning marks keys that another command also uses there. A row's **…** menu resets, unassigns or removes it, and **Add keybinding** gives a command another key. Changes are saved in `keybindings.json` in the data folder, in T3 Code's format. The file button opens it in your editor; tncode reads your edits when you return to it. Settings search also finds each command.
 
 **Settings → Threads → Snooze options** sets the choices in the Snooze menu. Add a duration or a local day and time. You can keep up to eight choices. **Reset to defaults** restores the preset list. Existing reminders keep their scheduled times.

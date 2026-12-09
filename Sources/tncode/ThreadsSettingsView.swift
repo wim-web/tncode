@@ -528,7 +528,8 @@ struct SettingsPickerTriggerStyle: ButtonStyle {
     }
 }
 
-/// Text input that saves on Return or when focus leaves, like T3 Code's DraftInput.
+/// Text input that saves on Return or when focus leaves, like T3 Code's DraftInput. In Settings a click outside it
+/// ends the edit (`SettingsClickOutsideEndsEditing`), and its row shows "Saved" once the stored value changes.
 /// `secure` hides what is typed, like T3 Code's SecretInput.
 struct SettingsDraftField: View {
     let title: String
@@ -565,11 +566,14 @@ struct SettingsDraftField: View {
             }
         }
         .labelsHidden()
+        // The ring shows the edit is still open; it saves on Return or when focus leaves.
+        .textFieldStyle(T3TextFieldStyle(focused: focused))
         .frame(width: width)
         .focused($focused)
         .onSubmit(save)
         .onChange(of: focused) { _, now in if !now { save() } }
         .onDisappear(perform: save)
+        .settingsSaved(value)
         .accessibilityLabel(Text(localized: title))
         .modifier(OptionalSettingsTarget(target: target))
     }
