@@ -12,9 +12,6 @@ final class ConversationForkTests: XCTestCase {
 
         workspace.resumeQueuedMessages()
         let active = try XCTUnwrap(parentWorker.prompts.last)
-        XCTAssertFalse(workspace.canForkResponse(cutoff))
-        workspace.forkResponse(cutoff.id)
-        XCTAssertTrue(parentWorker.forks.isEmpty)
         parentWorker.onEvent?(.finished(turnID: active.turnID, fixture.history, error: "Fixture stopped"))
         XCTAssertEqual(workspace.queuedMessages, [fixture.queued])
         XCTAssertTrue(workspace.canForkResponse(cutoff))
@@ -65,6 +62,94 @@ final class ConversationForkTests: XCTestCase {
                        [fixture.queued])
         XCTAssertEqual(saved.activeProject?.conversations.first { $0.id == command.threadID }?.forkOrigin?.messageID,
                        cutoff.id)
+    }
+
+    /// T3 Code forks from a finished run while a later one runs (canForkWhileSourceRunning): the fork opens, and the
+    /// turn goes on in the background until it ends.
+    @MainActor
+    func testForkWhileATurnRunsOpensTheForkAndLeavesTheTurnInTheBackground() async throws {
+        let fixture = try ForkFixture()
+        defer { fixture.cleanUp() }
+        let workspace = fixture.open()
+        defer { workspace.shutdown() }
+        let parentWorker = fixture.worker
+        let cutoff = try XCTUnwrap(fixture.history.last)
+
+        // A queued message being edited lives only in the open thread, so it holds the fork.
+        workspace.editQueuedMessage(fixture.queued.id)
+        XCTAssertFalse(workspace.canForkResponse(cutoff))
+        workspace.cancelQueuedMessageEdit()
+
+        workspace.resumeQueuedMessages()
+        let active = try XCTUnwrap(parentWorker.prompts.last)
+        parentWorker.onEvent?(.contextUsage(ThreadContextUsage(usedTokens: 84_213, maxTokens: 200_000)))
+        XCTAssertEqual(workspace.phase, .running)
+        XCTAssertTrue(workspace.canForkResponse(cutoff))
+        workspace.forkResponse(cutoff.id)
+        let command = try XCTUnwrap(parentWorker.forks.first)
+        XCTAssertEqual(command.messageID, cutoff.id)
+        XCTAssertNil(fixture.savedForkOrigin(command.threadID))
+        try fixture.writeHistory(command.threadID)
+        parentWorker.onEvent?(.forked(threadID: command.threadID, error: nil))
+
+        XCTAssertEqual(workspace.conversation?.id, command.threadID)
+        XCTAssertEqual(fixture.worker.openCommand?.forkMessageID, cutoff.id)
+        XCTAssertEqual(fixture.savedForkOrigin(command.threadID)?.messageID, cutoff.id)
+        XCTAssertNil(fixture.savedForkOrigin(command.threadID)?.sourceContext, "A running turn's reading is past the reply.")
+        XCTAssertTrue(workspace.hasBackgroundTurn(fixture.parentID))
+        XCTAssertEqual(workspace.turnStatus(of: fixture.parentID), .working)
+
+        parentWorker.onEvent?(.finished(turnID: active.turnID, fixture.history + fixture.recordedTurn(fixture.queued),
+                                        error: nil))
+        XCTAssertFalse(workspace.hasBackgroundTurn(fixture.parentID))
+        XCTAssertEqual(workspace.unseenTurnEnd(of: fixture.parentID), .done)
+        XCTAssertNil(try fixture.savedWorkspace().activeProject?.conversations
+            .first { $0.id == fixture.parentID }?.queuedMessages)
+    }
+
+    /// A turn that ends while its thread forks leaves what comes next to the fork: the next queued message goes out
+    /// in place when the fork fails, and before the fork opens when it succeeds, running on in the background.
+    @MainActor
+    func testATurnThatEndsWhileItsThreadForksSendsTheNextQueuedMessageAfterTheFork() async throws {
+        let fixture = try ForkFixture()
+        defer { fixture.cleanUp() }
+        let workspace = fixture.open()
+        defer { workspace.shutdown() }
+        let parentWorker = fixture.worker
+        let cutoff = fixture.history[3]
+        workspace.resumeQueuedMessages()
+        let first = try XCTUnwrap(parentWorker.prompts.last)
+        workspace.draft = "Second in parent"
+        workspace.queueDraft()
+        let second = try XCTUnwrap(workspace.queuedMessages.last)
+        XCTAssertEqual(second.text, "Second in parent")
+
+        workspace.forkResponse(cutoff.id)
+        let refused = try XCTUnwrap(parentWorker.forks.last)
+        var history = fixture.history + fixture.recordedTurn(fixture.queued)
+        parentWorker.onEvent?(.finished(turnID: first.turnID, history, error: nil))
+        XCTAssertEqual(parentWorker.prompts.count, 1, "The fork being written holds the next message back.")
+        parentWorker.onEvent?(.forked(threadID: refused.threadID, error: "Fixture refused the fork"))
+        XCTAssertEqual(workspace.conversation?.id, fixture.parentID)
+        let resent = try XCTUnwrap(parentWorker.prompts.last)
+        XCTAssertEqual(resent.queuedID, second.id)
+        XCTAssertEqual(resent.text, second.text)
+        XCTAssertEqual(workspace.phase, .running)
+
+        workspace.draft = "Third in parent"
+        workspace.queueDraft()
+        let third = try XCTUnwrap(workspace.queuedMessages.last)
+        workspace.forkResponse(cutoff.id)
+        let command = try XCTUnwrap(parentWorker.forks.last)
+        XCTAssertNotEqual(command.threadID, refused.threadID)
+        history += fixture.recordedTurn(second)
+        parentWorker.onEvent?(.finished(turnID: resent.turnID, history, error: nil))
+        XCTAssertEqual(parentWorker.prompts.count, 2)
+        try fixture.writeHistory(command.threadID)
+        parentWorker.onEvent?(.forked(threadID: command.threadID, error: nil))
+        XCTAssertEqual(workspace.conversation?.id, command.threadID)
+        XCTAssertEqual(parentWorker.prompts.last?.queuedID, third.id)
+        XCTAssertTrue(workspace.hasBackgroundTurn(fixture.parentID))
     }
 
     /// T3 Code's fork reads its parent's token usage from the fork point until it has its own, while it runs on the
@@ -301,6 +386,16 @@ private final class ForkFixture {
 
     func savedWorkspace() throws -> Workspace {
         try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: index))
+    }
+
+    func savedForkOrigin(_ id: UUID) -> Conversation.ForkOrigin? {
+        (try? savedWorkspace())?.activeProject?.conversations.first { $0.id == id }?.forkOrigin
+    }
+
+    /// The messages a turn that sent the queued `item` records.
+    func recordedTurn(_ item: QueuedMessage) -> [ChatMessage] {
+        [ChatMessage(id: UUID().uuidString, role: .user, text: item.text, queuedID: item.id),
+         ChatMessage(id: UUID().uuidString, role: .assistant, text: "Reply to \(item.text)", canFork: true)]
     }
 
     func historyFile(_ id: UUID) -> URL {

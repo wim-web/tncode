@@ -284,10 +284,13 @@ function writeBranchedSession({ cwd, sourceFile, threadID, destination, prefix }
   writeFileSync(destination, contents, { flag: "wx", mode: 0o600, flush: true });
 }
 
+// A running turn does not hold the fork, as T3 Code forks from a finished run while a later one runs: the fork ends at a
+// reply that has finished, and Pi writes each entry to the session file as it ends, so the saved branch through that
+// reply is whole while the turn adds to it.
 function forkConversation({ threadID, messageID }) {
   if (!validID(threadID) || typeof messageID !== "string") return;
   const finish = (error) => emit({ type: "forked", threadID, error });
-  if (!session || active) return finish("Wait for the current turn to finish before forking.");
+  if (!session) return finish("Wait for the conversation to open before forking.");
   if (threadID === manager.getSessionId()) return finish("Choose a new conversation for the fork.");
   const branch = manager.getBranch();
   const cutoff = branch.findIndex((entry) => entry.id === messageID);

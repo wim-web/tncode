@@ -1027,8 +1027,35 @@ test("a fork's history stays owed until a turn takes it, and a fresh context tak
   assert.ok(!carried(await fresh.send("and then")));
 });
 
-test("a fork needs a whole reply, an idle thread and an empty folder of its own", async (t) => {
-  const { home, open, folder } = forkFixture(t, "gpt-forks-refused");
+test("a fork from a finished reply goes ahead while a later turn runs, and its first turn cuts the session at that reply", async (t) => {
+  const { open, thread, records } = forkFixture(t, "gpt-forks");
+  const sourceID = randomUUID().toUpperCase();
+  const source = await open(sourceID);
+  const { messages } = await source.send("one");
+  const turnID = randomUUID().toUpperCase();
+  source.worker.send({ type: "prompt", turnID, text: "wait forever" });
+  await source.worker.next((event) => event.type === "partial" && event.text === "partial reply");
+
+  // T3 Code's canForkWhileSourceRunning: the fork holds the history through the reply, not the turn that runs.
+  const forkID = randomUUID().toUpperCase();
+  assert.deepEqual(await source.fork(messages[1].id, forkID), { type: "forked", threadID: forkID });
+  assert.deepEqual(thread(forkID).fork, { thread: sourceID, message: messages[1].id, session: "fake-session-1" });
+  assert.deepEqual(records(forkID).map(({ id }) => id), messages.map(({ id }) => id));
+  assert.equal(records(sourceID).at(-1).text, "wait forever");
+
+  // While the source still runs, the fork's first turn cuts the agent's session at the reply's turn.
+  const child = await open(forkID, { forkMessageID: messages[1].id });
+  const first = await child.send("which-session");
+  assert.equal(first.error, undefined);
+  assert.equal(first.messages.at(-1).text,
+    `fork of ${JSON.stringify({ session: "fake-session-1", cursor: "mark-1", latest: false })}`);
+
+  source.worker.send({ type: "cancel", turnID });
+  await source.worker.next((event) => event.type === "finished");
+});
+
+test("a fork needs a whole reply and an empty folder of its own", async (t) => {
+  const { home, open } = forkFixture(t, "gpt-forks-refused");
   const sourceID = randomUUID().toUpperCase();
   const source = await open(sourceID);
   const { messages } = await source.send("one");
@@ -1044,9 +1071,6 @@ test("a fork needs a whole reply, an idle thread and an empty folder of its own"
   const turnID = randomUUID().toUpperCase();
   source.worker.send({ type: "prompt", turnID, text: "wait forever" });
   await source.worker.next((event) => event.type === "partial" && event.text === "partial reply");
-  const during = randomUUID().toUpperCase();
-  assert.equal(await refusal(messages[1].id, during), "Wait for the current turn to finish before forking.");
-  assert.deepEqual(existsSync(join(folder(during), agentMessagesFile)), false);
   source.worker.send({ type: "cancel", turnID });
   const stopped = await source.worker.next((event) => event.type === "finished");
   // An interrupted reply is not a place to fork from.

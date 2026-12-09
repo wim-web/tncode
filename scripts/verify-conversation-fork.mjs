@@ -223,9 +223,12 @@ try {
   replyMode = "hold";
   const third = prompt("Question 3");
   await receive("partial");
+  // As T3 Code forks from a finished run while a later one runs, the fork ends at the finished reply.
+  const during = reserve();
+  assert.equal((await fork(during.threadID, cutoff.id)).error, undefined);
+  const duringCopy = readFileSync(during.file, "utf8");
+  assert(!duringCopy.includes("Question 3") && !duringCopy.includes(key) && !duringCopy.includes(receipt));
   const destination = reserve(childID);
-  assert.match((await fork(childID, cutoff.id)).error, /current turn/);
-  assert(!existsSync(destination.file));
   finishReply(heldReply);
   replyMode = "stop";
   const parent = await completed(third);
@@ -238,6 +241,8 @@ try {
   const [parentFileName] = readdirSync(parentDir);
   const parentFile = join(parentDir, parentFileName);
   const manager = SessionManager.open(parentFile, parentDir, cwd);
+  const duringBranch = SessionManager.open(during.file, join(sessions, during.threadID), cwd).getBranch();
+  assert.deepEqual(duringBranch.map(({ id }) => id), manager.getBranch(cutoff.id).map(({ id }) => id));
   const currentLeaf = manager.getLeafId();
   manager.branch(firstReply.id);
   manager.appendMessage({ role: "user", content: "Stale branch question", timestamp: Date.now() });

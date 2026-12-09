@@ -256,9 +256,12 @@ function startsSession(record, handedOver) {
  * saved before replies named theirs, the thread's own while that reply is still its latest message. `holdsHistory`
  * says whether the thread's session holds its conversation at all; `pending` is the thread's own unsettled fork,
  * which a fork from the same reply shares. `agent` is the agent the thread runs on and `moved` whether it has run on
- * another: a reply another agent ran, or may have run, names a session this agent cannot copy.
+ * another: a reply another agent ran, or may have run, names a session this agent cannot copy. `running` says a turn
+ * is under way: it goes on in the thread's session past the latest reply, also before it records its message.
  */
-export function forkPoint({ records, messageID, thread, session, holdsHistory = true, pending, agent, moved = false }) {
+export function forkPoint({
+  records, messageID, thread, session, holdsHistory = true, running = false, pending, agent, moved = false,
+}) {
   const messages = records.filter(isMessage);
   const reply = messages.find(({ id }) => id === messageID);
   if (!isForkPoint(reply)) return;
@@ -267,7 +270,7 @@ export function forkPoint({ records, messageID, thread, session, holdsHistory = 
   const ranHere = filled(reply.provider) ? reply.provider === agent : !moved;
   if (filled(reply.session)) return point(ranHere ? reply.session : undefined);
   if (pending?.message === messageID) return { ...pending };
-  const own = !validID(reply.thread) && !pending && messages.at(-1) === reply;
+  const own = !running && !validID(reply.thread) && !pending && messages.at(-1) === reply;
   return point(own && holdsHistory ? session : undefined);
 }
 

@@ -517,17 +517,19 @@ async function generateTextResponse(command) {
 /**
  * T3 Code's fork from a run: a new thread that starts with this thread's history through one of its replies. The app
  * made the new thread's folder beside this one's. The agent's session is copied when the fork takes its first turn.
+ * A running turn does not hold it, as T3 Code forks from a finished run while a later one runs
+ * (canForkWhileSourceRunning): the fork ends at a reply that has finished.
  */
 function forkConversation({ threadID: forkID, messageID }) {
   if (!validID(forkID) || typeof messageID !== "string") return;
   const finish = (error) => emit({ type: "forked", threadID: forkID, error });
-  if (!agent || active) return finish("Wait for the current turn to finish before forking.");
+  if (!agent) return finish("Wait for the conversation to open before forking.");
   if (forkID.toLowerCase() === threadID.toLowerCase()) return finish("Choose a new conversation for the fork.");
   const records = transcript.records();
   const thread = basename(sessionDir);
   const point = forkPoint({
     records, messageID, thread, session: transcript.session, pending: transcript.fork,
-    holdsHistory: !recoveryOwed && !transcript.catchUp && agent.lostSession !== true,
+    holdsHistory: !recoveryOwed && !transcript.catchUp && agent.lostSession !== true, running: Boolean(active),
     agent: agentConfig.provider, moved: transcript.moved,
   });
   if (!point) return finish("Choose a completed response to fork from.");

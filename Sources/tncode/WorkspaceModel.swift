@@ -1415,9 +1415,9 @@ final class WorkspaceModel: ObservableObject {
     }
 
     /// The parent's reading at a fork point: what T3 Code hands a fork from a finished run, here the parent's latest
-    /// reading when the fork starts from its latest reply.
+    /// reading when the fork starts from its latest reply. A running turn's reading has gone past that reply.
     private func forkSourceContext(of source: Conversation, at messageID: String) -> ThreadContextRecord? {
-        guard messages.last(where: { $0.role == .assistant })?.id == messageID,
+        guard !phase.isRunning, messages.last(where: { $0.role == .assistant })?.id == messageID,
               let record = threadContextRecords[source.id], let reading = record.reading else { return nil }
         return ThreadContextRecord(provider: record.provider, reading: reading)
     }
@@ -3286,10 +3286,14 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    /// True when finished assistant replies in the open thread can currently be forked.
+    /// True when finished assistant replies in the open thread can currently be forked. A running turn does not hold
+    /// the fork, as T3 Code forks from a finished run while a later one runs (canForkWhileSourceRunning): the fork ends
+    /// at a reply that has finished, and opening it leaves the turn running in the background. What keeps the thread
+    /// from being left does, as do a disconnect waiting for the turn to end and a queued message being edited, which
+    /// only the open thread holds.
     var canForkResponses: Bool {
-        phase == .ready && !operationsInProgress && canUseQueue && queueEdit == nil
-            && conversation?.workingLocation.needsWorktree == false
+        (phase == .ready || phase.isRunning) && !blocksLeavingThread && agentSessionDisconnect == nil && canUseQueue
+            && queueEdit == nil && conversation?.workingLocation.needsWorktree == false
     }
 
     func canForkResponse(_ message: ChatMessage) -> Bool {
@@ -3327,6 +3331,8 @@ final class WorkspaceModel: ObservableObject {
                   try store.forkHasHistory(request.destination) else {
                 throw WorkspaceError("The fork history was not saved. Try again.")
             }
+            // What the fork held back starts before the fork opens, and runs on in the background.
+            continueAfterFork(reopening: false)
             var updated = workspace
             updated.projects[index].conversations.insert(request.child, at: 0)
             updated.projects[index].selectedConversation = threadID
@@ -3334,11 +3340,27 @@ final class WorkspaceModel: ObservableObject {
         } catch {
             try? store.recoverHistory(in: workspace)
             self.error = error.localizedDescription
+            continueAfterFork(reopening: true)
             return
         }
         try? store.recoverHistory(in: workspace)
         showArchive = false
         connect()
+    }
+
+    /// Starts on the open thread what a fork being written held back, as the end of a turn does, since a turn may end
+    /// while its thread forks: the next queued message, a scheduled run, a delegated task's report and a pull request
+    /// wake. On a newly chosen model the thread first reopens on it, when it stays open (`reopening`).
+    private func continueAfterFork(reopening: Bool) {
+        guard phase == .ready, let process, let connectedThread, connectedThread == openThreadKey else { return }
+        guard connectedModel == (try? effectiveModel.validated()) else {
+            if reopening { connect(keepingThread: true, reopeningForSettings: true) }
+            return
+        }
+        drainQueue()
+        if phase == .ready { _ = deliverSelectedAutomation(connectedThread, worker: process) }
+        drainDelegationDelivery(connectedThread)
+        if error == nil { drainPullRequestWakes(connectedThread) }
     }
 
     func discardDraft(_ id: UUID, in projectID: UUID) {
