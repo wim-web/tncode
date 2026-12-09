@@ -249,6 +249,37 @@ final class ComposerDraftTests: XCTestCase {
         XCTAssertEqual(model.draft, "Convert this draft")
     }
 
+    /// Each thread without a project gets its own project, so it starts with the default permissions from
+    /// Settings → Threads, both when it opens and when a draft moves out of its project.
+    func testThreadsWithoutAProjectStartWithTheDefaultPermissions() throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        try model.openProject(fixture.project)
+        let projectID = try XCTUnwrap(model.project?.id)
+        let draftID = try XCTUnwrap(model.conversation?.id)
+        model.draft = "Move this draft"
+        try model.updateDefaultToolPermission(.auto)
+        XCTAssertEqual(model.project?.toolPermission, .fullAccess)
+
+        model.startScratchThread()
+        let scratch = try XCTUnwrap(model.project)
+        XCTAssertTrue(scratch.isScratch)
+        XCTAssertEqual(scratch.toolPermission, .auto)
+        XCTAssertEqual(model.currentThreadPermission, .auto)
+        XCTAssertEqual(try fixture.saved().projects.first { $0.id == scratch.id }?.toolPermission, .auto)
+
+        model.selectConversation(draftID, in: projectID)
+        XCTAssertEqual(model.draft, "Move this draft")
+        try model.updateDefaultToolPermission(.supervised)
+        model.switchDraftProject(to: nil)
+        let moved = try XCTUnwrap(model.project)
+        XCTAssertTrue(moved.isScratch)
+        XCTAssertNotEqual(moved.id, scratch.id)
+        XCTAssertEqual(model.conversation?.id, draftID)
+        XCTAssertEqual(moved.toolPermission, .supervised)
+    }
+
     func testDraftProjectChooserOpensSavedDraftAndMovesPopulatedDraftWithItsAttachment() throws {
         let fixture = try Fixture()
         let second = fixture.root.appendingPathComponent("Second Project", isDirectory: true)

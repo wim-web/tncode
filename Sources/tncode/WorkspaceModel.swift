@@ -2350,6 +2350,8 @@ final class WorkspaceModel: ObservableObject {
 
     private func makeScratchProject(for thread: Conversation, store: WorkspaceStore) throws -> Project {
         var scratch = try store.makeScratchProject(for: thread)
+        // Each thread without a project gets its own project, so it starts with the default permissions too.
+        scratch.toolPermission = workspace.defaultToolPermission ?? .fullAccess
         if let group = scratchSidebarProject {
             scratch.inSidebarScope = group.inSidebarScope
             scratch.pinned = group.pinned
