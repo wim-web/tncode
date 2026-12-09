@@ -374,7 +374,7 @@ function checkLazyRowTextSelection(root, errors) {
   const rows = ["ChatMarkdown.swift", "FoundTranscriptText.swift", "QueuedMessagesView.swift", "SecretRequest.swift",
     "SelectableTranscriptText.swift", "SideChatPane.swift", "SubagentTimeline.swift", "ThreadPanel.swift",
     "TranscriptMessageRow.swift", "TranscriptProseText.swift", "TranscriptScrollView.swift", "TranscriptTableText.swift",
-    "TranscriptViewport.swift", "WorkspaceView.swift"];
+    "TranscriptViewport.swift", "WorkspaceView.swift", "WorktreeLaunchView.swift"];
 
   for (const file of rows) {
     const fullPath = join(dir, file);

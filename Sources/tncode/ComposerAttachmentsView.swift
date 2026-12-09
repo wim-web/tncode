@@ -30,7 +30,8 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
         // 13 + 53.5 editor + 4 + 32 footer + 9 = the measured 111.5pt empty card.
         VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 6) {
-                if !model.composerAttachments.isEmpty {
+                // A message waiting on its worktree shows its files with it in the transcript.
+                if !model.composerAttachments.isEmpty && model.conversation?.worktreeLaunch == nil {
                     attachments
                 }
                 if let error = model.attachmentSendError {
