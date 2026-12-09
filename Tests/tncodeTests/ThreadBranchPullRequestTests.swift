@@ -30,6 +30,32 @@ final class ThreadBranchPullRequestTests: XCTestCase {
         XCTAssertEqual(SidebarPullRequestBadge([merged, try link(47, "merged", finishedAt: 50)])?.state, .merged)
     }
 
+    func testSidebarBadgeSumsUpTheCIOfItsUnfinishedPullRequests() throws {
+        func checks(_ links: [ThreadPullRequestLink]) -> SidebarPullRequestBadge.Checks? {
+            SidebarPullRequestBadge(links)?.checks
+        }
+        XCTAssertEqual(checks([try link(41, "open", checks: "passed")]), .passed)
+        XCTAssertEqual(checks([try link(42, "open", checks: "none")]), .passed, "A pull request without CI passes.")
+        XCTAssertEqual(checks([try link(43, "draft", checks: "pending")]), .pending)
+        XCTAssertEqual(checks([try link(44, "open", checks: "failed")]), .failed)
+
+        XCTAssertEqual(checks([try link(45, "open", checks: "passed"), try link(46, "open", checks: "pending")]), .pending)
+        XCTAssertEqual(checks([try link(47, "open", checks: "pending"), try link(48, "open", checks: "failed")]), .failed,
+                       "One failing pull request fails the thread.")
+
+        XCTAssertNil(checks([try link(49, "merged", finishedAt: 100, checks: "failed")]),
+                     "A finished pull request's CI no longer matters.")
+        XCTAssertEqual(checks([try link(50, "closed", finishedAt: 100, checks: "failed"), try link(51, "open", checks: "passed")]),
+                       .passed)
+        XCTAssertNil(checks([try link(52, "open", checks: "unknown")]), "CI that could not be read shows nothing.")
+        XCTAssertNil(checks([ThreadPullRequestLink(reference: try reference(53), title: "Unread")]))
+
+        let failing = try XCTUnwrap(SidebarPullRequestBadge([try link(54, "open", checks: "failed")]))
+        XCTAssertTrue(failing.label.hasSuffix(" · " + String(localized: "Checks failing")))
+        let finished = try XCTUnwrap(SidebarPullRequestBadge([try link(55, "merged", finishedAt: 100)]))
+        XCTAssertFalse(finished.label.contains(" · "))
+    }
+
     func testOpenBranchPullRequestIsKeptAndItsMergeSettlesTheThreadByDefault() async throws {
         let fixture = try branchFixture(began: date("2026-11-20T12:00:00Z"))
         var now = date("2026-12-01T11:00:00Z")
@@ -147,11 +173,12 @@ final class ThreadBranchPullRequestTests: XCTestCase {
         try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/fixture/workspace/pull/\(number)"))
     }
 
-    private func link(_ number: Int, _ state: String, finishedAt: TimeInterval? = nil) throws -> ThreadPullRequestLink {
+    private func link(_ number: Int, _ state: String, finishedAt: TimeInterval? = nil,
+                      checks: String = "none") throws -> ThreadPullRequestLink {
         var link = ThreadPullRequestLink(reference: try reference(number), title: "Pull request \(number)")
         let terminal = finishedAt.map { ",\"terminalAt\":\($0)" } ?? ""
         link.snapshot = try JSONDecoder().decode(ThreadPullRequestSnapshot.self, from: Data(
-            "{\"title\":\"Pull request \(number)\",\"state\":\"\(state)\",\"checks\":\"none\",\"readAt\":0\(terminal)}".utf8
+            "{\"title\":\"Pull request \(number)\",\"state\":\"\(state)\",\"checks\":\"\(checks)\",\"readAt\":0\(terminal)}".utf8
         ))
         link.linkedAt = Date(timeIntervalSinceReferenceDate: 0)
         return link

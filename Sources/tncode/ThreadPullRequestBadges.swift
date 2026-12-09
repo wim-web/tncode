@@ -85,15 +85,56 @@ extension ThreadPullRequestSnapshot.State {
 }
 
 /// T3 Code's sidebar pull request badge (ThreadPullRequestBadgeControl): the number of the thread's current pull
-/// request in its state's color, or, when the thread links several, how many with their overall state.
+/// request in its state's color, or, when the thread links several, how many with their overall state. tncode adds
+/// the CI of the unfinished ones after it.
 struct SidebarPullRequestBadge: Equatable {
     /// The current pull request, which a click opens when it is the only one.
     let reference: GitHubPullRequestReference
     /// Nil until the pull request has been read.
     let state: ThreadPullRequestSnapshot.State?
     let count: Int
+    /// The unfinished pull requests' CI together, nil when none of them has CI that could be read.
+    let checks: Checks?
     /// The current pull request's own state and title, then how many more the thread links.
     let label: String
+
+    /// CI across the unfinished pull requests: failing if any fails, running if any still runs, else passing.
+    /// A pull request without checks counts as passing.
+    enum Checks: Equatable {
+        case passed, pending, failed
+
+        init?(_ links: [ThreadPullRequestLink]) {
+            let read = links.filter(\.isOpen).compactMap(\.snapshot?.checks).filter { $0 != .unknown }
+            if read.isEmpty { return nil }
+            if read.contains(.failed) { self = .failed }
+            else if read.contains(.pending) { self = .pending }
+            else { self = .passed }
+        }
+
+        var glyph: LucideGlyph {
+            switch self {
+            case .passed: .circleCheck
+            case .pending: .clock
+            case .failed: .circleX
+            }
+        }
+
+        var color: Color {
+            switch self {
+            case .passed: .green
+            case .pending: .orange
+            case .failed: .red
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .passed: String(localized: "Checks passing")
+            case .pending: String(localized: "Checks pending")
+            case .failed: String(localized: "Checks failing")
+            }
+        }
+    }
 
     /// resolveThreadCurrentPullRequestLink: the only open pull request, the newest of several open ones, or the one
     /// that finished last. resolveThreadPullRequestBadge: all drafts, else open if any is, else merged if all are.
@@ -125,7 +166,9 @@ struct SidebarPullRequestBadge: Equatable {
         let stateLabel = current.snapshot?.state.label ?? String(localized: "Unknown status")
         let title = current.snapshot?.title ?? current.title
         let lead = String(localized: "PR #\(number) - \(stateLabel): \(title)")
-        label = links.count > 1 ? String(localized: "\(lead), and \(links.count - 1) more linked") : lead
+        checks = Checks(links)
+        let text = links.count > 1 ? String(localized: "\(lead), and \(links.count - 1) more linked") : lead
+        label = [text, checks?.label].compactMap { $0 }.joined(separator: " · ")
     }
 
     var number: Int { reference.number }
