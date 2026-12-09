@@ -28,13 +28,15 @@ final class LinkedDelegationClient: RemoteDelegationClient {
         let capabilities: PeerCapabilities = try await http.call("orchestrator_capabilities", CapabilityQuery(search: search), on: connection)
         let runtimeModes: [DelegationRuntimeMode] = [.approvalRequired, .autoAcceptEdits, .auto, .fullAccess]
         let providers = capabilities.providers.filter(\.canRunChildTask).map { provider in
-            DelegationCapabilities.ProviderInstance(providerInstanceId: provider.providerInstanceId,
+            let openCode = provider.driverKind == Provider.opencode.rawValue || provider.providerInstanceId == Provider.opencode.rawValue
+            return DelegationCapabilities.ProviderInstance(providerInstanceId: provider.providerInstanceId,
                 driverKind: provider.driverKind, label: provider.displayName ?? provider.providerInstanceId,
                 models: provider.models.map { model in
                     .init(id: model.id, label: model.label ?? model.id, options: model.options?.map(\.descriptor) ?? [])
                 },
                 runtimeModes: (provider.runtimeModes ?? runtimeModes).filter {
                     $0.linkRank <= min(environment.maximumRuntimeMode.linkRank, capabilities.runtimeMode.linkRank)
+                        && (!openCode || $0 != .auto)
                 },
                 interactionModes: capabilities.interactionMode == .plan ? [.plan] : [.default, .plan],
                 omittedModels: provider.omittedModels)

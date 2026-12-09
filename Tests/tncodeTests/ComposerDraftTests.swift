@@ -249,9 +249,7 @@ final class ComposerDraftTests: XCTestCase {
         XCTAssertEqual(model.draft, "Convert this draft")
     }
 
-    /// Each thread without a project gets its own project, so it starts with the default permissions from
-    /// Settings → Threads, both when it opens and when a draft moves out of its project.
-    func testThreadsWithoutAProjectStartWithTheDefaultPermissions() throws {
+    func testThreadsWithoutAProjectUseProviderPermissions() throws {
         let fixture = try Fixture()
         let model = fixture.open()
         defer { model.terminate() }
@@ -259,25 +257,25 @@ final class ComposerDraftTests: XCTestCase {
         let projectID = try XCTUnwrap(model.project?.id)
         let draftID = try XCTUnwrap(model.conversation?.id)
         model.draft = "Move this draft"
-        try model.updateDefaultToolPermission(.auto)
-        XCTAssertEqual(model.project?.toolPermission, .fullAccess)
+        try model.updateProviderPreferences(.openai) { $0.toolPermission = .autoAcceptEdits }
+        try model.updateToolPermission(.fullAccess, for: .openai, inProject: projectID)
+        XCTAssertEqual(model.currentThreadPermission, .fullAccess)
 
         model.startScratchThread()
         let scratch = try XCTUnwrap(model.project)
         XCTAssertTrue(scratch.isScratch)
-        XCTAssertEqual(scratch.toolPermission, .auto)
-        XCTAssertEqual(model.currentThreadPermission, .auto)
-        XCTAssertEqual(try fixture.saved().projects.first { $0.id == scratch.id }?.toolPermission, .auto)
+        XCTAssertEqual(model.composerPermission, .init(mode: .autoAcceptEdits, source: .provider))
+        XCTAssertNil(try fixture.saved().projects.first { $0.id == scratch.id }?.permissionOverride(for: .openai))
 
         model.selectConversation(draftID, in: projectID)
         XCTAssertEqual(model.draft, "Move this draft")
-        try model.updateDefaultToolPermission(.supervised)
+        try model.updateProviderPreferences(.openai) { $0.toolPermission = .supervised }
         model.switchDraftProject(to: nil)
         let moved = try XCTUnwrap(model.project)
         XCTAssertTrue(moved.isScratch)
         XCTAssertNotEqual(moved.id, scratch.id)
         XCTAssertEqual(model.conversation?.id, draftID)
-        XCTAssertEqual(moved.toolPermission, .supervised)
+        XCTAssertEqual(model.composerPermission, .init(mode: .supervised, source: .provider))
     }
 
     func testDraftProjectChooserOpensSavedDraftAndMovesPopulatedDraftWithItsAttachment() throws {

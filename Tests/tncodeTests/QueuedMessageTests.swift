@@ -545,7 +545,8 @@ final class QueuedMessageTests: XCTestCase {
 
         let afterTurn = model.repositoryRevision
         let messages = model.messages.map(\.id)
-        model.setToolPermission(.autoAcceptEdits)
+        try model.updateToolPermission(.autoAcceptEdits, for: model.effectiveModel.provider,
+                                       inProject: try XCTUnwrap(model.project?.id))
         XCTAssertFalse(fixture.worker === third)
         XCTAssertTrue(model.isReopeningForSettings)
         XCTAssertEqual(model.messages.map(\.id), messages)

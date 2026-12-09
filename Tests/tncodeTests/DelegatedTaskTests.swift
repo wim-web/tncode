@@ -3,6 +3,104 @@ import XCTest
 
 @MainActor
 final class DelegatedTaskTests: XCTestCase {
+    func testOpenCodeDoesNotOfferAutomaticReviewAndInheritsItAsSupervised() async throws {
+        let fixture = try Fixture(permission: .auto, provider: .codex,
+                                  providers: ["opencode": .init(enabled: true)])
+        defer { fixture.close() }
+        let (model, parent, prompt) = try fixture.start()
+        let capabilities = try XCTUnwrap(model.delegationCapabilities().providers.first { $0.driverKind == "opencode" })
+        XCTAssertEqual(capabilities.runtimeModes, [.approvalRequired, .autoAcceptEdits, .fullAccess])
+
+        let args: [String: Any] = ["task": "Review the source", "target": ["providerInstanceId": "opencode"]]
+        let explicit = try parent.invoke(.delegate, args.merging(["runtimeMode": "auto"]) { _, new in new }, turn: prompt)
+        try await until { parent.result(explicit) != nil }
+        XCTAssertNotNil(parent.result(explicit)?.error)
+
+        let inherited = try parent.invoke(.delegate, args, turn: prompt)
+        try await until { parent.result(inherited) != nil && fixture.workers.count == 2 }
+        XCTAssertNil(parent.result(inherited)?.error)
+        XCTAssertEqual(fixture.workers[1].open?.toolPermission, .supervised)
+    }
+
+    func testOpenCodeOverrideCannotExceedTheDelegatedGrant() async throws {
+        let fixture = try Fixture(permission: .auto, provider: .codex,
+                                  providers: ["opencode": .init(enabled: true, toolPermission: .fullAccess)])
+        defer { fixture.close() }
+        let (model, parent, prompt) = try fixture.start()
+        let discovery = try parent.invoke(.capabilities, [:], turn: prompt)
+        try await until { parent.result(discovery) != nil }
+        let providers = try parent.value(discovery)["providers"] as? [[String: Any]]
+        let openCode = try XCTUnwrap(providers?.first { $0["providerInstanceId"] as? String == "opencode" })
+        XCTAssertEqual(openCode["runtimeModes"] as? [String], ["approval-required", "auto-accept-edits"])
+
+        let delegated = try parent.invoke(.delegate, ["task": "Review the source", "runtimeMode": "approval-required",
+            "target": ["providerInstanceId": "opencode"]], turn: prompt)
+        try await until { parent.result(delegated) != nil && fixture.workers.count == 2 }
+        XCTAssertNil(parent.result(delegated)?.error)
+        let child = try XCTUnwrap(model.delegatedTasks(for: fixture.parentID).first?.childThreadID)
+        model.selectConversation(child, in: fixture.projectID)
+        XCTAssertEqual(fixture.workers[1].open?.toolPermission, .supervised)
+        XCTAssertEqual(model.offeredThreadPermissions(by: .opencode), [.supervised])
+    }
+
+    func testPiDelegationUsesAutoAcceptEditsWhenItInheritsAutomaticReview() async throws {
+        let fixture = try Fixture(permission: .fullAccess, provider: .codex,
+                                  providers: ["codex": .init(toolPermission: .auto)])
+        defer { fixture.close() }
+        let (_, parent, prompt) = try fixture.start()
+        let delegated = try parent.invoke(.delegate, ["task": "Review the source",
+            "target": ["providerInstanceId": Provider.openai.rawValue]], turn: prompt)
+        try await until { parent.result(delegated) != nil && fixture.workers.count == 2 }
+        XCTAssertNil(parent.result(delegated)?.error)
+        XCTAssertEqual(fixture.workers[1].open?.toolPermission, .autoAcceptEdits)
+    }
+
+    func testDelegatedWorkerUsesTheProviderPermissionInEffectWhenItsPromptStarts() async throws {
+        let fixture = try Fixture(permission: .auto, provider: .codex,
+                                  providers: ["opencode": .init(enabled: true, toolPermission: .autoAcceptEdits)])
+        defer { fixture.close() }
+        let (model, parent, prompt) = try fixture.start()
+        let args: [String: Any] = ["task": "Review the source", "target": ["providerInstanceId": "opencode"]]
+        let delegated = try parent.invoke(.delegate, args, turn: prompt)
+        try await until { parent.result(delegated) != nil && fixture.workers.count == 2 }
+        let child = fixture.workers[1]
+        XCTAssertNil(parent.result(delegated)?.error)
+        XCTAssertEqual(child.open?.toolPermission, .autoAcceptEdits)
+
+        try model.updateProviderPreferences(.opencode) { $0.toolPermission = .supervised }
+        child.emit(.ready([]))
+        XCTAssertTrue(child.closed)
+        XCTAssertTrue(child.prompts.isEmpty)
+        let reopened = try XCTUnwrap(fixture.workers.last)
+        XCTAssertEqual(reopened.open?.toolPermission, .supervised)
+        reopened.emit(.ready([]))
+        XCTAssertEqual(reopened.prompts.map(\.text), ["Review the source"])
+    }
+
+    func testOpeningAnAgentWithBackgroundWorkAppliesNewPermissionAtTheNextSend() throws {
+        let fixture = try Fixture(permission: .auto, provider: .codex)
+        defer { fixture.close() }
+        let (model, parent, prompt) = try fixture.start()
+        parent.emit(.backgroundTasks([AgentBackgroundTask(id: "build", kind: .monitor, label: "Watch the build")]))
+        parent.finish(prompt, reply: "Watching.")
+
+        try model.updateToolPermission(.supervised, for: .codex, inProject: fixture.projectID)
+        XCTAssertFalse(parent.closed)
+        model.selectConversation(fixture.otherID, in: fixture.projectID)
+        fixture.workers.last?.emit(.ready([]))
+        model.selectConversation(fixture.parentID, in: fixture.projectID)
+        XCTAssertFalse(parent.closed)
+        XCTAssertEqual(model.phase, .ready)
+
+        model.draft = "Another question"
+        model.send()
+        XCTAssertTrue(parent.closed)
+        let worker = try XCTUnwrap(fixture.workers.last)
+        XCTAssertEqual(worker.open?.toolPermission, .supervised)
+        worker.emit(.ready(parent.history))
+        XCTAssertEqual(worker.prompts.map(\.text), ["Another question"])
+    }
+
     func testDifferentProviderAndWorktreeDeliverToParkedParentOnce() async throws {
         let fixture = try Fixture(permission: .fullAccess)
         defer { fixture.close() }
@@ -229,6 +327,63 @@ final class DelegatedTaskTests: XCTestCase {
         XCTAssertEqual(status.summary, "Linked environment result")
     }
 
+    func testLinkedInboundStartUsesTheReceivingProviderPermission() async throws {
+        let fixture = try Fixture(permission: .fullAccess, providers: ["codex": .init(toolPermission: .auto)])
+        defer { fixture.close() }
+        let model = fixture.open()
+        let request = RemoteDelegationStart(address: .init(environmentId: "peer", taskId: UUID()),
+            projectId: fixture.projectID.uuidString, repository: nil, providerInstanceId: "codex", model: "fixture",
+            options: nil, task: "Do the check", title: "Check", role: nil, isolation: .shared,
+            runtimeMode: .fullAccess, interactionMode: .default)
+        _ = try await model.startLinkedDelegation(request, sourceEnvironmentID: "source")
+        try await until { fixture.workers.count == 1 }
+        XCTAssertEqual(fixture.workers.first?.open?.toolPermission, .auto)
+    }
+
+    func testLinkedInboundDelegationUsesTheReceivingProjectsProviderOverride() async throws {
+        let fixture = try Fixture(permission: .fullAccess, provider: .codex,
+                                  providers: ["opencode": .init(enabled: true)])
+        defer { fixture.close() }
+        let playground = Project(id: UUID(), path: fixture.checkout.path, title: "Playground")
+        do {
+            let store = try WorkspaceStore(root: fixture.root)
+            var initial = try store.load()
+            initial.projects[0].setPermissionOverride(.supervised, for: .opencode)
+            initial.projects.append(playground)
+            try store.save(initial)
+        }
+        let model = fixture.open()
+        for (projectID, mode) in [(fixture.projectID, ToolPermission.supervised), (playground.id, .fullAccess)] {
+            let project = try XCTUnwrap(model.projects.first { $0.id == projectID })
+            let provider = try XCTUnwrap(model.delegationCapabilities(in: project).providers.first { $0.driverKind == "opencode" })
+            XCTAssertEqual(provider.runtimeModes.last, mode.delegationMode)
+            let request = RemoteDelegationStart(address: .init(environmentId: "peer", taskId: UUID()),
+                projectId: projectID.uuidString, repository: nil, providerInstanceId: "opencode", model: "fixture",
+                options: nil, task: "Check the project", title: "Check", role: nil,
+                isolation: .shared, runtimeMode: .fullAccess, interactionMode: .default)
+            let count = fixture.workers.count
+            _ = try await model.startLinkedDelegation(request, sourceEnvironmentID: "source")
+            try await until { fixture.workers.count > count }
+            XCTAssertEqual(fixture.workers.last?.open?.toolPermission, mode)
+        }
+    }
+
+    func testLinkedInboundOpenCodeOverrideUsesTheRuntimeGrantedByThePeer() async throws {
+        let fixture = try Fixture(permission: .auto, providers: ["opencode": .init(enabled: true, toolPermission: .fullAccess)])
+        defer { fixture.close() }
+        let model = fixture.open()
+        for (mode, expected) in [(DelegationRuntimeMode.fullAccess, ToolPermission.fullAccess), (.approvalRequired, .supervised)] {
+            let request = RemoteDelegationStart(address: .init(environmentId: "peer", taskId: UUID()),
+                projectId: fixture.projectID.uuidString, repository: nil, providerInstanceId: "opencode", model: "fixture",
+                options: nil, task: "Do the check", title: "Check", role: nil, isolation: .shared,
+                runtimeMode: mode, interactionMode: .default)
+            let count = fixture.workers.count
+            _ = try await model.startLinkedDelegation(request, sourceEnvironmentID: "source")
+            try await until { fixture.workers.count > count }
+            XCTAssertEqual(fixture.workers.last?.open?.toolPermission, expected)
+        }
+    }
+
     func testLinkedInboundStartKeepsTheThreadItWasDelegatedFrom() async throws {
         let fixture = try Fixture(permission: .supervised)
         defer { fixture.close() }
@@ -269,7 +424,8 @@ final class DelegatedTaskTests: XCTestCase {
         var workers: [DelegationWorker] = []
         var model: WorkspaceModel?
 
-        init(permission: ToolPermission) throws {
+        init(permission: ToolPermission, provider: Provider = .openai,
+             providers: [String: ProviderPreferences]? = nil) throws {
             try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
             try git(["init", "-q"])
             try "base".write(to: checkout.appendingPathComponent("sample"), atomically: true, encoding: .utf8)
@@ -278,7 +434,8 @@ final class DelegatedTaskTests: XCTestCase {
             try "dirty".write(to: checkout.appendingPathComponent("sample"), atomically: true, encoding: .utf8)
             var state = Workspace()
             state.welcomeCompleted = true
-            state.model = .init(provider: .openai, model: "test-parent")
+            state.model = .init(provider: provider, model: "test-parent")
+            state.providers = providers
             state.projects = [Project(id: projectID, path: checkout.path, title: "Project", permission: permission,
                 conversations: [Conversation(id: parentID, title: "Parent"), Conversation(id: otherID, title: "Other")],
                 selectedConversation: parentID)]

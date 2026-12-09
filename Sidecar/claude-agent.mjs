@@ -364,13 +364,6 @@ export async function open(options, overrides = {}) {
     return policy;
   }
 
-  // Only Auto lets Claude's own review decide; any other ask that reaches tncode needs the user. That includes Full
-  // access, where Claude still asks when an ask rule or a safety check stops bypass.
-  function requiresApproval(turn) {
-    const liveMode = turn?.live?.mode;
-    return policy.downgraded || policy.mode !== "auto" || (liveMode !== undefined && liveMode !== "auto");
-  }
-
   async function canUseTool(toolName, input, { signal, toolUseID, decisionReason, matchedAskRule, title, description }) {
     const turn = current;
     const cancelled = { behavior: "deny", message: "User cancelled tool execution.", interrupt: true, toolUseID };
@@ -397,8 +390,6 @@ export async function open(options, overrides = {}) {
       }
       return cancelled;
     }
-    // Only the result identifies the notification's task, so authorization during a wake still needs the user.
-    if (!turn.waitingForShells && !requiresApproval(turn)) return { behavior: "allow", updatedInput: input, toolUseID };
     // Claude Code's removal check in bypass mode: T3 Code rejects the command with the warning instead of asking.
     const reason = stripVTControlCharacters(decisionReason ?? "").trim();
     if (toolName === "Bash" && (turn.live.mode ?? policy.mode) === "bypassPermissions" && matchedAskRule === undefined &&

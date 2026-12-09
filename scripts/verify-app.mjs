@@ -806,8 +806,11 @@ async function verifyCheckout(checkout) {
 
 async function verifyApprovals(cwd) {
   press("tool-permissions");
-  await until(() => visible("tool-mode-supervised"), "Supervised mode in the permissions menu");
-  press("tool-mode-supervised");
+  await until(() => visible("provider-permissions"), "provider base permission in Settings");
+  press("provider-permissions");
+  await until(() => visible("base-permission-supervised"), "Supervised base permission");
+  press("base-permission-supervised");
+  pressDismissal("settings-close");
   await until(() => visible("tool-permissions").includes("Supervised"), "Supervised selection");
   for (const decision of ["decline", "approve"]) {
     requestedWrite = decision + "-fixture.txt";
@@ -953,6 +956,7 @@ async function verifyConversations() {
   keyAccount = "local:" + endpoint;
   writeFileSync(join(workspace, "workspace.json"), JSON.stringify({
     projects: [], newWorktreesStartFromRemote: false,
+    providers: { local: { toolPermission: "fullAccess" } },
     model: { provider: "local", endpoint, model: "smollm2:135m", contextWindow: 8192, localTools: fixtureModel, localImages: fixtureModel },
   }), { mode: 0o600 });
 

@@ -120,9 +120,10 @@ final class WorkspaceModel: ObservableObject {
     /// thread again before then picks the turn up where it is.
     private final class ParkedTurn {
         let thread: ThreadKey
-        let worker: any PiConnection
+        var worker: any PiConnection
         let model: ModelSettings?
-        let permission: ToolPermission
+        var permission: ToolPermission
+        var permissionSource: ToolPermissionResolution.Source?
         let turnID: UUID
         var phase: Phase
         var messages: [ChatMessage]
@@ -864,6 +865,7 @@ final class WorkspaceModel: ObservableObject {
     private var process: (any PiConnection)?
     private var connectedModel: ModelSettings?
     private var connectedPermission: ToolPermission?
+    private var connectedPermissionSource: ToolPermissionResolution.Source?
     /// The thread `process` was opened for.
     private var connectedThread: ThreadKey?
     private var threadTitleRequests: [ThreadKey: ThreadTitleRequest] = [:]
@@ -1169,12 +1171,9 @@ final class WorkspaceModel: ObservableObject {
         guard SettingsDeepLink.handles(url) else { return false }
         do {
             guard let link = SettingsDeepLink(url: url) else { throw WorkspaceError("This settings link is invalid.") }
-            var projectID: UUID?
-            if case .project(let id) = link {
-                guard projects.contains(where: { $0.id == id }) else {
-                    throw WorkspaceError("The linked project is unavailable in this workspace.")
-                }
-                projectID = id
+            let projectID = link.projectID
+            if let projectID, !projects.contains(where: { $0.id == projectID }) {
+                throw WorkspaceError("The linked project is unavailable in this workspace.")
             }
             if link.page == .usage && startupFailure != nil {
                 throw WorkspaceError("Finish opening the workspace and try the Usage link again.")
@@ -1513,6 +1512,7 @@ final class WorkspaceModel: ObservableObject {
         process = nil
         connectedModel = nil
         connectedPermission = nil
+        connectedPermissionSource = nil
         connectedThread = nil
         let requests = sentAttachmentRequests
         sentAttachmentRequests.removeAll()
@@ -2352,8 +2352,6 @@ final class WorkspaceModel: ObservableObject {
 
     private func makeScratchProject(for thread: Conversation, store: WorkspaceStore) throws -> Project {
         var scratch = try store.makeScratchProject(for: thread)
-        // Each thread without a project gets its own project, so it starts with the default permissions too.
-        scratch.toolPermission = workspace.defaultToolPermission ?? .fullAccess
         if let group = scratchSidebarProject {
             scratch.inSidebarScope = group.inSidebarScope
             scratch.pinned = group.pinned
@@ -3701,48 +3699,70 @@ final class WorkspaceModel: ObservableObject {
         try? saveThread(thread.id) { $0.snoozedUntil = current }
     }
 
-    var currentThreadPermission: ToolPermission {
-        guard let project else { return .supervised }
-        return conversation?.toolPermission(in: project) ?? project.toolPermission
+    private func threadPermission(in project: Project, thread: Conversation,
+                                  provider: Provider?) -> ToolPermissionResolution {
+        let restriction: ToolPermissionResolution.Source? = if thread.automationRun?.context != nil { .automation }
+        else if thread.delegatedPermission != nil { .delegated }
+        else { nil }
+        return workspace.resolvePermission(for: provider, in: project, ceiling: thread.toolPermissionCeiling,
+                                           restriction: restriction)
+    }
+
+    private func resolvedPermission(in project: Project, thread: Conversation, provider: Provider?) -> ToolPermission {
+        threadPermission(in: project, thread: thread, provider: provider).mode
+    }
+
+    private func resolvedPermission(in project: Project, thread: Conversation) -> ToolPermission {
+        let provider = thread.importedPiSessionID == nil ? modelSettings(for: thread, in: project).provider : nil
+        return resolvedPermission(in: project, thread: thread, provider: provider)
+    }
+
+    var composerPermission: ToolPermissionResolution {
+        guard let project, let conversation else { return .init(mode: .supervised, source: .provider) }
+        let provider = phase.isRunning ? connectedModel?.provider : effectiveModel.provider
+        let current = threadPermission(in: project, thread: conversation, provider: provider)
+        if phase.isRunning, let connectedPermission, connectedPermission != current.mode {
+            return .init(mode: connectedPermission, source: connectedPermissionSource ?? current.source)
+        }
+        return current
+    }
+
+    var currentThreadPermission: ToolPermission { composerPermission.mode }
+
+    func openComposerPermissionSettings() {
+        let provider = (phase.isRunning ? connectedModel?.provider : nil) ?? effectiveModel.provider
+        switch composerPermission.source {
+        case .project:
+            openSettings(.threads, anchor: .projectPermissions, projectID: project?.id,
+                         focusDestination: true, provider: provider)
+        case .provider:
+            openSettings(.model, anchor: .basePermission, focusDestination: true, provider: provider)
+        case .delegated, .automation:
+            break
+        }
     }
 
     func offeredThreadPermissions(by provider: Provider) -> [ToolPermission] {
-        let ceiling = conversation?.delegatedPermission ?? .fullAccess
+        guard let project, let conversation else { return [] }
+        let policy = workspace.resolvePermission(for: provider, in: project).mode
+        let ceiling = policy.limited(by: conversation.toolPermissionCeiling)
         return ToolPermission.offered(by: provider).filter { $0.limited(by: ceiling) == $0 }
     }
 
-    func setToolPermission(_ permission: ToolPermission) {
-        guard conversation?.automationRun?.context == nil else { return }
-        if let conversation, let ceiling = conversation.delegatedPermission {
-            guard !operationsInProgress, permission.limited(by: ceiling) == permission,
-                  permission != ceiling else { return }
-            do {
-                try saveThread(conversation.id) { $0.delegatedPermission = permission }
-                connect(keepingThread: true, reopeningForSettings: true)
-            } catch { self.error = error.localizedDescription }
-            return
+    func setDelegatedPermission(_ permission: ToolPermission) {
+        guard !operationsInProgress, let conversation, conversation.delegatedPermission != nil,
+              conversation.automationRun?.context == nil, permission != currentThreadPermission,
+              offeredThreadPermissions(by: effectiveModel.provider).contains(permission) else { return }
+        do {
+            try saveThread(conversation.id) { $0.delegatedPermission = permission }
+            reopenForPermissionChange()
+        } catch {
+            self.error = error.localizedDescription
         }
-        guard !operationsInProgress, let p = selectedProjectIndex,
-              workspace.projects[p].toolPermission != permission else { return }
-        guard save({ $0.projects[p].toolPermission = permission }) else { return }
-        // Reopen with the new tools behind the open thread instead of clearing it.
-        error = nil
-        connect(keepingThread: true, reopeningForSettings: true)
     }
 
-    /// A project added to the workspace, with the default permissions from Settings → Threads.
     private func newProject(path: String, title: String, createdAt: Date) -> Project {
-        var project = Project(id: UUID(), path: path, title: title, createdAt: createdAt)
-        project.toolPermission = workspace.defaultToolPermission ?? .fullAccess
-        return project
-    }
-
-    func updateDefaultToolPermission(_ permission: ToolPermission) throws {
-        let stored: ToolPermission? = permission == .fullAccess ? nil : permission
-        guard workspace.defaultToolPermission != stored else { return }
-        var updated = workspace
-        updated.defaultToolPermission = stored
-        try persist(updated)
+        Project(id: UUID(), path: path, title: title, createdAt: createdAt)
     }
 
     /// Settings → Threads → Tool approvals: whether an agent's call to `tool` stops for approval. A call already
@@ -3812,18 +3832,18 @@ final class WorkspaceModel: ObservableObject {
         try persist(updated)
     }
 
-    func updateToolPermission(_ permission: ToolPermission, forProject id: UUID) throws {
+    func updateToolPermission(_ permission: ToolPermission?, for provider: Provider, inProject id: UUID) throws {
         guard let index = workspace.projects.firstIndex(where: { $0.id == id && $0.detached != true }) else {
             throw WorkspaceError("That project is no longer open.")
         }
-        guard workspace.projects[index].toolPermission != permission else { return }
-        guard !(operationsInProgress && project?.id == id) else {
-            throw WorkspaceError("Wait for the current operation to finish.")
+        if let permission, !ToolPermission.offered(by: provider).contains(permission) {
+            throw WorkspaceError("The requested provider does not offer that runtime mode.")
         }
+        guard workspace.projects[index].permissionOverride(for: provider) != permission else { return }
         var updated = workspace
-        updated.projects[index].toolPermission = permission
+        updated.projects[index].setPermissionOverride(permission, for: provider)
         try persist(updated)
-        if project?.id == id { connect() }
+        if project?.id == id { reopenForPermissionChange() }
     }
 
     /// The Default model picker's provider rail, grouped by account like the composer's.
@@ -4040,6 +4060,7 @@ final class WorkspaceModel: ObservableObject {
         updated.providers = preferences
         updated.favoriteModels?.removeAll { $0.account == provider.rawValue }
         updated.dismissedResumeCompaction?.removeAll { $0 == provider.rawValue }
+        updated.removePermissionOverrides(for: provider)
         try persist(updated)
         agentStatuses[provider] = nil
         modelCatalog[provider] = nil
@@ -4061,6 +4082,10 @@ final class WorkspaceModel: ObservableObject {
         } else if let family = provider.accountFamily, let home = stored.homePath, home != previous.homePath {
             try checkAccountHome(accountHome(home), of: family, for: provider)
         }
+        if let permission = stored.toolPermission, permission != previous.toolPermission,
+           !ToolPermission.offered(by: provider).contains(permission) {
+            throw WorkspaceError("The requested provider does not offer that runtime mode.")
+        }
         guard stored != previous.normalized(enabledByDefault: provider.isEnabledByDefault) else { return }
         var updated = workspace
         var all = updated.providers ?? [:]
@@ -4081,6 +4106,8 @@ final class WorkspaceModel: ObservableObject {
         if next.isEnabled != previous.isEnabled, conversation != nil, !phase.isRunning,
            connectedModel != (try? effectiveModel.validated()) {
             connect(keepingThread: true)
+        } else if next.toolPermission != previous.toolPermission {
+            reopenForPermissionChange()
         }
     }
 
@@ -4173,7 +4200,9 @@ final class WorkspaceModel: ObservableObject {
         updated.piProviders = piInstances.map(\.rawValue).filter { $0 != provider.rawValue }
         updated.providers?[provider.rawValue] = nil
         if updated.providers?.isEmpty == true { updated.providers = nil }
+        updated.removePermissionOverrides(for: provider)
         try persist(updated)
+        reopenForPermissionChange()
     }
 
     /// Pi's rows until a row is first added or removed, found at launch by `listSetUpPiProviders`. They stay out of
@@ -5327,6 +5356,11 @@ final class WorkspaceModel: ObservableObject {
         let submissionID = attachments == nil ? nil : UUID()
         do {
             guard try canUsePrompt(text, attachments: attachments, fromComposer: true) else { return }
+            if connectedPermissionChanged {
+                sendsAfterReopening = true
+                connect(keepingThread: true, reopeningForSettings: true)
+                return
+            }
             if conversation.workingLocation.needsWorktree {
                 let launch = WorktreeLaunch(prompt: text, originalDraft: draft)
                 try saveThread(conversation.id) {
@@ -5507,6 +5541,12 @@ final class WorkspaceModel: ObservableObject {
 
     private func startQueuedMessage(_ item: QueuedMessage) {
         guard canStartQueuedMessage, let process, let conversation else { return }
+        if connectedPermissionChanged {
+            queueDelivery.paused = false
+            queueDelivery.skipAfterTurn = item.id
+            connect(keepingThread: true, reopeningForSettings: true)
+            return
+        }
         queueDelivery.paused = true
         guard validateQueuedPrompt(item) else { return }
         do {
@@ -5994,6 +6034,22 @@ final class WorkspaceModel: ObservableObject {
         connect(keepingThread: false)
     }
 
+    private var connectedPermissionChanged: Bool {
+        guard let project, let conversation, let connectedModel else { return false }
+        return connectedPermission != resolvedPermission(in: project, thread: conversation, provider: connectedModel.provider)
+    }
+
+    private var canRefreshIdlePermission: Bool {
+        connectedPermissionChanged && connectedThread.map { !hasBackgroundWork($0.threadID) } == true
+    }
+
+    @discardableResult
+    private func reopenForPermissionChange(beforeTurn: Bool = false) -> Bool {
+        guard phase == .ready, beforeTurn ? connectedPermissionChanged : canRefreshIdlePermission else { return false }
+        connect(keepingThread: true, reopeningForSettings: true)
+        return true
+    }
+
     /// The open thread has an agent process running for it (T3 Code's live provider session).
     var hasLiveAgentSession: Bool {
         process != nil && connectedThread != nil && connectedThread == openThreadKey && phase != .closed
@@ -6156,6 +6212,7 @@ final class WorkspaceModel: ObservableObject {
     private func openCommand(project: Project, thread: Conversation, store: WorkspaceStore) throws -> OpenConversation {
         let imported = thread.importedPiSessionID != nil
         let config = imported ? nil : try modelSettings(for: thread, in: project).validated()
+        let permission = resolvedPermission(in: project, thread: thread, provider: config?.provider)
         let automationContext = thread.automationRun?.context
         if automationContext != nil, config?.supportsTools != true {
             throw WorkspaceError("Choose a model with tool support for GitHub tasks.")
@@ -6170,7 +6227,8 @@ final class WorkspaceModel: ObservableObject {
                                     sessionDir: history.path,
                                     threadID: thread.id.uuidString,
                                     config: config,
-                                    toolPermission: thread.toolPermission(in: project), forkMessageID: thread.forkOrigin?.messageID,
+                                    toolPermission: permission,
+                                    forkMessageID: thread.forkOrigin?.messageID,
                                     requireHistory: imported,
                                     readableThreads: imported ? nil : thread.delegatedPermission == nil && thread.automationRun?.context == nil
                                         ? readableThreads(excluding: thread.id) : [],
@@ -6224,10 +6282,15 @@ final class WorkspaceModel: ObservableObject {
         bind(worker, config: command.config, permission: command.toolPermission)
     }
 
-    private func bind(_ worker: any PiConnection, config: ModelSettings?, permission: ToolPermission) {
+    private func bind(_ worker: any PiConnection, config: ModelSettings?, permission: ToolPermission,
+                      source: ToolPermissionResolution.Source? = nil) {
         process = worker
         connectedModel = config
         connectedPermission = permission
+        connectedPermissionSource = if let source { source }
+        else if let project, let conversation {
+            threadPermission(in: project, thread: conversation, provider: config?.provider).source
+        } else { nil }
         connectedThread = openThreadKey
         worker.onEvent = { [weak self, weak worker] event in
             guard let self, let worker, self.process === worker else { return }
@@ -6261,6 +6324,7 @@ final class WorkspaceModel: ObservableObject {
                               messages: messages, partial: partial, activity: activity, approval: pendingToolApproval,
                               question: pendingAgentQuestion, queueDelivery: queueDelivery,
                               supportsImages: supportsImageInput)
+        turn.permissionSource = connectedPermissionSource
         installParkedTurn(turn)
         stopTimeout?.cancel()
         stopTimeout = nil
@@ -6413,6 +6477,9 @@ final class WorkspaceModel: ObservableObject {
 
     private func installParkedTurn(_ turn: ParkedTurn) {
         let thread = turn.thread
+        if turn.permissionSource == nil, let state = pullRequestThread(thread) {
+            turn.permissionSource = threadPermission(in: state.project, thread: state.thread, provider: turn.model?.provider).source
+        }
         let worker = turn.worker
         cancelIdleCompaction(thread.threadID)
         worker.onEvent = { [weak self, weak worker] event in
@@ -6440,7 +6507,7 @@ final class WorkspaceModel: ObservableObject {
         // A queued message that has not gone out yet goes from the opened thread's own queue.
         if turn.phase == .connecting { queueBackgroundStarts[turn.thread.threadID] = nil }
         backgroundTurns[turn.thread.threadID] = nil
-        bind(turn.worker, config: turn.model, permission: turn.permission)
+        bind(turn.worker, config: turn.model, permission: turn.permission, source: turn.permissionSource)
         messages = turn.messages
         setPartial(turn.partial)
         stream.setActivity(turn.activity)
@@ -6473,6 +6540,27 @@ final class WorkspaceModel: ObservableObject {
         case let .modelCatalog(catalog, levels):
             applyPiCatalog(catalog, levels)
         case let .ready(history, supportsImages, _):
+            if turn.phase == .connecting, let provider = turn.model?.provider, let state = pullRequestThread(turn.thread),
+               turn.permission != resolvedPermission(in: state.project, thread: state.thread, provider: provider) {
+                do {
+                    guard let store else { throw WorkspaceError("The task's thread is unavailable.") }
+                    let command = try openCommand(project: state.project, thread: state.thread, store: store)
+                    guard command.config == turn.model else {
+                        throw WorkspaceError("Reconnect this thread to its selected model before sending.")
+                    }
+                    turn.worker.onClose = nil
+                    turn.worker.onEvent = nil
+                    turn.worker.close()
+                    turn.worker = try conversationWorker(store, command: command)
+                    turn.permission = command.toolPermission
+                    turn.permissionSource = nil
+                    installParkedTurn(turn)
+                    try turn.worker.send(command)
+                } catch {
+                    endParkedTurn(id, error: error.localizedDescription)
+                }
+                return
+            }
             recordThreadTitleMessages(in: history, for: turn.thread)
             if delegationBackgroundStarts.remove(id) != nil {
                 deliverParkedDelegation(turn, history: history, supportsImages: supportsImages)
@@ -6726,6 +6814,7 @@ final class WorkspaceModel: ObservableObject {
     private func submitWorktreePrompt(using worker: any PiConnection) {
         guard let conversation, let launch = conversation.worktreeLaunch,
               launch.stage == .openThread, launch.canInterrupt else { return }
+        if reopenForPermissionChange(beforeTurn: true) { return }
         do {
             guard try canUsePrompt(launch.prompt, attachments: conversation.composerAttachments) else {
                 throw WorkspaceError(effectiveModel.provider.missingCredentialMessage)
@@ -6898,8 +6987,8 @@ final class WorkspaceModel: ObservableObject {
             guard account != nil else { return }
             reconcileComposerSubmission(in: history, ended: true)
             releaseUnsentModel(in: history)
-            if connectedModel != (try? effectiveModel.validated()) {
-                // The model changed again while Pi was opening.
+            if connectedModel != (try? effectiveModel.validated()) || canRefreshIdlePermission {
+                // The settings changed again while Pi was opening.
                 sendsAfterReopening = sendsAfter
                 connect(keepingThread: true, reopeningForSettings: true)
                 return
@@ -7075,9 +7164,9 @@ final class WorkspaceModel: ObservableObject {
             }
             if queueDelivery.paused { queueDelivery.skipAfterTurn = nil }
             releaseUnsentModel(in: history)
-            // Reopen the same history on the new model before the next queued turn, or on a new process after
+            // Reopen the same history with new settings before the next queued turn, or on a new process after
             // Disconnect agent session.
-            if disconnect != nil || connectedModel != (try? effectiveModel.validated()) {
+            if disconnect != nil || connectedModel != (try? effectiveModel.validated()) || canRefreshIdlePermission {
                 connect(keepingThread: true, reopeningForSettings: true)
             } else {
                 drainQueue()
@@ -7188,6 +7277,12 @@ extension WorkspaceModel {
         connectSideChat(session)
     }
 
+    private func sideChatPermission(in project: Project, parent: Conversation, provider: Provider) -> ToolPermission {
+        let parentPermission = resolvedPermission(in: project, thread: parent)
+        let ceiling = connectedThread == openThreadKey ? parentPermission.limited(by: connectedPermission ?? .fullAccess) : parentPermission
+        return workspace.resolvePermission(for: provider, in: project, ceiling: ceiling).mode
+    }
+
     private func connectSideChat(_ session: SideChatSession) {
         let scope = session.scope
         guard let project, project.id == scope.projectID, let parent = conversation, parent.id == scope.parentID,
@@ -7200,6 +7295,7 @@ extension WorkspaceModel {
             }
             let cwd = parent.workingLocation.directory(in: project)
             let config = try child.model.validated()
+            let permission = sideChatPermission(in: project, parent: parent, provider: config.provider)
             let source = OpenConversation.SideChatSource(
                 threadID: parent.id, sessionDir: store.history(project: project.id, conversation: parent.id).path,
                 cutoff: child.cutoff
@@ -7209,6 +7305,7 @@ extension WorkspaceModel {
             let worker = config.provider.isAgent ? try makeAgentProcess("agent-worker.mjs", cwd, child.id)
                 : try makeProcess(store.config, cwd, child.id)
             session.process = worker
+            session.toolPermission = permission
             session.error = nil
             session.phase = .connecting
             worker.onEvent = { [weak self, weak session, weak worker] event in
@@ -7221,7 +7318,8 @@ extension WorkspaceModel {
                 self.sideChatFailed(session, String(localized: "The Pi helper exited. Reconnect to this side chat."))
             }
             try worker.send(OpenConversation(cwd: cwd, sessionDir: directory.path, threadID: child.id.uuidString,
-                                             config: config, toolPermission: parent.toolPermission(in: project),
+                                             config: config,
+                                             toolPermission: permission,
                                              requireHistory: child.hasStarted, sideChatSource: source,
                                              readableThreads: readableThreads(excluding: child.id),
                                              launchArgs: config.provider.isAgent ? nil : try launchArguments(for: config),
@@ -7263,18 +7361,26 @@ extension WorkspaceModel {
     }
 
     func sendSideChat(_ scope: SideChatScope) {
-        guard project?.id == scope.projectID, conversation?.id == scope.parentID,
-              conversation?.archived == false, let child = sideChat(scope),
+        guard let project, project.id == scope.projectID, let parent = conversation, parent.id == scope.parentID,
+              !parent.archived, let child = sideChat(scope),
               child.submissionID == nil, let session = sideChatSessions[scope], session.phase == .ready,
               let worker = session.process else { return }
         let attachments = child.attachments ?? []
         guard !child.prompt.isEmpty || !attachments.isEmpty else { return }
+        if session.toolPermission != sideChatPermission(in: project, parent: parent, provider: child.model.provider) {
+            session.disconnect()
+            session.sendWhenReady = true
+            connectSideChat(session)
+            return
+        }
         do {
             guard SideChat.command(in: child.prompt) == nil else {
                 throw WorkspaceError("Side chats cannot start side chats.")
             }
-            let key = try credentialSecret(child.model.account)
-            guard key != nil || (child.model.provider.piProviderID != nil && hasCredential(for: child.model)) else {
+            let key = child.model.provider.isAgent ? nil : try credentialSecret(child.model.account)
+            if child.model.provider.isAgent {
+                if let reason = agentUnavailableReason(child.model.provider) { throw WorkspaceError(reason) }
+            } else if key == nil && (child.model.provider.piProviderID == nil || !hasCredential(for: child.model)) {
                 throw WorkspaceError(child.model.provider.missingCredentialMessage)
             }
             if let key, !key.isEmpty, child.prompt.contains(key) {
@@ -7827,13 +7933,16 @@ extension WorkspaceModel {
             stack = nil
         }
 
-        let connectionPermission = process === worker ? connectedPermission : parkedTurns[key.threadID]?.permission
-        let currentPermission = state.thread.toolPermission(in: state.project)
+        let parked = parkedTurns[key.threadID]
+        let connectionPermission = process === worker ? connectedPermission : parked?.permission
+        let provider = process === worker ? connectedModel?.provider : parked?.model?.provider
+        let currentPermission = resolvedPermission(in: state.project, thread: state.thread, provider: provider)
         let permission = currentPermission.limited(by: connectionPermission ?? .supervised)
         let validateTurn: GitHubAgentPullRequests.BeforeWrite = {
             try Task.checkCancellation()
             guard self.appToolTurnIsRunning(key, turnID: request.turnID, worker: worker),
-                  let current = self.pullRequestThread(key), current.thread.toolPermission(in: current.project) == currentPermission,
+                  let current = self.pullRequestThread(key),
+                  self.resolvedPermission(in: current.project, thread: current.thread, provider: provider) == currentPermission,
                   current.thread.workingLocation.directory(in: current.project) == directory else {
                 throw WorkspaceError("The owning thread's checkout or access changed. Retry the tool.")
             }
@@ -7960,10 +8069,14 @@ extension WorkspaceModel {
             throw WorkspaceError(String(localized: "Writing is available for issues in the selected checkout’s GitHub repository."))
         }
 
-        let ownerPermission = owner.thread.toolPermission(in: owner.project)
-        let targetPermission = target.thread.toolPermission(in: target.project)
-        let connectionPermission = process === worker ? connectedPermission : parkedTurns[key.threadID]?.permission
+        let parked = parkedTurns[key.threadID]
+        let connectionPermission = process === worker ? connectedPermission : parked?.permission
+        let provider = process === worker ? connectedModel?.provider : parked?.model?.provider
+        let ownerPermission = resolvedPermission(in: owner.project, thread: owner.thread, provider: provider)
+        let targetPermission = targetKey == key ? ownerPermission : resolvedPermission(in: target.project, thread: target.thread)
         let permission = ownerPermission.limited(by: connectionPermission ?? .supervised)
+        let separateProject = projectID != owner.project.id
+        let projectPermission = workspace.resolvePermission(for: provider, in: project).mode
         let validate: @MainActor () throws -> Void = {
             try Task.checkCancellation()
             guard self.appToolTurnIsRunning(key, turnID: request.turnID, worker: worker),
@@ -7971,9 +8084,10 @@ extension WorkspaceModel {
                   let liveProject = self.workspace.projects.first(where: { $0.id == projectID }),
                   liveOwner.thread.workingLocation.directory(in: liveOwner.project) == ownerDirectory,
                   liveTarget.thread.workingLocation.directory(in: liveTarget.project) == targetDirectory,
-                  liveOwner.thread.toolPermission(in: liveOwner.project) == ownerPermission,
-                  liveTarget.thread.toolPermission(in: liveTarget.project) == targetPermission,
-                  liveProject.toolPermission == project.toolPermission, liveProject.path == project.path else {
+                  self.resolvedPermission(in: liveOwner.project, thread: liveOwner.thread, provider: provider) == ownerPermission,
+                  targetKey == key || self.resolvedPermission(in: liveTarget.project, thread: liveTarget.thread) == targetPermission,
+                  !separateProject || self.workspace.resolvePermission(for: provider, in: liveProject).mode == projectPermission,
+                  liveProject.path == project.path else {
                 throw GitHubIssueWriteError.selectionChanged
             }
         }
@@ -7987,7 +8101,7 @@ extension WorkspaceModel {
             guard owner.thread.delegatedInteractionMode != .plan else {
                 throw WorkspaceError("This tool requires Default interaction mode.")
             }
-            if permission != .fullAccess || project.toolPermission != .fullAccess || targetPermission != .fullAccess,
+            if permission != .fullAccess || targetPermission != .fullAccess || (separateProject && projectPermission != .fullAccess),
                workspace.asksApproval(forTool: tool.rawValue) {
                 var approvalTarget = reference?.url.absoluteString ?? repository?.cliName ?? directory
                 if tool == .link || tool == .unlink {
@@ -8673,6 +8787,7 @@ extension WorkspaceModel {
                   connectedModel?.supportsTools == true,
                   !operationsInProgress, queueEdit == nil, queuedMessages.isEmpty,
                   !messages.contains(where: { $0.queuedID == wake.id }) else { return }
+            if reopenForPermissionChange(beforeTurn: true) { return }
             do {
                 try preparePrompt(in: state.thread)
                 try beginTurn(wake.prompt, using: process, queuedID: wake.id, watchWake: true)
@@ -8851,11 +8966,11 @@ extension WorkspaceModel {
                 guard let remoteDelegationClient else { throw WorkspaceError("Linked environments are unavailable.") }
                 capabilities = try await remoteDelegationClient.capabilities(environmentId: environment, search: args.search)
             } else {
-                capabilities = delegationCapabilities(inheriting: parentModel)
+                capabilities = delegationCapabilities(inheriting: parentModel, in: state.project)
             }
             let connectionPermission = process === worker ? connectedPermission : parkedTurns[key.threadID]?.permission
-            let permission = state.thread.toolPermission(in: state.project).limited(by: connectionPermission ?? .supervised)
-                .compatible(with: parentModel.provider)
+            let permission = resolvedPermission(in: state.project, thread: state.thread, provider: parentModel.provider)
+                .limited(by: connectionPermission ?? .supervised)
             var result = try delegationCapabilitiesResult(capabilities, search: args.search, parent: key, model: parentModel,
                 permission: permission, interaction: state.thread.delegatedInteractionMode ?? .default)
             if args.environmentId == nil, let client = remoteDelegationClient {
@@ -8910,7 +9025,8 @@ extension WorkspaceModel {
         return json
     }
 
-    func delegationCapabilities(inheriting inherited: ModelSettings? = nil) -> DelegationCapabilities {
+    func delegationCapabilities(inheriting inherited: ModelSettings? = nil,
+                                in project: Project? = nil) -> DelegationCapabilities {
         let providers = instanceOrder.compactMap { provider -> DelegationCapabilities.ProviderInstance? in
             guard !provider.isRetired, workspace.preferences(for: provider).isEnabled,
                   let settings = instanceModel(provider, id: provider.defaultModel),
@@ -8937,9 +9053,12 @@ extension WorkspaceModel {
                 return DelegationCapabilities.Model(id: id, label: native?.name ?? modelCatalog[provider]?[id] ?? id,
                                                    options: options)
             }
+            let permission = workspace.resolvePermission(for: provider, in: project).mode
             return .init(providerInstanceId: provider.rawValue, driverKind: provider.agentDriverID ?? "pi",
                          label: provider.instanceTitle(displayName: preferences.displayName), models: models,
-                         runtimeModes: ToolPermission.offered(by: provider).map(\.delegationMode),
+                         runtimeModes: ToolPermission.offered(by: provider).filter {
+                             $0.limited(by: permission) == $0
+                         }.map(\.delegationMode),
                          interactionModes: provider.supportsPlanMode ? [.default, .plan] : [.default])
         }
         return .init(providers: providers, isolationModes: [.shared, .worktree])
@@ -8968,7 +9087,10 @@ extension WorkspaceModel {
             }
             return ["providerInstanceId": provider.providerInstanceId, "driverKind": provider.driverKind,
                     "displayName": provider.label, "models": models, "omittedModels": (provider.omittedModels ?? 0) + max(0, matches.count - limit),
-                    "runtimeModes": provider.runtimeModes.map(\.rawValue),
+                    "runtimeModes": provider.runtimeModes.filter { mode in
+                        let candidate = ToolPermission(mode)
+                        return candidate.limited(by: permission) == candidate
+                    }.map(\.rawValue),
                     "interactionModes": provider.interactionModes.map(\.rawValue),
                     "canRunChildTask": true, "canRunCrossProviderChildTask": true, "constraints": [String]()]
         }
@@ -9039,9 +9161,8 @@ extension WorkspaceModel {
                                   parentModel: ModelSettings, worker: any PiConnection) async throws -> DelegatedTask {
         guard let state = pullRequestThread(parent) else { throw WorkspaceError("This thread's checkout is unavailable.") }
         let connectionPermission = process === worker ? connectedPermission : parkedTurns[parent.threadID]?.permission
-        let projectPermission = state.thread.toolPermission(in: state.project)
-        let parentPermission = projectPermission.limited(by: connectionPermission ?? .supervised)
-            .compatible(with: parentModel.provider)
+        let currentPermission = resolvedPermission(in: state.project, thread: state.thread, provider: parentModel.provider)
+        let parentPermission = currentPermission.limited(by: connectionPermission ?? .supervised)
         let requestedPermission: ToolPermission
         if let requested = args.runtimeMode, requested != "inherit" {
             guard let mode = DelegationRuntimeMode(rawValue: requested) else { throw WorkspaceError("Unknown runtime mode.") }
@@ -9077,6 +9198,12 @@ extension WorkspaceModel {
 
         if let environment {
             guard remoteDelegationClient != nil else { throw WorkspaceError("Linked environments are unavailable.") }
+            let openCode = driver == Provider.opencode.rawValue || providerID == Provider.opencode.rawValue
+            let permission = openCode ? requestedPermission.compatible(with: .opencode) : requestedPermission
+            let inheritsPermission = args.runtimeMode == nil || args.runtimeMode == "inherit"
+            if !inheritsPermission && permission != requestedPermission {
+                throw WorkspaceError("The requested provider does not offer that runtime mode.")
+            }
             try validateDelegationPrompt(args.task, settings: parentModel)
             let repository: String?
             if args.target?.projectId == nil {
@@ -9086,7 +9213,7 @@ extension WorkspaceModel {
             guard appToolTurnIsRunning(parent, turnID: turnID, worker: worker),
                   let current = pullRequestThread(parent),
                   current.thread.workingLocation.directory(in: current.project) == directory,
-                  current.thread.toolPermission(in: current.project) == projectPermission else {
+                  resolvedPermission(in: current.project, thread: current.thread, provider: parentModel.provider) == currentPermission else {
                 throw WorkspaceError("The parent thread's checkout or access changed. Retry delegation.")
             }
             if let clientRequestID, let existing = delegatedTasks(for: parent.threadID).first(where: {
@@ -9102,13 +9229,13 @@ extension WorkspaceModel {
                 providerInstanceId: instance, model: model,
                 options: args.target?.options ?? (inheritsProvider && model == parentModel.model ? delegationOptions(parentModel) : nil),
                 task: args.task, title: title, role: args.role?.rawValue, isolation: isolation,
-                runtimeMode: requestedPermission.delegationMode, interactionMode: interactionMode,
-                inheritsRuntimeMode: args.runtimeMode == nil || args.runtimeMode == "inherit",
+                runtimeMode: permission.delegationMode, interactionMode: interactionMode,
+                inheritsRuntimeMode: inheritsPermission && permission == requestedPermission,
                 driverKind: args.target?.driverKind,
                 delegatedFrom: .init(threadId: parent.threadID.uuidString, title: current.thread.displayTitle))
             var task = DelegatedTask(id: id, projectID: parent.projectID, parentThreadID: parent.threadID,
                 parentTurnID: turnID, childThreadID: nil, clientRequestID: clientRequestID, title: title,
-                role: args.role?.rawValue, model: parentModel, permission: requestedPermission, isolation: isolation,
+                role: args.role?.rawValue, model: parentModel, permission: permission, isolation: isolation,
                 createdAt: now(), sourceDirectory: nil)
             task.parentMessageID = (process === worker ? messages : parkedTurns[parent.threadID]?.messages)?
                 .last { $0.role == .user }?.id
@@ -9128,14 +9255,19 @@ extension WorkspaceModel {
         if let explicit = args.runtimeMode, explicit != "inherit", !supportedPermissions.contains(requestedPermission) {
             throw WorkspaceError("The requested provider does not offer that runtime mode.")
         }
-        let permission = supportedPermissions.last { $0.limited(by: requestedPermission) == $0 } ?? .supervised
+        let grant: ToolPermission
+        if !settings.provider.isAgent {
+            grant = supportedPermissions.last { $0.limited(by: requestedPermission) == $0 } ?? .supervised
+        } else {
+            grant = requestedPermission
+        }
         guard isolation != .worktree || !state.project.isScratch else {
             throw WorkspaceError("A separate worktree requires a Git project.")
         }
         try validateDelegationPrompt(args.task, settings: parentModel)
         var task = DelegatedTask(id: id, projectID: parent.projectID, parentThreadID: parent.threadID,
             parentTurnID: turnID, childThreadID: UUID(), clientRequestID: clientRequestID, title: title,
-            role: args.role?.rawValue, model: settings, permission: permission, isolation: isolation,
+            role: args.role?.rawValue, model: settings, permission: grant, isolation: isolation,
             createdAt: now(), sourceDirectory: directory)
         task.parentMessageID = (process === worker ? messages : parkedTurns[parent.threadID]?.messages)?
             .last { $0.role == .user }?.id
@@ -9318,6 +9450,7 @@ extension WorkspaceModel {
 
     private func submitSelectedDelegation(_ key: ThreadKey, using worker: any PiConnection) -> Bool {
         guard let task = localDelegation(for: key), task.status == .starting, let prompt = task.initialPrompt else { return false }
+        if reopenForPermissionChange(beforeTurn: true) { return true }
         let id = UUID()
         do {
             guard connectedModel == task.model else { throw WorkspaceError("The selected provider changed before the task started.") }
@@ -9441,6 +9574,7 @@ extension WorkspaceModel {
                 if phase == .closed { connect(); return }
                 guard phase == .ready, let process, connectedThread == key,
                       !messages.contains(where: { $0.queuedID == task.id }) else { return }
+                if reopenForPermissionChange(beforeTurn: true) { return }
                 try preparePrompt(in: state.thread)
                 let runID = UUID()
                 if let waiting = localDelegation(for: key), waiting.waitingForChildResults == true {
@@ -9658,10 +9792,10 @@ extension WorkspaceModel {
                 throw WorkspaceError("The requested provider does not support Plan mode for delegated tasks.")
             }
             try validateDelegationPrompt(request.task, settings: model)
-            let permission = ToolPermission(request.runtimeMode).limited(by: project.toolPermission).compatible(with: model.provider)
             var task = DelegatedTask(id: id, projectID: projectID, parentThreadID: nil, parentTurnID: nil,
                 childThreadID: UUID(), clientRequestID: nil, title: String(request.title.prefix(120)), role: request.role,
-                model: model, permission: permission, isolation: request.isolation, createdAt: now(), sourceDirectory: project.path)
+                model: model, permission: ToolPermission(request.runtimeMode), isolation: request.isolation,
+                createdAt: now(), sourceDirectory: project.path)
             task.interactionMode = request.interactionMode
             task.initialPrompt = delegationPrompt(request.task, role: request.role)
             task.remoteSource = sourceEnvironmentID
@@ -10011,6 +10145,7 @@ extension WorkspaceModel {
         guard phase == .ready, !operationsInProgress, queueEdit == nil,
               let run = automationState(key)?.thread.automationRun, run.stage.isQueued,
               run.bound != true || queuedMessages.isEmpty || queueDelivery.paused else { return false }
+        if reopenForPermissionChange(beforeTurn: true) { return true }
         do {
             try applyAutomationModel(key)
             if run.bound == true, run.stage == .queued,
@@ -10914,6 +11049,7 @@ extension WorkspaceModel {
             guard connectedThread == key, let process, canStartQueuedMessage, queuedMessages.isEmpty,
                   connectedModel?.provider.isClaude == true,
                   connectedModel == (try? effectiveModel.validated()) else { return }
+            if reopenForPermissionChange(beforeTurn: true) { return }
             try? beginTurn(IdleCompaction.command, using: process, idleCompaction: .beforeCacheExpires)
             return
         }

@@ -83,7 +83,8 @@ enum SettingsAnchor: String {
     case language
     case defaultModel = "default-model"
     case newThreadModel = "new-thread-model"
-    case defaultPermissions = "default-permissions"
+    case projectPermissions = "project-permissions"
+    case basePermission = "provider-permissions"
     case newThreads = "new-threads"
     case theme
     case archiveConfirmation = "archive-confirmation"
@@ -154,6 +155,8 @@ enum SettingsDeepLink: Equatable {
     case licenses
     case version
     case project(UUID)
+    case projectPermissions(UUID)
+    case basePermission
 
     private static let pages: [String: SettingsPage] = [
         "": .general, "/": .general, "/general": .general, "/threads": .threads,
@@ -190,6 +193,12 @@ enum SettingsDeepLink: Equatable {
             self = .hideWhitespaceChanges
         case ("settings", "/archived#archive"):
             self = .archivedThreads
+        case ("settings", "/model#provider-permissions"):
+            self = .basePermission
+        case ("settings", _) where route.hasPrefix("/threads?project=") && route.hasSuffix("#project-permissions"):
+            let rawID = route.dropFirst("/threads?project=".count).dropLast("#project-permissions".count)
+            guard let id = UUID(uuidString: String(rawID)) else { return nil }
+            self = .projectPermissions(id)
         case ("settings", _):
             if let page = Self.pages[String(route)] {
                 self = .page(page)
@@ -216,6 +225,15 @@ enum SettingsDeepLink: Equatable {
         case .archivedThreads: .archived
         case .licenses, .version: .about
         case .project: .project
+        case .projectPermissions: .threads
+        case .basePermission: .model
+        }
+    }
+
+    var projectID: UUID? {
+        switch self {
+        case .project(let id), .projectPermissions(let id): id
+        default: nil
         }
     }
 
@@ -228,6 +246,8 @@ enum SettingsDeepLink: Equatable {
         case .wordWrap: .wordWrap
         case .hideWhitespaceChanges: .hideWhitespaceChanges
         case .archivedThreads: .archive
+        case .projectPermissions: .projectPermissions
+        case .basePermission: .basePermission
         default: nil
         }
     }
@@ -299,6 +319,7 @@ struct SettingsSearchAvailability {
     func includes(_ result: SettingsSearchResult) -> Bool {
         return switch result.anchor {
         case .customSearchURL: usesCustomSearch
+        case .projectPermissions: hasProjectScope
         default: true
         }
     }
@@ -412,6 +433,8 @@ struct SettingsSearch {
         .init(page: .keybindings, title: "Keybindings", keywords: "keyboard shortcuts hotkeys commands bindings json"),
         .init(page: .model, title: "Providers",
               keywords: "provider pi claude chatgpt copilot openai anthropic local endpoint models favorites launch arguments cli approve trust"),
+        .init(page: .model, anchor: .basePermission, title: "Base permission",
+              keywords: "provider permissions default runtime mode supervised automatic review full access"),
         .init(page: .model, anchor: .apiKey, title: "API key", keywords: "provider credentials authentication keychain"),
         .init(page: .model, anchor: .compactIdleThreads, title: "Compact idle threads",
               keywords: "claude context compaction idle cache tokens usage summary resume"),
@@ -422,8 +445,8 @@ struct SettingsSearch {
               keywords: "new thread project provider reasoning effort"),
         .init(page: .threads, anchor: .newThreadModel, title: "Start new threads with",
               keywords: "model priority last picked sticky remember previous project default composer"),
-        .init(page: .threads, anchor: .defaultPermissions, title: "Permissions",
-              keywords: "new thread default runtime mode supervised approvals auto accept edits full access"),
+        .init(page: .threads, anchor: .projectPermissions, title: "Permissions by provider",
+              keywords: "project override base setting runtime mode supervised approvals auto accept edits full access"),
         .init(page: .threads, anchor: .newThreads, title: "New threads",
               keywords: "default workspace mode draft local worktree current checkout"),
         .init(page: .threads, anchor: .proactivePullRequestPanels, title: "Proactive pull request panels",

@@ -78,6 +78,7 @@ final class SideChatSession: ObservableObject {
     @Published var approval: ToolApproval?
     @Published var question: WorkspaceModel.PendingAgentQuestion?
     var process: (any PiConnection)?
+    var toolPermission: ToolPermission?
     var turnID: UUID?
     var supportsImages = false
     var sendWhenReady = false
@@ -92,6 +93,7 @@ final class SideChatSession: ObservableObject {
     func disconnect() {
         process?.close()
         process = nil
+        toolPermission = nil
         turnID = nil
         approval = nil
         question = nil

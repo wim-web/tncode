@@ -40,11 +40,13 @@ struct ThreadsSettingsView: View {
                     NewThreadModelPriorityRow(model: model, settingsFocus: settingsFocus)
                 }
                 SettingsDivider()
-                DefaultPermissionsRow(model: model, project: project, settingsFocus: settingsFocus)
-                SettingsDivider()
                 DefaultWorkspaceRow(model: model, project: project, settingsFocus: settingsFocus)
             }
-            if project == nil {
+            if let project {
+                ProjectPermissionsSection(model: model, project: project, targetProvider: request.destination.provider,
+                                          settingsFocus: settingsFocus)
+                    .id(project.id)
+            } else {
                 ThreadPullRequestSettingsView(model: model, settingsFocus: settingsFocus)
                 ToolApprovalSettingsView(model: model, settingsFocus: settingsFocus)
                 SnoozeOptionsSettingsView(model: model, settingsFocus: settingsFocus)
@@ -296,69 +298,47 @@ struct ThinkingLevelPicker: View {
     }
 }
 
-/// "Permissions": tool permissions new projects and threads without a project start with, or one project's permissions.
-private struct DefaultPermissionsRow: View {
+private struct ProjectPermissionsSection: View {
     @ObservedObject var model: WorkspaceModel
-    let project: Project?
-    var settingsFocus: FocusState<SettingsFocus?>.Binding
+    let project: Project
+    let targetProvider: Provider?
+    let settingsFocus: FocusState<SettingsFocus?>.Binding
     @State private var error: String?
-    @State private var choosing = false
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var t3Themes
-
-    private var value: ToolPermission { project?.toolPermission ?? model.workspace.defaultToolPermission ?? .fullAccess }
 
     var body: some View {
-        let palette = T3Palette(colorScheme, t3Themes)
-        SettingsRow("Permissions",
-                    description: project == nil ? "Default permissions for new projects and threads without a project. Projects can override them."
-                                                : "Permissions for new threads in this project.",
-                    reset: project != nil || value == .fullAccess ? nil :
-                        SettingsResetButton("Reset default permissions to default", id: "reset-default-permissions") {
-                            set(.fullAccess)
-                        }) {
-            // ProjectDefaultsSettings: a select whose rows show the mode's icon and name over its description.
-            Button { choosing.toggle() } label: {
-                T3SelectTrigger(width: nil, minWidth: 144, open: choosing) {
-                    HStack(spacing: 6) {
-                        LucideIcon(value.t3Glyph, size: 14).foregroundStyle(palette.mutedForeground)
-                        Text(verbatim: value.title)
-                    }
-                }
+        let providers = model.instanceOrder
+        let destination = targetProvider ?? providers.first
+        SettingsSection("Permissions by provider") {
+            ForEach(providers) { provider in
+                if provider != providers.first { SettingsDivider() }
+                row(provider, isDestination: provider == destination)
             }
-            .buttonStyle(.plain)
-            .t3Popup(isPresented: $choosing, placement: T3PopupPlacement(align: .end, matchesAnchorWidth: true)) {
-                T3Menu(items: ToolPermission.allCases.map { permission in
-                    .custom(permission.title, selected: permission == value,
-                            identifier: "default-permissions-\(permission.rawValue)", action: { set(permission) }) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                LucideIcon(permission.t3Glyph, size: 14).foregroundStyle(palette.mutedForeground)
-                                Text(verbatim: permission.title).fontWeight(.medium)
-                            }
-                            Text(verbatim: permission.summary)
-                                .t3Font(size: 12)
-                                .foregroundStyle(palette.mutedForeground)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }, style: .select, minWidth: 264, highlighted: ToolPermission.allCases.firstIndex(of: value),
-                       dismiss: { choosing = false })
-            }
-            .accessibilityLabel(Text("Default permissions: \(value.title)"))
-            .settingsTarget(.defaultPermissions, focus: settingsFocus)
-        } detail: {
-            if let error { SettingsMessage(error) }
+            if let error { SettingsMessage(error).padding(.horizontal, 16) }
         }
     }
 
-    private func set(_ permission: ToolPermission) {
-        do {
-            if let project {
-                try model.updateToolPermission(permission, forProject: project.id)
+    private func row(_ provider: Provider, isDestination: Bool) -> some View {
+        let base = model.workspace.basePermission(for: provider)
+        let title = provider.instanceTitle(displayName: model.workspace.preferences(for: provider).displayName)
+        let options: [(ToolPermission?, String)] = [(nil, String(localized: "Use base setting"))]
+            + ToolPermission.offered(by: provider).map { ($0, $0.title) }
+        let identifier = "project-provider-permissions-\(provider.rawValue)"
+        let selection = Binding(get: { project.permissionOverride(for: provider)?.compatible(with: provider) },
+                                set: { set($0, for: provider) })
+        let select = T3Select(title, selection: selection, options: options, width: 224, verbatim: true,
+                             nativeAccessibility: false, optionIdentifier: { "\(identifier)-\($0?.rawValue ?? "base")" })
+        return SettingsRow(title, description: String(localized: "Base setting: \(base.title)")) {
+            if isDestination {
+                select.settingsTarget(.projectPermissions, focus: settingsFocus, identifier: identifier)
             } else {
-                try model.updateDefaultToolPermission(permission)
+                select.accessibilityIdentifier(identifier)
             }
+        }
+    }
+
+    private func set(_ permission: ToolPermission?, for provider: Provider) {
+        do {
+            try model.updateToolPermission(permission, for: provider, inProject: project.id)
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -494,7 +474,7 @@ extension ToolPermission {
         switch self {
         case .supervised: String(localized: "Ask before commands and file changes.")
         case .autoAcceptEdits: String(localized: "Auto-approve edits, ask before other actions.")
-        case .auto: String(localized: "Supported providers approve routine actions; others still ask.")
+        case .auto: String(localized: "The provider reviews eligible actions. You decide on remaining requests.")
         case .fullAccess: String(localized: "Allow commands and edits without prompts.")
         }
     }
@@ -638,7 +618,6 @@ struct SettingsModelPickerButton: View {
                 favorites: model.favoriteModels, current: current, currentName: name,
                 effort: model.effort(for: current, defaultLevel: defaultLevel),
                 options: model.modelOptions(for: current), disabled: false,
-                permission: nil, permissionDisabled: true,
                 choose: { option in
                     picking = false
                     choose(option)
@@ -647,7 +626,6 @@ struct SettingsModelPickerButton: View {
                     if let next = model.choosingModelOption(id, value, in: current) { chooseOption?(next) }
                 },
                 toggleFavorite: { model.toggleFavoriteModel($0) },
-                setPermission: { _ in },
                 openSetup: { _ in picking = false }, close: { picking = false })
             .frame(width: ComposerModelPicker.width, height: ComposerModelPicker.height)
         }

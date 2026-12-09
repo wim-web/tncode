@@ -30,6 +30,8 @@ final class AgentProviderTests: XCTestCase {
         XCTAssertTrue(mainHome.hasPrefix(folder.appending(path: "claude-accounts").path + "/"))
         let work = try model.addAccount(of: .claude, name: "Work Claude", homePath: workHome)
         XCTAssertThrowsError(try model.addAccount(of: .claude, name: "Duplicate", homePath: workHome + "/."))
+        try model.updateProviderPreferences(main) { $0.toolPermission = .auto }
+        try model.updateProviderPreferences(work) { $0.toolPermission = .autoAcceptEdits }
 
         fixture.worker.emit(.statusDone)
         let request = try XCTUnwrap(fixture.worker.commands.first as? AgentProbeRequest)
@@ -57,6 +59,7 @@ final class AgentProviderTests: XCTestCase {
         XCTAssertTrue(model.chooseComposerModel(workModel, in: scope))
         let open = try XCTUnwrap(fixture.worker.commands.first as? OpenConversation)
         XCTAssertEqual(open.config?.provider, work)
+        XCTAssertEqual(open.toolPermission, .autoAcceptEdits)
         XCTAssertEqual(open.runtime?.home, workHome)
         XCTAssertEqual(open.runtime?.idleCompaction, IdleCompactionMode.standard.rawValue)
         fixture.worker.emit(.ready([]))
@@ -73,6 +76,8 @@ final class AgentProviderTests: XCTestCase {
         XCTAssertEqual(saved.activeProject?.conversations.first?.historyModel?.provider, work)
         XCTAssertEqual(saved.namedClaudeAccounts, [work])
         XCTAssertEqual(saved.preferences(for: work).homePath, workHome)
+        XCTAssertEqual(saved.preferences(for: work).toolPermission, .autoAcceptEdits)
+        XCTAssertNil(saved.preferences(for: .claude).toolPermission)
         XCTAssertEqual(saved.model.provider, .claude)
     }
 
@@ -92,6 +97,8 @@ final class AgentProviderTests: XCTestCase {
         let spare = try model.addAccount(of: .codex, name: "Spare Codex", homePath: folder.appending(path: "spare").path)
 
         XCTAssertEqual(Provider(rawValue: work.rawValue), work)
+        XCTAssertEqual(ToolPermission.offered(by: work), ToolPermission.allCases)
+        XCTAssertEqual(model.workspace.basePermission(for: work), .auto)
         XCTAssertTrue(work.isCodex && work.isAgent && work.supportsPlanMode && !work.isClaude)
         XCTAssertEqual([work.agentDriverID, work.label, work.defaultModel],
                        [Provider.codex.agentDriverID, Provider.codex.label, Provider.codex.defaultModel])
@@ -231,6 +238,186 @@ final class AgentProviderTests: XCTestCase {
         // Claude was not found, so the pickers do not offer it.
         XCTAssertFalse(model.composerModelOptions().contains { $0.settings.provider == .claude })
         XCTAssertNotNil(model.agentUnavailableReason(.claude))
+    }
+
+    func testSavedAutomaticReviewOpensOpenCodeAsSupervised() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"opencode","model":"opencode/big-pickle"}"#,
+                                       providers: #"{"opencode":{"enabled":true}}"#)
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        model.connect()
+
+        let configuration = try XCTUnwrap(fixture.worker.commands.compactMap { $0 as? OpenConversation }.last)
+        XCTAssertEqual(configuration.config?.provider, .opencode)
+        XCTAssertEqual(configuration.toolPermission, .supervised)
+        XCTAssertEqual(model.project?.permissionOverride(for: .opencode), .supervised)
+        XCTAssertEqual(model.project?.permissionOverride(for: .codex), .auto)
+    }
+
+    func testProjectProviderPermissionsFollowTheSelectedProjectAndLatestBase() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"opencode","model":"opencode/big-pickle"}"#,
+                                       providers: #"{"opencode":{"enabled":true},"codex":{"customModels":["gpt-6.2-sol"]}}"#,
+                                       legacyPermission: nil)
+        defer { fixture.cleanUp() }
+        let firstProject: UUID
+        let secondProject: UUID
+
+        func assertOpen(_ model: WorkspaceModel, mode: ToolPermission, source: ToolPermissionResolution.Source,
+                        file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(model.composerPermission, .init(mode: mode, source: source), file: file, line: line)
+            XCTAssertEqual((fixture.worker.commands.first as? OpenConversation)?.toolPermission, mode, file: file, line: line)
+            fixture.worker.emit(.ready([]))
+        }
+
+        do {
+            let model = fixture.open()
+            model.connect()
+            firstProject = try XCTUnwrap(model.project?.id)
+            assertOpen(model, mode: .fullAccess, source: .provider)
+            model.openComposerPermissionSettings()
+            XCTAssertEqual(model.settingsRequest?.page, .model)
+            XCTAssertEqual(model.settingsRequest?.destination.anchor, .basePermission)
+            XCTAssertEqual(model.settingsRequest?.destination.provider, .opencode)
+            model.settingsRequest = nil
+
+            try model.updateToolPermission(.supervised, for: .opencode, inProject: firstProject)
+            assertOpen(model, mode: .supervised, source: .project)
+            model.openComposerPermissionSettings()
+            XCTAssertEqual(model.settingsRequest?.page, .threads)
+            XCTAssertEqual(model.settingsRequest?.destination.anchor, .projectPermissions)
+            XCTAssertEqual(model.settingsRequest?.destination.provider, .opencode)
+            XCTAssertEqual(model.settingsRequest?.projectID, firstProject)
+            model.settingsRequest = nil
+
+            let playground = fixture.root.appending(path: "playground")
+            try FileManager.default.createDirectory(at: playground, withIntermediateDirectories: true)
+            try model.openProject(playground)
+            secondProject = try XCTUnwrap(model.project?.id)
+            assertOpen(model, mode: .fullAccess, source: .provider)
+
+            model.selectProject(firstProject)
+            assertOpen(model, mode: .supervised, source: .project)
+            let scope = try XCTUnwrap(model.draftProjectScope)
+            let codex = try XCTUnwrap(model.composerModelOptions().first { $0.settings.provider == .codex })
+            XCTAssertTrue(model.chooseComposerModel(codex, in: scope))
+            assertOpen(model, mode: .auto, source: .provider)
+            let openCode = try XCTUnwrap(model.composerModelOptions().first { $0.settings.provider == .opencode })
+            XCTAssertTrue(model.chooseComposerModel(openCode, in: scope))
+            assertOpen(model, mode: .supervised, source: .project)
+            XCTAssertTrue(model.terminate())
+        }
+
+        do {
+            let model = fixture.open()
+            XCTAssertNil(model.startupFailure)
+            XCTAssertEqual(model.project?.id, firstProject)
+            model.connect()
+            assertOpen(model, mode: .supervised, source: .project)
+            try model.updateProviderPreferences(.opencode) { $0.toolPermission = .autoAcceptEdits }
+            XCTAssertEqual(model.composerPermission, .init(mode: .supervised, source: .project))
+            try model.updateToolPermission(nil, for: .opencode, inProject: firstProject)
+            assertOpen(model, mode: .autoAcceptEdits, source: .provider)
+            XCTAssertNil(model.project?.toolPermissions)
+            model.selectProject(secondProject)
+            assertOpen(model, mode: .autoAcceptEdits, source: .provider)
+            XCTAssertTrue(model.terminate())
+        }
+
+        let reloaded = fixture.open()
+        XCTAssertNil(reloaded.startupFailure)
+        XCTAssertEqual(reloaded.workspace.basePermission(for: .opencode), .autoAcceptEdits)
+        XCTAssertEqual(reloaded.workspace.basePermission(for: .codex), .auto)
+        XCTAssertTrue(reloaded.projects.allSatisfy { $0.toolPermissions == nil })
+        XCTAssertTrue(reloaded.terminate())
+    }
+
+    func testPermissionChangeAppliesBeforeTheNextQueuedTurn() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"codex","model":"gpt-6.2-sol"}"#, providers: "{}", legacyPermission: nil)
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        model.connect()
+        let first = fixture.worker
+        first.emit(.ready([]))
+        let prompt = try startTurn("First message", in: model, worker: first)
+        model.draft = "Queued message"
+        model.queueDraft()
+
+        try model.updateProviderPreferences(.codex) { $0.toolPermission = .supervised }
+        XCTAssertFalse(first.closed)
+        XCTAssertEqual(model.currentThreadPermission, .auto)
+        let history = [ChatMessage(id: "first", role: .user, text: prompt.text)]
+        first.emit(.finished(turnID: prompt.turnID, history, error: nil))
+        let next = fixture.worker
+        XCTAssertTrue(first.closed)
+        XCTAssertEqual((next.commands.first as? OpenConversation)?.toolPermission, .supervised)
+        XCTAssertEqual(model.currentThreadPermission, .supervised)
+        next.emit(.ready(history))
+        XCTAssertEqual(first.commands.compactMap { $0 as? SendPrompt }.map(\.text), ["First message"])
+        XCTAssertEqual(next.commands.compactMap { $0 as? SendPrompt }.map(\.text), ["Queued message"])
+    }
+
+    func testNativeSideChatReopensWithCurrentPermissionBeforeSending() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"codex","model":"gpt-6.2-sol"}"#, providers: "{}", legacyPermission: nil)
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.terminate() }
+        model.connect()
+        let history = [ChatMessage(id: "parent", role: .user, text: "Parent question")]
+        fixture.worker.emit(.ready(history))
+        let parent = try XCTUnwrap(model.conversation?.id)
+        model.startSideChat(in: parent)
+        let scope = try XCTUnwrap(model.sideChatToOpen?.scope)
+        let old = fixture.worker
+        XCTAssertEqual((old.commands.first as? OpenConversation)?.toolPermission, .auto)
+        old.emit(.ready([]))
+
+        try model.updateProviderPreferences(.codex) { $0.toolPermission = .supervised }
+        fixture.worker.emit(.ready(history))
+        model.editSideChat("Child question", in: scope)
+        model.sendSideChat(scope)
+        XCTAssertTrue(old.closed)
+        XCTAssertTrue(old.commands.compactMap { $0 as? SendPrompt }.isEmpty)
+        let current = fixture.worker
+        XCTAssertEqual((current.commands.first as? OpenConversation)?.toolPermission, .supervised)
+        current.emit(.ready([]))
+        XCTAssertEqual(current.commands.compactMap { $0 as? SendPrompt }.map(\.text), ["Child question"])
+        XCTAssertEqual(fixture.keyReads, 0)
+    }
+
+    func testSideChatCannotExceedItsRunningParentsPermission() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"opencode","model":"opencode/big-pickle"}"#,
+                                       providers: #"{"opencode":{"enabled":true}}"#)
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.terminate() }
+        model.connect()
+        let parent = fixture.worker
+        parent.emit(.ready([ChatMessage(id: "parent", role: .user, text: "Parent question")]))
+        _ = try startTurn("Another question", in: model, worker: parent)
+        try model.updateToolPermission(nil, for: .opencode, inProject: try XCTUnwrap(model.project?.id))
+
+        model.startSideChat(in: try XCTUnwrap(model.conversation?.id))
+        XCTAssertFalse(parent.closed)
+        XCTAssertEqual(model.currentThreadPermission, .supervised)
+        XCTAssertEqual((fixture.worker.commands.first as? OpenConversation)?.toolPermission, .supervised)
+    }
+
+    func testSavedCopilotModelOptionsKeepTheAgentAndDropThePermissionOverride() throws {
+        let fixture = try AgentFixture(
+            model: #"{"provider":"copilot","model":"auto","options":{"allow_all":"on","agent":"reviewer"}}"#,
+            providers: "{}"
+        )
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        model.connect()
+
+        let configuration = try XCTUnwrap(fixture.worker.commands.compactMap { $0 as? OpenConversation }.last)
+        XCTAssertEqual(configuration.config?.provider, .copilot)
+        XCTAssertEqual(configuration.config?.options, ["agent": .choice("reviewer")])
+        XCTAssertEqual(configuration.toolPermission, .auto)
     }
 
     func testNativeSubscriptionIsEligibleForSidebarLimitsWithPiTurnedOff() throws {
@@ -766,13 +953,13 @@ private final class AgentFixture {
     /// A thread that moves to Pi starts Pi's helper.
     var allowsPi = false
 
-    init(model: String, providers: String) throws {
+    init(model: String, providers: String, legacyPermission: String? = "auto") throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         let project = UUID(), thread = UUID()
         try Data("""
         {
           "projects": [{
-            "id": "\(project)", "path": "\(root.path)", "title": "Fixture", "permission": "auto", "allowEdits": false,
+            "id": "\(project)", "path": "\(root.path)", "title": "Fixture", "permission": \(legacyPermission.map { "\"\($0)\"" } ?? "null"),
             "selectedConversation": "\(thread)", "conversations": [{"id": "\(thread)", "title": "Agent", "archived": false}]
           }],
           "selectedProject": "\(project)",

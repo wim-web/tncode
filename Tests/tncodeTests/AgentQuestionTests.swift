@@ -40,7 +40,7 @@ final class AgentQuestionTests: XCTestCase {
         let thread = Conversation(id: UUID(), title: "Agent Question Fixture")
         var project = Project(id: UUID(), path: directory.path, title: "Question fixture",
                               conversations: [thread], selectedConversation: thread.id)
-        project.toolPermission = .supervised
+        project.setPermissionOverride(.supervised, for: .local)
         let history: URL
         do {
             let store = try WorkspaceStore(root: root)
@@ -170,7 +170,7 @@ final class AgentQuestionTests: XCTestCase {
         try await waitFor("dismissal to settle") { model.phase == .ready }
         XCTAssertEqual(model.messages.last?.text, "Questions dismissed.")
 
-        model.setToolPermission(.fullAccess)
+        try model.updateToolPermission(.fullAccess, for: .local, inProject: project.id)
         try await waitFor("permission change to reconnect") { model.phase == .ready || model.error != nil }
         let stopped = try await send("Stop questions")
         try await press("stop-message")

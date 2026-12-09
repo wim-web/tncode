@@ -222,8 +222,9 @@ struct ModelSettings: Codable, Equatable {
         var settings = self
         settings.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if provider.piProviderID == nil { settings.piLoginProfile = nil }
+        if provider == .copilot { settings.options?.removeValue(forKey: "allow_all") }
         // Only agents list model options.
-        if !provider.isAgent || options?.isEmpty == true { settings.options = nil }
+        if !provider.isAgent || settings.options?.isEmpty == true { settings.options = nil }
         guard !settings.model.isEmpty else { throw WorkspaceError("Enter a model ID.") }
         guard provider == .local else { return settings }
 
@@ -767,11 +768,11 @@ struct Project: Codable, Identifiable {
     let id: UUID
     var path: String
     var title: String
-    /// Read through `toolPermission`.
+    /// Overrides by provider instance ID. A missing entry follows the provider's base.
+    var toolPermissions: [String: ToolPermission]?
+    /// Old project-wide settings, consumed by the workspace migration.
     var permission: ToolPermission?
-    /// The permissions earlier builds read, kept so they can still open the workspace: Shell and edits, Supervised,
-    /// and otherwise Read files.
-    var allowEdits = false
+    var allowEdits: Bool?
     var supervisedTools: Bool?
     var detached: Bool?
     var pinned: Bool?
@@ -871,15 +872,14 @@ struct Project: Codable, Identifiable {
         }
     }
 
-    var toolPermission: ToolPermission {
-        // Earlier builds' Read files and Shell and edits are Full access.
-        get { permission ?? (supervisedTools == true ? .supervised : .fullAccess) }
-        set {
-            permission = newValue
-            // Earlier builds have no Auto-accept edits, so they ask before edits too.
-            allowEdits = newValue == .fullAccess
-            supervisedTools = newValue == .fullAccess ? nil : true
-        }
+    func permissionOverride(for provider: Provider) -> ToolPermission? {
+        toolPermissions?[provider.rawValue]
+    }
+
+    mutating func setPermissionOverride(_ permission: ToolPermission?, for provider: Provider) {
+        var overrides = toolPermissions ?? [:]
+        overrides[provider.rawValue] = permission
+        toolPermissions = overrides.isEmpty ? nil : overrides
     }
 }
 
@@ -977,7 +977,7 @@ struct Workspace: Codable {
     /// The instances (`Provider.rawValue`) whose resume prompt the user answered Don't ask again: the composer no
     /// longer offers to compact before sending in their threads, as T3 Code remembers it on the device.
     var dismissedResumeCompaction: [String]?
-    /// Settings → Threads → Permissions for projects added from now on. Nil is Full access.
+    /// The old new-project default, consumed by the permission migration.
     var defaultToolPermission: ToolPermission?
     /// Settings → Threads → Tool approvals: the names of tncode's own tools (`AppToolApproval`) that run without
     /// asking. Nil asks before all of them.
@@ -1006,6 +1006,70 @@ struct Workspace: Codable {
         )
         if preferences.enabled == nil, !provider.isEnabledByDefault { preferences.enabled = false }
         return preferences
+    }
+
+    func basePermission(for provider: Provider) -> ToolPermission {
+        (preferences(for: provider).toolPermission ?? .builtIn(for: provider)).compatible(with: provider)
+    }
+
+    func resolvePermission(for provider: Provider?, in project: Project?, ceiling: ToolPermission = .fullAccess,
+                           restriction: ToolPermissionResolution.Source? = nil) -> ToolPermissionResolution {
+        guard let provider else { return .init(mode: .supervised, source: restriction ?? .provider) }
+        let override = project?.permissionOverride(for: provider)
+        let mode = (override ?? basePermission(for: provider)).limited(by: ceiling).compatible(with: provider)
+        return .init(mode: mode, source: restriction ?? (override == nil ? .provider : .project))
+    }
+
+    mutating func removePermissionOverrides(for provider: Provider) {
+        for index in projects.indices { projects[index].setPermissionOverride(nil, for: provider) }
+    }
+
+    fileprivate mutating func migrateProjectPermissions() {
+        guard defaultToolPermission != nil ||
+            projects.contains(where: { $0.permission != nil || $0.supervisedTools != nil || $0.allowEdits != nil }) else { return }
+
+        let piIDs = piProviders ?? Provider.legacyPiInstances.map(\.rawValue)
+        var instances = Set(Provider.agentInstances + (piIDs + (providers ?? [:]).keys)
+            .compactMap(Provider.init(rawValue:)))
+        let defaults = [lastPickedModel, commitWriting?.writerModel, pullRequestGuide?.model, threadTitles?.model]
+        instances.formUnion(defaults.compactMap { $0?.provider })
+        instances.insert(model.provider)
+        instances.formUnion(projects.compactMap { $0.modelOverride?.provider })
+        instances.formUnion((delegatedTasks ?? []).map { $0.model.provider })
+        for project in projects {
+            for thread in project.conversations {
+                instances.formUnion([thread.modelSelection?.provider, thread.historyModel?.provider].compactMap { $0 })
+                instances.formUnion((thread.sideChats ?? []).map { $0.model.provider })
+            }
+        }
+        let inherited = instances.filter { preferences(for: $0).toolPermission == nil }
+        if let legacyDefault = defaultToolPermission, legacyDefault != .fullAccess {
+            var all = providers ?? [:]
+            for provider in inherited {
+                let mode = legacyDefault.compatible(with: provider)
+                guard mode != basePermission(for: provider) else { continue }
+                all[provider.rawValue, default: ProviderPreferences()].toolPermission = mode
+            }
+            providers = all.isEmpty ? nil : all
+        }
+        defaultToolPermission = nil
+        for index in projects.indices {
+            let project = projects[index]
+            let legacy: ToolPermission? = if let mode = project.permission { mode }
+            else if project.supervisedTools == true { .supervised }
+            else if project.allowEdits == true { .fullAccess }
+            else { nil }
+            if let legacy {
+                for provider in inherited where project.permissionOverride(for: provider) == nil {
+                    let mode = legacy.compatible(with: provider)
+                    if mode == .fullAccess && basePermission(for: provider) == .fullAccess { continue }
+                    projects[index].setPermissionOverride(mode, for: provider)
+                }
+            }
+            projects[index].permission = nil
+            projects[index].supervisedTools = nil
+            projects[index].allowEdits = nil
+        }
     }
 
     var namedClaudeAccounts: [Provider] { namedAccounts(of: .claude) }
@@ -1247,11 +1311,15 @@ final class WorkspaceStore {
         try write(JSONEncoder().encode(guide), to: pullRequestGuideFile(for: guide.reference))
     }
 
+    private func decodeIndex(_ data: Data) -> Workspace? {
+        guard var workspace = try? JSONDecoder().decode(Workspace.self, from: data) else { return nil }
+        workspace.migrateProjectPermissions()
+        return workspace
+    }
+
     func load(restoringPrevious: Bool = false, initialModel: @autoclosure () -> ModelSettings = ModelSettings()) throws -> Workspace {
         let current = try read(index)
-        if let current, let workspace = try? JSONDecoder().decode(Workspace.self, from: current) {
-            return workspace
-        }
+        if let current, let workspace = decodeIndex(current) { return workspace }
 
         let previous: Data?
         let previousReadError: Error?
@@ -1263,7 +1331,7 @@ final class WorkspaceStore {
             previousReadError = error
         }
         if current == nil && previous == nil && !restoringPrevious { return Workspace(model: initialModel()) }
-        let workspace = previous.flatMap { try? JSONDecoder().decode(Workspace.self, from: $0) }
+        let workspace = previous.flatMap(decodeIndex)
         guard restoringPrevious, let previous, let workspace else {
             throw WorkspaceStoreError.invalidIndex(missing: current == nil, canRestore: workspace != nil,
                                                    previousReadError: previousReadError)
@@ -1279,7 +1347,7 @@ final class WorkspaceStore {
         encoder.outputFormatting = .sortedKeys
         let updated = try encoder.encode(workspace)
         if let current = try read(index) {
-            guard let saved = try? JSONDecoder().decode(Workspace.self, from: current) else {
+            guard let saved = decodeIndex(current) else {
                 throw WorkspaceError("The workspace index is damaged. Reopen the workspace to recover it.")
             }
             if try encoder.encode(saved) == updated { return }

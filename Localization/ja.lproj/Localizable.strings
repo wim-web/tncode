@@ -2177,10 +2177,15 @@
 "%@ is turned off." = "%@ はオフになっています。";
 "Reasoning effort: %@" = "Reasoning effort: %@";
 "Permissions" = "権限";
-"Default permissions for new projects and threads without a project. Projects can override them." = "新しいプロジェクトと、プロジェクトなしのスレッドのデフォルトの権限です。プロジェクトごとに上書きできます。";
-"Permissions for new threads in this project." = "このプロジェクトの新しいスレッドの権限です。";
-"Reset default permissions to default" = "デフォルトの権限をデフォルトにリセット";
-"Default permissions: %@" = "デフォルトの権限: %@";
+"Base permission" = "基本の権限";
+"Used when this provider has no override in the project." = "プロジェクトで上書きしない場合に使います。";
+"Permissions by provider" = "プロバイダー別の権限";
+"Base setting: %@" = "基本設定：%@";
+"Use base setting" = "基本設定を使う";
+"Provider settings" = "プロバイダー設定";
+"Delegated thread" = "委任先スレッド";
+"Scheduled task" = "スケジュール済みタスク";
+"The requested provider does not offer that runtime mode." = "選択したプロバイダーではその権限を使えません。";
 "Where new threads start. Projects can override it." = "新しいスレッドを始める場所です。プロジェクトごとに上書きできます。";
 "Where new threads in this project start." = "このプロジェクトの新しいスレッドを始める場所です。";
 "Reset default workspace to default" = "デフォルトのワークスペースをデフォルトにリセット";
@@ -2786,7 +2791,8 @@
 
 /* Codex, Claude and GitHub Copilot on their own programs */
 "Auto" = "自動";
-"Supported providers approve routine actions; others still ask." = "対応しているプロバイダーは日常的な操作を承認し、それ以外は確認します。";
+"Automatic review" = "自動レビュー";
+"The provider reviews eligible actions. You decide on remaining requests." = "プロバイダーが対象の操作を審査し、残りの承認はユーザーが判断します。";
 "Sign in with the %@ CLI, then try again." = "%@ の CLI でサインインしてから、もう一度お試しください。";
 "%@ was not found. Install it or set its Binary path in Settings › Providers." = "%@ が見つかりません。インストールするか、設定のプロバイダーでバイナリのパスを設定してください。";
 "Checking provider status" = "プロバイダーのステータスを確認しています";

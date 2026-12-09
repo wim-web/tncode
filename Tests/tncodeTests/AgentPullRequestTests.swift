@@ -623,6 +623,59 @@ final class AgentPullRequestTests: XCTestCase {
         XCTAssertEqual((removed["issues"] as? [[String: Any]])?.count, 0)
     }
 
+    func testIssueWriterUsesTheProviderOverrideInItsOwnProject() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .auto)
+        defer { fixture.close() }
+        fixture.usesIssueCLI = true
+        do {
+            let store = try WorkspaceStore(root: fixture.root)
+            var initial = try store.load()
+            initial.providers = [Provider.local.rawValue: .init(toolPermission: .fullAccess)]
+            initial.projects[0].setPermissionOverride(nil, for: .local)
+            try store.save(initial)
+        }
+
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let id = try worker.invokeGitHub(IssueTool.create.rawValue, arguments: ["title": "Create without asking"],
+                                          thread: fixture.owner, prompt: turn)
+        try await until { worker.result(id) != nil || model.pendingToolApproval != nil }
+        XCTAssertNil(model.pendingToolApproval)
+        XCTAssertNotNil(worker.result(id))
+        XCTAssertNil(worker.result(id)?.error)
+        XCTAssertEqual(try fixture.issueActions("create"), 1)
+    }
+
+    func testIssueWriterHonorsTheReceivingProjectsProviderOverride() async throws {
+        let fixture = try PullRequestAgentFixture(permission: .fullAccess)
+        defer { fixture.close() }
+        fixture.usesIssueCLI = true
+        let receivingID = UUID()
+        do {
+            let store = try WorkspaceStore(root: fixture.root)
+            var initial = try store.load()
+            var receiving = Project(id: receivingID, path: initial.projects[0].path, title: "Receiving")
+            receiving.setPermissionOverride(.supervised, for: .local)
+            initial.projects.append(receiving)
+            try store.save(initial)
+        }
+
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        XCTAssertEqual(worker.open?.toolPermission, .fullAccess)
+        let turn = try worker.start(in: model)
+        let id = try worker.invokeGitHub(IssueTool.create.rawValue,
+            arguments: ["title": "Needs approval in receiving project", "projectId": receivingID.uuidString],
+            thread: fixture.owner, prompt: turn)
+        try await until { model.pendingToolApproval?.requestID == id.uuidString || worker.result(id) != nil }
+        XCTAssertEqual(model.pendingToolApproval?.requestID, id.uuidString)
+        model.respond(to: id.uuidString, with: .decline)
+        try await until { worker.result(id) != nil }
+        XCTAssertNotNil(worker.result(id)?.error)
+        XCTAssertEqual(try fixture.issueActions("create"), 0)
+    }
+
     func testDelegatedIssueWriterRespectsItsOwnPermissionInAFullAccessProject() async throws {
         let fixture = try PullRequestAgentFixture(permission: .fullAccess)
         defer { fixture.close() }

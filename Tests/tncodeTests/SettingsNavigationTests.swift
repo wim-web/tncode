@@ -45,6 +45,24 @@ final class SettingsNavigationTests: XCTestCase {
         XCTAssertFalse(search.results(available: availability).contains { $0.page == .usage })
     }
 
+    func testPermissionSearchAndLinksTargetTheirSettings() throws {
+        var availability = SettingsSearchAvailability(hasProjectScope: false, usesCustomSearch: false)
+        var search = SettingsSearch()
+        search.query = "base permission"
+        XCTAssertEqual(search.results(available: availability).first?.anchor, .basePermission)
+        search.query = "permissions by provider"
+        XCTAssertFalse(search.results(available: availability).contains { $0.anchor == .projectPermissions })
+        availability.hasProjectScope = true
+        XCTAssertEqual(search.results(available: availability).first?.anchor, .projectPermissions)
+
+        let project = UUID()
+        let url = try XCTUnwrap(URL(string: "tncode://settings/threads?project=\(project)#project-permissions"))
+        let link = try XCTUnwrap(SettingsDeepLink(url: url))
+        XCTAssertEqual(link.page, .threads)
+        XCTAssertEqual(link.anchor, .projectPermissions)
+        XCTAssertEqual(link.projectID, project)
+    }
+
     func testResultSelectionWrapsAndNewQuerySelectsFirstMatch() {
         let availability = SettingsSearchAvailability(hasProjectScope: true, usesCustomSearch: true)
         var search = SettingsSearch()
