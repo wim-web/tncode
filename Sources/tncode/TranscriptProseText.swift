@@ -256,29 +256,12 @@ struct TranscriptProseText: NSViewRepresentable {
         // TextKit 1 from the start: a text view made with a frame alone starts on TextKit 2 and converts itself the
         // first time the selection asks for its layout manager.
         let view = View(usingTextLayoutManager: false)
+        view.prepareToShowText()
         // The view sets the container's width to the one it measures at.
-        view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = false
         view.textContainer?.heightTracksTextView = false
-        view.isEditable = false
-        view.isSelectable = true
-        view.drawsBackground = false
-        view.allowsUndo = false
         view.isHorizontallyResizable = false
         view.isVerticallyResizable = false
-        view.isContinuousSpellCheckingEnabled = false
-        view.isGrammarCheckingEnabled = false
-        view.isAutomaticSpellingCorrectionEnabled = false
-        view.isAutomaticLinkDetectionEnabled = false
-        view.isAutomaticTextReplacementEnabled = false
-        view.isAutomaticQuoteSubstitutionEnabled = false
-        view.isAutomaticDashSubstitutionEnabled = false
-        view.usesFindBar = false
-        view.usesFindPanel = false
-        view.usesRuler = false
-        view.importsGraphics = false
-        view.textContainerInset = .zero
-        view.linkTextAttributes = [:]
         return view
     }
 

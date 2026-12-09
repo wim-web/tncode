@@ -75,24 +75,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
             if reused.superview == nil { return reused }
         }
         let view = View()
-        view.isEditable = false
-        view.isSelectable = true
-        view.drawsBackground = false
-        view.allowsUndo = false
-        view.isContinuousSpellCheckingEnabled = false
-        view.isGrammarCheckingEnabled = false
-        view.isAutomaticSpellingCorrectionEnabled = false
-        view.isAutomaticLinkDetectionEnabled = false
-        view.isAutomaticTextReplacementEnabled = false
-        view.isAutomaticQuoteSubstitutionEnabled = false
-        view.isAutomaticDashSubstitutionEnabled = false
-        view.usesFindBar = false
-        view.usesFindPanel = false
-        view.usesRuler = false
-        view.importsGraphics = false
-        view.textContainerInset = .zero
-        view.textContainer?.lineFragmentPadding = 0
-        view.linkTextAttributes = [:]
+        view.prepareToShowText()
         return view
     }
 

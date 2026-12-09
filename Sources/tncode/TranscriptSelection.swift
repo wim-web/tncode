@@ -513,6 +513,28 @@ class TranscriptRunView: PullRequestLinkTextView {
         setPullRequestLinkTracking(hasPullRequest)
     }
 
+    /// Sets a new text view up to show text and edit nothing, flush with its edges.
+    func prepareToShowText() {
+        isEditable = false
+        isSelectable = true
+        drawsBackground = false
+        allowsUndo = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        usesFindBar = false
+        usesFindPanel = false
+        usesRuler = false
+        importsGraphics = false
+        textContainerInset = .zero
+        textContainer?.lineFragmentPadding = 0
+        linkTextAttributes = [:]
+    }
+
     func resetForReuse() {
         owner = nil
         start = TranscriptTextPosition(row: 0)

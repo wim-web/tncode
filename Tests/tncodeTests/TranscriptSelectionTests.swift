@@ -176,9 +176,10 @@ final class TranscriptSelectionTests: XCTestCase {
         XCTAssertGreaterThan(prose.frame.height, code.frame.height * 2)
         XCTAssertGreaterThan(code.frame.width, 0)
         XCTAssertEqual(code.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, T3Typography().codeNSFont)
-        let cells = runs.filter { ["A", "B", "C", "D"].contains($0.string) }
-        XCTAssertEqual(cells.count, 4)
-        XCTAssertTrue(cells.allSatisfy { $0.frame.width > 0 && $0.frame.width < 50 && $0.frame.height > 0 })
+        // The table is one run, as wide as its two short columns and as tall as its two rows.
+        let table = try XCTUnwrap(runs.first { $0.string == "A\tB\nC\tD" })
+        XCTAssertTrue(table.frame.width > 0 && table.frame.width < 100)
+        XCTAssertGreaterThan(table.frame.height, code.frame.height * 2)
     }
 
     func testMarkdownDisplaysImagePixelsBetweenReplyParagraphs() async throws {

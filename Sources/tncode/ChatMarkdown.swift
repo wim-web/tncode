@@ -315,8 +315,8 @@ struct ChatMarkdownView: View {
                 }
             }
         }
-        // No `.textSelection(.enabled)`: every block draws its text with SelectableTranscriptText or
-        // TranscriptProseText, and the first says why.
+        // No `.textSelection(.enabled)`: every block draws its text with SelectableTranscriptText,
+        // TranscriptProseText or TranscriptTableText, and the first says why.
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -547,32 +547,49 @@ private struct ChatMarkdownTable: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            if TranscriptTable.merges(header: header, rows: rows) {
+                TranscriptTableText(header: header, rows: rows, emphasis: emphasis)
+            } else {
+                ChatMarkdownTableGrid(header: header, rows: rows, palette: palette, emphasis: emphasis)
+            }
+        }
+    }
+}
+
+/// A table with a view for every cell, which a cell with an image needs. `TranscriptTableText` shows every other
+/// table as one text at the same places.
+struct ChatMarkdownTableGrid: View {
+    let header: [String]
+    let rows: [[String]]
+    let palette: T3Palette
+    let emphasis: Double
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            GridRow {
+                ForEach(Array(header.enumerated()), id: \.offset) { index, cell in
+                    ChatMarkdownInlineView(text: cell, color: palette.foreground.opacity(emphasis),
+                                           weight: .semibold, cell: index)
+                        .padding(.leading, index == 0 ? 0 : 12)
+                        .padding(.trailing, index == header.count - 1 ? 0 : 12)
+                        .padding(.vertical, 8.8)
+                }
+            }
+            separator
+            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
                 GridRow {
-                    ForEach(Array(header.enumerated()), id: \.offset) { index, cell in
+                    ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
                         ChatMarkdownInlineView(text: cell, color: palette.foreground.opacity(emphasis),
-                                               weight: .semibold, cell: index)
+                                               line: rowIndex + 1, cell: index)
                             .padding(.leading, index == 0 ? 0 : 12)
-                            .padding(.trailing, index == header.count - 1 ? 0 : 12)
-                            .padding(.vertical, 8.8)
+                            .padding(.trailing, index == row.count - 1 ? 0 : 12)
+                            .padding(.vertical, 7.2)
                     }
                 }
                 separator
-                ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
-                            ChatMarkdownInlineView(text: cell, color: palette.foreground.opacity(emphasis),
-                                                   line: rowIndex + 1, cell: index)
-                                .padding(.leading, index == 0 ? 0 : 12)
-                                .padding(.trailing, index == row.count - 1 ? 0 : 12)
-                                .padding(.vertical, 7.2)
-                        }
-                    }
-                    separator
-                }
             }
-            .foregroundStyle(palette.foreground.opacity(emphasis))
         }
+        .foregroundStyle(palette.foreground.opacity(emphasis))
     }
 
     private var separator: some View {
