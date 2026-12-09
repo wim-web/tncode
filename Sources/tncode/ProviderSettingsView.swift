@@ -594,6 +594,8 @@ private struct ProviderInstanceEditor: View {
                     }
                     .accessibilityIdentifier("provider-display-name")
                 }
+                SettingsDivider()
+                permissions
             } trailing: {
                 HStack(spacing: 8) {
                     if let family = provider.accountFamily {
@@ -628,6 +630,18 @@ private struct ProviderInstanceEditor: View {
             } else if !provider.isAgent {
                 removePiSection
             }
+        }
+    }
+
+    private var permissions: some View {
+        let modes = ToolPermission.offered(by: provider).map { ($0, $0.title) }
+        let title = String(localized: "Base permission")
+        return SettingsRow(title, description: "Used when this provider has no override in the project.") {
+            T3Select(title, selection: Binding(get: { model.workspace.basePermission(for: provider) }, set: { permission in
+                update { $0.toolPermission = permission }
+            }), options: modes, width: 224, verbatim: true, nativeAccessibility: false,
+                     optionIdentifier: { "base-permission-\($0.rawValue)" })
+            .settingsTarget(.basePermission, focus: settingsFocus)
         }
     }
 

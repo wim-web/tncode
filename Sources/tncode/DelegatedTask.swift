@@ -193,7 +193,7 @@ extension ToolPermission {
 }
 
 extension Conversation {
-    func toolPermission(in project: Project) -> ToolPermission {
-        automationRun?.context == nil ? project.toolPermission.limited(by: delegatedPermission ?? .fullAccess) : .supervised
+    var toolPermissionCeiling: ToolPermission {
+        automationRun?.context == nil ? delegatedPermission ?? .fullAccess : .supervised
     }
 }

@@ -34,6 +34,29 @@ final class ProviderSettingsTests: XCTestCase {
         XCTAssertNil(saved.providers)
     }
 
+    func testProviderPermissionsSaveIndependentlyAndResetToBuiltIns() throws {
+        let (model, root) = try makeModel(Workspace(model: .chatGPT, welcomeCompleted: true))
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = root.appendingPathComponent(WorkspaceStore.indexName)
+        func saved() throws -> Workspace {
+            try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: index))
+        }
+
+        try model.updateProviderPreferences(.codex) { $0.toolPermission = .auto }
+        try model.updateProviderPreferences(.opencode) { $0.toolPermission = .autoAcceptEdits }
+        try model.updateProviderPreferences(.piCodex) { $0.toolPermission = .supervised }
+        XCTAssertThrowsError(try model.updateProviderPreferences(.opencode) { $0.toolPermission = .auto })
+        let workspace = try saved()
+        XCTAssertEqual(workspace.preferences(for: .codex).toolPermission, .auto)
+        XCTAssertEqual(workspace.preferences(for: .opencode).toolPermission, .autoAcceptEdits)
+        XCTAssertEqual(workspace.preferences(for: .piCodex).toolPermission, .supervised)
+        XCTAssertNil(workspace.preferences(for: .claude).toolPermission)
+
+        try model.updateProviderPreferences(.codex) { $0 = $0.withoutCustomizations }
+        try model.updateProviderPreferences(.piCodex) { $0.toolPermission = nil }
+        XCTAssertEqual(try saved().providers, [Provider.opencode.rawValue: .init(toolPermission: .autoAcceptEdits)])
+    }
+
     func testCustomModelsJoinThePickerAndDisabledInstancesLeaveIt() throws {
         let (model, root) = try makeModel(Workspace(model: .chatGPT, welcomeCompleted: true))
         defer { try? FileManager.default.removeItem(at: root) }
@@ -276,50 +299,78 @@ final class ProviderSettingsTests: XCTestCase {
         XCTAssertEqual(model.providerStatus(.piCodex).key, .warning)
     }
 
-    func testDefaultToolPermissionAppliesToNewProjectsOnly() throws {
-        let existing = Project(id: UUID(), path: "/tmp", title: "Existing")
-        let (model, root) = try makeModel(Workspace(projects: [existing], model: .chatGPT, welcomeCompleted: true))
+    func testProjectPermissionsAreKeyedByNamedClaudeAndPiInstances() throws {
+        let project = Project(id: UUID(), path: "/tmp", title: "Project")
+        let named = Provider.claudeAccount(UUID())
+        let pi = try XCTUnwrap(Provider.piSignIn("kimi-coding"))
+        var workspace = Workspace(projects: [project], model: .chatGPT, welcomeCompleted: true,
+                                  providers: [named.rawValue: .init(enabled: true, displayName: "Team Claude", homePath: "/tmp/claude")])
+        workspace.piProviders = [pi.rawValue]
+        let (model, root) = try makeModel(workspace)
         defer { try? FileManager.default.removeItem(at: root) }
-        try model.updateDefaultToolPermission(.supervised)
-        XCTAssertEqual(model.workspace.defaultToolPermission, .supervised)
-        XCTAssertEqual(model.workspace.projects.first?.toolPermission, .fullAccess)
-        try model.updateToolPermission(.autoAcceptEdits, forProject: existing.id)
-        XCTAssertEqual(model.workspace.projects.first?.toolPermission, .autoAcceptEdits)
-        try model.updateDefaultToolPermission(.fullAccess)
-        XCTAssertNil(model.workspace.defaultToolPermission)
+        XCTAssertTrue(model.instanceOrder.contains(named))
+        XCTAssertTrue(model.instanceOrder.contains(pi))
+        try model.updateToolPermission(.supervised, for: named, inProject: project.id)
+        try model.updateToolPermission(.autoAcceptEdits, for: pi, inProject: project.id)
+        XCTAssertThrowsError(try model.updateToolPermission(.auto, for: pi, inProject: project.id))
+        let saved = try JSONDecoder().decode(Workspace.self,
+            from: Data(contentsOf: root.appendingPathComponent(WorkspaceStore.indexName)))
+        XCTAssertEqual(saved.projects[0].toolPermissions, [named.rawValue: .supervised, pi.rawValue: .autoAcceptEdits])
+        XCTAssertEqual(saved.resolvePermission(for: .claude, in: saved.projects[0]), .init(mode: .auto, source: .provider))
+        XCTAssertEqual(saved.resolvePermission(for: named, in: saved.projects[0]), .init(mode: .supervised, source: .project))
+        XCTAssertEqual(saved.resolvePermission(for: pi, in: saved.projects[0]), .init(mode: .autoAcceptEdits, source: .project))
     }
 
-    /// Read files and Shell and edits load as Full access, and Supervised stays Supervised.
-    func testEarlierPermissionsLoadAsT3CodeModes() throws {
-        func load(defaultPermission: String) throws -> Workspace {
-            try JSONDecoder().decode(Workspace.self, from: Data("""
-            {"model": {}, "defaultToolPermission": "\(defaultPermission)", "projects": [
-              {"id": "\(UUID())", "path": "/a", "title": "Read files", "allowEdits": false, "conversations": []},
-              {"id": "\(UUID())", "path": "/b", "title": "Shell and edits", "allowEdits": true, "conversations": []},
-              {"id": "\(UUID())", "path": "/c", "title": "Supervised", "allowEdits": false, "supervisedTools": true,
-               "conversations": []}
-            ]}
-            """.utf8))
-        }
-        var workspace = try load(defaultPermission: "shellAndEdits")
-        XCTAssertEqual(workspace.projects.map(\.toolPermission), [.fullAccess, .fullAccess, .supervised])
-        XCTAssertEqual(workspace.defaultToolPermission, .fullAccess)
-        XCTAssertEqual(try load(defaultPermission: "supervised").defaultToolPermission, .supervised)
+    func testLegacyProjectPermissionsMigrateOnLoadAndWhenRestoringTheBackup() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "permissions-migration-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try WorkspaceStore(root: root)
+        let index = root.appendingPathComponent(WorkspaceStore.indexName)
+        let legacy = Data("""
+        {"model": {}, "defaultToolPermission": "supervised", "providers": {"codex": {"toolPermission": "auto"}},
+         "projects": [
+           {"id": "\(UUID())", "path": "/a", "title": "Implicit", "allowEdits": false, "conversations": []},
+           {"id": "\(UUID())", "path": "/b", "title": "Full", "permission": "shellAndEdits", "conversations": []},
+           {"id": "\(UUID())", "path": "/c", "title": "Supervised", "supervisedTools": true, "conversations": []}
+         ]}
+        """.utf8)
+        try legacy.write(to: index, options: .atomic)
 
-        // Earlier builds still open the workspace, reading Full access as Shell and edits and the rest as Supervised.
-        func saved(_ permission: ToolPermission) throws -> [String: Any] {
-            workspace.projects[0].toolPermission = permission
-            let project = try JSONEncoder().encode(workspace.projects[0])
-            return try XCTUnwrap(JSONSerialization.jsonObject(with: project) as? [String: Any])
+        func assertMigrated(_ workspace: Workspace) {
+            let projects = workspace.projects
+            XCTAssertNil(workspace.defaultToolPermission)
+            XCTAssertEqual(workspace.basePermission(for: .opencode), .supervised)
+            XCTAssertEqual(workspace.basePermission(for: .codex), .auto)
+            XCTAssertNil(projects[0].toolPermissions)
+            XCTAssertEqual(projects[1].permissionOverride(for: .opencode), .fullAccess)
+            XCTAssertEqual(projects[2].permissionOverride(for: .opencode), .supervised)
+            XCTAssertTrue(projects.allSatisfy { $0.permissionOverride(for: .codex) == nil })
+            XCTAssertTrue(projects.allSatisfy { $0.permission == nil && $0.supervisedTools == nil })
         }
-        let edits = try saved(.autoAcceptEdits)
-        XCTAssertEqual(edits["permission"] as? String, "autoAcceptEdits")
-        XCTAssertEqual(edits["allowEdits"] as? Bool, false)
-        XCTAssertEqual(edits["supervisedTools"] as? Bool, true)
-        let full = try saved(.fullAccess)
-        XCTAssertEqual(full["permission"] as? String, "fullAccess")
-        XCTAssertEqual(full["allowEdits"] as? Bool, true)
-        XCTAssertNil(full["supervisedTools"])
+
+        var migrated = try store.load()
+        assertMigrated(migrated)
+        XCTAssertEqual(try Data(contentsOf: index), legacy, "Opening the workspace defers writing until the next save.")
+        migrated.projects[1].setPermissionOverride(nil, for: .opencode)
+        try store.save(migrated)
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.resolvePermission(for: .opencode, in: reloaded.projects[1]),
+                       .init(mode: .supervised, source: .provider))
+
+        try Data("invalid".utf8).write(to: index, options: .atomic)
+        assertMigrated(try store.load(restoringPrevious: true))
+    }
+
+    func testLegacyFullAccessMatchingTheBaseFollowsLaterBaseChanges() throws {
+        var project = Project(id: UUID(), path: "/tmp", title: "Project")
+        project.permission = .fullAccess
+        let (model, root) = try makeModel(Workspace(projects: [project]))
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertNil(model.projects[0].permissionOverride(for: .opencode))
+        XCTAssertEqual(model.projects[0].permissionOverride(for: .codex), .fullAccess)
+        try model.updateProviderPreferences(.opencode) { $0.toolPermission = .supervised }
+        XCTAssertEqual(model.workspace.resolvePermission(for: .opencode, in: model.projects[0]),
+                       .init(mode: .supervised, source: .provider))
     }
 
     func testCheckedTimeReadsLikeT3Code() {

@@ -5518,26 +5518,30 @@ struct WorkspaceView: View {
             }
             if !compact { branchButton }
             if showsPermissions && model.effectiveModel.supportsTools {
-                // A mode the thread's provider lacks shows, and runs, as Supervised (Pi has no Auto).
                 let provider = model.effectiveModel.provider
-                let permission = thread.toolPermission(in: project).compatible(with: provider)
-                Button { showingPermissions.toggle() } label: {
+                let permission = model.composerPermission
+                let delegated = permission.source == .delegated
+                Button {
+                    if delegated { showingPermissions.toggle() }
+                    else { model.openComposerPermissionSettings() }
+                } label: {
                     HStack(spacing: 6) {
-                        LucideIcon(permission.t3Glyph, size: 12)
-                        Text(verbatim: permission.title).lineLimit(1)
+                        LucideIcon(permission.mode.t3Glyph, size: 12)
+                        Text(verbatim: permission.label).lineLimit(1)
                     }
                     .t3Font(size: 12)
                 }
                 .buttonStyle(T3ChipButtonStyle(height: 24, horizontalPadding: 7, foreground: stripForeground,
                                                active: showingPermissions))
-                .help(Text("Permissions: \(permission.title). \(permission.summary)"))
-                .accessibilityLabel(Text("Permissions: \(permission.title)"))
-                .disabled(model.operationsInProgress || thread.automationRun?.context != nil)
+                .help(Text("Permissions: \(permission.label). \(permission.mode.summary)"))
+                .accessibilityLabel(Text("Permissions: \(permission.label)"))
+                .disabled(permission.source == .automation || (delegated && model.operationsInProgress))
                 .accessibilityIdentifier("tool-permissions")
                 // ComposerContextPermissions: a menu popup above the trigger, at its trailing edge.
                 .t3Popup(isPresented: $showingPermissions, placement: T3PopupPlacement(side: .top, align: .end)) {
-                    ComposerPermissionsPopover(selection: permission, modes: model.offeredThreadPermissions(by: provider)) {
-                        model.setToolPermission($0)
+                    ComposerPermissionsPopover(selection: permission.mode, title: permission.source.title,
+                                                modes: model.offeredThreadPermissions(by: provider)) {
+                        model.setDelegatedPermission($0)
                         showingPermissions = false
                     }
                     .padding(4)
@@ -5840,13 +5844,14 @@ struct WorkspaceView: View {
             Color.clear.contentShape(Rectangle())
                 .onTapGesture { closeComposerModelPicker() }
                 .accessibilityHidden(true)
+            let permission = model.composerPermission
             ComposerModelPicker(
                 providers: picker.providers, favorites: model.favoriteModels, current: current,
                 currentName: model.effectiveModelName, effort: model.effort(for: current),
                 options: model.modelOptions(for: current), disabled: !model.canChooseComposerModel,
-                permission: current.supportsTools ? model.currentThreadPermission.compatible(with: current.provider) : nil,
-                permissionModes: model.offeredThreadPermissions(by: current.provider),
-                permissionDisabled: model.operationsInProgress || model.conversation?.automationRun?.context != nil,
+                permission: current.supportsTools ? permission : nil,
+                delegatedPermissionModes: permission.source == .delegated ? model.offeredThreadPermissions(by: current.provider) : [],
+                permissionDisabled: permission.source == .automation || (permission.source == .delegated && model.operationsInProgress),
                 choose: { option in
                     if model.chooseComposerModel(option, in: picker.scope) { refreshComposerModelPicker() }
                 }, chooseLevel: { level in
@@ -5854,8 +5859,11 @@ struct WorkspaceView: View {
                 }, chooseOption: { id, value in
                     if model.chooseComposerModelOption(id, value, in: picker.scope) { refreshComposerModelPicker() }
                 }, toggleFavorite: { model.toggleFavoriteModel($0) },
-                setPermission: { model.setToolPermission($0) },
-                openSetup: { provider in
+                setDelegatedPermission: { model.setDelegatedPermission($0) },
+                openPermissionSettings: {
+                    composerModelPicker = nil
+                    model.openComposerPermissionSettings()
+                }, openSetup: { provider in
                     composerModelPicker = nil
                     model.openSettings(.model, provider: provider)
                 }, close: closeComposerModelPicker)

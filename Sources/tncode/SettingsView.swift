@@ -704,6 +704,7 @@ private struct SettingsTarget: ViewModifier {
     @Environment(\.settingsDestination) private var destination
     let anchor: SettingsAnchor
     let focus: FocusState<SettingsFocus?>.Binding
+    let identifier: String?
 
     func body(content: Content) -> some View {
         content
@@ -711,7 +712,7 @@ private struct SettingsTarget: ViewModifier {
             .background {
                 if destination?.anchor == anchor { SettingsHitRing().accessibilityHidden(true) }
             }
-            .accessibilityIdentifier(anchor.rawValue)
+            .accessibilityIdentifier(identifier ?? anchor.rawValue)
             .id(anchor)
             .task(id: destination?.anchor == anchor ? destination : nil) {
                 guard destination?.anchor == anchor else { return }
@@ -723,8 +724,9 @@ private struct SettingsTarget: ViewModifier {
 }
 
 extension View {
-    func settingsTarget(_ anchor: SettingsAnchor, focus: FocusState<SettingsFocus?>.Binding) -> some View {
-        modifier(SettingsTarget(anchor: anchor, focus: focus))
+    func settingsTarget(_ anchor: SettingsAnchor, focus: FocusState<SettingsFocus?>.Binding,
+                        identifier: String? = nil) -> some View {
+        modifier(SettingsTarget(anchor: anchor, focus: focus, identifier: identifier))
     }
 }
 

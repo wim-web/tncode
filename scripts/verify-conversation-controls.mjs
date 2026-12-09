@@ -40,6 +40,7 @@ export async function verifyConversationControls(driver, { root, app, credential
     const phrase = "選択👩🏽‍💻";
     const draft = "Keep this draft. " + phrase;
     writeFileSync(join(root, "workspace.json"), JSON.stringify({ selectedProject: projectID, welcomeCompleted: true,
+      providers: { local: { toolPermission: "fullAccess" } },
       projects: [{ id: projectID, path: project, title: "Find and questions", allowEdits: false,
         selectedConversation: findThread, conversations: [
           { id: findThread, title: "Find fixture", archived: false, isDraft: false, composerText: draft },
@@ -121,8 +122,11 @@ export async function verifyConversationControls(driver, { root, app, credential
     press("thread-row-" + questionThread);
     await until(() => is("composer", "Question fixture draft."), "separate question thread");
     press("tool-permissions");
-    await until(() => visible("tool-mode-supervised"), "Supervised permission");
-    press("tool-mode-supervised");
+    await until(() => visible("provider-permissions"), "provider base permission in Settings");
+    press("provider-permissions");
+    await until(() => visible("base-permission-supervised"), "Supervised base permission");
+    press("base-permission-supervised");
+    pressChangingUI("settings-close");
     await until(() => visible("tool-permissions").includes("Supervised"), "questions and individually approved writes");
     const gate = join(root, "hold-first-question");
     writeFileSync(gate, "", { flag: "wx" });

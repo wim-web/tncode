@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// T3 Code's permission modes, in its order. Full access is the default.
+/// T3 Code's permission modes in order from most to least restrictive.
 enum ToolPermission: String, CaseIterable, Codable {
     case supervised, autoAcceptEdits, auto, fullAccess
 
@@ -21,15 +21,20 @@ enum ToolPermission: String, CaseIterable, Codable {
         switch self {
         case .supervised: String(localized: "Supervised")
         case .autoAcceptEdits: String(localized: "Auto-accept edits")
-        case .auto: String(localized: "Auto")
+        case .auto: String(localized: "Automatic review")
         case .fullAccess: String(localized: "Full access")
         }
     }
 
-    /// The modes a provider offers, as T3 Code's `supportedRuntimeModes`: Pi has no automatic review, so it offers
-    /// no Auto. Codex, Claude and GitHub Copilot offer every mode.
     static func offered(by provider: Provider) -> [ToolPermission] {
-        provider.isAgent ? allCases : [.supervised, .autoAcceptEdits, .fullAccess]
+        if provider.isCodex || provider.isClaude || provider == .copilot { return allCases }
+        return [.supervised, .autoAcceptEdits, .fullAccess]
+    }
+
+    static func builtIn(for provider: Provider) -> ToolPermission {
+        if provider == .opencode { return .fullAccess }
+        if provider.isAgent { return .auto }
+        return .supervised
     }
 
     /// The mode a thread really runs in on `provider`, as T3 Code's `resolveCompatibleRuntimeMode`: a mode the
@@ -38,6 +43,26 @@ enum ToolPermission: String, CaseIterable, Codable {
         let modes = Self.offered(by: provider)
         return modes.contains(self) ? self : modes[0]
     }
+}
+
+struct ToolPermissionResolution: Equatable {
+    enum Source: Equatable {
+        case provider, project, delegated, automation
+
+        var title: String {
+            switch self {
+            case .provider: String(localized: "Provider settings")
+            case .project: String(localized: "Project settings")
+            case .delegated: String(localized: "Delegated thread")
+            case .automation: String(localized: "Scheduled task")
+            }
+        }
+    }
+
+    let mode: ToolPermission
+    let source: Source
+
+    var label: String { "\(mode.title) · \(source.title)" }
 }
 
 struct ToolApproval: Decodable {

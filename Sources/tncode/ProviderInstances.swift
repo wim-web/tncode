@@ -67,6 +67,7 @@ struct ProviderPreferences: Codable, Equatable {
     var enabled: Bool?
     var displayName: String?
     var accentColor: String?
+    var toolPermission: ToolPermission?
     var hiddenModels: [String]?
     /// Order of shown and hidden models after the Move up/down buttons. Favorites live in
     /// `Workspace.favoriteModels`, shared with the composer's model picker, and keep the order they were starred.

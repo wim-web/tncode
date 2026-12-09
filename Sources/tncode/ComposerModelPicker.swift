@@ -20,15 +20,15 @@ struct ComposerModelPicker: View {
     /// The current model's options besides its effort.
     let options: ModelOptions
     let disabled: Bool
-    let permission: ToolPermission?
-    /// The modes the provider offers; Pi has no Auto.
-    let permissionModes: [ToolPermission]
+    let permission: ToolPermissionResolution?
+    let delegatedPermissionModes: [ToolPermission]
     let permissionDisabled: Bool
     let choose: (ComposerModelOption) -> Void
     let chooseLevel: (ModelSettings.ThinkingLevel) -> Void
     let chooseOption: (String, ModelOptionValue) -> Void
     let toggleFavorite: (ModelSettings.Identity) -> Void
-    let setPermission: (ToolPermission) -> Void
+    let setDelegatedPermission: (ToolPermission) -> Void
+    let openPermissionSettings: () -> Void
     let openSetup: (Provider) -> Void
     let close: () -> Void
 
@@ -50,13 +50,14 @@ struct ComposerModelPicker: View {
 
     init(providers: [ComposerModelProvider], favorites: Set<ModelSettings.Identity>, current: ModelSettings,
          currentName: String, effort: ModelEffort, options: ModelOptions = .none, disabled: Bool,
-         permission: ToolPermission?, permissionModes: [ToolPermission] = ToolPermission.allCases,
-         permissionDisabled: Bool,
+         permission: ToolPermissionResolution? = nil, delegatedPermissionModes: [ToolPermission] = [],
+         permissionDisabled: Bool = false,
          choose: @escaping (ComposerModelOption) -> Void,
          chooseLevel: @escaping (ModelSettings.ThinkingLevel) -> Void,
          chooseOption: @escaping (String, ModelOptionValue) -> Void = { _, _ in },
          toggleFavorite: @escaping (ModelSettings.Identity) -> Void,
-         setPermission: @escaping (ToolPermission) -> Void,
+         setDelegatedPermission: @escaping (ToolPermission) -> Void = { _ in },
+         openPermissionSettings: @escaping () -> Void = {},
          openSetup: @escaping (Provider) -> Void, close: @escaping () -> Void) {
         self.providers = providers
         self.favorites = favorites
@@ -66,13 +67,14 @@ struct ComposerModelPicker: View {
         self.options = options
         self.disabled = disabled
         self.permission = permission
-        self.permissionModes = permissionModes
+        self.delegatedPermissionModes = delegatedPermissionModes
         self.permissionDisabled = permissionDisabled
         self.choose = choose
         self.chooseLevel = chooseLevel
         self.chooseOption = chooseOption
         self.toggleFavorite = toggleFavorite
-        self.setPermission = setPermission
+        self.setDelegatedPermission = setDelegatedPermission
+        self.openPermissionSettings = openPermissionSettings
         self.openSetup = openSetup
         self.close = close
         // An account that still needs setup opens on its own provider.
@@ -615,37 +617,52 @@ struct ComposerModelPicker: View {
             if let ultracode = options.ultracode { ultracodeToggle(ultracode) }
             Spacer(minLength: 0)
             if let permission {
-                T3MenuButton(placement: T3PopupPlacement(side: .top, align: .end), items: {
-                    permissionModes.map { option in
-                        .radio(option.title, verbatim: true, icon: .lucide(option.t3Glyph), selected: option == permission,
-                               check: true, identifier: "composer-model-permission-\(option.rawValue)") {
-                            setPermission(option)
-                        }
-                    }
-                }) { open in
-                    HStack(spacing: 6) {
-                        LucideIcon(permission.t3Glyph, size: 14)
-                        Text(localized: permission.title)
-                        LucideIcon(.chevronUp, size: 12)
-                    }
-                    .t3Font(size: 12)
-                    .foregroundStyle(open ? palette.foreground : palette.mutedForeground)
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .background(open ? palette.accentFill : .clear, in: RoundedRectangle(cornerRadius: 6))
-                    .contentShape(RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .disabled(permissionDisabled)
-                .accessibilityLabel(Text("Permissions: \(permission.title)"))
-                .accessibilityIdentifier("composer-model-permissions")
+                permissionControl(permission)
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .disabled(permissionDisabled)
+                    .accessibilityLabel(Text("Permissions: \(permission.label)"))
+                    .accessibilityIdentifier("composer-model-permissions")
             }
         }
         .padding(.horizontal, 12)
         .frame(height: Self.footerHeight)
         .background(palette.muted.opacity(0.4))
         .overlay(alignment: .top) { divider(vertical: false) }
+    }
+
+    @ViewBuilder
+    private func permissionControl(_ permission: ToolPermissionResolution) -> some View {
+        if permission.source == .delegated {
+            T3MenuButton(placement: T3PopupPlacement(side: .top, align: .end), items: {
+                [.label(permission.source.title)] + delegatedPermissionModes.map { mode in
+                    .radio(mode.title, verbatim: true, icon: .lucide(mode.t3Glyph), selected: mode == permission.mode,
+                           check: true, identifier: "composer-model-permission-\(mode.rawValue)") {
+                        setDelegatedPermission(mode)
+                    }
+                }
+            }) { open in
+                permissionLabel(permission, open: open)
+            }
+        } else {
+            Button(action: openPermissionSettings) {
+                permissionLabel(permission, open: false)
+            }
+        }
+    }
+
+    private func permissionLabel(_ permission: ToolPermissionResolution, open: Bool) -> some View {
+        HStack(spacing: 6) {
+            LucideIcon(permission.mode.t3Glyph, size: 14)
+            Text(verbatim: permission.label)
+            if permission.source == .delegated { LucideIcon(.chevronUp, size: 12) }
+        }
+        .t3Font(size: 12)
+        .foregroundStyle(open ? palette.foreground : palette.mutedForeground)
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(open ? palette.accentFill : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(RoundedRectangle(cornerRadius: 6))
     }
 
     /// T3 Code's speed radio group: Standard and the model's faster tiers, each described in its tooltip.
