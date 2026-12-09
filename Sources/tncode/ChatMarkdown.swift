@@ -448,7 +448,7 @@ private struct ChatMarkdownBlockView: View, Equatable {
 
     /// 14/22.75: CSS half-leading appears above the first and below the last line.
     private func inline(_ text: String, line: Int = 0, cell: Int = 0) -> some View {
-        let spacing = T3Type.bodyLineSpacing * typography.scale
+        let spacing = typography.bodyLineSpacing
         return ChatMarkdownInlineView(text: text, color: palette.foreground.opacity(emphasis),
                                      spacing: spacing, line: line, cell: cell)
             .padding(.vertical, spacing / 2)

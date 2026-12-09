@@ -141,6 +141,29 @@ struct T3Typography: Equatable {
         return .system(size: size, weight: weight, design: design)
     }
 
+    // MARK: Line box
+
+    /// The space TextKit leaves under each line of body text, so that a line takes T3 Code's `leading-relaxed`
+    /// box (22.75px at the 16px root) in any family. CSS sets the box from the font size alone; TextKit adds
+    /// its spacing to the family's own line height, which is 17pt for SF Pro at 14pt and 22pt for HackGen35 at
+    /// 14.875pt. A family taller than the box keeps its own height.
+    var bodyLineSpacing: CGFloat {
+        max(0, T3Type.bodyLineHeight * scale - Self.textKitLineHeight(of: interfaceNSFont(size: T3Type.body)))
+    }
+
+    private static var lineHeights: [String: CGFloat] = [:]
+
+    /// The height TextKit gives a line set in `font` alone.
+    static func textKitLineHeight(of font: NSFont) -> CGFloat {
+        let key = "\(font.fontName)\u{0}\(font.pointSize)"
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let cached = lineHeights[key] { return cached }
+        let height = NSLayoutManager().defaultLineHeight(for: font)
+        lineHeights[key] = height
+        return height
+    }
+
     private static let cacheLock = NSLock()
     private static var cache: [String: NSFont?] = [:]
 
