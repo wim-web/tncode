@@ -201,6 +201,10 @@ struct SettingsRow<Control: View, Detail: View>: View {
     @Environment(\.t3Themes) private var t3Themes
     /// Below 512pt the control drops under the text, like T3 Code's `@min-[32rem]/settings-row` grid.
     @State private var stacked = false
+    /// Settings the row's fields stored while it was shown (`settingsSaved`), and the fields' latest count.
+    /// A field that goes away and comes back counts from zero again.
+    @State private var saves = 0
+    @State private var reportedSaves = 0
 
     init(_ title: String, description: String? = nil, descriptionID: String? = nil, status: String? = nil,
          statusID: String? = nil, reset: SettingsResetButton? = nil, nested: Bool = false,
@@ -229,6 +233,7 @@ struct SettingsRow<Control: View, Detail: View>: View {
                             .foregroundStyle(palette.foreground)
                         // The reset slot keeps its 20×20 space even when empty, as in T3 Code.
                         ZStack { if let reset { reset } }.frame(width: 20, height: 20)
+                        if saves > 0 { SettingsSavedLabel(saves: saves) }
                     }
                     .frame(minHeight: 20)
                     if let description {
@@ -255,6 +260,12 @@ struct SettingsRow<Control: View, Detail: View>: View {
             }
             detail
         }
+        .onPreferenceChange(SettingsSavedKey.self) { count in
+            if count > reportedSaves { saves += 1 }
+            reportedSaves = count
+        }
+        // A row nested in this row's detail shows its own saves; the rows around this one do not repeat them.
+        .transformPreference(SettingsSavedKey.self) { $0 = 0 }
         .padding(.horizontal, nested ? 0 : 16)
         .padding(.vertical, nested ? 8 : 12)
         .onGeometryChange(for: Bool.self) { $0.size.width < 512 } action: { stacked = $0 }
@@ -332,16 +343,17 @@ struct T3FieldChrome: ViewModifier {
     }
 }
 
-/// T3 Code text input. Use `T3TextField` when the focus ring matters; this style keeps existing TextFields.
+/// T3 Code text input. Pass `focused` from the field's focus state to draw the focus ring while it is edited.
 struct T3TextFieldStyle: TextFieldStyle {
     var height: CGFloat = 28
+    var focused = false
 
     // swiftlint:disable:next identifier_name
     func _body(configuration: TextField<Self._Label>) -> some View {
         configuration
             .textFieldStyle(.plain)
             .t3Font(size: 14)
-            .modifier(T3FieldChrome(height: height))
+            .modifier(T3FieldChrome(height: height, focused: focused))
     }
 }
 
