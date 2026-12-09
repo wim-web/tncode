@@ -235,8 +235,10 @@ struct TncodeApp: App {
 final class WorkspaceApplicationDelegate: NSObject, NSApplicationDelegate {
     weak var model: WorkspaceModel?
     @Published private(set) var finishedLaunching = false
+    private var hangMonitor: HangMonitor?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let model { hangMonitor = HangMonitor(root: model.root) }
         // SwiftUI can present the window before routing the URL that launched it.
         finishedLaunching = true
         model?.appUpdater.start()
@@ -259,6 +261,7 @@ final class WorkspaceApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hangMonitor?.stop()
         model?.terminate()
         // Last, once the workers are stopped: the helper waits for this process to exit before it swaps the app.
         model?.appUpdater.launchPendingInstall()
