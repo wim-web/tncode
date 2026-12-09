@@ -528,6 +528,26 @@ struct SettingsPickerTriggerStyle: ButtonStyle {
     }
 }
 
+/// A settings field's unsaved edit, kept apart from the stored value the field starts from.
+struct SettingsFieldDraft: Equatable {
+    private(set) var text: String?
+
+    func shown(over value: String) -> String { text ?? value }
+
+    /// Text the field reports. A report of what the field already shows is not an edit: the field writes its text
+    /// back when editing ends, and right after a save that is still the value from before it. Taking it as an edit
+    /// would show the old value again and store it the next time the field saves.
+    mutating func edit(_ new: String, over value: String) {
+        if new != shown(over: value) { text = new }
+    }
+
+    /// Ends the edit: the text to store, or nil when it leaves `value` as it is.
+    mutating func finish(over value: String) -> String? {
+        defer { text = nil }
+        return text == value ? nil : text
+    }
+}
+
 /// Text input that saves on Return or when focus leaves, like T3 Code's DraftInput. In Settings a click outside it
 /// ends the edit (`SettingsClickOutsideEndsEditing`), and its row shows "Saved" once the stored value changes.
 /// `secure` hides what is typed, like T3 Code's SecretInput.
@@ -540,7 +560,7 @@ struct SettingsDraftField: View {
     /// Settings search lands on this field.
     var target: (anchor: SettingsAnchor, focus: FocusState<SettingsFocus?>.Binding)?
     let commit: (String) -> Void
-    @State private var draft: String?
+    @State private var draft = SettingsFieldDraft()
     @FocusState private var focused: Bool
 
     init(_ title: String, value: String, placeholder: String = "", width: CGFloat = 224, secure: Bool = false,
@@ -556,7 +576,7 @@ struct SettingsDraftField: View {
     }
 
     var body: some View {
-        let text = Binding(get: { draft ?? value }, set: { draft = $0 })
+        let text = Binding(get: { draft.shown(over: value) }, set: { draft.edit($0, over: value) })
         let prompt = placeholder.isEmpty ? nil : Text(verbatim: placeholder)
         Group {
             if secure {
@@ -579,9 +599,7 @@ struct SettingsDraftField: View {
     }
 
     private func save() {
-        guard let draft else { return }
-        self.draft = nil
-        if draft != value { commit(draft) }
+        if let text = draft.finish(over: value) { commit(text) }
     }
 }
 
