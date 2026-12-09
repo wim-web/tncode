@@ -306,7 +306,7 @@ export async function status({ runtime = {}, cwd } = {}) {
     const { rpc } = connection;
     const account = await rpc.call("account/read", { refreshToken: false }, { timeoutMs: remaining() });
     const known = version(connection);
-    const installed = { installed: true, ...(known && { version: known }) };
+    const installed = { installed: true, ...(known && { version: known }), executablePath: found.path };
     if (!account?.account && account?.requiresOpenaiAuth) {
       const home = runtime.home && expandHome(runtime.home, env);
       const login = home ? `\`codex login\` with CODEX_HOME set to ${JSON.stringify(home)}` : "`codex login`";

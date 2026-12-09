@@ -3941,18 +3941,31 @@ final class WorkspaceModel: ObservableObject {
     /// When Settings → Providers last refreshed provider status.
     @Published private(set) var providersCheckedAt: Date?
 
-    func addClaudeAccount(name: String, homePath: String) throws -> Provider {
+    /// Adds an account beside Claude's or Codex's own (`family`), with the home folder its sign-in and settings
+    /// live in: the folder given, else a new one under tncode's own. Codex refuses a CODEX_HOME that does not
+    /// exist, so its folder is made here.
+    func addAccount(of family: Provider, name: String, homePath: String) throws -> Provider {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let home = homePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { throw WorkspaceError("Enter a name for this Claude account.") }
+        guard !name.isEmpty else {
+            throw WorkspaceError(String(localized: "Enter a name for this \(family.label) account."))
+        }
         guard home.isEmpty || home.hasPrefix("/") || home.hasPrefix("~/") else {
-            throw WorkspaceError("Enter an absolute Claude config directory or a path starting with ~/.")
+            throw WorkspaceError(String(localized: "Enter an absolute \(family.label) config directory or a path starting with ~/."))
         }
         let id = UUID()
-        let defaultHome = root.appending(path: "claude-accounts").appending(path: id.uuidString.lowercased()).path
-        let path = claudeAccountHome(home.isEmpty ? defaultHome : home)
-        try checkClaudeHome(path, for: nil)
-        let provider = Provider.claudeAccount(id)
+        let defaultHome = root.appending(path: family == .codex ? "codex-accounts" : "claude-accounts")
+            .appending(path: id.uuidString.lowercased()).path
+        let path = accountHome(home.isEmpty ? defaultHome : home)
+        try checkAccountHome(path, of: family, for: nil)
+        if family == .codex {
+            do {
+                try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            } catch {
+                throw WorkspaceError(String(localized: "The \(family.label) config directory could not be created."))
+            }
+        }
+        let provider = Provider.account(of: family, id)
         var updated = workspace
         var preferences = updated.providers ?? [:]
         preferences[provider.rawValue] = ProviderPreferences(displayName: name, homePath: path)
@@ -3962,18 +3975,18 @@ final class WorkspaceModel: ObservableObject {
         return provider
     }
 
-    private func claudeAccountHome(_ path: String) -> String {
+    private func accountHome(_ path: String) -> String {
         let expanded = (path as NSString).expandingTildeInPath
         let url = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded)
             : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(expanded)
         return url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
-    func claudeSignInCommand(for provider: Provider) -> String? {
-        guard provider.isNamedClaudeAccount, let home = workspace.preferences(for: provider).homePath,
-              let status = agentStatuses[provider], let executable = status.executablePath, executable.hasPrefix("/"),
-              let unset = status.signInUnsetEnv,
-              unset.allSatisfy({ $0.range(of: #"\A[A-Z_][A-Z_0-9]*\z"#, options: .regularExpression) != nil })
+    /// The Terminal command that signs an added account in: the agent's own sign-in, run with the account's home
+    /// folder. Claude's also drops the variables that would sign it in some other way.
+    func accountSignInCommand(for provider: Provider) -> String? {
+        guard provider.isNamedAccount, let home = workspace.preferences(for: provider).homePath,
+              let status = agentStatuses[provider], let executable = status.executablePath, executable.hasPrefix("/")
         else { return nil }
         func quote(_ value: String) -> String {
             let escaped = value.map { character in
@@ -3985,23 +3998,30 @@ final class WorkspaceModel: ObservableObject {
             }.joined()
             return "'" + escaped + "'"
         }
+        if provider.isCodex {
+            return ["/usr/bin/env", quote("CODEX_HOME=" + home), quote(executable), "login"].joined(separator: " ")
+        }
+        guard let unset = status.signInUnsetEnv,
+              unset.allSatisfy({ $0.range(of: #"\A[A-Z_][A-Z_0-9]*\z"#, options: .regularExpression) != nil })
+        else { return nil }
         let environment = unset.flatMap { ["-u", $0] }
         return (["/usr/bin/env"] + environment + [quote("CLAUDE_CONFIG_DIR=" + home), quote(executable), "auth", "login"])
             .joined(separator: " ")
     }
 
-    private func checkClaudeHome(_ path: String, for provider: Provider?) throws {
-        let profiles = [.claude] + workspace.namedClaudeAccounts
+    /// Two accounts of an agent never share a home folder: they would share its sign-in.
+    private func checkAccountHome(_ path: String, of family: Provider, for provider: Provider?) throws {
+        let profiles = [family] + workspace.namedAccounts(of: family)
         guard !profiles.contains(where: { other in
             guard other != provider, let configured = workspace.preferences(for: other).homePath else { return false }
-            return claudeAccountHome(configured) == path
+            return accountHome(configured) == path
         }) else {
-            throw WorkspaceError("That config directory is already assigned to a Claude account.")
+            throw WorkspaceError(String(localized: "That config directory is already assigned to a \(family.label) account."))
         }
     }
 
-    func removeClaudeAccount(_ provider: Provider) throws {
-        guard provider.isNamedClaudeAccount, var preferences = workspace.providers,
+    func removeAccount(_ provider: Provider) throws {
+        guard provider.isNamedAccount, var preferences = workspace.providers,
               preferences[provider.rawValue] != nil else { return }
         let used = defaultModelUses(provider)
             || workspace.delegatedTasks?.contains(where: { $0.model.provider == provider }) == true
@@ -4011,7 +4031,7 @@ final class WorkspaceModel: ObservableObject {
                 }
             }
         guard !used else {
-            throw WorkspaceError("This Claude account is in use. Turn it off to hide it from new threads.")
+            throw WorkspaceError(String(localized: "This \(provider.label) account is in use. Turn it off to hide it from new threads."))
         }
         var updated = workspace
         preferences[provider.rawValue] = nil
@@ -4030,12 +4050,14 @@ final class WorkspaceModel: ObservableObject {
         var next = previous
         change(&next)
         var stored = next.normalized(enabledByDefault: provider.isEnabledByDefault)
-        if provider.isNamedClaudeAccount {
-            guard let home = previous.homePath else { throw WorkspaceError("This Claude account is unavailable.") }
+        if provider.isNamedAccount {
+            guard let home = previous.homePath else {
+                throw WorkspaceError(String(localized: "This \(provider.label) account is unavailable."))
+            }
             stored.homePath = home
             stored.displayName = stored.displayName ?? previous.displayName
-        } else if provider == .claude, let home = stored.homePath, home != previous.homePath {
-            try checkClaudeHome(claudeAccountHome(home), for: provider)
+        } else if let family = provider.accountFamily, let home = stored.homePath, home != previous.homePath {
+            try checkAccountHome(accountHome(home), of: family, for: provider)
         }
         guard stored != previous.normalized(enabledByDefault: provider.isEnabledByDefault) else { return }
         var updated = workspace
@@ -6025,7 +6047,7 @@ final class WorkspaceModel: ObservableObject {
         }
         // Stopped already, the turn keeps Stop's ending.
         let disconnect = AgentSessionDisconnect(turnID: turnID,
-                                                interrupts: connectedModel?.provider == .codex || phase != .running,
+                                                interrupts: connectedModel?.provider.isCodex == true || phase != .running,
                                                 queuePaused: queueDelivery.paused)
         agentSessionDisconnect = disconnect
         // Nothing more goes to the turn that is ending.

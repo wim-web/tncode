@@ -7,7 +7,7 @@ import { createAgentQuestions } from "./agent-questions.mjs";
 import { isSlashCommand, recoveryContext } from "./context-handoff.mjs";
 import { createContextUsageReporter } from "./context-usage.mjs";
 import { generateText } from "./agent-text.mjs";
-import { agentProviderKind, isNamedClaude, requireClaudeHome } from "./agent-provider.mjs";
+import { agentProviderKind, isNamedClaude, requireAccountHome } from "./agent-provider.mjs";
 import { forkBoundary, forkPoint, openAgentTranscript, writeFork } from "./agent-transcript.mjs";
 import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
@@ -240,7 +240,7 @@ async function open(command) {
   if (!providerKind || typeof config.model !== "string" || !config.model.trim()) {
     throw new Error("Choose a provider and a model in Settings.");
   }
-  requireClaudeHome(config.provider, runtime?.home);
+  requireAccountHome(config.provider, runtime?.home);
   if (typeof sessionDir !== "string" || !sessionDir) throw new Error("The thread’s history folder is missing.");
   mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
   agentConfig = { provider: config.provider.toLowerCase(), model: config.model.trim() };

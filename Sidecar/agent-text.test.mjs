@@ -79,6 +79,21 @@ writeFileSync(args[args.indexOf("--output-last-message") + 1], "{}");
   assert.ok(calls()[1].args.includes('service_tier="priority"'));
 });
 
+test("a named Codex account writes with its own CODEX_HOME and refuses a missing home", async (t) => {
+  const { root, bin, home, calls, env } = setup(t);
+  const codex = fakeCLI(bin, "codex", `
+if (args[0] === "mcp") { process.stdout.write("[]"); process.exit(0); }
+writeFileSync(args[args.indexOf("--output-last-message") + 1], "{}");
+`);
+  const request = {
+    provider: "codex:01e867cf-67d6-4aea-a2c7-e72db34071b4", model: "m", cwd: root,
+    systemPrompt: "S", prompt: "P", schema: commitMessageSchema,
+  };
+  await assert.rejects(generateText({ ...request, runtime: { binaryPath: codex, env } }), /CODEX_HOME/);
+  await generateText({ ...request, runtime: { binaryPath: codex, home: join(home, "work"), env } });
+  assert.deepEqual(calls().map((call) => call.env.CODEX_HOME), [join(home, "work")]);
+});
+
 test("Claude writes the answer with claude -p, without tools or a saved session", async (t) => {
   const { root, bin, home, calls, env } = setup(t);
   const claude = fakeCLI(bin, "claude", `

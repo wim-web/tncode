@@ -5766,7 +5766,7 @@ struct WorkspaceView: View {
         let settings = model.effectiveModel
         let provider = settings.provider
         let accountName = provider.instanceTitle(displayName: model.workspace.preferences(for: provider).displayName)
-        let name = provider.isClaude && !model.workspace.namedClaudeAccounts.isEmpty
+        let name = provider.accountFamily.map { !model.workspace.namedAccounts(of: $0).isEmpty } == true
             ? "\(accountName) · \(model.effectiveModelName)" : model.effectiveModelName
         let current = (try? settings.validated()) ?? settings
         // As T3 Code's trigger: the level it runs at (or Thinking on or off), a lightning bolt for a faster speed,

@@ -24,6 +24,7 @@ struct Provider: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
 
     static let agents: [Provider] = [.codex, .claude, .copilot, .opencode]
     private static let claudeAccountPrefix = "claude:"
+    private static let codexAccountPrefix = "codex:"
     private static let signInPrefix = "pi:"
     private static let apiKeyPrefix = "pi-key:"
 
@@ -33,10 +34,20 @@ struct Provider: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
         Provider(known: claudeAccountPrefix + id.uuidString.lowercased())
     }
 
+    static func codexAccount(_ id: UUID) -> Provider {
+        Provider(known: codexAccountPrefix + id.uuidString.lowercased())
+    }
+
+    /// Another account of Claude or Codex (`family`), added in Settings › Providers with a home folder of its own.
+    static func account(of family: Provider, _ id: UUID) -> Provider {
+        family == .codex ? codexAccount(id) : claudeAccount(id)
+    }
+
     init?(rawValue: String) {
-        if rawValue.hasPrefix(Self.claudeAccountPrefix),
-           let id = UUID(uuidString: String(rawValue.dropFirst(Self.claudeAccountPrefix.count))) {
-            self = .claudeAccount(id)
+        for (prefix, family) in [(Self.claudeAccountPrefix, Provider.claude), (Self.codexAccountPrefix, .codex)]
+        where rawValue.hasPrefix(prefix) {
+            guard let id = UUID(uuidString: String(rawValue.dropFirst(prefix.count))) else { return nil }
+            self = .account(of: family, id)
             return
         }
         guard Self.agents.contains(Provider(known: rawValue)) || ["local", "openai", "anthropic"].contains(rawValue)
@@ -77,11 +88,17 @@ struct Provider: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
     var id: Self { self }
     var isNamedClaudeAccount: Bool { rawValue.hasPrefix(Self.claudeAccountPrefix) }
     var isClaude: Bool { self == .claude || isNamedClaudeAccount }
+    var isNamedCodexAccount: Bool { rawValue.hasPrefix(Self.codexAccountPrefix) }
+    var isCodex: Bool { self == .codex || isNamedCodexAccount }
+    /// An account added beside Claude's or Codex's own, which keeps its sign-in in a home folder of its own.
+    var isNamedAccount: Bool { isNamedClaudeAccount || isNamedCodexAccount }
+    /// The agent an instance is an account of, for the agents that take more than one: Claude and Codex.
+    var accountFamily: Provider? { isClaude ? .claude : isCodex ? .codex : nil }
     /// Runs on the agent's own program (agent-worker.mjs) instead of Pi.
-    var isAgent: Bool { isNamedClaudeAccount || Self.agents.contains(self) }
-    var agentDriverID: String? { isAgent ? (isClaude ? Provider.claude.rawValue : rawValue) : nil }
+    var isAgent: Bool { isNamedAccount || Self.agents.contains(self) }
+    var agentDriverID: String? { isAgent ? (accountFamily ?? self).rawValue : nil }
     /// Agents that can run a delegated task in Plan mode: Codex's plan collaboration mode and OpenCode's plan agent.
-    var supportsPlanMode: Bool { self == .codex || self == .opencode }
+    var supportsPlanMode: Bool { isCodex || self == .opencode }
     /// Whether the instance starts turned on, as in T3 Code: OpenCode starts off until it is turned on in Settings.
     var isEnabledByDefault: Bool { self != .opencode }
     /// The Pi provider a saved sign-in uses.
@@ -108,7 +125,7 @@ struct Provider: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
     }
     var label: String {
         switch self {
-        case .codex: "Codex"
+        case _ where isCodex: "Codex"
         case _ where isClaude: "Claude"
         case .copilot: "GitHub Copilot"
         case .opencode: "OpenCode"
@@ -131,7 +148,7 @@ struct Provider: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
     }
     var defaultModel: String {
         switch self {
-        case .codex: "gpt-6.2-sol"
+        case _ where isCodex: "gpt-6.2-sol"
         case _ where isClaude: "claude-opus-5-5"
         case .copilot: "auto"
         case .opencode: "opencode/big-pickle"
@@ -985,15 +1002,18 @@ struct Workspace: Codable {
     /// The instance's settings, its switch resolved: an instance that starts off is off until it is turned on.
     func preferences(for provider: Provider) -> ProviderPreferences {
         var preferences = providers?[provider.rawValue] ?? ProviderPreferences(
-            enabled: provider.isNamedClaudeAccount ? false : nil
+            enabled: provider.isNamedAccount ? false : nil
         )
         if preferences.enabled == nil, !provider.isEnabledByDefault { preferences.enabled = false }
         return preferences
     }
 
-    var namedClaudeAccounts: [Provider] {
+    var namedClaudeAccounts: [Provider] { namedAccounts(of: .claude) }
+
+    /// The accounts added beside Claude's or Codex's own (`family`), by display name.
+    func namedAccounts(of family: Provider) -> [Provider] {
         (providers ?? [:]).keys.sorted().compactMap(Provider.init(rawValue:))
-            .filter(\.isNamedClaudeAccount).sorted {
+            .filter { $0.isNamedAccount && $0.accountFamily == family }.sorted {
                 let order = preferences(for: $0).displayName?.localizedStandardCompare(
                     preferences(for: $1).displayName ?? "")
                 guard let order, order != .orderedSame else { return $0.rawValue < $1.rawValue }
@@ -1002,7 +1022,7 @@ struct Workspace: Codable {
     }
 
     var agentProviders: [Provider] {
-        Provider.agentInstances.flatMap { $0 == .claude ? [$0] + namedClaudeAccounts : [$0] }
+        Provider.agentInstances.flatMap { [$0] + namedAccounts(of: $0) }
     }
     var effectiveSnoozeOptions: [ThreadSnoozeSchedule.Option] {
         snoozeOptions ?? ThreadSnoozeSchedule.defaultOptions

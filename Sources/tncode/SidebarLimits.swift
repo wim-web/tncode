@@ -56,11 +56,13 @@ struct SidebarLimitsSelection: Equatable {
 extension ProviderLimitsStore {
     /// The readings in Settings › Providers order.
     var readings: [ProviderLimits] {
-        let named = limits.values.filter { $0.provider.isNamedClaudeAccount }.sorted {
+        let named = limits.values.filter { $0.provider.isNamedAccount }.sorted {
             let order = $0.accountName.localizedStandardCompare($1.accountName)
             return order == .orderedSame ? $0.provider.rawValue < $1.provider.rawValue : order == .orderedAscending
         }
-        let order = Provider.agentInstances.flatMap { $0 == .claude ? [$0] + named.map(\.provider) : [$0] }
+        let order = Provider.agentInstances.flatMap { agent in
+            [agent] + named.map(\.provider).filter { $0.accountFamily == agent }
+        }
         return (order + Provider.legacyPiInstances).compactMap { limits[$0] }
     }
 }
