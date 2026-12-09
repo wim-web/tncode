@@ -574,7 +574,7 @@ async function send(prompt) {
   await typePrompt(prompt);
   const requests = targets.length + rejected;
   press("send-message");
-  await until(() => targets.length + rejected > requests || tree().includes("Preparing worktree…") || visible("stop-message"), "message send");
+  await until(() => targets.length + rejected > requests || tree().includes('id="worktree-launch-prompt"') || visible("stop-message"), "message send");
 }
 
 function git(directory, ...arguments_) {
@@ -1025,15 +1025,13 @@ async function verifyConversations() {
     const selectedBase = failedDraft.location.newWorktree.base;
     assert.equal(git(project, "rev-parse", selectedBase), git(project, "rev-parse", "main"));
     assert(drive("get", ["worktree-launch-prompt", "--values"]).includes(firstPrompt));
-    async function openFailedSetupDetails() {
-      await until(() => panelDriver.value("worktree-launch-details").includes("value=0"), "setup details initially collapsed");
-      press("worktree-launch-details");
+    async function checkFailedSetupDetails() {
       await until(() => panelDriver.value("worktree-launch-stage").includes("Create worktree") &&
         panelDriver.value("worktree-launch-branch").includes("ui-worktree") &&
         panelDriver.value("worktree-launch-base").includes(selectedBase) &&
         panelDriver.value("worktree-launch-path").includes(obstruction), "actual failed step, ref, branch and pinned destination");
     }
-    await openFailedSetupDetails();
+    await checkFailedSetupDetails();
     assert.equal(index().projects[0].selectedConversation, draftID);
     assert.equal(targets.length, 0);
     assert.equal(git(project, "worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).length, 1);
@@ -1042,7 +1040,7 @@ async function verifyConversations() {
     press("thread-row-" + draftID);
     await until(() => visible("retry-worktree"), "Retry after relaunch");
     assert(drive("get", ["worktree-launch-prompt", "--values"]).includes(firstPrompt));
-    await openFailedSetupDetails();
+    await checkFailedSetupDetails();
     if (fixtureModel) {
       assert.equal(index().worktreesDirectory, customWorktrees);
       await setWorktreeLocation(panelDriver, index, "");

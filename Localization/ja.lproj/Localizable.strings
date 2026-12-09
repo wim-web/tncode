@@ -1914,23 +1914,24 @@
 "Dismiss Pending Message" = "保留中のメッセージを閉じる";
 "Work locally" = "ローカルで作業";
 "Could not finish setup interruption" = "セットアップの中断を完了できませんでした";
-"Last setup step" = "最後のセットアップ手順";
 "Setup interruption pending" = "セットアップの中断を保留中";
 "Cancelling setup…" = "セットアップをキャンセルしています…";
 "Switching to local workspace…" = "ローカルワークスペースに切り替えています…";
-"Local thread setup failed" = "ローカルスレッドのセットアップに失敗しました";
-"Worktree setup failed" = "ワークツリーのセットアップに失敗しました";
-"Failed step" = "失敗した手順";
+"Couldn’t create the worktree" = "ワークツリーを作成できませんでした";
+"Couldn’t open the thread" = "スレッドを開けませんでした";
+"Couldn’t send the first message" = "最初のメッセージを送れませんでした";
 "Pi could not confirm that it recorded this message." = "Pi がこのメッセージを記録したことを確認できませんでした。";
 "Waiting for Pi to confirm the first message…" = "Pi が最初のメッセージを確認するのを待っています…";
-"Pending step" = "保留中の手順";
+"Creating worktree…" = "ワークツリーを作成しています…";
 "Opening local thread…" = "ローカルスレッドを開いています…";
-"Preparing worktree…" = "ワークツリーを準備しています…";
-"Current step" = "現在の手順";
+"Sending first message…" = "最初のメッセージを送っています…";
 "Setup paused" = "セットアップを一時停止しました";
-"Next step" = "次の手順";
-"Base" = "ベース";
-"Target path" = "作成先のパス";
+"Step %lld of %lld" = "手順 %lld/%lld";
+"Return to Draft" = "下書きに戻す";
+"Cancel setup and return to draft" = "準備を中止して下書きに戻す";
+"Cancel setup" = "準備を中止";
+"Not sent" = "未送信";
+"You can type once setup finishes" = "セットアップが終わると入力できます";
 
 /* Nested and helper strings */
 "Search..." = "検索...";

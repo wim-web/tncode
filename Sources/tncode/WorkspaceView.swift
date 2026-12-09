@@ -2786,11 +2786,17 @@ struct WorkspaceView: View {
         .padding(.trailing, 12)
     }
 
+    /// A new thread shows T3 Code's centered draft until its first message goes out. A message waiting on its
+    /// worktree has gone out: the transcript shows it while setup runs, and the composer moves under it.
+    private func showsDraftLayout(_ thread: Conversation) -> Bool {
+        guard !thread.archived, thread.worktreeLaunch == nil else { return false }
+        let legacyDraft = (model.phase == .ready || model.isReopeningForSettings) && model.messages.isEmpty
+        return thread.isDraft ?? legacyDraft
+    }
+
     private func conversation(_ project: Project, _ thread: Conversation, layout: WorkspaceLayout) -> some View {
         let find = model.activeThreadFind
-        let legacyDraft = (model.phase == .ready || model.isReopeningForSettings) && model.messages.isEmpty &&
-            thread.worktreeLaunch == nil
-        let drafting = !thread.archived && (thread.isDraft ?? legacyDraft)
+        let drafting = showsDraftLayout(thread)
         return VStack(spacing: 0) {
             if drafting {
                 DraftComposerLayout {
@@ -4352,6 +4358,7 @@ struct WorkspaceView: View {
         let unanchoredNativeCount: Int
         let unanchoredNoticeCount: Int
         let missingForkOrigin: Bool
+        let worktreeLaunch: WorktreeLaunchStatus?
     }
 
     private func transcript(_ selection: ThreadFindSession.Selection?, project: Project, thread: Conversation,
@@ -4384,6 +4391,12 @@ struct WorkspaceView: View {
         let missingForkOrigin = thread.forkOrigin.map { origin in
             model.phase == .closed && !messages.contains { $0.id == origin.messageID }
         } ?? false
+        // The first message stands in the transcript until the agent's history records it.
+        let launch = worktreeLaunchStatus(thread, in: project).flatMap { launch in
+            messages.contains {
+                $0.role == .user && ($0.text == launch.prompt || (launch.launchID != nil && $0.submissionID == launch.launchID))
+            } ? nil : launch
+        }
         transcriptForkAvailability.setEnabled(model.canForkResponses)
 
         let headerKey = TranscriptHeaderKey(threadID: thread.id, missingMatch: missingMatch, parentThreadID: parent?.threadID)
@@ -4424,7 +4437,8 @@ struct WorkspaceView: View {
             unanchoredTaskCount: unanchoredTasks.count,
             unanchoredNativeCount: unanchoredNatives.count,
             unanchoredNoticeCount: unanchoredNotices.count,
-            missingForkOrigin: missingForkOrigin
+            missingForkOrigin: missingForkOrigin,
+            worktreeLaunch: launch
         )
 
         return TranscriptScrollView(
@@ -4524,6 +4538,18 @@ struct WorkspaceView: View {
                         forkHistoryLink("Open source conversation", threadID: origin.threadID, source: true,
                                         canOpen: model.canOpenForkLink(origin.threadID))
                     }
+                    if let launch {
+                        worktreeLaunchPrompt(launch)
+                        if !model.phase.isRunning {
+                            WorktreeLaunchStatusView(
+                                status: launch,
+                                retry: { model.retryWorktree(threadID: thread.id, launchID: launch.launchID) },
+                                workLocally: { model.interruptWorktree(.workLocally, threadID: thread.id, launchID: launch.launchID) },
+                                cancel: { model.interruptWorktree(.cancel, threadID: thread.id, launchID: launch.launchID) },
+                                dismiss: model.dismissUnconfirmedWorktreePrompt
+                            )
+                        }
+                    }
                     if model.isStreamingReply {
                         TranscriptStreamReader(stream: model.stream) { stream in
                             messageRow(stream.partial, role: .assistant)
@@ -4562,6 +4588,44 @@ struct WorkspaceView: View {
         .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
         .environment(\.runChatCommand, chatCommandRunner)
         .accessibilityIdentifier("transcript")
+    }
+
+    /// The open thread's first message while its worktree or local thread is set up.
+    private func worktreeLaunchStatus(_ thread: Conversation, in project: Project) -> WorktreeLaunchStatus? {
+        guard let launch = thread.worktreeLaunch else { return nil }
+        return WorktreeLaunchStatus(
+            launch: launch, location: thread.workingLocation, projectPath: project.path,
+            checkedOutBranch: branchDisplay?.branch, attachments: thread.composerAttachments ?? [],
+            context: .init(preparing: model.preparingWorktree, ready: model.phase == .ready, archived: thread.archived,
+                           canRetry: model.canRetryWorktree, canWorkLocally: model.canWorkLocally,
+                           canCancel: model.canInterruptWorktree)
+        )
+    }
+
+    /// The first message in the bubble it keeps once the agent records it, dimmed until it goes out, and marked when
+    /// setup stopped before it could.
+    private func worktreeLaunchPrompt(_ launch: WorktreeLaunchStatus) -> some View {
+        let running = model.phase.isRunning
+        return messageRow(launch.prompt, role: .user, attachments: launch.attachments)
+            .opacity(launch.sent || running ? 1 : 0.6)
+            .overlay(alignment: .bottomTrailing) {
+                // In the row the copy button shows in on hover, left of it.
+                if launch.unsent && !running {
+                    HStack(spacing: 4) {
+                        LucideIcon(.circleAlert, size: 12)
+                        Text("Not sent")
+                    }
+                    .t3Font(size: 12)
+                    .foregroundStyle(launch.kind == .failed ? palette.destructiveForeground : palette.mutedForeground)
+                    .frame(height: 24)
+                    .padding(.trailing, 40)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("worktree-launch-unsent")
+                }
+            }
+            .padding(.bottom, 16)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("worktree-launch-prompt")
     }
 
     private func transcriptFind(_ find: ThreadFindSession) -> some View {
@@ -5268,10 +5332,10 @@ struct WorkspaceView: View {
     }
 
     /// The context strip under the composer belongs to a new thread, as in T3 Code; a started thread keeps only
-    /// the composer.
+    /// the composer. While the first message waits on its worktree the composer stays, locked, and its Stop cancels
+    /// setup; the transcript shows the message and how setup goes.
     private func composer(_ project: Project, _ thread: Conversation, width: CGFloat, drafting: Bool = false) -> some View {
-        let canCompose = !thread.archived && thread.importedPiSessionID == nil && thread.providerSubagent?.nativeID == nil &&
-            (thread.worktreeLaunch == nil || model.phase.isRunning)
+        let canCompose = !thread.archived && thread.importedPiSessionID == nil && thread.providerSubagent?.nativeID == nil
         let question = model.pendingAgentQuestion
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
@@ -5285,11 +5349,6 @@ struct WorkspaceView: View {
                     .t3Font(.callout)
                 }
                 composerError(for: thread.id)
-                if let launch = thread.worktreeLaunch, !model.phase.isRunning {
-                    WorktreeLaunchView(thread: thread, projectPath: project.path, checkedOutBranch: branchDisplay?.branch,
-                                       launch: launch, model: model)
-                        .id(launch.id ?? thread.id)
-                }
                 snoozeConversationStatus(thread, project: project)
                 if thread.importedPiSessionID != nil {
                     Text("Read-only Pi transcript. The original account is unknown, so replies are unavailable here.")
@@ -5588,7 +5647,9 @@ struct WorkspaceView: View {
             }))
         return ComposerAttachmentsView(model: model, threadID: threadID, previewFocus: $focusedAttachmentOpener,
                                        openPreview: openImagePreview, openFilePreview: openFilePreview) {
-            ComposerTextField(target: target, placeholder: String(localized: "Ask anything..."), text: Binding(
+            ComposerTextField(target: target, placeholder: model.conversation?.worktreeLaunch != nil && !model.phase.isRunning
+                                  ? String(localized: "You can type once setup finishes")
+                                  : String(localized: "Ask anything..."), text: Binding(
                 get: { ownsComposer() ? model.draft : "" },
                 set: {
                     guard ownsComposer() else { return }
@@ -5800,10 +5861,8 @@ struct WorkspaceView: View {
 
     /// Under a new thread the branch picker opens from the composer strip's branch chip; elsewhere it is a sheet.
     private var branchPickerInStrip: Bool {
-        guard let thread = model.conversation, !thread.archived else { return false }
-        let legacyDraft = (model.phase == .ready || model.isReopeningForSettings) && model.messages.isEmpty &&
-            thread.worktreeLaunch == nil
-        return (thread.isDraft ?? legacyDraft) && branchDisplay != nil
+        guard let thread = model.conversation else { return false }
+        return showsDraftLayout(thread) && branchDisplay != nil
     }
 
     private var composerHasDraft: Bool {
@@ -5815,7 +5874,32 @@ struct WorkspaceView: View {
     /// thread that sat idle past its prompt cache, Compact before sending sits beside Send.
     private func composerActions(width: CGFloat) -> some View {
         HStack(spacing: 6) {
-            if model.editingQueuedMessageID != nil {
+            if let thread = model.conversation, let project = model.project, let launch = thread.worktreeLaunch,
+               !model.phase.isRunning {
+                // While setup runs Stop cancels it and puts the message back in the composer; once setup stopped,
+                // the transcript's card offers what to do and Send waits.
+                if worktreeLaunchStatus(thread, in: project)?.kind == .progress {
+                    Button {
+                        model.interruptWorktree(.cancel, threadID: thread.id, launchID: launch.id)
+                    } label: {
+                        RoundedRectangle(cornerRadius: 1.5).frame(width: 8, height: 8)
+                    }
+                    .buttonStyle(T3StopButtonStyle(size: 32))
+                    .help("Cancel setup and return to draft")
+                    .accessibilityLabel("Cancel setup")
+                    .accessibilityIdentifier("worktree-launch-cancel")
+                    .disabled(!model.canInterruptWorktree)
+                } else {
+                    Button(action: model.send) {
+                        T3SendGlyph()
+                    }
+                    .buttonStyle(T3SendButtonStyle())
+                    .help("Submit message")
+                    .accessibilityLabel("Submit message")
+                    .accessibilityIdentifier("send-message")
+                    .disabled(true)
+                }
+            } else if model.editingQueuedMessageID != nil {
                 Button(action: model.updateQueuedMessage) {
                     Image(systemName: "checkmark").t3Font(size: 13, weight: .semibold)
                 }
