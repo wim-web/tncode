@@ -120,6 +120,38 @@ final class TranscriptTableTextTests: XCTestCase {
         }
     }
 
+    /// Code that starts a cell has room for its box before it: the box starts where the column does, the code after
+    /// the room, and the room counts in the column's width.
+    func testCodeThatStartsACellHasItsBoxAtTheColumn() throws {
+        _ = NSApplication.shared
+        let text = "| 名前 | 値 |\n| --- | --- |\n| `client_id` | `abc` と説明 |\n| scope | 説明 |"
+        let host = self.host(ChatMarkdownView(text: text), width: 600)
+        let view = try XCTUnwrap(textRuns(in: host).first as? TranscriptTableText.View)
+        let segments = try XCTUnwrap(view.segments)
+        let layout = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        let boxes = TranscriptInlineCode.boxes(in: layout, container: container,
+                                               characters: NSRange(location: 0, length: view.string.utf16.count))
+        XCTAssertEqual(boxes.count, 2)
+        let first = try XCTUnwrap(boxes.first).rect
+        let second = try XCTUnwrap(boxes.last).rect
+        func left(_ line: Int, _ cell: Int) throws -> CGFloat {
+            let segment = try XCTUnwrap(segments.first { $0.start.line == line && $0.start.cell == cell })
+            let glyph = layout.glyphIndexForCharacter(at: segment.range.location)
+            return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX + layout.location(forGlyphAt: glyph).x
+        }
+        let padding = TranscriptInlineCode.padding
+        XCTAssertEqual(try left(0, 0), 0, accuracy: 0.01)
+        XCTAssertEqual(first.minX, 0, accuracy: 0.01)
+        XCTAssertEqual(try left(1, 0), padding, accuracy: 0.01)
+        let column = try left(0, 1)
+        XCTAssertEqual(second.minX, column, accuracy: 0.01)
+        XCTAssertEqual(try left(1, 1), column + padding, accuracy: 0.01)
+        XCTAssertEqual(try left(2, 1), column, accuracy: 0.01)
+        // The grid's padding after the widest cell and before the next column lies between the box and the column.
+        XCTAssertGreaterThanOrEqual(column - first.maxX, TranscriptTable.cellPadding * 2)
+    }
+
     func testAppearanceChangesRestyleTheTable() throws {
         _ = NSApplication.shared
         func reply(_ scheme: ColorScheme) -> AnyView {

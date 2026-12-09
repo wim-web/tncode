@@ -480,6 +480,12 @@ class TranscriptRunView: PullRequestLinkTextView {
         return measured
     }
 
+    /// Inline code's boxes lie under the text, and the selection over both.
+    override func draw(_ dirtyRect: NSRect) {
+        TranscriptInlineCode.draw(in: self, dirtyRect: dirtyRect)
+        super.draw(dirtyRect)
+    }
+
     /// Replaces the text. Every change to it comes through here or `textChanged`, so no size measured for the old
     /// text is reused.
     func setText(_ text: NSAttributedString, trackPullRequests: Bool = true) {
