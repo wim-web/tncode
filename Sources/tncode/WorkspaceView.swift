@@ -1019,7 +1019,7 @@ struct WorkspaceView: View {
         }
     }
 
-    /// T3 Code's SidebarChromeFooter: Settings, Pull requests, Issues and Usage, or Back while a utility page is open,
+    /// T3 Code's SidebarChromeFooter: Settings and Usage, or Back while a utility page is open,
     /// then the update button at the end.
     private var sidebarFooter: some View {
         HStack(spacing: 4) {
@@ -1039,16 +1039,6 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("sidebar-back")
             } else {
                 sidebarUtilityButton("Settings", icon: .settings, id: "model-settings") { model.openSettings() }
-                sidebarUtilityButton("Pull requests", icon: .gitPullRequestArrow, id: "pull-requests") {
-                    utilityPage = .gitHub(.pullRequests(scope: model.gitHubScope))
-                }
-                .disabled(model.blocksLeavingThread)
-                if let scope = model.gitHubScope, scope.canReadRepository {
-                    sidebarUtilityButton("Issues", icon: .circleDot, id: "issues") {
-                        utilityPage = .gitHub(.init(kind: .issues, scope: scope))
-                    }
-                    .disabled(model.blocksLeavingThread)
-                }
                 sidebarUtilityButton("Usage", icon: .chartNoAxesColumn, id: "sidebar-usage") { model.openSettings(.usage) }
                     .disabled(model.startupFailure != nil)
                 Spacer(minLength: 0)
@@ -2095,17 +2085,6 @@ struct WorkspaceView: View {
                                     // Choosing another thread closes the page; the open one needs it closed here.
                                     if model.conversation?.id == thread { utilityPage = nil }
                                 })
-                        } else if case .gitHub(let utilityPage) = utilityPage {
-                            GitHubUtilityPageView(workspace: model, page: utilityPage,
-                                                  leadingInset: sidebarHidden ? WorkspaceLayout.titlebarContentLeft : 20,
-                                                  closePullRequest: { target in
-                                let snapshot = try await target.reader.pullRequestLifecycle(for: target.reference)
-                                guard snapshot.pullRequest.headRefOid == target.headOID else {
-                                    throw GitHubPullRequestActionError.changed
-                                }
-                                _ = try await target.reader.performPullRequestAction(.close, on: snapshot)
-                            })
-                                .id(utilityPage)
                         } else if let project = model.project, let thread = model.conversation {
                             threadWorkspace(project, thread, viewportWidth: viewport.width, size: workspace.size,
                                             panelOpen: placement != nil)
@@ -2332,10 +2311,6 @@ struct WorkspaceView: View {
                 let scope = ThreadGitHubScope(project: project, thread: thread)
                 PullRequestDetailsView(reader: model.gitHubReader(in: scope), reference: reference,
                                        panel: model.pullRequestPanels.session(for: reference, in: scope),
-                                       onBack: {
-                                           utilityPage = .gitHub(.pullRequests(scope: scope))
-                                           showsPanelOnUtilityPage = false
-                                       },
                                        onClose: { hideRightPanel(thread.id) }) {
                     openInBrowserPanel(reference.url, thread: thread.id)
                 }

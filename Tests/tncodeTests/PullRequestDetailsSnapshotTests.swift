@@ -82,15 +82,14 @@ final class PullRequestDetailsSnapshotTests: XCTestCase {
 
     func makeHost(
         _ fixture: PullRequestLifecycleTests.Fixture, panel: PullRequestPanelSession, width: Int,
-        scheme: ColorScheme = .light, navigation: Bool = false, workspace: WorkspaceModel? = nil,
-        context: PullRequestDetailsView.Context = .thread
+        scheme: ColorScheme = .light, navigation: Bool = false, workspace: WorkspaceModel? = nil
     ) throws -> NSView {
         let size = NSSize(width: width, height: 720)
         let suite = "PullRequestDetailsSnapshotTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let host = NSHostingView(rootView: PullRequestDetailsView(
-            reader: fixture.reader, reference: fixture.reference, context: context, panel: panel,
-            onBack: navigation ? {} : nil, onClose: navigation ? {} : nil
+            reader: fixture.reader, reference: fixture.reference, panel: panel,
+            onClose: navigation ? {} : nil
         )
             .environment(\.pullRequestWorkspace, workspace)
             .defaultAppStorage(defaults)

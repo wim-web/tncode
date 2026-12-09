@@ -16,8 +16,6 @@ struct PullRequestThreadActions: DynamicProperty {
     var findings: [String] = []
     var projectsChanged: ([PromptLinkProject]) -> Void = { _ in }
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.t3Themes) private var themes
     @State private var matches: (GitHubPullRequestReference, [PromptLinkProject])?
     @State private var checkout: PullRequestThreadCheckout?
     @State private var action: Task<Void, Never>?
@@ -52,30 +50,9 @@ struct PullRequestThreadActions: DynamicProperty {
         model.pullRequestThreadTargets(for: details.reference, in: projects)
     }
 
-    func checkoutMenu(compact: Bool) -> some View {
-        Menu {
-            DeferredMenuContent { checkoutItems(in: targets) }
-        } label: {
-            HStack(spacing: 4) {
-                LucideIcon(.gitBranch, size: 14)
-                if !compact { Text("Check out") }
-                LucideIcon(.chevronDown, size: 14)
-                    .foregroundStyle(T3Palette(colorScheme, themes).mutedForeground)
-            }
-        }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(T3SmallButtonStyle(kind: .outline, height: 24))
-        .fixedSize()
-        .disabled(!canStart || busy || model.blocksLeavingThread)
-        .help("Check out")
-        .accessibilityLabel("Check out")
-        .accessibilityIdentifier("pr-thread-actions")
-    }
-
-    func overflowItems(includesCheckout: Bool) -> some View {
+    func overflowItems() -> some View {
         DeferredMenuContent {
-            threadActions(includesCheckout: includesCheckout)
+            threadActions()
                 .disabled(busy || model.blocksLeavingThread)
         }
     }
@@ -111,7 +88,7 @@ struct PullRequestThreadActions: DynamicProperty {
     }
 
     @ViewBuilder
-    private func threadActions(includesCheckout: Bool) -> some View {
+    private func threadActions() -> some View {
         let current = model.currentPullRequestThread(currentThread, for: details.reference)
         let canAttach = model.canAddPullRequestContext(to: currentThread)
         let targets = self.targets
@@ -131,7 +108,7 @@ struct PullRequestThreadActions: DynamicProperty {
                     }
                 }
             }
-            if includesCheckout { checkoutItems(in: targets) }
+            checkoutItems(in: targets)
         }
         if let current {
             Button(current.isLinked ? "Unlink from this thread" : "Link to this thread") {

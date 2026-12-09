@@ -12,22 +12,6 @@ enum PullRequestInvolvement: String, CaseIterable, Codable, Hashable, Sendable {
     }
 }
 
-enum PullRequestListSort: String, CaseIterable, Codable, Hashable, Sendable {
-    case ready, blocked, updated, newest, oldest, largest, smallest
-
-    var title: String {
-        switch self {
-        case .ready: String(localized: "Merge readiness")
-        case .blocked: String(localized: "Blocked on me")
-        case .updated: String(localized: "Recently updated")
-        case .newest: String(localized: "Newest shown")
-        case .oldest: String(localized: "Oldest shown")
-        case .largest: String(localized: "Largest shown")
-        case .smallest: String(localized: "Smallest shown")
-        }
-    }
-}
-
 enum PullRequestDraftFilter: String, CaseIterable, Codable, Hashable, Sendable {
     case only, hide
 
@@ -64,11 +48,8 @@ enum PullRequestChecksFilter: String, CaseIterable, Codable, Hashable, Sendable 
 }
 
 struct PullRequestListPreferences: Codable, Equatable, Sendable {
-    var projectID: UUID?
-    var repository: String?
     var involvement: PullRequestInvolvement = .all
     var state: GitHubStateFilter = .open
-    var sort: PullRequestListSort = .ready
     var text = ""
     var draft: PullRequestDraftFilter?
     var review: PullRequestReviewFilter?
@@ -76,47 +57,6 @@ struct PullRequestListPreferences: Codable, Equatable, Sendable {
     var author: String?
     var reviewer: String?
     var labels: [String] = []
-
-    func matches(_ other: Self) -> Bool {
-        var lhs = self
-        var rhs = other
-        lhs.labels = labels.map { $0.lowercased() }.sorted()
-        rhs.labels = other.labels.map { $0.lowercased() }.sorted()
-        return lhs == rhs
-    }
-}
-
-struct PullRequestSavedView: Codable, Equatable, Identifiable {
-    let id: UUID
-    var name: String
-    var preferences: PullRequestListPreferences
-}
-
-@MainActor
-struct PullRequestViewStore {
-    private static let key = "GitHubPullRequestList"
-    private let defaults: UserDefaults
-
-    struct State: Codable, Equatable {
-        var preferences = PullRequestListPreferences()
-        var views: [PullRequestSavedView] = []
-    }
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
-
-    func read() -> State {
-        guard let data = defaults.data(forKey: Self.key),
-              let state = try? JSONDecoder().decode(State.self, from: data) else { return State() }
-        return state
-    }
-
-    func write(_ state: State) {
-        if let data = try? JSONEncoder().encode(state) {
-            defaults.set(data, forKey: Self.key)
-        }
-    }
 }
 
 struct PullRequestListQuery: Hashable, Sendable {
@@ -206,25 +146,6 @@ struct PullRequestListQuery: Hashable, Sendable {
         if !typedLabels.isEmpty { labelGroups = Array(typedLabels.prefix(10)) }
         excludedLabels = Array(excludedLabels.prefix(10))
         text = words.filter { !$0.isEmpty }.joined(separator: " ")
-    }
-
-    static func removing(_ keys: Set<String>, from input: String) -> String {
-        input.matches(of: #/(?:[^\s"]|"[^"]*")+/#).map { String($0.0) }.filter { token in
-            guard let qualifier = token.wholeMatch(of: #/(-?)([A-Za-z][A-Za-z0-9_-]*):(.+)/#) else { return true }
-            let key = qualifier.2.lowercased()
-            if key == "is" {
-                let value = unquote(qualifier.3).lowercased()
-                if value == "draft" { return !keys.contains("draft") }
-                if GitHubStateFilter(rawValue: value) != nil { return !keys.contains("state") }
-            }
-            if keys.contains("label") {
-                var preferences = PullRequestListPreferences()
-                preferences.text = token
-                if let parsed = try? PullRequestListQuery(preferences),
-                   !parsed.labelGroups.isEmpty || !parsed.excludedLabels.isEmpty { return false }
-            }
-            return !keys.contains(key)
-        }.joined(separator: " ")
     }
 
     var needsViewer: Bool {

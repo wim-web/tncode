@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: View {
+struct PullRequestLifecycleView<OverflowItems: View>: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
     let stackMembership: PullRequestStackMembership
@@ -8,7 +8,6 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
     let compact: Bool
     let refresh: () -> Void
     let lifecycleChanged: (GitHubPullRequestLifecycle?) -> Void
-    private let checkoutControl: CheckoutControl
     private let overflowItems: OverflowItems
 
     @Environment(\.openURL) private var openURL
@@ -28,7 +27,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
     init(reader: GitHubReader, details: GitHubPullRequestDetails, stackMembership: PullRequestStackMembership,
          refreshRevision: Int = 0, compact: Bool = false, refresh: @escaping () -> Void,
          lifecycleChanged: @escaping (GitHubPullRequestLifecycle?) -> Void = { _ in },
-         @ViewBuilder checkoutControl: () -> CheckoutControl, @ViewBuilder overflowItems: () -> OverflowItems) {
+         @ViewBuilder overflowItems: () -> OverflowItems) {
         self.reader = reader
         self.details = details
         self.stackMembership = stackMembership
@@ -36,7 +35,6 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
         self.compact = compact
         self.refresh = refresh
         self.lifecycleChanged = lifecycleChanged
-        self.checkoutControl = checkoutControl()
         self.overflowItems = overflowItems()
         _repositoryDefault = AppStorage(wrappedValue: "", "github.pullRequest.mergeMethod.default.\(details.reference.repository.slug)")
     }
@@ -102,7 +100,6 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
             } else if let finalState = PullRequestPrimaryControl.finished(details.pullRequest.state) {
                 PullRequestPrimaryBadge(control: finalState, compact: compact)
             }
-            checkoutControl
             actionsMenu
         }
         .accessibilityIdentifier("pr-lifecycle")

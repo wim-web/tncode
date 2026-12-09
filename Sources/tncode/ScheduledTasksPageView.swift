@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// A page the sidebar opens over the open thread: GitHub's lists, or the scheduled tasks and one task's page.
+/// A page the sidebar opens over the open thread: the scheduled tasks and one task's page.
 enum WorkspaceUtilityPage: Hashable {
-    case gitHub(GitHubUtilityPage)
     /// The list of tasks, or the page of the task with this id.
     case scheduledTasks(task: UUID? = nil)
 
