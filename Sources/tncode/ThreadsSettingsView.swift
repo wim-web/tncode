@@ -296,7 +296,7 @@ struct ThinkingLevelPicker: View {
     }
 }
 
-/// "Permissions": tool permissions new projects start with, or one project's permissions.
+/// "Permissions": tool permissions new projects and threads without a project start with, or one project's permissions.
 private struct DefaultPermissionsRow: View {
     @ObservedObject var model: WorkspaceModel
     let project: Project?
@@ -311,7 +311,7 @@ private struct DefaultPermissionsRow: View {
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         SettingsRow("Permissions",
-                    description: project == nil ? "Default permissions for new projects. Projects can override them."
+                    description: project == nil ? "Default permissions for new projects and threads without a project. Projects can override them."
                                                 : "Permissions for new threads in this project.",
                     reset: project != nil || value == .fullAccess ? nil :
                         SettingsResetButton("Reset default permissions to default", id: "reset-default-permissions") {

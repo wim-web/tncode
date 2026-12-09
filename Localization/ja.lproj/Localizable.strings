@@ -2179,7 +2179,7 @@
 "%@ is turned off." = "%@ はオフになっています。";
 "Reasoning effort: %@" = "Reasoning effort: %@";
 "Permissions" = "権限";
-"Default permissions for new projects. Projects can override them." = "新しいプロジェクトのデフォルトの権限です。プロジェクトごとに上書きできます。";
+"Default permissions for new projects and threads without a project. Projects can override them." = "新しいプロジェクトと、プロジェクトなしのスレッドのデフォルトの権限です。プロジェクトごとに上書きできます。";
 "Permissions for new threads in this project." = "このプロジェクトの新しいスレッドの権限です。";
 "Reset default permissions to default" = "デフォルトの権限をデフォルトにリセット";
 "Default permissions: %@" = "デフォルトの権限: %@";
