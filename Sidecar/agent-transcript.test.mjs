@@ -60,6 +60,12 @@ test("a reply saved without its session takes the thread's only while it is the 
   assert.deepEqual(forkPoint({ records, messageID: "r1", thread, session: "s1" }), { thread, message: "r1" });
   assert.deepEqual(forkPoint({ records, messageID: "r2", thread, session: "s1", holdsHistory: false }), { thread, message: "r2" });
   assert.deepEqual(forkPoint({ records, messageID: "r2", thread, session: undefined }), { thread, message: "r2" });
+  // A running turn goes on in the thread's session past it, also before the turn records its message. A reply that
+  // names its session keeps it.
+  assert.deepEqual(forkPoint({ records, messageID: "r2", thread, session: "s1", running: true }), { thread, message: "r2" });
+  const named = [...records.slice(0, 3), reply("r2", { session: "s1", cursor: "c2" })];
+  assert.deepEqual(forkPoint({ records: named, messageID: "r2", thread, session: "s1", running: true }),
+    { thread, message: "r2", session: "s1" });
   // A fork that has not taken a turn yet has no session of its own: a fork from its last reply shares what it waits
   // for, and one from an earlier reply has no session to copy.
   const pending = { thread: other, message: "r2", session: "s1" };
