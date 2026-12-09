@@ -69,7 +69,10 @@ struct SideChat: Codable, Identifiable {
 final class SideChatSession: ObservableObject {
     let scope: SideChatScope
     @Published var phase: WorkspaceModel.Phase = .closed
-    @Published var messages: [ChatMessage] = []
+    @Published var messages: [ChatMessage] = [] {
+        didSet { messagesRevision &+= 1 }
+    }
+    private(set) var messagesRevision: UInt64 = 0
     let stream = TranscriptStream()
     @Published var error: String?
     @Published var approval: ToolApproval?

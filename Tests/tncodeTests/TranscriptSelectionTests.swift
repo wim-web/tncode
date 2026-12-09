@@ -5,6 +5,39 @@ import XCTest
 
 @MainActor
 final class TranscriptSelectionTests: XCTestCase {
+    func testHeightEstimateAndHeightCacheRespectMessageShapesAndEviction() {
+        let short = ChatMessage(id: "u1", role: .user, text: "Hi")
+        let longAssistant = ChatMessage(id: "a1", role: .assistant, text: """
+        ## Heading
+
+        \(String(repeating: "日本語と English の混在した長い説明文です。", count: 16))
+
+        ```swift
+        let a = 1
+        let b = 2
+        let c = a + b
+        ```
+        """)
+        let progress = ChatMessage(id: "p1", role: .assistant, text: String(repeating: "Hidden ", count: 200), isProgress: true)
+        let shortH = TranscriptViewport.estimatedHeight(of: short, width: 700)
+        let longH = TranscriptViewport.estimatedHeight(of: longAssistant, width: 700)
+        let narrowLongH = TranscriptViewport.estimatedHeight(of: longAssistant, width: 320)
+        let progressH = TranscriptViewport.estimatedHeight(of: progress, width: 700)
+        XCTAssertGreaterThan(longH, shortH * 3)
+        XCTAssertGreaterThan(narrowLongH, longH)
+        XCTAssertEqual(progressH, 44)
+
+        let cache = TranscriptHeightCache(capacity: 2)
+        let t1 = UUID(), t2 = UUID(), t3 = UUID()
+        cache.save(["m1": 120], width: 700, for: t1)
+        cache.save(["m2": 240], width: 700, for: t2)
+        XCTAssertEqual(cache.entry(for: t1)?.heights["m1"], 120)
+        cache.save(["m3": 360], width: 700, for: t3)
+        XCTAssertNil(cache.entry(for: t1))
+        XCTAssertEqual(cache.entry(for: t2)?.heights["m2"], 240)
+        XCTAssertEqual(cache.entry(for: t3)?.heights["m3"], 360)
+    }
+
     func testFollowingNewContentTracksUserScrollsInTheOpenTranscript() throws {
         _ = NSApplication.shared
         let owner = TranscriptSelectionController()
@@ -143,9 +176,10 @@ final class TranscriptSelectionTests: XCTestCase {
         XCTAssertGreaterThan(prose.frame.height, code.frame.height * 2)
         XCTAssertGreaterThan(code.frame.width, 0)
         XCTAssertEqual(code.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, T3Typography().codeNSFont)
-        let cells = runs.filter { ["A", "B", "C", "D"].contains($0.string) }
-        XCTAssertEqual(cells.count, 4)
-        XCTAssertTrue(cells.allSatisfy { $0.frame.width > 0 && $0.frame.width < 50 && $0.frame.height > 0 })
+        // The table is one run, as wide as its two short columns and as tall as its two rows.
+        let table = try XCTUnwrap(runs.first { $0.string == "A\tB\nC\tD" })
+        XCTAssertTrue(table.frame.width > 0 && table.frame.width < 100)
+        XCTAssertGreaterThan(table.frame.height, code.frame.height * 2)
     }
 
     func testMarkdownDisplaysImagePixelsBetweenReplyParagraphs() async throws {

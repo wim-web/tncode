@@ -95,6 +95,9 @@ async function verify() {
     "ComposerViewUpdateTests/testWhatTheViewShowsFromTheDraftFollowsTyping", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTranscriptRowsHostNoSwiftUITextSelection", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testOpeningThreadsShowsTheirLastReplyAboveTheComposer", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testSwitchingBetweenLongShortAndDraftThreadsAlwaysShowsTheChat", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testResizingTheWindowKeepsBothTailAndScrolledHistoryInPlace", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testScrollingUpKeepsVisibleRowStableAndNonLiveScrollDetachesFromTail", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testSendingWhileReadingHistoryFollowsTheTurnUntilTheNextUserScroll", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testSideChatEnablesSendAndUpdatesTheSelectableReply", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTheComposerGrowsAndShrinksWithItsLines", // TNCODE_DESIGN_SNAPSHOTS
@@ -103,6 +106,7 @@ async function verify() {
     "TypingLayoutTests/testAClickLandsOnTheLineAScrolledDraftShows", // TNCODE_DESIGN_SNAPSHOTS
     "WorkspacePerformanceTests/testMeasureWorkspaceUpdates", // scripts/measure-workspace-performance.mjs
     "SettingsPerformanceTests/testMeasureSettingsScroll", // scripts/measure-settings-performance.mjs
+    "TranscriptRowCostTests/testMeasureRowCosts", // TNCODE_DESIGN_SNAPSHOTS
     "EnvironmentIdentificationTests/testRenderStageArtworkSnapshots", // TNCODE_STAGE_SNAPSHOTS
   ]);
 

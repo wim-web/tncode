@@ -17,7 +17,9 @@ struct FoundTranscriptText: NSViewRepresentable {
             super.layout()
             guard needsReveal, window != nil, bounds.width > 0, let findSelection else { return }
             needsReveal = false
-            scrollRangeToVisible(findSelection.occurrence.range)
+            if owner?.surface?.scrollController.revealRange(in: self, range: findSelection.occurrence.range) != true {
+                scrollRangeToVisible(findSelection.occurrence.range)
+            }
         }
     }
 

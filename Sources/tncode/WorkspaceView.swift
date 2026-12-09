@@ -102,6 +102,8 @@ struct WorkspaceView: View {
     @State private var copyTask: Task<Void, Never>?
     @State private var composerOverlayHeight: CGFloat = 0
     @State private var transcriptSelection = TranscriptSelectionController()
+    @State private var transcriptHeightCache = TranscriptHeightCache()
+    @State private var transcriptForkAvailability = TranscriptForkAvailability()
     @FocusState private var focusedComposer: UUID?
     @FocusState private var focusedDraftProject: UUID?
     @State private var focusScratchHeadline: DraftProjectScope?
@@ -4291,23 +4293,171 @@ struct WorkspaceView: View {
         return false
     }
 
+    private struct TranscriptHeaderKey: Equatable {
+        let threadID: UUID
+        let missingMatch: Bool
+        let parentThreadID: UUID?
+    }
+
+    private struct TranscriptForkSummary: Equatable {
+        let id: UUID
+        let title: String
+        let originMessageID: String?
+        let canOpen: Bool
+    }
+
+    private struct TranscriptSubagentSummary: Equatable {
+        let id: UUID
+        let title: String
+        let parentMessageID: String?
+        let isWorking: Bool
+        let status: String?
+    }
+
+    private struct TranscriptRowKey: Equatable {
+        let threadID: UUID
+        let threadArchived: Bool
+        let isStreamingReply: Bool
+        let runningPrompt: Int
+        let selection: ThreadFindSession.Selection?
+        let expandedProgress: Set<String>
+        let agentProvider: Bool
+        let forkOriginMessageID: String?
+        let forkOriginCanOpen: Bool
+        let forks: [TranscriptForkSummary]
+        let delegatedTaskIDs: [UUID]
+        let delegatedTaskStates: [String]
+        let nativeSubagents: [TranscriptSubagentSummary]
+        let notices: [ThreadNotice]
+    }
+
+    private struct TranscriptFooterKey: Equatable {
+        let threadID: UUID
+        let messageCount: Int
+        let threadArchived: Bool
+        let importedPiSessionID: String?
+        let isStreamingReply: Bool
+        let isRunning: Bool
+        let composerOverlayHeight: CGFloat
+        let secretRequestID: UUID?
+        let secretSubmitting: Bool
+        let secretError: String?
+        let pendingToolApprovalID: String?
+        let pendingQuestionID: UUID?
+        let canSkipCompaction: Bool
+        let workingSince: Date?
+        let awaitedSubagents: Int
+        let backgroundTaskCount: Int
+        let unanchoredTaskCount: Int
+        let unanchoredNativeCount: Int
+        let unanchoredNoticeCount: Int
+        let missingForkOrigin: Bool
+    }
+
     private func transcript(_ selection: ThreadFindSession.Selection?, project: Project, thread: Conversation,
                             layout: WorkspaceLayout) -> some View {
-        let target = selection.flatMap { match in model.messages.contains { $0.id == match.messageID } ? match : nil }
+        let messages = model.messages
+        let target = selection.flatMap { match in messages.contains { $0.id == match.messageID } ? match : nil }
         let forks = Dictionary(grouping: project.conversations.filter { $0.forkOrigin?.threadID == thread.id }) {
             $0.forkOrigin?.messageID
         }
-        return ScrollViewReader { reader in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+        let tasks = model.delegatedTasks(for: thread.id)
+        let nativeSubagents = model.providerSubagents(of: thread.id)
+        let notices = model.threadNotices[thread.id] ?? []
+        let tasksByMessage = tasks.isEmpty ? [:] : Dictionary(grouping: tasks, by: \.parentMessageID)
+        let nativesByMessage = nativeSubagents.isEmpty ? [:] : Dictionary(grouping: nativeSubagents) {
+            $0.providerSubagent?.parentMessageID
+        }
+        let noticesByMessage = notices.isEmpty ? [:] : Dictionary(grouping: notices, by: \.afterMessageID)
+        let messageIDs = (tasks.isEmpty && nativeSubagents.isEmpty && notices.isEmpty) ? Set<String>() : Set(messages.map(\.id))
+        let unanchoredTasks = tasks.isEmpty ? [] : tasks.filter { task in !(task.parentMessageID.map(messageIDs.contains) ?? false) }
+        let unanchoredNatives = nativeSubagents.isEmpty ? [] : nativeSubagents.filter { child in
+            !(child.providerSubagent?.parentMessageID.map(messageIDs.contains) ?? false)
+        }
+        let unanchoredNotices = notices.isEmpty ? [] : notices.filter { notice in
+            !(notice.afterMessageID.map(messageIDs.contains) ?? false)
+        }
+        let agentProvider = model.effectiveModel.provider.isAgent
+        let runningPrompt: Int = model.phase.isRunning ? (messages.lastIndex { $0.role == .user } ?? -1) : -1
+        let parent = model.subagentParent(of: thread.id)
+        let missingMatch = selection != nil && target == nil && model.phase != .connecting
+        let missingForkOrigin = thread.forkOrigin.map { origin in
+            model.phase == .closed && !messages.contains { $0.id == origin.messageID }
+        } ?? false
+        transcriptForkAvailability.setEnabled(model.canForkResponses)
+
+        let headerKey = TranscriptHeaderKey(threadID: thread.id, missingMatch: missingMatch, parentThreadID: parent?.threadID)
+        let forkSummaries = project.conversations.compactMap { child -> TranscriptForkSummary? in
+            guard child.forkOrigin?.threadID == thread.id else { return nil }
+            return TranscriptForkSummary(id: child.id, title: child.title, originMessageID: child.forkOrigin?.messageID,
+                                         canOpen: model.canOpenForkLink(child.id))
+        }
+        let subagentSummaries = nativeSubagents.map {
+            TranscriptSubagentSummary(id: $0.id, title: $0.title, parentMessageID: $0.providerSubagent?.parentMessageID,
+                                      isWorking: $0.providerSubagent?.isWorking == true,
+                                      status: $0.providerSubagent?.status?.rawValue)
+        }
+        let rowKey = TranscriptRowKey(
+            threadID: thread.id, threadArchived: thread.archived, isStreamingReply: model.isStreamingReply,
+            runningPrompt: runningPrompt, selection: target, expandedProgress: expandedProgress,
+            agentProvider: agentProvider, forkOriginMessageID: thread.forkOrigin?.messageID,
+            forkOriginCanOpen: thread.forkOrigin.map { model.canOpenForkLink($0.threadID) } ?? false,
+            forks: forkSummaries,
+            delegatedTaskIDs: tasks.map(\.id),
+            delegatedTaskStates: tasks.map { $0.status.rawValue },
+            nativeSubagents: subagentSummaries,
+            notices: notices
+        )
+        let secretQuestion = model.pendingAgentQuestion?.request.secret != nil ? model.pendingAgentQuestion : nil
+        let footerKey = TranscriptFooterKey(
+            threadID: thread.id, messageCount: messages.count, threadArchived: thread.archived, importedPiSessionID: thread.importedPiSessionID,
+            isStreamingReply: model.isStreamingReply, isRunning: model.phase.isRunning, composerOverlayHeight: composerOverlayHeight,
+            secretRequestID: secretQuestion?.request.scope.requestID,
+            secretSubmitting: secretQuestion?.submitting ?? false,
+            secretError: secretQuestion?.error,
+            pendingToolApprovalID: model.pendingToolApproval?.requestID,
+            pendingQuestionID: model.pendingAgentQuestion?.request.scope.requestID,
+            canSkipCompaction: model.canSkipCompaction,
+            workingSince: model.workingSince(thread.id),
+            awaitedSubagents: model.subagentsAwaited(in: thread.id),
+            backgroundTaskCount: model.backgroundTasks(of: thread.id).count,
+            unanchoredTaskCount: unanchoredTasks.count,
+            unanchoredNativeCount: unanchoredNatives.count,
+            unanchoredNoticeCount: unanchoredNotices.count,
+            missingForkOrigin: missingForkOrigin
+        )
+
+        return TranscriptScrollView(
+            threadID: thread.id,
+            messages: messages,
+            messagesRevision: model.messagesRevision,
+            headerKey: headerKey,
+            rowKey: rowKey,
+            footerKey: footerKey,
+            laneWidth: layout.composerWidth,
+            laneLeading: layout.composerLeading,
+            horizontalPadding: 0,
+            bottomInset: composerOverlayHeight,
+            selection: transcriptSelection,
+            pasteboard: workspacePasteboard,
+            stream: model.stream,
+            expandedProgress: expandedProgress,
+            foundSelection: target,
+            tracksDocumentEnd: selection == nil && imagePreview == nil,
+            submissions: model.composerDidSubmit,
+            heightCache: transcriptHeightCache,
+            accessibilityID: "transcript",
+            isPanel: false,
+            header: {
+                VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: 24)
-                    if selection != nil, target == nil, model.phase != .connecting {
+                    if missingMatch {
                         Text("The matching message is no longer available.")
                             .t3Font(size: 14)
                             .foregroundStyle(palette.mutedForeground)
                             .padding(.bottom, 16)
                     }
-                    if let parent = model.subagentParent(of: thread.id) {
+                    if let parent {
                         Button {
                             model.selectConversation(parent.threadID, in: parent.projectID)
                         } label: {
@@ -4317,76 +4467,66 @@ struct WorkspaceView: View {
                         .buttonStyle(.plain)
                         .padding(.bottom, 12)
                     }
-                    let tasks = model.delegatedTasks(for: thread.id)
-                    let nativeSubagents = model.providerSubagents(of: thread.id)
-                    let messages = model.messages
-                    let notices = model.threadNotices[thread.id] ?? []
-                    let agentProvider = model.effectiveModel.provider.isAgent
-                    let runningPrompt: Int = model.phase.isRunning ? (messages.lastIndex { $0.role == .user } ?? -1) : -1
-                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                        let isMatch: Bool = message.id == target?.messageID
-                        let endsTurn: Bool = index == messages.count - 1 ? !model.isStreamingReply
-                            : messages[index + 1].role == .user
-                        let source: TranscriptRowInputs.ForkLink? = thread.forkOrigin.flatMap { origin in
-                            origin.messageID == message.id
-                                ? TranscriptRowInputs.ForkLink(threadID: origin.threadID, title: "",
-                                                               canOpen: model.canOpenForkLink(origin.threadID))
-                                : nil
-                        }
-                        let compacting: Bool = index == runningPrompt
-                        let forkLinks: [TranscriptRowInputs.ForkLink] = (forks[message.id] ?? []).map {
-                            .init(threadID: $0.id, title: $0.title, canOpen: model.canOpenForkLink($0.id))
-                        }
-                        let selection: ThreadFindSession.Selection? = isMatch ? target : nil
-                        let canFork: Bool = message.role == .assistant && endsTurn && model.canForkResponse(message)
-                        let handoffs: [TranscriptHandoffRow.Content] = (message.handoffs ?? []).map {
-                            TranscriptHandoffRow.Content($0, providerName: model.providerTitle, modelName: model.modelName)
-                        }
-                        let inputs = TranscriptRowInputs(
-                            message: message, index: index, endsTurn: endsTurn, selection: selection,
-                            progressExpanded: expandedProgress.contains(message.id), laneWidth: layout.composerWidth,
-                            threadID: thread.id, threadArchived: thread.archived, source: source,
-                            forks: forkLinks, canFork: canFork, agentProvider: agentProvider, handoffs: handoffs,
-                            colorScheme: colorScheme, themes: t3Themes, typography: typography)
-                            .compacting(compacting)
-                        VStack(alignment: .leading, spacing: 0) {
-                            // Reads only `row`: a row whose inputs did not change is not built again.
-                            TranscriptMessageRow(inputs: inputs) { row in
-                                transcriptRowContent(row)
-                            }
-                            .equatable()
-                            let delegated = tasks.filter { $0.parentMessageID == message.id }
-                            let natives = nativeSubagents.filter { $0.providerSubagent?.parentMessageID == message.id }
-                            if !delegated.isEmpty || !natives.isEmpty {
-                                SubagentTimelineView(items: subagentTimelineItems(delegated: delegated, natives: natives,
-                                                                                  project: project, thread: thread))
-                            }
-                            ForEach(notices.filter { $0.afterMessageID == message.id }) { notice in
-                                noticeRow(notice.notice)
-                            }
-                        }
+                }
+            },
+            rowContent: { index, message in
+                let isMatch: Bool = message.id == target?.messageID
+                let endsTurn: Bool = index == messages.count - 1 ? !model.isStreamingReply
+                    : messages[index + 1].role == .user
+                let source: TranscriptRowInputs.ForkLink? = thread.forkOrigin.flatMap { origin in
+                    origin.messageID == message.id
+                        ? TranscriptRowInputs.ForkLink(threadID: origin.threadID, title: "",
+                                                       canOpen: model.canOpenForkLink(origin.threadID))
+                        : nil
+                }
+                let compacting: Bool = index == runningPrompt
+                let forkLinks: [TranscriptRowInputs.ForkLink] = (forks[message.id] ?? []).map {
+                    .init(threadID: $0.id, title: $0.title, canOpen: model.canOpenForkLink($0.id))
+                }
+                let rowSelection: ThreadFindSession.Selection? = isMatch ? target : nil
+                let handoffs: [TranscriptHandoffRow.Content] = (message.handoffs ?? []).map {
+                    TranscriptHandoffRow.Content($0, providerName: model.providerTitle, modelName: model.modelName)
+                }
+                let inputs = TranscriptRowInputs(
+                    message: message, index: index, endsTurn: endsTurn, selection: rowSelection,
+                    progressExpanded: expandedProgress.contains(message.id),
+                    threadID: thread.id, threadArchived: thread.archived, source: source,
+                    forks: forkLinks, agentProvider: agentProvider, handoffs: handoffs,
+                    colorScheme: colorScheme, themes: t3Themes, typography: typography)
+                    .compacting(compacting)
+                VStack(alignment: .leading, spacing: 0) {
+                    // Reads only `row`: a row whose inputs did not change is not built again.
+                    TranscriptMessageRow(inputs: inputs) { row in
+                        transcriptRowContent(row)
                     }
-                    let unanchoredTasks = tasks.filter { task in !messages.contains { $0.id == task.parentMessageID } }
-                    let unanchoredNatives = nativeSubagents.filter { child in
-                        !messages.contains { $0.id == child.providerSubagent?.parentMessageID }
+                    .equatable()
+                    let delegated = tasksByMessage[message.id] ?? []
+                    let natives = nativesByMessage[message.id] ?? []
+                    if !delegated.isEmpty || !natives.isEmpty {
+                        SubagentTimelineView(items: subagentTimelineItems(delegated: delegated, natives: natives,
+                                                                          project: project, thread: thread))
                     }
+                    ForEach(noticesByMessage[message.id] ?? []) { notice in
+                        noticeRow(notice.notice)
+                    }
+                }
+            },
+            footer: {
+                VStack(alignment: .leading, spacing: 0) {
                     if !unanchoredTasks.isEmpty || !unanchoredNatives.isEmpty {
                         SubagentTimelineView(items: subagentTimelineItems(delegated: unanchoredTasks, natives: unanchoredNatives,
                                                                           project: project, thread: thread))
                     }
-                    ForEach(notices.filter { notice in
-                        !messages.contains { $0.id == notice.afterMessageID }
-                    }) { notice in
+                    ForEach(unanchoredNotices) { notice in
                         noticeRow(notice.notice)
                     }
-                    if let origin = thread.forkOrigin, model.phase == .closed,
-                       !model.messages.contains(where: { $0.id == origin.messageID }) {
+                    if let origin = thread.forkOrigin, missingForkOrigin {
                         forkHistoryLink("Open source conversation", threadID: origin.threadID, source: true,
                                         canOpen: model.canOpenForkLink(origin.threadID))
                     }
                     if model.isStreamingReply {
                         TranscriptStreamReader(stream: model.stream) { stream in
-                            messageRow(stream.partial, role: .assistant, laneWidth: layout.composerWidth)
+                            messageRow(stream.partial, role: .assistant)
                                 .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: messages.count))
                                 .accessibilityIdentifier("streaming-reply")
                                 .padding(.bottom, 8)
@@ -4412,33 +4552,16 @@ struct WorkspaceView: View {
                     }
                     Color.clear.frame(height: max(1, composerOverlayHeight + 16))
                 }
-                .frame(width: layout.composerWidth)
-                .padding(.leading, layout.composerLeading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background {
-                    TranscriptStreamReader(stream: model.stream) { stream in
-                        TranscriptSelectionSurface(owner: transcriptSelection, thread: thread.id,
-                                                   bottomInset: composerOverlayHeight, pasteboard: workspacePasteboard,
-                                                   document: .init(messages: model.messages, partial: stream.partial,
-                                                                   expandedProgress: expandedProgress, foundMessageID: target?.messageID),
-                                                   tracksDocumentEnd: selection == nil && imagePreview == nil)
-                            .followingComposerSubmissions(model.composerDidSubmit)
-                    }
-                }
             }
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 24)
-                    Color.black
-                }
-            }
-            .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
-            .environment(\.runChatCommand, chatCommandRunner)
-            .accessibilityIdentifier("transcript")
-            .onChange(of: target?.messageID, initial: true) { _, id in
-                if let id { reader.scrollTo(id, anchor: .center) }
-            }
+        )
+        .overlay(alignment: .top) {
+            LinearGradient(colors: [canvas, canvas.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 24)
+                .allowsHitTesting(false)
         }
+        .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
+        .environment(\.runChatCommand, chatCommandRunner)
+        .accessibilityIdentifier("transcript")
     }
 
     private func transcriptFind(_ find: ThreadFindSession) -> some View {
@@ -4696,7 +4819,6 @@ struct WorkspaceView: View {
     struct MessageMeta {
         let message: ChatMessage
         let threadArchived: Bool
-        let canFork: Bool
         let agentProvider: Bool
     }
 
@@ -4781,7 +4903,7 @@ struct WorkspaceView: View {
 
     private func messageRow(_ source: String, role: ChatMessage.Role, attachments: [SentAttachment] = [],
                             attachmentOwner: ChatAttachment.Owner? = nil,
-                            selection: ThreadFindSession.Selection? = nil, laneWidth: CGFloat = 736,
+                            selection: ThreadFindSession.Selection? = nil,
                             automationTaskID: UUID? = nil, meta: MessageMeta? = nil) -> some View {
         let text = TranscriptText.displaySource(source, role: role, format: .markdownBlocks)
         let images = role == .user ? attachments.filter { $0.hasImage == true } : []
@@ -4831,21 +4953,22 @@ struct WorkspaceView: View {
                 TranscriptHoverRow(alignment: .trailing, spacing: 4) {
                     VStack(alignment: .trailing, spacing: 4) {
                         if !images.isEmpty, let attachmentOwner, case .sent(let threadID, let messageID) = attachmentOwner {
-                            SentImageCollage(images: images, maxWidth: laneWidth * 0.8) { attachment in
-                                ChatAttachmentPreviewButton(opener: .init(owner: attachmentOwner, attachmentID: attachment.id),
-                                                            name: attachment.name, identifier: "sent-attachment-\(attachment.id)",
-                                                            focus: $focusedAttachmentOpener, open: openImagePreview) {
-                                    SentImageTile {
-                                        await model.readSentImage(threadID: threadID, messageID: messageID,
-                                                                  attachmentID: attachment.id)
+                            UserBubbleWidthLayout {
+                                SentImageCollage(images: images) { attachment in
+                                    ChatAttachmentPreviewButton(opener: .init(owner: attachmentOwner, attachmentID: attachment.id),
+                                                                name: attachment.name, identifier: "sent-attachment-\(attachment.id)",
+                                                                focus: $focusedAttachmentOpener, open: openImagePreview) {
+                                        SentImageTile {
+                                            await model.readSentImage(threadID: threadID, messageID: messageID,
+                                                                      attachmentID: attachment.id)
+                                        }
                                     }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                         if !text.isEmpty || !files.isEmpty {
-                            HStack(spacing: 0) {
-                                Spacer(minLength: laneWidth * 0.2)
+                            UserBubbleWidthLayout {
                                 body
                                     .padding(12)
                                     .background(palette.userBubble, in: RoundedRectangle(cornerRadius: 16))
@@ -4903,14 +5026,9 @@ struct WorkspaceView: View {
             }
             CopyMessageButton(text: text, pasteboard: workspacePasteboard)
             if message.canFork == true && !meta.threadArchived {
-                Button { model.forkResponse(message.id) } label: {
-                    Image(systemName: "arrow.triangle.branch").t3Font(size: 11)
+                ForkResponseButton(availability: transcriptForkAvailability, messageID: message.id) {
+                    model.forkResponse(message.id)
                 }
-                .buttonStyle(T3IconButtonStyle(size: 24))
-                .help("Fork from this response")
-                .accessibilityLabel("Fork from this response")
-                .accessibilityIdentifier("fork-from-response-\(message.id)")
-                .disabled(!meta.canFork)
             }
         }
         .padding(.horizontal, 4)
@@ -5052,11 +5170,11 @@ struct WorkspaceView: View {
             if !TranscriptCompactionRow.replacesMessage(message) {
                 messageRow(message.text, role: message.role, attachments: message.attachments ?? [],
                            attachmentOwner: .sent(thread: row.threadID, message: message.id),
-                           selection: row.selection, laneWidth: row.laneWidth,
+                           selection: row.selection,
                            automationTaskID: message.role == .user ? message.automationTaskID : nil,
                            meta: message.role == .assistant && row.endsTurn
                                ? .init(message: message, threadArchived: row.threadArchived,
-                                       canFork: row.canFork, agentProvider: row.agentProvider)
+                                       agentProvider: row.agentProvider)
                                : nil)
                     .environment(\.transcriptSelectionRow, .init(owner: transcriptSelection, index: row.index))
                     .modifier(TranscriptProgressDisclosure(id: message.isProgress == true && !isMatch ? message.id : nil,
@@ -6339,6 +6457,34 @@ private struct SidebarFolderActionGlyph: View {
     }
 }
 
+/// Observed only by `ForkResponseButton`, so a thread finishing `.connecting -> .ready` enables the fork button
+/// without invalidating or rebuilding any transcript row.
+@MainActor @Observable
+private final class TranscriptForkAvailability {
+    private(set) var enabled = false
+
+    func setEnabled(_ value: Bool) {
+        if enabled != value { enabled = value }
+    }
+}
+
+private struct ForkResponseButton: View {
+    let availability: TranscriptForkAvailability
+    let messageID: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.triangle.branch").t3Font(size: 11)
+        }
+        .buttonStyle(T3IconButtonStyle(size: 24))
+        .help("Fork from this response")
+        .accessibilityLabel("Fork from this response")
+        .accessibilityIdentifier("fork-from-response-\(messageID)")
+        .disabled(!availability.enabled)
+    }
+}
+
 /// Message row whose action strip fades in on hover and keeps its layout space while hidden.
 private struct TranscriptHoverRow<Content: View, Actions: View>: View {
     let alignment: HorizontalAlignment
@@ -6479,11 +6625,30 @@ private struct CollapsibleUserText<Content: View>: View {
     }
 }
 
+/// Proposes up to 80% of the lane width to a user bubble or single-image collage and aligns it trailing, so
+/// resizing the window lays the row out without invalidating `TranscriptMessageRow`.
+private struct UserBubbleWidthLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let limit = proposal.width.map { max(0, $0 * 0.8) }
+        let fitted = subview.sizeThatFits(ProposedViewSize(width: limit, height: proposal.height))
+        return CGSize(width: proposal.width ?? fitted.width, height: fitted.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let limit = max(0, bounds.width * 0.8)
+        let fitted = subview.sizeThatFits(ProposedViewSize(width: limit, height: bounds.height))
+        let width = min(limit, fitted.width)
+        subview.place(at: CGPoint(x: bounds.maxX - width, y: bounds.minY), anchor: .topLeading,
+                      proposal: ProposedViewSize(width: width, height: fitted.height))
+    }
+}
+
 /// The images of a sent message, outside its bubble: one image 192pt tall, two side by side in 320pt,
 /// three as a large image beside two, four or more in two columns, 1pt apart.
 private struct SentImageCollage<Tile: View>: View {
     let images: [SentAttachment]
-    let maxWidth: CGFloat
     @ViewBuilder let tile: (SentAttachment) -> Tile
     @Environment(\.colorScheme) private var colorScheme
 
@@ -6493,7 +6658,7 @@ private struct SentImageCollage<Tile: View>: View {
             case 1:
                 tile(images[0])
                     .frame(height: 192)
-                    .frame(minWidth: 96, maxWidth: maxWidth)
+                    .frame(minWidth: 96, maxWidth: .infinity)
             case 2:
                 HStack(spacing: 1) {
                     ForEach(images) { tile($0).frame(width: 159.5, height: 192).clipped() }

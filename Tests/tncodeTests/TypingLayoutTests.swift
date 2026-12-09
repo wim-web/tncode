@@ -61,6 +61,167 @@ final class TypingLayoutTests: XCTestCase {
             workspace.settle()
             try workspace.assertVisible(text, highlighted: true)
         }
+        // Closing Find leaves the reader where they were instead of snapping back to the bottom.
+        workspace.model.threadFind = nil
+        workspace.settle()
+        try workspace.assertVisible(second[70].text)
+    }
+
+    func testSwitchingBetweenLongShortAndDraftThreadsAlwaysShowsTheChat() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        let project = try XCTUnwrap(workspace.model.project)
+
+        let longDir = WorkspaceStore.historyComponents(project: project.id, conversation: workspace.thread.id)
+            .reduce(workspace.model.root) { $0.appending(path: $1) }
+        try FileManager.default.createDirectory(at: longDir, withIntermediateDirectories: true)
+        let longHistory = history(120, named: "Long")
+        workspace.connection.emit(.history(longHistory))
+        workspace.settle()
+        try workspace.assertVisible("Long message 119")
+        let longClip = try XCTUnwrap(workspace.transcript?.enclosingScrollView?.contentView)
+        XCTAssertGreaterThan(longClip.bounds.origin.y, 2000, "The long thread should be scrolled far down.")
+
+        // Long thread -> short thread (2 messages, shorter than the viewport): must reset to top and show them,
+        // never leaving the clip stranded past the short document height.
+        let shortHistory = [
+            ChatMessage(id: "short-0", role: .user, text: "Short thread question"),
+            ChatMessage(id: "short-1", role: .assistant, text: "Short thread answer")
+        ]
+        let secondDir = WorkspaceStore.historyComponents(project: project.id, conversation: workspace.secondThread.id)
+            .reduce(workspace.model.root) { $0.appending(path: $1) }
+        try FileManager.default.createDirectory(at: secondDir, withIntermediateDirectories: true)
+        TranscriptSnapshot.save(shortHistory, threadID: workspace.secondThread.id, in: secondDir)
+        workspace.model.selectConversation(workspace.secondThread.id, in: project.id)
+        workspace.settle()
+        try workspace.assertVisible("Short thread question")
+        try workspace.assertVisible("Short thread answer")
+        workspace.connection.emit(.ready(shortHistory, supportsImages: false))
+        workspace.settle()
+        try workspace.assertVisible("Short thread answer")
+
+        // Short thread -> Draft -> back to Long thread: must re-mount at the last reply above the composer.
+        workspace.model.addConversation(in: project.id)
+        workspace.settle()
+        workspace.model.selectConversation(workspace.thread.id, in: project.id)
+        workspace.settle()
+        try workspace.assertVisible("Long message 119")
+        workspace.connection.emit(.ready(longHistory, supportsImages: false))
+        workspace.settle()
+        try workspace.assertVisible("Long message 119")
+
+        // Empty connecting thread (no snapshot on disk) -> worker delivers 120 messages: must land on the last reply.
+        try? FileManager.default.removeItem(at: secondDir.appending(path: TranscriptSnapshot.fileName))
+        workspace.model.selectConversation(workspace.secondThread.id, in: project.id)
+        workspace.settle()
+        XCTAssertTrue(workspace.model.messages.isEmpty)
+        let delayed = history(120, named: "Delayed")
+        workspace.connection.emit(.ready(delayed, supportsImages: false))
+        workspace.settle()
+        try workspace.assertVisible("Delayed message 119")
+    }
+
+    func testResizingTheWindowKeepsBothTailAndScrolledHistoryInPlace() throws {
+        // `.full` width mode changes the transcript lane width on every horizontal window resize.
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open(), chatWidthMode: .full)
+        defer { workspace.close() }
+        let messages = history(120, named: "Resize")
+        workspace.connection.emit(.history(messages))
+        workspace.settle()
+        try workspace.assertVisible("Resize message 119")
+
+        // 1. Anchored at tail: every window size keeps the final reply visible above the composer.
+        for size in [NSSize(width: 900, height: 620), NSSize(width: 1280, height: 820),
+                     NSSize(width: 820, height: 560), NSSize(width: 1080, height: 720)] {
+            workspace.window.setContentSize(size)
+            workspace.settle()
+            try workspace.assertVisible("Resize message 119")
+        }
+
+        // 2. Scrolled up into history: resizing narrower, wider and shorter keeps the read message in view.
+        let document = try XCTUnwrap(workspace.transcript)
+        let scroll = try XCTUnwrap(document.enclosingScrollView)
+        let clip = scroll.contentView
+        let middleY = max(0, document.bounds.height * 0.45)
+        clip.scroll(to: NSPoint(x: 0, y: middleY))
+        scroll.reflectScrolledClipView(clip)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        workspace.settle()
+
+        let viewportRect = clip.convert(clip.bounds, to: nil)
+        let composer = try XCTUnwrap(workspace.composerField)
+        let composerTop = composer.convert(composer.bounds, to: nil).maxY
+        let anchoredRun = try XCTUnwrap(workspace.textRuns(in: document).first { run in
+            guard !run.isHiddenOrHasHiddenAncestor, run.string.contains("Resize message ") else { return false }
+            let frame = run.convert(run.bounds, to: nil)
+            return !frame.isEmpty && frame.maxY <= viewportRect.maxY && frame.minY >= composerTop
+        })
+        let anchoredLabel = try XCTUnwrap(anchoredRun.string.components(separatedBy: "\n").last)
+        XCTAssertTrue(anchoredLabel.hasPrefix("Resize message "))
+        // The transcript holds the row at the top of the viewport in place. A tall reply is one text run that does
+        // not fit the viewport, so the message found can sit under one, near the composer: read it from the top.
+        let found = anchoredRun.convert(anchoredRun.bounds, to: nil)
+        var origin = clip.bounds.origin
+        origin.y += (viewportRect.maxY - 32 - found.maxY) * (clip.isFlipped ? 1 : -1)
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+        scroll.reflectScrolledClipView(clip)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        workspace.settle()
+        try workspace.assertVisible(anchoredLabel)
+
+        for size in [NSSize(width: 820, height: 560), NSSize(width: 1280, height: 820),
+                     NSSize(width: 920, height: 640), NSSize(width: 1080, height: 720)] {
+            workspace.window.setContentSize(size)
+            workspace.settle()
+            // The anchored message must remain inside the scroll viewport across width reflows (no scroll jump).
+            let currentViewport = clip.convert(clip.bounds, to: nil)
+            let visibleRun = workspace.textRuns(in: document).first {
+                !$0.isHiddenOrHasHiddenAncestor && $0.string.contains(anchoredLabel)
+            }
+            let run = try XCTUnwrap(visibleRun, "Anchored ‘\(anchoredLabel)’ jumped out of view at window size \(size).")
+            let rect = run.convert(run.bounds, to: nil)
+            XCTAssertTrue(rect.intersects(currentViewport),
+                          "Anchored ‘\(anchoredLabel)’ at \(rect) jumped outside viewport \(currentViewport) at size \(size).")
+        }
+    }
+
+    func testScrollingUpKeepsVisibleRowStableAndNonLiveScrollDetachesFromTail() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        let messages = history(120, named: "Scroll")
+        workspace.connection.emit(.history(messages))
+        workspace.settle()
+        try workspace.assertVisible("Scroll message 119")
+
+        let document = try XCTUnwrap(workspace.transcript)
+        let scroll = try XCTUnwrap(document.enclosingScrollView)
+        let clip = scroll.contentView
+
+        // Simulate a scrollbar drag / PageUp (boundsDidChange without didLiveScrollNotification).
+        clip.scroll(to: NSPoint(x: 0, y: max(0, clip.bounds.origin.y - 600)))
+        scroll.reflectScrolledClipView(clip)
+        workspace.settle()
+
+        // New streamed text must NOT yank the reader back to the bottom after a non-live scroll.
+        let originBeforePartial = clip.bounds.origin.y
+        workspace.connection.emit(.partial("Streamed chunk while reading history"))
+        workspace.settle()
+        XCTAssertEqual(clip.bounds.origin.y, originBeforePartial, accuracy: 1.0,
+                       "Streaming should not move a transcript detached by a scrollbar scroll.")
+
+        // Scroll up multiple steps into previously unmounted rows and verify mounted row count stays bounded.
+        for _ in 0..<8 {
+            let nextY = max(0, clip.bounds.origin.y - 300)
+            clip.scroll(to: NSPoint(x: 0, y: nextY))
+            scroll.reflectScrolledClipView(clip)
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+            workspace.settle()
+        }
+        let visibleMountedRows = Set(workspace.textRuns(in: document).compactMap {
+            $0.isHiddenOrHasHiddenAncestor || $0.owner == nil ? nil : $0.start.row
+        })
+        XCTAssertLessThan(visibleMountedRows.count, 30, "Only rows near the viewport should stay mounted during scroll.")
+        XCTAssertGreaterThan(visibleMountedRows.count, 0)
     }
 
     func testSendingWhileReadingHistoryFollowsTheTurnUntilTheNextUserScroll() throws {
@@ -432,7 +593,7 @@ final class TypingLayoutTests: XCTestCase {
 
     var connection: Connection { connections[connections.count - 1] }
 
-    init(session: DesignSnapshotSession) throws {
+    init(session: DesignSnapshotSession, chatWidthMode: ChatWidth = .comfortable) throws {
         root = FileManager.default.temporaryDirectory.appending(path: "typing-layout-\(UUID().uuidString)")
         let folder = root.appending(path: "project", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -456,7 +617,7 @@ final class TypingLayoutTests: XCTestCase {
         suite = "TypingLayout.\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let pasteboard = NSPasteboard(name: .init("dev.tncode.typing-layout.\(UUID().uuidString)"))
-        let hosting = NSHostingView(rootView: WorkspaceView(model: model, chatWidthMode: .comfortable,
+        let hosting = NSHostingView(rootView: WorkspaceView(model: model, chatWidthMode: chatWidthMode,
                                                             browserDefaults: defaults, workspacePasteboard: pasteboard)
             .defaultAppStorage(defaults)
             .frame(minWidth: 800, minHeight: 540))

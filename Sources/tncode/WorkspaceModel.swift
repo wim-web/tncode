@@ -185,8 +185,14 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var phase: Phase = .closed
     @Published private(set) var messages: [ChatMessage] = [] {
         // Anything else put here is the worker's history or a reset.
-        didSet { showsTranscriptSnapshot = false }
+        didSet {
+            showsTranscriptSnapshot = false
+            messagesRevision &+= 1
+        }
     }
+    /// Monotonically increases whenever `messages` is reassigned, letting the native transcript view detect
+    /// unchanged message lists in O(1) without comparing every message's text.
+    private(set) var messagesRevision: UInt64 = 0
     /// `messages` is the thread's saved `TranscriptSnapshot`, shown while its worker opens the thread.
     private var showsTranscriptSnapshot = false
     /// The streaming reply and the running tool change with every chunk, so only the views that show them observe
@@ -3280,9 +3286,14 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    func canForkResponse(_ message: ChatMessage) -> Bool {
-        message.canFork == true && phase == .ready && !operationsInProgress && canUseQueue && queueEdit == nil
+    /// True when finished assistant replies in the open thread can currently be forked.
+    var canForkResponses: Bool {
+        phase == .ready && !operationsInProgress && canUseQueue && queueEdit == nil
             && conversation?.workingLocation.needsWorktree == false
+    }
+
+    func canForkResponse(_ message: ChatMessage) -> Bool {
+        message.canFork == true && canForkResponses
     }
 
     func forkResponse(_ messageID: String) {
@@ -6821,9 +6832,14 @@ final class WorkspaceModel: ObservableObject {
             let sendsAfter = sendsAfterReopening
             sendsAfterReopening = false
             reopeningForSettings = false
-            messages = history
+            let matchesSnapshot = showsTranscriptSnapshot && messages == history
+            if matchesSnapshot {
+                showsTranscriptSnapshot = false
+            } else {
+                messages = history
+            }
             reconcilePullRequestWakes(history, thread: connectedThread)
-            saveTranscriptSnapshot(history, of: connectedThread)
+            if !matchesSnapshot { saveTranscriptSnapshot(history, of: connectedThread) }
             supportsImageInput = supportsImages
             recordThreadTitleMessages(in: history, for: connectedThread)
             reconcileQueue(history)
