@@ -883,7 +883,7 @@ final class WorkspaceModel: ObservableObject {
     }
     private var appToolApprovals: [String: CheckedContinuation<Bool, Never>] = [:]
     private var pullRequestWatchLoop: Task<Void, Never>?
-    private var pollingPullRequests = false
+    private var pullRequestPoll: (task: Task<Void, Never>, checksAllThreads: Bool)?
     private var automationCalls: [UUID: (AutomationToolRequest, Task<Void, Never>)] = [:]
     private var automationLoop: Task<Void, Never>?
     private var automationGitHubPoll: Task<Void, Never>?
@@ -1538,6 +1538,7 @@ final class WorkspaceModel: ObservableObject {
         nextSnoozeUpdate = nil
         pullRequestWatchLoop?.cancel()
         pullRequestWatchLoop = nil
+        pullRequestPoll?.task.cancel()
         automationLoop?.cancel()
         automationLoop = nil
         automationGitHubPoll?.cancel()
@@ -8480,10 +8481,22 @@ extension WorkspaceModel {
         }
     }
 
-    func pollPullRequestWatches() async {
-        guard !pollingPullRequests else { return }
-        pollingPullRequests = true
-        defer { pollingPullRequests = false }
+    func pollPullRequestWatches(afterMerging merged: Set<GitHubPullRequestReference> = []) async {
+        // A pre-merge poll may already have read these links. Run a fresh pass after it finishes.
+        while let active = pullRequestPoll {
+            guard !Task.isCancelled, !merged.isEmpty || !active.checksAllThreads else { return }
+            await active.task.value
+        }
+        guard !Task.isCancelled else { return }
+        let poll = Task {
+            defer { pullRequestPoll = nil }
+            await refreshPullRequestThreads(afterMerging: merged)
+        }
+        pullRequestPoll = (poll, merged.isEmpty)
+        await withTaskCancellationHandler { await poll.value } onCancel: { poll.cancel() }
+    }
+
+    private func refreshPullRequestThreads(afterMerging merged: Set<GitHubPullRequestReference>) async {
         let preferences = workspace.threadPullRequests
         let selected = gitHubScope
         var detailsByReference: [GitHubPullRequestReference: (GitHubPullRequestDetails, ThreadPullRequestSnapshot)] = [:]
@@ -8492,6 +8505,8 @@ extension WorkspaceModel {
             for thread in project.conversations {
                 guard !Task.isCancelled else { return }
                 let scope = ThreadGitHubScope(project: project, thread: thread)
+                let links = scope == selected ? selectedPullRequestLinks(in: scope) : thread.pullRequestLinks
+                guard merged.isEmpty || links.contains(where: { merged.contains($0.reference) }) else { continue }
                 let key = ThreadKey(projectID: project.id, threadID: thread.id)
                 let watches = pullRequestThread(key)?.thread.pullRequestWatches ?? []
                 let settle = preferences.automaticSettlement && canAutoSettlePullRequestThread(thread)
@@ -8501,7 +8516,6 @@ extension WorkspaceModel {
                 else { continue }
                 var snapshots: [GitHubPullRequestReference: ThreadPullRequestSnapshot] = [:]
                 let reader = linkedGitHubReader(in: scope)
-                let links = scope == selected ? selectedPullRequestLinks(in: scope) : thread.pullRequestLinks
                 for link in links {
                     let reference = link.reference
                     let watch = watches.first { $0.reference == reference }

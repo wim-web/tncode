@@ -11,6 +11,7 @@ struct PullRequestStackView: View {
     let refreshRevision: Int
     let compact: Bool
     @Binding private var membership: PullRequestStackMembership
+    @Environment(\.pullRequestWorkspace) private var workspace
     @Environment(\.openWorkspaceContentLink) private var openWorkspaceContentLink
     @State private var load: Load = .loading
     @State private var retry = 0
@@ -164,9 +165,15 @@ struct PullRequestStackView: View {
         confirmation = nil
         running = true
         feedback = nil
-        Task {
+        Task { [workspace] in
             do {
                 let result = try await reader.runPullRequestStackAction(request.action, stack: request.stack, shownHead: request.shownHead)
+                if case .merged = result, let workspace {
+                    let merged = request.stack.mergeLayers.compactMap {
+                        GitHubPullRequestReference(repository: request.stack.reference.repository, number: $0.number)
+                    }
+                    Task { await workspace.pollPullRequestWatches(afterMerging: Set(merged)) }
+                }
                 feedback = Feedback(message: result.message, failed: false)
             } catch {
                 feedback = Feedback(message: error.localizedDescription, failed: true)

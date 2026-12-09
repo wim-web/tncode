@@ -12,6 +12,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
     private let overflowItems: OverflowItems
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.pullRequestWorkspace) private var workspace
     @Environment(\.pullRequestPanelActions) private var panelActions
     @AppStorage("github.pullRequest.mergeMethod.lastSelected") private var lastMergeMethod = GitHubPullRequestMergeMethod.merge
     @AppStorage private var repositoryDefault: String
@@ -347,7 +348,7 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
         }
         writingAction = item.action
         feedback = nil
-        Task {
+        Task { [workspace] in
             let result: Result<GitHubPullRequestActionResult, Error>
             do {
                 let change = try await reader.performPullRequestAction(
@@ -359,6 +360,9 @@ struct PullRequestLifecycleView<CheckoutControl: View, OverflowItems: View>: Vie
                     }
                 }
                 result = .success(change)
+                if change == .merged, let workspace {
+                    Task { await workspace.pollPullRequestWatches(afterMerging: [item.snapshot.reference]) }
+                }
             } catch {
                 result = .failure(error)
             }

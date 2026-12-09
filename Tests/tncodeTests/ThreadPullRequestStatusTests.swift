@@ -157,6 +157,54 @@ final class ThreadPullRequestStatusTests: XCTestCase {
         XCTAssertEqual(model.conversation?.threadShelf, .active)
     }
 
+    func testPanelMergeRefreshesItsBackgroundThreadAndSkipsUnrelatedPRs() async throws {
+        let fixture = try activeFixture()
+        var now = date("2026-12-01T11:00:00Z")
+        let model = fixture.open(now: { now })
+        defer { model.terminate() }
+        let first = try XCTUnwrap(model.gitHubScope)
+        try await model.linkPullRequest("https://github.com/fixture/workspace/pull/42", in: first, repository: nil)
+        let merged = try XCTUnwrap(model.conversation?.pullRequestLinks.first?.reference)
+        model.selectConversation(fixture.secondThread, in: first.projectID)
+        let second = try XCTUnwrap(model.gitHubScope)
+        try await model.linkPullRequest("https://github.com/fixture/workspace/pull/43", in: second, repository: nil)
+        let before = try fixture.commands().count
+
+        try fixture.setMode("pr-merged")
+        now = date("2026-12-02T11:00:00Z")
+        await model.pollPullRequestWatches(afterMerging: [merged])
+
+        let thread = try XCTUnwrap(model.project?.conversations.first { $0.id == first.threadID })
+        XCTAssertEqual(thread.threadShelf, .settled)
+        XCTAssertEqual(thread.pullRequestLinks.first?.snapshot?.state, .merged)
+        XCTAssertEqual(model.conversation?.threadShelf, .active)
+        let reads = try fixture.commands().dropFirst(before)
+        XCTAssertTrue(reads.contains { $0.contains("pr view 42 ") })
+        XCTAssertFalse(reads.contains { $0.contains("pr view 43 ") })
+    }
+
+    func testPanelMergeDuringAnOlderPollReadsAgainBeforeSettling() async throws {
+        let fixture = try activeFixture()
+        var now = date("2026-12-01T11:00:00Z")
+        let model = fixture.open(now: { now })
+        defer { model.terminate() }
+        let scope = try XCTUnwrap(model.gitHubScope)
+        try await model.linkPullRequest("https://github.com/fixture/workspace/pull/42", in: scope, repository: nil)
+        let merged = try XCTUnwrap(model.conversation?.pullRequestLinks.first?.reference)
+        now = date("2026-12-02T11:00:00Z")
+        try await fixture.holdRead {
+            let poll = Task { await model.pollPullRequestWatches() }
+            try await fixture.waitForRead()
+            try fixture.setMode("pr-merged")
+            let release = Task { try fixture.releaseRead() }
+            await model.pollPullRequestWatches(afterMerging: [merged])
+            try await release.value
+            await poll.value
+        }
+        XCTAssertEqual(model.conversation?.threadShelf, .settled)
+        XCTAssertEqual(model.conversation?.pullRequestLinks.first?.snapshot?.state, .merged)
+    }
+
     func testDraftAndOtherOpenLinkBlockMergeSettlement() async throws {
         let fixture = try activeFixture()
         var now = date("2026-12-01T11:00:00Z")
@@ -166,15 +214,16 @@ final class ThreadPullRequestStatusTests: XCTestCase {
         try await model.linkPullRequest("https://github.com/fixture/workspace/pull/42", in: scope, repository: nil)
         try await model.linkPullRequest("https://github.com/fixture/workspace/pull/43", in: scope, repository: nil)
         let second = try XCTUnwrap(model.conversation?.pullRequestLinks.last)
+        let merged = try XCTUnwrap(model.conversation?.pullRequestLinks.first?.reference)
         try model.updateThreadPullRequestPreferences(.init(settleOnMerge: true))
         try fixture.setMode("pr-merged")
         now = date("2026-12-02T11:00:00Z")
-        await model.pollPullRequestWatches()
+        await model.pollPullRequestWatches(afterMerging: [merged])
         XCTAssertEqual(model.conversation?.threadShelf, .active)
 
         try model.unlinkPullRequest(second.reference, in: scope)
         model.draft = "Unsent follow-up"
-        await model.pollPullRequestWatches()
+        await model.pollPullRequestWatches(afterMerging: [merged])
         XCTAssertEqual(model.conversation?.threadShelf, .active)
         XCTAssertEqual(model.draft, "Unsent follow-up")
         model.draft = ""
