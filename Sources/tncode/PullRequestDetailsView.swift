@@ -1,15 +1,11 @@
 import SwiftUI
 
 struct PullRequestDetailsView: View {
-    enum Context { case page, thread }
-
     let reader: GitHubReader
     let number: Int
     private let reference: GitHubPullRequestReference?
-    private let context: Context
     private let checkout: GitHubRepository?
     private let openInBrowser: (() -> Void)?
-    private let onBack: (() -> Void)?
     private let onClose: (() -> Void)?
     var panel: PullRequestPanelSession?
 
@@ -25,25 +21,21 @@ struct PullRequestDetailsView: View {
         self.reader = reader
         self.number = number
         self.panel = panel
-        context = .thread
         reference = .init(repository: repository, number: number)
         checkout = repository
-        onBack = nil
         onClose = nil
         openInBrowser = nil
     }
 
-    init(reader: GitHubReader, reference: GitHubPullRequestReference, context: Context = .thread,
+    init(reader: GitHubReader, reference: GitHubPullRequestReference,
          panel: PullRequestPanelSession? = nil,
-         onBack: (() -> Void)? = nil, onClose: (() -> Void)? = nil,
+         onClose: (() -> Void)? = nil,
          openInBrowser: (() -> Void)? = nil) {
         self.reader = reader
         number = reference.number
         self.panel = panel
         self.reference = reference
-        self.context = context
         checkout = nil
-        self.onBack = onBack
         self.onClose = onClose
         self.openInBrowser = openInBrowser
     }
@@ -75,9 +67,9 @@ struct PullRequestDetailsView: View {
                     }
                     .t3Font(.callout).padding(8)
                 }
-                PullRequestDetailContent(reader: reader, details: details, context: context, workspace: workspace, session: session,
+                PullRequestDetailContent(reader: reader, details: details, workspace: workspace, session: session,
                                          draft: session.draft, activity: session.activity,
-                                         revision: loadedRevision, refresh: refresh, onBack: onBack, onClose: onClose)
+                                         revision: loadedRevision, refresh: refresh, onClose: onClose)
                     .task(id: loadedRevision) {
                         async let discussion: Void = session.activity.prefetch(reader: reader, details: details)
                         if session.tab != .code {
@@ -130,14 +122,12 @@ struct PullRequestDetailsView: View {
 private struct PullRequestDetailContent: View {
     let reader: GitHubReader
     let details: GitHubPullRequestDetails
-    let context: PullRequestDetailsView.Context
     let workspace: WorkspaceModel?
     @ObservedObject var session: PullRequestPanelSession
     @ObservedObject var draft: PullRequestReviewDraft
     @ObservedObject var activity: PullRequestActivitySession
     let revision: Int
     let refresh: () -> Void
-    var onBack: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
@@ -311,18 +301,16 @@ private struct PullRequestDetailContent: View {
                 projectsChanged: { canStartThread = !$0.isEmpty }
             )) { actions in
                 headerRow(width: width) {
-                    if context == .page { actions.checkoutMenu(compact: width < 560) }
-                } overflowItems: {
-                    actions.overflowItems(includesCheckout: context == .thread)
+                    actions.overflowItems()
                 }
             }
         } else {
-            headerRow(width: width) { EmptyView() } overflowItems: { EmptyView() }
+            headerRow(width: width) { EmptyView() }
         }
     }
 
-    private func headerRow<CheckoutControl: View, OverflowItems: View>(
-        width: CGFloat, @ViewBuilder checkoutControl: () -> CheckoutControl, @ViewBuilder overflowItems: () -> OverflowItems
+    private func headerRow<OverflowItems: View>(
+        width: CGFloat, @ViewBuilder overflowItems: () -> OverflowItems
     ) -> some View {
         HStack(spacing: 4) {
             crumbs
@@ -334,7 +322,7 @@ private struct PullRequestDetailContent: View {
                                      stackMembership: stackMembership,
                                      refreshRevision: revision, compact: width < 480, refresh: refresh,
                                      lifecycleChanged: { lifecycle = $0 },
-                                     checkoutControl: checkoutControl, overflowItems: overflowItems)
+                                     overflowItems: overflowItems)
             if let onClose {
                 Button(action: onClose) { LucideIcon(.panelRight, size: 14) }
                     .buttonStyle(T3IconButtonStyle(size: 24))
@@ -401,13 +389,6 @@ private struct PullRequestDetailContent: View {
 
     private var crumbs: some View {
         HStack(spacing: 4) {
-            if let onBack {
-                Button(action: onBack) { LucideIcon(.arrowLeft, size: 14) }
-                    .buttonStyle(T3IconButtonStyle(size: 20))
-                    .padding(.leading, -6)
-                    .help("Back to pull requests")
-                    .accessibilityLabel("Back to pull requests")
-            }
             if !condensed {
                 Button {
                     openLink(details.url.deletingLastPathComponent().deletingLastPathComponent())

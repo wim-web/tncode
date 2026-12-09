@@ -16,26 +16,23 @@ extension PullRequestDetailsSnapshotTests {
         for scheme in [ColorScheme.light, .dark] {
             let mode = scheme == .dark ? "dark" : "light"
             for width in [320, 480, 900] {
-                for context in [PullRequestDetailsView.Context.thread, .page] {
-                    let host = try makeHost(fixture, panel: .init(draft: .init()), width: width, scheme: scheme,
-                                            navigation: true, workspace: workspace, context: context)
-                    let name = "header-\(context)-\(width)-\(mode)"
-                    let color = scheme == .dark ? [52, 107, 241] : [27, 78, 216]
-                    let deadline = ContinuousClock.now + .seconds(6)
-                    var rightEdge: CGFloat?
-                    repeat {
-                        try await Task.sleep(for: .milliseconds(60))
-                        let image = try render(host)
-                        rightEdge = primaryRightEdge(in: image, color: color)
-                        if rightEdge != nil {
-                            try save(image, name: name, in: snapshots)
-                            break
-                        }
-                    } while ContinuousClock.now < deadline
-                    let right = try XCTUnwrap(rightEdge, name)
-                    if context == .thread { XCTAssertEqual(right, CGFloat(width - 72), accuracy: 1, name) }
-                    else { XCTAssertLessThan(right, CGFloat(width - 110), name) }
-                }
+                let host = try makeHost(fixture, panel: .init(draft: .init()), width: width, scheme: scheme,
+                                        navigation: true, workspace: workspace)
+                let name = "header-\(width)-\(mode)"
+                let color = scheme == .dark ? [52, 107, 241] : [27, 78, 216]
+                let deadline = ContinuousClock.now + .seconds(6)
+                var rightEdge: CGFloat?
+                repeat {
+                    try await Task.sleep(for: .milliseconds(60))
+                    let image = try render(host)
+                    rightEdge = primaryRightEdge(in: image, color: color)
+                    if rightEdge != nil {
+                        try save(image, name: name, in: snapshots)
+                        break
+                    }
+                } while ContinuousClock.now < deadline
+                let right = try XCTUnwrap(rightEdge, name)
+                XCTAssertEqual(right, CGFloat(width - 72), accuracy: 1, name)
             }
 
             let samples: [(String, PullRequestPrimaryControl, Bool, GitHubPullRequestAction?, String?, CGFloat)] = [
