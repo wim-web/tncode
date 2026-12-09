@@ -286,6 +286,11 @@ const server = createServer(async (request, response) => {
     sessions.set(id, session);
     return send(response, 200, { data: sessionInfo(session) });
   }
+  // A session's instruction entries, which an older OpenCode lacks.
+  const entry = /^\/api\/experimental\/session\/([^/]+)\/instructions\/entries\/[^/]+$/.exec(path);
+  if (request.method === "PUT" && entry && !env.FAKE_OPENCODE_NO_INSTRUCTIONS) {
+    return sessions.has(decodeURIComponent(entry[1])) ? send(response, 204) : notFound(response, "Session not found");
+  }
   const match = /^\/api\/session\/([^/]+)(?:\/(.*))?$/.exec(path);
   if (!match) return send(response, 404, { _tag: "NotFound", message: "Not found" });
   const session = sessions.get(decodeURIComponent(match[1]));

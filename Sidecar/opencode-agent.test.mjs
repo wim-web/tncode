@@ -9,6 +9,7 @@ import {
   chosenVariant, formAnswer, formQuestions, generateOpenCodeText, modelReasoning, notInstalledMessage, open, parseModel,
   readableProviderErrorMessage, readLimits, sessionRules, status, statusModels, subagentOutput, usageWindows,
 } from "./opencode-agent.mjs";
+import { chatInstructions } from "./chat-instructions.mjs";
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
@@ -528,6 +529,27 @@ test("a saved session reopens on the same server and refuses what it asked befor
   await turn(agent, "fresh");
   assert.equal(server.requests("POST", "/api/session").length, 2);
   assert.equal(seen.saved.length, 1);
+});
+
+test("each session gets tncode's addition to the system prompt once, as an instruction entry", async (t) => {
+  const fake = fakeOpenCode(t);
+  const { seen, host } = fakeHost();
+  const agent = await openOpenCode(t, fake, { host });
+  const entries = () => fake.requests("PUT", /\/instructions\/entries\//).map(({ path, body }) => [path, body]);
+  await turn(agent, "one");
+  await turn(agent, "two");
+  // A fresh session gets its own.
+  await agent.freshSession();
+  await turn(agent, "three");
+  assert.deepEqual(entries(), seen.saved.map((id) =>
+    [`/api/experimental/session/${id}/instructions/entries/tncode`, { value: chatInstructions }]));
+  assert.equal(seen.saved.length, 2);
+
+  // An OpenCode without session instructions runs the thread without them.
+  const older = fakeOpenCode(t, { FAKE_OPENCODE_NO_INSTRUCTIONS: "1" });
+  const reply = await turn(await openOpenCode(t, older), "hello");
+  assert.deepEqual([reply.text, reply.error], ["Echo: hello", undefined]);
+  assert.equal(older.requests("PUT", /\/instructions\/entries\//).length, 1);
 });
 
 test("a fork's session is OpenCode's copy of the source session before the turn after the fork's, in the thread's folder", async (t) => {

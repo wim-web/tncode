@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { AgentError, agentEnvironment, expandHome, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
+import { withChatInstructions } from "./chat-instructions.mjs";
 import { tokenCount } from "./context-usage.mjs";
 import { JsonRpcProcess } from "./json-rpc.mjs";
 import { createCodexSubagents } from "./provider-subagents.mjs";
@@ -914,7 +915,12 @@ export async function open(options) {
         (!Array.isArray(allowedSearch) || allowedSearch.includes("live"))) {
       threadConfig.web_search = "live";
     }
-    threadParams = { cwd, model, config: threadConfig };
+    // A thread's developer instructions take the place of the user's developer_instructions, so tncode's addition goes
+    // after theirs. When Codex could not read the user's config, the thread goes without it rather than drop theirs.
+    threadParams = {
+      cwd, model, config: threadConfig,
+      ...(userConfig && { developerInstructions: withChatInstructions(userConfig.developer_instructions) }),
+    };
     if (threadId) {
       try {
         await resumeThread();

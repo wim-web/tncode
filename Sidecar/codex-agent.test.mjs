@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { chatInstructions } from "./chat-instructions.mjs";
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 import {
   codexBackgroundTerminals, codexContextUsage, codexSkillMentionText, codexSkills, elicitationAcceptance, open, readLimits,
@@ -245,7 +246,8 @@ test("a new thread starts on its first turn with tncode's MCP server, live searc
   assert.deepEqual(fake.calls.sessions, ["thread-new"]);
 
   const [thread] = f.requests("thread/start");
-  assert.deepEqual(thread.params, { cwd: f.cwd, model: "gpt-test", config: mcpConfig });
+  assert.deepEqual(thread.params,
+    { cwd: f.cwd, model: "gpt-test", config: mcpConfig, developerInstructions: chatInstructions });
   const [turn] = f.requests("turn/start");
   assert.deepEqual(turn.params, {
     threadId: "thread-new",
@@ -305,6 +307,21 @@ test("every turn carries its permission mode, and the user's search and summary 
   assert.deepEqual(turns.map(({ effort, summary }) => [effort, summary]), Array(3).fill(["xhigh", "detailed"]));
 });
 
+test("tncode's addition to the system prompt follows the user's developer_instructions, and never replaces them",
+  async (t) => {
+    const f = fixture(t, { CODEX_FIXTURE_DEVELOPER_INSTRUCTIONS: "Answer in Japanese." });
+    const { agent } = await session(t, f);
+    await agent.turn({ text: "ping" });
+    assert.equal(f.requests("thread/start")[0].params.developerInstructions,
+      `Answer in Japanese.\n\n${chatInstructions}`);
+
+    // Codex takes a thread's developer instructions in place of the user's, so unread ones are left to Codex.
+    const unread = fixture(t, { CODEX_FIXTURE_CONFIG_UNREADABLE: "1" });
+    const other = await session(t, unread);
+    await other.agent.turn({ text: "ping" });
+    assert.equal(Object.hasOwn(unread.requests("thread/start")[0].params, "developerInstructions"), false);
+  });
+
 test("the thread tncode started the helper for reaches Codex's commands, as T3 Code sets it", async (t) => {
   const f = fixture(t, { T3CODE_THREAD_ID: "4F2C9A1E-0000-4000-8000-000000000001" });
   const { agent } = await session(t, f);
@@ -330,8 +347,8 @@ test("a saved thread resumes without its turns, unarchiving it first when Codex 
   assert.equal(agent.supportsImages, false);
   const resumes = f.requests("thread/resume").map(({ params }) => params);
   assert.equal(resumes.length, 2);
-  assert.deepEqual(resumes[1],
-    { threadId: "thread-saved", excludeTurns: true, cwd: f.cwd, model: "text-only", config: mcpConfig });
+  assert.deepEqual(resumes[1], { threadId: "thread-saved", excludeTurns: true, cwd: f.cwd, model: "text-only",
+    config: mcpConfig, developerInstructions: chatInstructions });
   assert.deepEqual(f.requests("thread/unarchive").map(({ params }) => params), [{ threadId: "thread-saved" }]);
   assert.deepEqual(await agent.turn({ text: "next" }), { text: "echo next", cursor: "turn-1" });
   assert.equal(f.requests("thread/start").length, 0);
@@ -380,6 +397,7 @@ test("a fork's thread is Codex's copy of the source thread, cut after the fork's
   assert.equal(forks.length, 2);
   assert.deepEqual(forks[1], {
     threadId: "thread-saved", excludeTurns: true, lastTurnId: "turn-7", cwd: f.cwd, model: "gpt-test", config: mcpConfig,
+    developerInstructions: chatInstructions,
   });
   assert.deepEqual(f.requests("thread/unarchive").map(({ params }) => params), [{ threadId: "thread-saved" }]);
   assert.deepEqual(fake.calls.sessions, ["thread-saved-fork"]);
@@ -395,7 +413,8 @@ test("a fork's thread is Codex's copy of the source thread, cut after the fork's
   const latest = await session(t, whole);
   assert.equal(await latest.agent.fork({ session: "thread-saved", latest: true }), true);
   assert.deepEqual(whole.requests("thread/fork").map(({ params }) => params),
-    [{ threadId: "thread-saved", excludeTurns: true, cwd: whole.cwd, model: "gpt-test", config: mcpConfig }]);
+    [{ threadId: "thread-saved", excludeTurns: true, cwd: whole.cwd, model: "gpt-test", config: mcpConfig,
+      developerInstructions: chatInstructions }]);
 
   // A thread Codex no longer has leaves the fork to start a new one, which the worker gives the history.
   const gone = fixture(t);

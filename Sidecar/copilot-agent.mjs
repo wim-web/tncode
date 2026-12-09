@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentError, agentEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
+import { chatInstructions } from "./chat-instructions.mjs";
 import { tokenCount } from "./context-usage.mjs";
 import { JsonRpcProcess } from "./json-rpc.mjs";
 import { createCopilotSubagents } from "./provider-subagents.mjs";
@@ -434,6 +435,7 @@ export async function open(options) {
       }
       return;
     }
+    if (event.type === "session.compaction_complete" && !subagent) next.instructed = false;
     if (conn === next) subagents.sessionEvent(event);
   }
 
@@ -488,6 +490,13 @@ export async function open(options) {
     if (session.supportsImages) {
       for (const image of images ?? []) prompt.push({ type: "image", data: image.data, mimeType: image.mimeType });
     }
+    // ACP has no system prompt for a client to add to, so what tncode adds goes with the first prompt Copilot gets on
+    // this connection and the first after a compaction, as T3 Code's ACP adapter sends its runtime instructions. A
+    // slash command stays as Copilot reads it.
+    if (!active.instructed && !text.trimStart().startsWith("/")) {
+      prompt.push({ type: "text", text: chatInstructions });
+      active.instructed = true;
+    }
     run = state;
     // Foreground idle can precede a shell's completion and Copilot's follow-up (github/copilot-cli#5293).
     const answered = active.rpc.call("session/prompt", { sessionId: active.sessionId, prompt })
@@ -527,7 +536,10 @@ export async function open(options) {
     if (unfinished) return { text: reply, error: unfinished };
     // T3 Code's ACP adapter after a /compact that completed: the session's usage is gone until Copilot reports it
     // again, and a compaction stands in its place.
-    if (text.trim() === "/compact" && !images?.length) host.contextCompaction?.();
+    if (text.trim() === "/compact" && !images?.length) {
+      active.instructed = false;
+      host.contextCompaction?.();
+    }
     return { text: reply };
   }
 

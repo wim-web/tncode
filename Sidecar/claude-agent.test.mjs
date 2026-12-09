@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { AgentError } from "./agent-exec.mjs";
 import { agentMessagesFile, agentThreadFile, openAgentTranscript } from "./agent-transcript.mjs";
+import { chatInstructions } from "./chat-instructions.mjs";
 import { compileClaudeSelection } from "./claude-models.mjs";
 import {
   activityLabel, claudeAutoCompactThreshold, claudeAutoCompactWindow, claudeBackgroundTasks, claudeContextTokens,
@@ -95,7 +96,8 @@ test("each permission mode starts Claude Code with T3 Code's SDK options and tnc
     assert.equal(options.model, "claude-opus-5-5");
     assert.equal(options.effort, "high");
     assert.equal(options.includePartialMessages, true);
-    assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code" });
+    // Claude Code's own system prompt, then what tncode adds, as the Claude desktop app's Code tab adds its own.
+    assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: chatInstructions });
     assert.deepEqual(options.tools, { type: "preset", preset: "claude_code" });
     assert.deepEqual(options.settingSources, ["user", "project", "local"]);
     assert.deepEqual(options.allowedTools, ["mcp__tncode__*", "mcp__visualize__*"]);
@@ -171,7 +173,8 @@ test("efforts, Claude's home and launch arguments become SDK options", async (t)
   assert.equal(options.env.CLAUDE_CONFIG_DIR, join(home, ".claude_personal"));
   assert.equal(options.permissionMode, "acceptEdits");
   assert.deepEqual(options.extraArgs, { chrome: null, "max-budget-usd": "3" });
-  assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: "Be brief.\n\n--also this" });
+  assert.deepEqual(options.systemPrompt,
+    { type: "preset", preset: "claude_code", append: `Be brief.\n\n--also this\n\n${chatInstructions}` });
   assert.deepEqual(options.additionalDirectories, [resolve(home, "../a"), resolve(home, "../b")]);
   assert.deepEqual(options.plugins, [{ type: "local", path: join(home, "plugin") }]);
   // The model's options join the --settings launch argument; Fast Mode stays off unless chosen.
