@@ -889,6 +889,8 @@ final class WorkspaceModel: ObservableObject {
     private var automationGitHubPoll: Task<Void, Never>?
     private var nextAutomationPoll: Date?
     @Published private(set) var automationErrors: [UUID: String] = [:]
+    /// A request to show the Scheduled tasks page. The workspace view opens the page and clears it.
+    @Published var scheduledTasksRequest: ScheduledTasksRequest?
     @Published private var pullRequestStatuses: [GitHubPullRequestReference: (status: ThreadPullRequestStatus, checkedAt: Date)] = [:]
     @Published private var discoveredBranchLinks: (checkout: ThreadPullRequestDiscoveryRequest.Checkout, links: [ThreadPullRequestLink])?
     private var pullRequestStackReads: (checkout: ThreadPullRequestDiscoveryRequest.Checkout, results: [GitHubPullRequestReference: StackRead])?
@@ -1153,14 +1155,14 @@ final class WorkspaceModel: ObservableObject {
 
     func openSettings(_ page: SettingsPage = .general, anchor: SettingsAnchor? = nil, projectID: UUID? = nil,
                       focusDestination: Bool = false, keybinding: KeybindingCommand? = nil,
-                      automationTaskID: UUID? = nil, provider: Provider? = nil) {
+                      provider: Provider? = nil) {
         guard settingsRequest == nil else { return }
         // Settings opens for all projects, like T3 Code; only the Projects page starts on the current one.
         let project = projects.first { $0.id == (projectID ?? (page == .project ? self.project?.id : nil)) }
         guard page != .project || project != nil else { return }
         settingsRequest = SettingsRequest(page: page, anchor: anchor, projectID: project?.id,
                                           focusDestination: focusDestination, keybinding: keybinding,
-                                          automationTaskID: automationTaskID, provider: provider)
+                                          provider: provider)
     }
 
     func openSettingsLink(_ url: URL) -> Bool {
@@ -2619,7 +2621,7 @@ final class WorkspaceModel: ObservableObject {
         if let hint = link.modelHint {
             let inherited = workspace.newThreadModel(in: project)
             let profiles = [inherited, workspace.model].filter { $0.provider.rawValue == hint.provider }
-            let options = composerModelOptions(profiles: profiles, startedOnAgent: nil, includeCatalog: hint.model != nil)
+            let options = composerModelOptions(profiles: profiles, includeCatalog: hint.model != nil)
             if let match = options.first(where: {
                 $0.unavailableReason == nil && (hint.model == nil || $0.settings.model == hint.model)
             }), match.id != inherited.identity {
@@ -3824,7 +3826,7 @@ final class WorkspaceModel: ObservableObject {
         if project?.id == id { connect() }
     }
 
-    /// The Default model picker's provider rail, grouped by account like the composer's, with no thread lock.
+    /// The Default model picker's provider rail, grouped by account like the composer's.
     func defaultModelProviders(current: ModelSettings) -> [ComposerModelProvider] {
         var providers: [ComposerModelProvider] = []
         for option in defaultModelOptions(current: current) {
@@ -3832,7 +3834,7 @@ final class WorkspaceModel: ObservableObject {
                 providers[index].options.append(option)
             } else {
                 providers.append(.init(account: option.settings.account, provider: option.settings.provider,
-                                       endpoint: option.settings.endpoint, options: [option], locked: false))
+                                       endpoint: option.settings.endpoint, options: [option]))
             }
         }
         return inPickerOrder(providers)
@@ -3933,7 +3935,7 @@ final class WorkspaceModel: ObservableObject {
         profiles += instanceOrder.flatMap { provider in
             (workspace.preferences(for: provider).customModels ?? []).compactMap { instanceModel(provider, id: $0) }
         }
-        return composerModelOptions(profiles: profiles, startedOnAgent: nil)
+        return composerModelOptions(profiles: profiles)
     }
 
     // MARK: Providers
@@ -4478,17 +4480,6 @@ final class WorkspaceModel: ObservableObject {
             !gitMutationInProgress && !preparingWorktree && forkRequest == nil && pendingThreadLink == nil
     }
 
-    /// Whether a started thread runs on an agent's own program or on Pi, or nil for a thread with nothing sent.
-    /// T3 Code switches providers in a started thread through a context handoff, and so does a thread here between
-    /// agents (agent-transcript.mjs), while Pi changes model and account inside its own session. Each keeps the
-    /// thread's history in its own form, so a started thread stays on the side it started on.
-    private var startedOnAgent: Bool? {
-        if let owner = conversation?.historyModel { return owner.provider.isAgent }
-        guard phase.isRunning || messages.contains(where: { $0.role == .user }) ||
-                (phase == .closed && (conversation?.isDraft == false || !threadHasNoSavedHistory)) else { return nil }
-        return (connectedModel ?? ((try? effectiveModel.validated()) ?? effectiveModel)).provider.isAgent
-    }
-
     private var inheritedModel: ModelSettings { project?.modelOverride ?? workspace.model }
 
     func composerModelOptions() -> [ComposerModelOption] {
@@ -4497,11 +4488,13 @@ final class WorkspaceModel: ObservableObject {
             (workspace.preferences(for: provider).customModels ?? []).compactMap { instanceModel(provider, id: $0) }
         }
         return composerModelOptions(profiles: [effectiveModel, inheritedModel, workspace.model] + offeredAgents
-                                        + offeredPiLogins + offeredPiKeys + custom,
-                                    startedOnAgent: startedOnAgent)
+                                        + offeredPiLogins + offeredPiKeys + custom)
     }
 
-    private func composerModelOptions(profiles: [ModelSettings], startedOnAgent: Bool?, includeCatalog: Bool = true) -> [ComposerModelOption] {
+    /// A started thread may take any of them. T3 Code switches providers in a started thread through a context
+    /// handoff; here a thread moves that way between agents (agent-transcript.mjs) and between an agent and Pi
+    /// (thread-history.mjs), while Pi changes model and account inside its own session.
+    private func composerModelOptions(profiles: [ModelSettings], includeCatalog: Bool = true) -> [ComposerModelOption] {
         var seen = Set<ModelSettings.Identity>()
         var hasCredential: [String: Bool] = [:]
         var options: [ComposerModelOption] = []
@@ -4518,8 +4511,6 @@ final class WorkspaceModel: ObservableObject {
             let reason: String?
             if validated == nil {
                 reason = String(localized: "Check this model’s configuration in Settings.")
-            } else if let startedOnAgent, settings.provider.isAgent != startedOnAgent {
-                reason = String(localized: "Start a new thread to switch providers.")
             } else if settings.provider.isAgent {
                 // The agent checks its own models, custom ones included.
                 reason = agentUnavailableReason(settings.provider)
@@ -4561,18 +4552,16 @@ final class WorkspaceModel: ObservableObject {
 
     /// The picker's provider rail: one entry per account, in a fixed provider order.
     func composerModelProviders() -> [ComposerModelProvider] {
-        let startedOnAgent = startedOnAgent
         var providers: [ComposerModelProvider] = []
         for option in composerModelOptions() {
             if let index = providers.firstIndex(where: { $0.account == option.settings.account }) {
                 providers[index].options.append(option)
             } else {
                 providers.append(.init(account: option.settings.account, provider: option.settings.provider,
-                                       endpoint: option.settings.endpoint, options: [option],
-                                       locked: startedOnAgent.map { $0 != option.settings.provider.isAgent } ?? false))
+                                       endpoint: option.settings.endpoint, options: [option]))
             }
         }
-        for index in providers.indices where !providers[index].locked {
+        for index in providers.indices {
             guard let settings = providers[index].options.lazy.compactMap({ try? $0.settings.validated() }).first else { continue }
             if settings.provider.isAgent {
                 providers[index].setupReason = agentUnavailableReason(settings.provider)
@@ -4636,8 +4625,7 @@ final class WorkspaceModel: ObservableObject {
     @discardableResult
     func chooseComposerModel(_ option: ComposerModelOption, in scope: DraftProjectScope) -> Bool {
         guard canChooseComposerModel, scope == draftProjectScope, conversation != nil else { return false }
-        guard option.unavailableReason == nil,
-              startedOnAgent.map({ $0 == option.settings.provider.isAgent }) ?? true else { return false }
+        guard option.unavailableReason == nil else { return false }
         if effectiveModel.identity == option.id { return true }
         guard hasCredential(for: option.settings) else {
             error = option.settings.provider.missingCredentialMessage
@@ -9707,8 +9695,19 @@ extension WorkspaceModel {
     }
 }
 
+/// A request to show the Scheduled tasks page: its list, or one task's page.
+struct ScheduledTasksRequest: Equatable {
+    let id = UUID()
+    let task: UUID?
+}
+
 extension WorkspaceModel {
     var automationTasks: [AutomationTask] { workspace.automationTasks ?? [] }
+
+    /// Shows the Scheduled tasks page over the open thread, on its list or on a task's page.
+    func openScheduledTasks(task: UUID? = nil) {
+        scheduledTasksRequest = ScheduledTasksRequest(task: task)
+    }
 
     @discardableResult
     func saveAutomation(_ draft: AutomationTask) throws -> AutomationTask {
@@ -9716,7 +9715,15 @@ extension WorkspaceModel {
             throw WorkspaceError("Choose a registered project.")
         }
         let previous = automationTasks.first { $0.id == draft.id }
+        if let model = draft.modelSelection, model != previous?.modelSelection {
+            guard hasCredential(for: model) else { throw WorkspaceError(model.provider.missingCredentialMessage) }
+        }
         return try saveApprovedAutomation(draft.configured(replacing: previous, at: now()), previous: previous)
+    }
+
+    /// The model a task's runs use when it chose none: its project's, wherever the runs post.
+    func automationDefaultModel(for task: AutomationTask) -> ModelSettings {
+        selectableModel(projects.first { $0.id == task.projectID }?.modelOverride ?? workspace.model)
     }
 
     func deleteAutomation(_ id: UUID) throws {
@@ -9757,7 +9764,7 @@ extension WorkspaceModel {
         if let bound = task.boundThreadID {
             let queued: Bool
             do {
-                queued = try updated.queueBoundAutomationRun(for: task, in: bound)
+                queued = try updated.queueBoundAutomationRun(for: task, in: bound, at: date)
             } catch {
                 guard !manual else { throw error }
                 // The occurrence is spent; the task shows that it failed and tries again at its next run.
@@ -9924,7 +9931,9 @@ extension WorkspaceModel {
                 }
                 guard connectedThread != key, availableSlots > 0 else { continue }
                 do {
-                    let command = try openCommand(project: project, thread: thread, store: store)
+                    try applyAutomationModel(key)
+                    guard let state = automationState(key) else { continue }
+                    let command = try openCommand(project: state.project, thread: state.thread, store: store)
                     try startBackgroundTurn(key, command: command, store: store)
                     availableSlots -= 1
                 } catch {
@@ -9950,6 +9959,22 @@ extension WorkspaceModel {
         installParkedTurn(turn)
         do { try worker.send(command) }
         catch { endParkedTurn(key.threadID, error: error.localizedDescription) }
+    }
+
+    /// Moves a thread a task is bound to onto the model its queued run uses, the task's or else its project's, as a
+    /// pick in the thread's composer does, just before the run starts. A new thread is created on the model, and a
+    /// fix continues the session its investigation ran in.
+    private func applyAutomationModel(_ key: ThreadKey) throws {
+        guard let state = automationState(key), let run = state.thread.automationRun, run.bound == true,
+              run.stage == .queued,
+              let p = workspace.projects.firstIndex(where: { $0.id == key.projectID }),
+              let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == key.threadID }) else { return }
+        var moved = state.thread
+        moved.modelSelection = run.model ?? state.project.modelOverride ?? workspace.model
+        guard modelSettings(for: moved, in: state.project) != modelSettings(for: state.thread, in: state.project) else { return }
+        var updated = workspace
+        updated.projects[p].conversations[t].modelSelection = moved.modelSelection
+        try persist(updated, navigation: .replace)
     }
 
     private func claimAutomation(_ key: ThreadKey, turnID: UUID, model: ModelSettings?)
@@ -9987,6 +10012,13 @@ extension WorkspaceModel {
               let run = automationState(key)?.thread.automationRun, run.stage.isQueued,
               run.bound != true || queuedMessages.isEmpty || queueDelivery.paused else { return false }
         do {
+            try applyAutomationModel(key)
+            if run.bound == true, run.stage == .queued,
+               let chosen = try? effectiveModel.validated(), chosen != connectedModel {
+                // The thread reopens on the task's model, and the run starts once it is ready.
+                connect(keepingThread: true, reopeningForSettings: true)
+                return true
+            }
             let turnID = UUID()
             guard let claimed = try claimAutomation(key, turnID: turnID, model: connectedModel) else { return false }
             try beginTurn(claimed.delivery.text, using: worker, watchWake: true, turnID: turnID,
@@ -10110,11 +10142,13 @@ extension WorkspaceModel {
             }
             let destination = try input.destination(existing: existing, callerThread: key.threadID,
                                                     callerProject: source.id, targetProject: target.id)
-            let draft = AutomationTask(id: existing?.id ?? UUID(), projectID: target.id,
+            var draft = AutomationTask(id: existing?.id ?? UUID(), projectID: target.id,
                                        title: input.title ?? existing?.title ?? "", prompt: prompt,
                                        fixPrompt: input.fixPrompt ?? existing?.fixPrompt,
                                        trigger: trigger, enabled: input.enabled ?? existing?.enabled ?? true,
                                        threadMode: destination.mode, threadID: destination.threadID)
+            // The tool does not choose a model: an update keeps the one picked on the Scheduled tasks page.
+            draft.modelSelection = existing?.modelSelection
             let validated = try draft.configured(replacing: existing, at: now())
             let preview = try JSONSerialization.data(withJSONObject: automationToolFields(validated),
                                                      options: [.prettyPrinted, .sortedKeys])

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentProviderKind } from "./agent-provider.mjs";
+import { isProvider } from "./thread-history.mjs";
 import { copyWidgets } from "./visualize-tools.mjs";
 
 // tncode's own history for a thread that runs on an agent's program (Codex, Claude, GitHub Copilot), as T3 Code keeps
@@ -33,6 +34,11 @@ import { copyWidgets } from "./visualize-tools.mjs";
 // thread for null, and the agent the thread came from (`from`). A `handoff` record of such a turn names that agent
 // (`fromProvider`). Only the agent that ran a reply's turn can copy its session, so a fork that opens on another agent
 // starts from the copied history.
+//
+// A thread may also move to Pi and back (thread-history.mjs). Pi keeps its own session file in the folder, and when
+// the thread opens on an agent again, what Pi added is saved here as records marked `source: "pi"`: its messages
+// under their ids in Pi's session, each user message with the Pi account and model it went to, and the handoffs
+// and widgets of its turns. The agent's session is then owed those messages, as after a move between agents.
 
 export const agentThreadFile = "agent-thread.json";
 export const agentMessagesFile = "messages.ndjson";
@@ -51,7 +57,7 @@ const isForkPoint = (record) => record?.role === "assistant" && record.isProgres
   typeof record.text === "string" && record.text.trim() !== "";
 const isCompaction = (record) => record?.kind === "compaction" && typeof record.turn === "string" && record.turn !== "";
 const isHandoff = (record) => record?.kind === "handoff" && typeof record.turn === "string" && record.turn !== "" &&
-  agentProviderKind(record.provider) && typeof record.model === "string" && record.model !== "";
+  isProvider(record.provider) && typeof record.model === "string" && record.model !== "";
 const isWidget = (record) => record?.kind === "visualization" && typeof record.id === "string" && validID(record.widget) &&
   typeof record.title === "string";
 
@@ -132,7 +138,7 @@ export function agentHistory(records) {
   for (const record of records) {
     if (isHandoff(record)) {
       const fromModel = typeof record.fromModel === "string" && record.fromModel ? record.fromModel : undefined;
-      const fromProvider = agentProviderKind(record.fromProvider) && record.fromProvider !== record.provider
+      const fromProvider = isProvider(record.fromProvider) && record.fromProvider !== record.provider
         ? record.fromProvider : undefined;
       handoffs.set(record.turn, [...(handoffs.get(record.turn) ?? []),
         { provider: record.provider, model: record.model, ...(fromModel && { fromModel }), ...(fromProvider && { fromProvider }) }]);
@@ -180,20 +186,20 @@ export function agentHistory(records) {
 }
 
 /**
- * Opens the thread folder's history for `agent`. Throws when the folder holds Pi's history.
+ * Opens the thread folder's history for `agent`.
  *
  * An unsent draft may move to another agent or to Pi, so the folder names its agent only once it has a message. A
  * thread with messages that opens on another agent moves to it, as T3 Code switches providers: the agent it leaves
  * keeps its session and the last message it saw, and the one it moves to takes its own session back when it has one
  * and is owed the messages since (`catchUp`), which the worker hands over with the next message.
+ *
+ * `foreign` is the folder's Pi session as records (thread-history.mjs's piSessionRecords). The ones this history
+ * lacks are what the thread did on Pi since it last ran here: they are saved, and the agent's session is owed them.
  */
-export function openAgentTranscript(sessionDir, { agent }) {
+export function openAgentTranscript(sessionDir, { agent, foreign = [] }) {
   // The app's model picker reads the same file for a started thread (WorkspaceStore.hasSavedHistory).
   let claimed = existsSync(join(sessionDir, agentMessagesFile));
   const saved = claimed ? readAgentThread(sessionDir) : undefined;
-  if (readdirSync(sessionDir).some((name) => name.endsWith(".jsonl"))) {
-    throw new Error("This conversation was made with Pi.");
-  }
   let session = saved?.session;
   let fork = saved?.fork;
   let catchUp = saved?.catchUp;
@@ -220,6 +226,23 @@ export function openAgentTranscript(sessionDir, { agent }) {
     catchUp = after === last ? undefined : { after, ...(from && from !== agent && { from }) };
     // The session a pending fork would copy is the other agent's.
     if (fork) fork = { thread: fork.thread, message: fork.message };
+    writeThread();
+  }
+  const known = new Set(records.map(({ id }) => id));
+  const added = foreign.filter((record) => typeof record?.id === "string" && !known.has(record.id) &&
+    (isMessage(record) || isCompaction(record) || isHandoff(record) || isWidget(record)));
+  if (added.some(isMessage)) {
+    const last = records.findLast(isMessage)?.id;
+    // An agent's own record that reaches this folder through Pi's session came with a fork of another thread, whose
+    // session this thread cannot continue.
+    const lines = added.map(({ session: _, cursor: __, ...record }) => record);
+    if (!claimed) writeThread();
+    appendFileSync(join(sessionDir, agentMessagesFile), lines.map((record) => JSON.stringify(record) + "\n").join(""),
+      { mode: 0o600, flush: true });
+    claimed = true;
+    records = [...records, ...lines];
+    // The whole thread for a session that holds none of it.
+    catchUp ??= { after: session ? last : undefined };
     writeThread();
   }
 
@@ -258,12 +281,15 @@ export function openAgentTranscript(sessionDir, { agent }) {
       records = [...records, saved];
       return saved;
     },
-    sentAttachment(type, messageID, attachmentID) {
-      const record = records.find(({ id, role }) => id === messageID && role === "user");
-      const attachment = record?.attachments?.find(({ id }) => id === attachmentID);
-      return type === "readSentImage" ? sentImage(attachment) : sentText(attachment);
-    },
+    sentAttachment: (type, messageID, attachmentID) => sentAttachment(records, type, messageID, attachmentID),
   };
+}
+
+/** The image or text file a saved user message was sent with, as readSentImage and readSentFile answer. */
+export function sentAttachment(records, type, messageID, attachmentID) {
+  const record = records.find(({ id, role }) => id === messageID && role === "user");
+  const attachment = record?.attachments?.find(({ id }) => id === attachmentID);
+  return type === "readSentImage" ? sentImage(attachment) : sentText(attachment);
 }
 
 /** Whether `record` starts a turn in another session of the agent: a fresh context, or a history handed over. */
@@ -350,7 +376,8 @@ function laterTurns(records, session) {
   const handedOver = new Set(records.filter(isHandoff).map(({ turn }) => turn));
   const later = [];
   for (const record of records.filter(isMessage)) {
-    if (startsSession(record, handedOver)) break;
+    // A turn on Pi left the agent's session where it was.
+    if (startsSession(record, handedOver) || record.source === "pi") break;
     if (filled(record.session) && record.session !== session) {
       // The turn ran in another session: so did what it started with.
       const start = later.findLastIndex((earlier) => earlier.role === "user" && typeof earlier.model === "string");

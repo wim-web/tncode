@@ -331,7 +331,6 @@
 "%@ Off" = "%@ オフ";
 "%@ (default)" = "%@（デフォルト）";
 "Permissions: %@" = "権限: %@";
-"%@ is unavailable in this thread. Start a new thread to switch providers." = "このスレッドでは %@ を利用できません。プロバイダーを切り替えるには新しいスレッドを開始してください。";
 "%@: Not ready. %@" = "%1$@: 準備ができていません。%2$@";
 
 /* ComposerStashView.swift */
@@ -1635,7 +1634,6 @@
 "Enter a positive duration." = "正の期間を入力してください。";
 "This thread can no longer be snoozed at that time." = "このスレッドはその時刻にはスヌーズできなくなりました。";
 "Check this model’s configuration in Settings." = "設定でこのモデルの構成を確認してください。";
-"Start a new thread to switch providers." = "プロバイダーを切り替えるには、新しいスレッドを開始してください。";
 "This model is missing from Pi’s bundled catalog." = "このモデルは Pi の同梱カタログにありません。";
 "Wait for the current operation to finish." = "現在の操作が完了するまでお待ちください。";
 "Model settings were saved. %@" = "モデル設定は保存されました。%@";
@@ -3220,11 +3218,19 @@
 "Destination thread" = "送信先のスレッド";
 "Deleting the thread also deletes this task." = "スレッドを削除すると、このタスクも削除されます。";
 "Started by the first run" = "最初の実行で開始";
+"Next run" = "次回の実行";
+"Fix prompt after approval" = "承認後に実行する修正プロンプト";
+"Run history" = "実行履歴";
+"No runs yet" = "まだ実行されていません";
+"Thread deleted" = "スレッドは削除されました";
+"Follows the project’s model." = "プロジェクトのモデルに従います。";
+"Each run moves the thread to this model." = "実行のたびに、スレッドをこのモデルに切り替えます。";
+"Each run starts on this model." = "実行のたびに、このモデルで始めます。";
 "Untitled thread" = "無題のスレッド";
-"Each run starts a new thread in the project folder with the default model." = "実行ごとに、プロジェクトフォルダーとデフォルトのモデルで新しいスレッドを開始します。";
-"The first run starts a thread in the project folder with the default model. Later runs continue that conversation." = "最初の実行で、プロジェクトフォルダーとデフォルトのモデルでスレッドを開始します。以降の実行ではその会話を続けます。";
-"The first run starts a thread in the project folder with the default model. Later runs post there, each in a fresh session without earlier runs' context." = "最初の実行で、プロジェクトフォルダーとデフォルトのモデルでスレッドを開始します。以降の実行はそのスレッドに投稿され、毎回、以前の実行のコンテキストを持たない新しいセッションになります。";
-"Each run continues this conversation, in its workspace and with its current model." = "実行ごとに、このスレッドのワークスペースと現在のモデルでこの会話を続けます。";
+"Each run starts a new thread in the project folder with the task’s model." = "実行ごとに、プロジェクトフォルダーとタスクのモデルで新しいスレッドを開始します。";
+"The first run starts a thread in the project folder with the task’s model. Later runs continue that conversation." = "最初の実行で、プロジェクトフォルダーとタスクのモデルでスレッドを開始します。以降の実行ではその会話を続けます。";
+"The first run starts a thread in the project folder with the task’s model. Later runs post there, each in a fresh session without earlier runs' context." = "最初の実行で、プロジェクトフォルダーとタスクのモデルでスレッドを開始します。以降の実行はそのスレッドに投稿され、毎回、以前の実行のコンテキストを持たない新しいセッションになります。";
+"Each run continues this conversation, in its workspace and with the task’s model." = "実行ごとに、このスレッドのワークスペースとタスクのモデルでこの会話を続けます。";
 "Each run starts a fresh session in this thread, without earlier runs' context." = "実行ごとに、以前の実行のコンテキストを持たない新しいセッションをこのスレッドで開始します。";
 "Search all threads..." = "すべてのスレッドを検索...";
 "Search threads" = "スレッドを検索";

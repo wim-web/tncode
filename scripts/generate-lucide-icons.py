@@ -134,6 +134,7 @@ ICONS = [
     "table-2",
     "terminal",
     "text-wrap",
+    "timer",
     "trash-2",
     "triangle-alert",
     "unplug",

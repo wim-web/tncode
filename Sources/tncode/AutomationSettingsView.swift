@@ -3,8 +3,6 @@ import SwiftUI
 struct AutomationSettingsView: View {
     @ObservedObject var model: WorkspaceModel
     let preferredProject: UUID?
-    /// A task to open in the editor as the page appears: the thread details' pencil and Open automation.
-    var editing: UUID?
     @Environment(\.closeSettings) private var closeSettings
     @State private var editor: AutomationTask?
     @State private var deleteTarget: AutomationTask?
@@ -26,9 +24,6 @@ struct AutomationSettingsView: View {
         } trailing: {
             Button("New task", systemImage: "plus") { newTask() }
                 .disabled(model.projects.isEmpty)
-        }
-        .task(id: editing) {
-            if let editing, let task = model.automationTasks.first(where: { $0.id == editing }) { editor = task }
         }
         .sheet(item: $editor) { task in
             AutomationEditor(model: model, task: task, isNew: !model.automationTasks.contains { $0.id == task.id })
@@ -112,7 +107,8 @@ struct AutomationSettingsView: View {
     }
 }
 
-private struct AutomationEditor: View {
+/// The sheet that creates or edits a task, from Settings › Scheduled tasks and the Scheduled tasks page.
+struct AutomationEditor: View {
     enum Kind: String, Identifiable, CaseIterable {
         case fixedTime, once, interval, issue, pullRequest
 
@@ -189,6 +185,16 @@ private struct AutomationEditor: View {
                         T3Select("Trigger", selection: $kind, options: Kind.allCases.map { ($0, $0.title) }, verbatim: true)
                     }
                     triggerFields
+                    LabeledContent("Model") {
+                        HStack(spacing: 8) {
+                            AutomationModelControls(model: model, task: task) { task.modelSelection = $0 }
+                            if task.modelSelection != nil {
+                                SettingsResetButton("Reset to default", id: "reset-scheduled-task-model") {
+                                    task.modelSelection = nil
+                                }
+                            }
+                        }
+                    }
                     promptEditor("Prompt", text: $task.prompt)
                     promptEditor("Fix prompt after approval (optional)", text: $fixPrompt)
                     LabeledContent("Enable scheduled task") {

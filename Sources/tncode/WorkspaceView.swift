@@ -68,7 +68,7 @@ struct WorkspaceView: View {
     @AppStorage("sidebarHidden") private var sidebarHidden = false
     @State private var linkingGitHubItem: ThreadGitHubLinkRequest?
     private static let detailSpace = "workspace-detail"
-    @State private var utilityPage: GitHubUtilityPage?
+    @State private var utilityPage: WorkspaceUtilityPage?
     @State private var showsPanelOnUtilityPage = false
     @State private var browserPanels: [UUID: ThreadBrowserPreview] = [:]
     @State private var rightPanels: [UUID: WorkspaceRightPanelState] = [:]
@@ -333,6 +333,11 @@ struct WorkspaceView: View {
             .onChange(of: model.threadSelectionRevision) { _, _ in utilityPage = nil }
             .onChange(of: model.conversation?.id) { _, _ in utilityPage = nil }
             .onChange(of: utilityPage) { _, _ in showsPanelOnUtilityPage = false }
+            .onChange(of: model.scheduledTasksRequest, initial: true) { _, request in
+                guard let request else { return }
+                utilityPage = .scheduledTasks(task: request.task)
+                model.scheduledTasksRequest = nil
+            }
     }
 
     private var commandPaletteOverlay: some View {
@@ -1035,12 +1040,12 @@ struct WorkspaceView: View {
             } else {
                 sidebarUtilityButton("Settings", icon: .settings, id: "model-settings") { model.openSettings() }
                 sidebarUtilityButton("Pull requests", icon: .gitPullRequestArrow, id: "pull-requests") {
-                    utilityPage = .pullRequests(scope: model.gitHubScope)
+                    utilityPage = .gitHub(.pullRequests(scope: model.gitHubScope))
                 }
                 .disabled(model.blocksLeavingThread)
                 if let scope = model.gitHubScope, scope.canReadRepository {
                     sidebarUtilityButton("Issues", icon: .circleDot, id: "issues") {
-                        utilityPage = .init(kind: .issues, scope: scope)
+                        utilityPage = .gitHub(.init(kind: .issues, scope: scope))
                     }
                     .disabled(model.blocksLeavingThread)
                 }
@@ -1210,7 +1215,10 @@ struct WorkspaceView: View {
     private var sidebarControls: some View {
         HStack(spacing: 0) {
             Spacer(minLength: 0)
-            if !orderedProjects.isEmpty { sidebarOptions }
+            if !orderedProjects.isEmpty {
+                scheduledTasksButton
+                sidebarOptions
+            }
             Button {
                 let event = NSApp.currentEvent
                 let mouseClick = event?.type == .leftMouseUp || event?.type == .leftMouseDown
@@ -1228,6 +1236,23 @@ struct WorkspaceView: View {
             .disabled(orderedProjects.isEmpty || model.blocksLeavingThread)
         }
         .padding(8)
+    }
+
+    /// Opens the Scheduled tasks page over the thread, and closes it again from its list. From a task's page it
+    /// goes back to the list.
+    private var scheduledTasksButton: some View {
+        let showing = utilityPage?.isScheduledTasks == true
+        return Button {
+            utilityPage = utilityPage == .scheduledTasks() ? nil : .scheduledTasks()
+        } label: {
+            LucideIcon(.timer)
+        }
+        .buttonStyle(T3SidebarIconButtonStyle(active: showing))
+        .help(Text("Scheduled tasks"))
+        .accessibilityLabel(Text("Scheduled tasks"))
+        .accessibilityAddTraits(showing ? .isSelected : [])
+        .accessibilityIdentifier("sidebar-scheduled-tasks")
+        .disabled(model.blocksLeavingThread)
     }
 
     /// The projects in the order the grouped sidebar shows their folders, each once.
@@ -2059,7 +2084,18 @@ struct WorkspaceView: View {
                                     .accessibilityIdentifier("startup-draft-retry")
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else if let utilityPage {
+                        } else if case .scheduledTasks(let task) = utilityPage {
+                            ScheduledTasksPageView(
+                                workspace: model,
+                                selection: Binding(get: { task }, set: { utilityPage = .scheduledTasks(task: $0) }),
+                                preferredProject: model.project?.id,
+                                leadingInset: sidebarHidden ? WorkspaceLayout.titlebarContentLeft : 20,
+                                openThread: { project, thread in
+                                    model.selectConversation(thread, in: project)
+                                    // Choosing another thread closes the page; the open one needs it closed here.
+                                    if model.conversation?.id == thread { utilityPage = nil }
+                                })
+                        } else if case .gitHub(let utilityPage) = utilityPage {
                             GitHubUtilityPageView(workspace: model, page: utilityPage,
                                                   leadingInset: sidebarHidden ? WorkspaceLayout.titlebarContentLeft : 20,
                                                   closePullRequest: { target in
@@ -2297,7 +2333,7 @@ struct WorkspaceView: View {
                 PullRequestDetailsView(reader: model.gitHubReader(in: scope), reference: reference,
                                        panel: model.pullRequestPanels.session(for: reference, in: scope),
                                        onBack: {
-                                           utilityPage = .pullRequests(scope: scope)
+                                           utilityPage = .gitHub(.pullRequests(scope: scope))
                                            showsPanelOnUtilityPage = false
                                        },
                                        onClose: { hideRightPanel(thread.id) }) {
@@ -3217,11 +3253,11 @@ struct WorkspaceView: View {
     }
 
     /// ThreadAutomationsSection: the scheduled tasks that post into this thread, under a heading whose settings
-    /// button opens Settings › Scheduled tasks, in a list that scrolls past 216pt.
+    /// button opens the Scheduled tasks page, in a list that scrolls past 216pt.
     @ViewBuilder
     private func detailsAutomations(_ tasks: [AutomationTask], key: String, density: DetailsDensity) -> some View {
         ThreadDetailsHeading(title: String(localized: "Automations"), actions: AnyView(
-            Button { model.openSettings(.automation) } label: { LucideIcon(.settings2, size: 14) }
+            Button { utilityPage = .scheduledTasks() } label: { LucideIcon(.settings2, size: 14) }
                 .buttonStyle(T3IconButtonStyle(size: 24))
                 .help(Text("Manage scheduled tasks"))
                 .accessibilityLabel(Text("Manage scheduled tasks"))
@@ -3233,7 +3269,7 @@ struct WorkspaceView: View {
                     ForEach(tasks) { task in
                         ThreadAutomationRow(
                             task: task, status: model.workspace.automationRunStatus(of: task),
-                            edit: { model.openSettings(.automation, automationTaskID: task.id) },
+                            edit: { utilityPage = .scheduledTasks(task: task.id) },
                             run: task.trigger.isGitHub ? nil : {
                                 do { try model.runAutomationNow(task.id) } catch {
                                     model.toasts.error(String(localized: "Could not run automation"), error)
@@ -5043,7 +5079,7 @@ struct WorkspaceView: View {
                 } actions: {
                     HStack(spacing: 8) {
                         if let automationTaskID {
-                            OpenAutomationLink { model.openSettings(.automation, automationTaskID: automationTaskID) }
+                            OpenAutomationLink { utilityPage = .scheduledTasks(task: automationTaskID) }
                                 .accessibilityIdentifier("open-automation-\(automationTaskID)")
                         }
                         HStack(spacing: 2) {

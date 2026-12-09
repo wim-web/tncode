@@ -242,8 +242,6 @@ final class SettingsRequest: ObservableObject, Identifiable {
         let projectID: UUID?
         /// A command whose row on Settings › Keybindings to scroll to.
         var keybinding: KeybindingCommand? = nil
-        /// A scheduled task whose editor Settings › Scheduled tasks opens (T3 Code's `taskId` search parameter).
-        var automationTaskID: UUID? = nil
         var provider: Provider? = nil
     }
 
@@ -258,10 +256,10 @@ final class SettingsRequest: ObservableObject, Identifiable {
     var projectID: UUID? { destination.projectID }
 
     init(page: SettingsPage, anchor: SettingsAnchor?, projectID: UUID?, focusDestination: Bool = false,
-         keybinding: KeybindingCommand? = nil, automationTaskID: UUID? = nil, provider: Provider? = nil) {
+         keybinding: KeybindingCommand? = nil, provider: Provider? = nil) {
         destination = Destination(navigationID: focusDestination ? UUID() : nil,
                                   page: page, anchor: anchor, projectID: projectID, keybinding: keybinding,
-                                  automationTaskID: automationTaskID, provider: provider)
+                                  provider: provider)
     }
 
     func navigate(to page: SettingsPage, anchor: SettingsAnchor?, projectID: UUID?, keybinding: KeybindingCommand? = nil) {

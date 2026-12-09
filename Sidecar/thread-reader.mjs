@@ -1,54 +1,32 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { readAgentMessages, readAgentThread } from "./agent-transcript.mjs";
 import { toolJSON } from "./mcp-server.mjs";
+import { freshContextPrevious, freshContextType, sessionFileRecords } from "./thread-history.mjs";
 
 export const readThreadTool = "read_thread";
 const pageCharacters = 24_000;
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
 
-function messageText(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((block) => block.type === "text" ? block.text : block.type === "image" ? "[Image]" : "").join("");
-}
-
-/** The visible messages of a saved thread, oldest first, as the app shows them. */
-export function savedThreadMessages(sessionDir, { parseSessionEntries, SessionManager }) {
+/**
+ * The visible messages of a saved thread, oldest first, as the app shows them. A thread that ran on an agent's program
+ * and on Pi has a history of each in its folder, and the one it ran on last holds the whole thread
+ * (thread-history.mjs): the agent's comes first, then what only Pi's has.
+ */
+export function savedThreadMessages(sessionDir, pi) {
   if (!existsSync(sessionDir)) return [];
   // A thread on Codex, Claude or GitHub Copilot keeps tncode's own history. A `/compact` T3 Code sent on its own while
   // the thread sat idle is not something anyone wrote, and the app shows it as a compaction.
-  if (readAgentThread(sessionDir)) {
-    return readAgentMessages(sessionDir).flatMap(({ role, text, idleCompaction }) =>
-      text.trim() && !idleCompaction ? [{ role, text }] : []);
-  }
+  const agent = readAgentThread(sessionDir) ? readAgentMessages(sessionDir) : [];
   const files = readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl"));
-  if (files.length !== 1) return [];
-  const entries = parseSessionEntries(readFileSync(join(sessionDir, files[0]), "utf8"));
-  const reader = SessionManager.inMemory(undefined, undefined, entries);
-  const segments = [];
-  let branch = reader.getBranch();
-  for (let guard = 0; guard < 1000 && branch.length; guard += 1) {
-    segments.unshift(branch);
-    const previous = freshContextPrevious(branch[0]);
-    if (!previous || !reader.getEntry(previous)) break;
-    branch = reader.getBranch(previous);
-  }
-  return segments.flat().flatMap((entry) => {
-    if (entry.type !== "message") return [];
-    const { role, content, workspaceInput } = entry.message;
-    if (role !== "user" && role !== "assistant") return [];
-    const text = role === "user" && typeof workspaceInput?.text === "string" ? workspaceInput.text : messageText(content);
-    return text.trim() ? [{ role, text }] : [];
-  });
+  const known = new Set(agent.map(({ id }) => id));
+  const session = files.length === 1 ? sessionFileRecords(join(sessionDir, files[0]), pi) : [];
+  return [...agent, ...session.filter((record) => !known.has(record.id))].flatMap(({ role, text, idleCompaction }) =>
+    (role === "user" || role === "assistant") && typeof text === "string" && text.trim() && !idleCompaction
+      ? [{ role, text }] : []);
 }
 
-/** The marker /clear leaves at the root of a fresh context, naming the conversation before it. */
-export const freshContextType = "tncode.freshContext";
-export function freshContextPrevious(entry) {
-  return entry?.type === "custom" && entry.customType === freshContextType && typeof entry.data?.previousLeaf === "string"
-    ? entry.data.previousLeaf : undefined;
-}
+export { freshContextPrevious, freshContextType };
 
 /** The line T3 Code adds for an attached thread, naming this tool instead of t3_thread_read. */
 export function threadContextNote({ threadID, title }) {

@@ -314,8 +314,7 @@ struct SettingsView: View {
             ThreadsSettingsView(model: model, request: request, settingsFocus: $focus)
                 .id(request.projectID)
         case .automation:
-            AutomationSettingsView(model: model, preferredProject: request.projectID,
-                                   editing: request.destination.automationTaskID)
+            AutomationSettingsView(model: model, preferredProject: request.projectID)
         case .appearance:
             AppearanceSettingsView(settings: appearance, settingsFocus: $focus, limits: model.providerLimits,
                                    refreshLimits: { model.refreshProviderLimits(automatic: true) })
