@@ -194,7 +194,7 @@ test("efforts, Claude's home and launch arguments become SDK options", async (t)
   assert.deepEqual(parseLaunchArguments("--a=1 --b -- --c"), { flags: { a: "1", b: null }, directories: [], plugins: [] });
 });
 
-test("Supervised and Auto-accept edits ask on tncode's card, Auto leaves it to Claude, Full access asks if Claude does", async (t) => {
+test("Claude sends remaining approval requests to tncode in every mode", async (t) => {
   const decide = (record, calls) => async (_, message) => {
     const signal = new AbortController().signal;
     const decisions = [];
@@ -204,7 +204,7 @@ test("Supervised and Auto-accept edits ask on tncode's card, Auto leaves it to C
     record().decisions = decisions;
     record().emit(result(message.uuid));
   };
-  for (const permission of ["supervised", "autoAcceptEdits"]) {
+  for (const [permission, mode] of [["supervised", "default"], ["autoAcceptEdits", "acceptEdits"], ["auto", "auto"]]) {
     let sdk;
     let answer = true;
     sdk = fakeClaudeSdk({
@@ -216,6 +216,7 @@ test("Supervised and Auto-accept edits ask on tncode's card, Auto leaves it to C
     const host = fakeHost({ approve: async () => { const value = answer; answer = false; return value; } });
     const { session } = await openClaude(t, sdk, { permission, host });
     await turnOf(session, "go");
+    assert.equal(sdk.queries[0].options.permissionMode, mode);
     assert.deepEqual(host.approvals, [
       { tool: "Bash", details: "rm -rf build", title: "Claude wants to run a command" },
       { tool: "Write", details: "/tmp/x.txt" },
@@ -226,15 +227,6 @@ test("Supervised and Auto-accept edits ask on tncode's card, Auto leaves it to C
     ]);
     await session.close();
   }
-
-  let auto;
-  auto = fakeClaudeSdk({ onPrompt: decide(() => auto.queries[0], [["Bash", { command: "make" }]]) });
-  const autoHost = fakeHost();
-  const { session: autoSession } = await openClaude(t, auto, { permission: "auto", host: autoHost });
-  await turnOf(autoSession, "go");
-  assert.deepEqual(auto.queries[0].decisions, [{ behavior: "allow", updatedInput: { command: "make" }, toolUseID: "Bash" }]);
-  assert.deepEqual(autoHost.approvals, []);
-  await autoSession.close();
 
   let full;
   full = fakeClaudeSdk({

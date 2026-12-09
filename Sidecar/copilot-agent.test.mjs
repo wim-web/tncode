@@ -250,7 +250,6 @@ test("permission requests follow the thread's permission mode", async (t) => {
     supervised: [["run", "bash", "allow-once"], ["edit", "edit", "allow-once"], ["read", undefined, "allow-once"],
       ["fetch", "fetch", "allow-once"]],
     autoAcceptEdits: [["run", "bash", "allow-once"], ["edit", undefined, "allow-once"], ["read", undefined, "allow-once"]],
-    auto: [["run", undefined, "allow-once"], ["edit", undefined, "allow-once"], ["fetch", undefined, "allow-once"]],
     fullAccess: [["run", undefined, "allow-once"], ["edit", undefined, "allow-once"], ["fetch", undefined, "allow-once"]],
   };
   for (const [permission, cases] of Object.entries(expected)) {
@@ -293,6 +292,55 @@ test("permission requests follow the thread's permission mode", async (t) => {
   assert.equal((await turn(both, "two")).text, "allow-once,allow-once");
   assert.deepEqual(parallel.seen.cards.map(({ details }) => details), ["Run a\necho a", "Run b\necho b"]);
   assert.equal(most, 1);
+});
+
+test("Auto enables Copilot Assisted and asks about every remaining ACP request", async (t) => {
+  for (const session of [undefined, "saved-1"]) {
+    const fake = fakeCopilot(t, session ? { FAKE_ACP_ALLOW_ALL: "on" } : {});
+    const { seen, host } = fakeHost({ approve: async (card) => card.tool === "bash" });
+    const agent = await openCopilot(t, fake, { permission: "auto", session, host, modelOptions: { allow_all: "on" } });
+    assert.deepEqual(fake.params("session/set_config_option").filter(({ configId }) => configId === "allow_all"),
+      [{ sessionId: session ?? "fake-session-1", configId: "allow_all", value: "auto" }]);
+    assert.equal((await turn(agent, "edit")).text, "outcome=provider-approved");
+    assert.deepEqual(seen.cards, []);
+    assert.equal((await turn(agent, "run")).text, "outcome=allow-once");
+    assert.equal((await turn(agent, "read")).text, "outcome=reject-once");
+    assert.deepEqual(seen.cards, [
+      { tool: "bash", details: "List files\nls -la" },
+      { tool: "read", details: "Read notes.txt" },
+    ]);
+  }
+});
+
+test("Auto uses Manual when Copilot's ACP cannot enable Assisted", async (t) => {
+  for (const env of [
+    { FAKE_ACP_PERMISSIONS: "missing" },
+    { FAKE_ACP_PERMISSIONS: "legacy", FAKE_ACP_ALLOW_ALL: "on" },
+    { FAKE_ACP_REJECT_PERMISSION: "auto", FAKE_ACP_ALLOW_ALL: "on" },
+  ]) {
+    const fake = fakeCopilot(t, env);
+    const { seen, host } = fakeHost({ approve: async () => false });
+    const agent = await openCopilot(t, fake, { permission: "auto", host, modelOptions: { allow_all: "on" } });
+    assert.equal((await turn(agent, "edit")).text, "outcome=reject-once");
+    assert.equal((await turn(agent, "read")).text, "outcome=reject-once");
+    assert.deepEqual(seen.cards.map(({ tool }) => tool), ["edit", "read"]);
+    assert.match(seen.notices[0]?.[1], /using Manual permissions/);
+  }
+});
+
+test("Supervised clears a saved Copilot Allow All setting before prompting", async (t) => {
+  const fake = fakeCopilot(t, { FAKE_ACP_ALLOW_ALL: "on" });
+  const { host } = fakeHost({ approve: async () => false });
+  const agent = await openCopilot(t, fake, { session: "saved-1", host, modelOptions: { allow_all: "on" } });
+  assert.equal((await turn(agent, "run")).text, "outcome=reject-once");
+});
+
+test("Copilot cannot prompt when Auto's Manual fallback leaves Allow All active", async (t) => {
+  const fake = fakeCopilot(t, {
+    FAKE_ACP_PERMISSIONS: "legacy", FAKE_ACP_ALLOW_ALL: "on", FAKE_ACP_REJECT_PERMISSION: "off",
+  });
+  await assert.rejects(openCopilot(t, fake, { permission: "auto" }), { code: "permission_mode_unavailable" });
+  assert.deepEqual(fake.params("session/prompt"), []);
 });
 
 test("Stop cancels the prompt and keeps the partial reply, also while a card waits", async (t) => {
@@ -383,14 +431,12 @@ const sessionOptionsShown = [
   { id: "agent", label: "Agent", type: "select", currentValue: "_t3/empty", options: [
     { id: "_t3/empty", label: "Default" }, { id: "reviewer", label: "Reviewer", description: "Reviews diffs" },
   ] },
-  { id: "allow_all", label: "Allow all", type: "select", currentValue: "off",
-    options: ["off", "auto", "on"].map((value) => ({ id: value, label: value })) },
 ];
 
 test("the chosen session options are set after the model and its effort, the empty value as empty", async (t) => {
   const fake = fakeCopilot(t);
   const agent = await openCopilot(t, fake, {
-    effort: "high", modelOptions: { mode: modeURL("plan"), agent: "reviewer", allow_all: "off", unknown: "x" },
+    effort: "high", modelOptions: { mode: modeURL("plan"), agent: "reviewer", allow_all: "on", unknown: "x" },
   });
   // A value that is already current is not sent again, and an option Copilot does not offer is left out.
   assert.deepEqual(fake.params("session/set_config_option").map(({ configId, value }) => [configId, value]),
@@ -519,14 +565,15 @@ test("closing a workspace limits probe stops its CLI", { timeout: 10_000 }, asyn
   }
 });
 
-test("the permission policy matches T3 Code's ACP client policy", () => {
-  for (const permission of ["supervised", "autoAcceptEdits", "auto", "fullAccess"]) {
+test("Auto defers every remaining request to the user and other policies keep their allowances", () => {
+  for (const permission of ["supervised", "autoAcceptEdits", "fullAccess"]) {
     for (const kind of ["read", "search", "think"]) assert.equal(permissionDisposition(permission, kind), "allow");
   }
+  for (const kind of ["read", "search", "think"]) assert.equal(permissionDisposition("auto", kind), "ask");
   for (const kind of ["edit", "delete", "move", "execute", "fetch", "other"]) {
     assert.equal(permissionDisposition("supervised", kind), "ask");
     assert.equal(permissionDisposition("autoAcceptEdits", kind), ["edit", "delete", "move"].includes(kind) ? "allow" : "ask");
-    assert.equal(permissionDisposition("auto", kind), "allow");
+    assert.equal(permissionDisposition("auto", kind), "ask");
     assert.equal(permissionDisposition("fullAccess", kind), "allow");
     assert.equal(permissionDisposition("unknown", kind), "ask");
   }

@@ -29,6 +29,7 @@ const signInPattern = /\b(?:authenticat(?:e|ed|es|ing|ion)|credentials?|log(?:[\
 const efforts = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const readKinds = ["read", "search", "think"];
 const editKinds = ["edit", "delete", "move"];
+const permissionConfigId = "allow_all";
 const startupTimeoutMs = 60_000;
 const loadTimeoutMs = 120_000;
 const configTimeoutMs = 30_000;
@@ -77,14 +78,9 @@ function unfinishedMessage(stopReason) {
   }
 }
 
-/**
- * How T3 Code's ACP client policy answers a permission request: reads, searches and thinking never wait; Supervised
- * asks for everything else, Auto-accept edits allows edits, deletes and moves and asks for the rest, and Auto and
- * Full access allow everything.
- */
 export function permissionDisposition(permission, kind) {
-  if (readKinds.includes(kind)) return "allow";
-  if (permission === "auto" || permission === "fullAccess") return "allow";
+  if (permission === "auto") return "ask";
+  if (permission === "fullAccess" || readKinds.includes(kind)) return "allow";
   if (permission === "autoAcceptEdits" && editKinds.includes(kind)) return "allow";
   return "ask";
 }
@@ -160,14 +156,14 @@ export function copilotContextUsage(update) {
 }
 
 /**
- * The options Copilot offers besides the model and its effort, such as its mode, agent and permissions, as T3 Code's
- * acpProviderOptionDescriptors describes a session's config options.
+ * Copilot's model picker options. The thread's Permissions control owns the ACP permissions option.
  */
 export function sessionOptions(configOptions) {
   const seen = new Set();
   return (Array.isArray(configOptions) ? configOptions : []).flatMap((option) => {
     const id = typeof option?.id === "string" && option.id === option.id.trim() ? option.id : "";
-    if (!id || seen.has(id) || ["model", "collaboration_mode"].includes(option.category) || effortOption([option])) return [];
+    if (!id || id === permissionConfigId || seen.has(id) ||
+        ["model", "collaboration_mode"].includes(option.category) || effortOption([option])) return [];
     const description = trimmed(option.description);
     const base = { id, label: trimmed(option.name, id), ...(description && { description }) };
     if (option.type === "boolean") {
@@ -246,6 +242,7 @@ export async function open(options) {
   let run;
   let approvals = Promise.resolve();
   let warnedModel = false;
+  let warnedManual = false;
   // T3 Code's resume fallback: Copilot could not load the saved session, so the new one gets the thread's history
   // from the worker with its first prompt.
   let lost = false;
@@ -277,6 +274,7 @@ export async function open(options) {
       if (Array.isArray(setup.configOptions)) next.configOptions = setup.configOptions;
       next.models = record(setup.models);
       await configure(next);
+      await configurePermissions(next);
     } catch (error) {
       await next.rpc.close();
       throw isAuthError(error) ? new AgentError("unauthenticated", signInMessage) : error;
@@ -326,6 +324,30 @@ export async function open(options) {
     const result = await next.rpc.call("session/set_config_option", { sessionId: next.sessionId, configId, value },
       { timeoutMs: configTimeoutMs });
     if (Array.isArray(result?.configOptions)) next.configOptions = result.configOptions;
+  }
+
+  const permissionConfig = (next) => next.configOptions.find((option) => option?.id === permissionConfigId);
+
+  async function setPermissionConfig(next, value) {
+    try {
+      await setOption(next, permissionConfigId, value);
+    } catch (error) {
+      if (error?.rpcCode !== -32601 && error?.rpcCode !== -32602) throw error;
+    }
+    return permissionConfig(next)?.currentValue === value;
+  }
+
+  async function configurePermissions(next) {
+    const option = permissionConfig(next);
+    if (permission === "auto" && choices(option).some(({ value }) => value === "auto") &&
+        (option.currentValue === "auto" || await setPermissionConfig(next, "auto"))) return;
+    if (option && permissionConfig(next)?.currentValue !== "off" && !await setPermissionConfig(next, "off")) {
+      throw new AgentError("permission_mode_unavailable", "GitHub Copilot could not switch this session to Manual permissions.");
+    }
+    if (permission === "auto" && !warnedManual) {
+      warnedManual = true;
+      host.notice?.("warning", "GitHub Copilot could not enable Assisted approval and is using Manual permissions.");
+    }
   }
 
   // The model is set even when it looks current: session/new reports a built-in default, not the model Copilot runs

@@ -62,6 +62,7 @@ const models = {
   "gpt-5.3-codex": { name: "GPT-5.3-Codex", efforts: ["low", "medium", "high", "xhigh"] },
 };
 const sessions = new Map();
+const permissionChoices = process.env.FAKE_ACP_PERMISSIONS === "legacy" ? ["off", "on"] : ["off", "auto", "on"];
 let nextSession = 0;
 let nextRequest = 0;
 const waiting = new Map();
@@ -91,10 +92,10 @@ function configOptions(state) {
       type: "select", id: "agent", name: "Agent", category: "_agent", currentValue: state.agent ?? "",
       options: [{ value: "", name: "Default" }, { value: "reviewer", name: "Reviewer", description: "Reviews diffs" }],
     },
-    {
+    ...(process.env.FAKE_ACP_PERMISSIONS === "missing" ? [] : [{
       type: "select", id: "allow_all", name: "Allow all", category: "permissions", currentValue: state.allowAll ?? "off",
-      options: ["off", "auto", "on"].map((value) => ({ value, name: value })),
-    },
+      options: permissionChoices.map((value) => ({ value, name: value })),
+    }]),
   ];
 }
 
@@ -165,6 +166,10 @@ async function prompt(id, { sessionId, prompt: blocks }) {
     // The tool call arrives first; the permission request names only its id and kind, as Copilot's often do.
     const call = calls[word];
     update(sessionId, { sessionUpdate: "tool_call", status: "pending", ...call });
+    if (state.allowAll === "on" || (state.allowAll === "auto" && word === "edit")) {
+      say("outcome=provider-approved");
+      return answer();
+    }
     const options = word === "always"
       ? [{ optionId: "allow-always", kind: "allow_always", name: "Always" }, { optionId: "reject-always", kind: "reject_always", name: "Never" }]
       : undefined;
@@ -244,7 +249,7 @@ function handle(message) {
       if (process.env.FAKE_ACP_AUTH === "missing") return send({ id, error: { code: -32000, message: "Authentication required" } });
       const sessionId = `fake-session-${++nextSession}`;
       // Like Copilot's #5363: a new session reports its built-in default model at the user's effort.
-      sessions.set(sessionId, { model: "claude-sonnet-5.5", effort: "max" });
+      sessions.set(sessionId, { model: "claude-sonnet-5.5", effort: "max", allowAll: process.env.FAKE_ACP_ALLOW_ALL });
       update(sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(sessions.get(sessionId)) });
       update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Warning: before any turn." } });
       return send({ id, result: setup(sessionId) });
@@ -252,7 +257,7 @@ function handle(message) {
     case "session/load": {
       if (process.env.FAKE_ACP_AUTH === "missing") return send({ id, error: { code: -32000, message: "Authentication required" } });
       if (process.env.FAKE_ACP_LOAD === "fail") return send({ id, error: { code: -32603, message: "Session not found" } });
-      sessions.set(params.sessionId, { model: "claude-sonnet-5.5", effort: "max" });
+      sessions.set(params.sessionId, { model: "claude-sonnet-5.5", effort: "max", allowAll: process.env.FAKE_ACP_ALLOW_ALL });
       update(params.sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier question" } });
       update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "earlier reply" } });
       return send({ id, result: { ...setup(params.sessionId), sessionId: undefined } });
@@ -270,6 +275,10 @@ function handle(message) {
       } else if (params.configId === "mode" || params.configId === "agent") {
         state[params.configId] = params.value;
       } else if (params.configId === "allow_all") {
+        const rejects = process.env.FAKE_ACP_REJECT_PERMISSION;
+        if (!permissionChoices.includes(params.value) || rejects === params.value) {
+          return send({ id, error: { code: -32602, message: "Unknown permission mode" } });
+        }
         state.allowAll = params.value;
       }
       update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(state) });
