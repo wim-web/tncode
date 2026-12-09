@@ -16,7 +16,10 @@ import { fakeClaudeSdk, reply, result, toolUse } from "./fixtures/claude-fake-sd
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
-const mcp = { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } };
+const mcp = [
+  { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } },
+  { name: "visualize", type: "http", url: "http://127.0.0.1:4101/mcp", headers: { Authorization: "Bearer other" } },
+];
 const program = { path: "/opt/claude/bin/claude", folders: ["/opt/claude/bin"] };
 
 function folder(t) {
@@ -94,10 +97,14 @@ test("each permission mode starts Claude Code with T3 Code's SDK options and tnc
     assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code" });
     assert.deepEqual(options.tools, { type: "preset", preset: "claude_code" });
     assert.deepEqual(options.settingSources, ["user", "project", "local"]);
-    assert.deepEqual(options.allowedTools, ["mcp__tncode__*"]);
+    assert.deepEqual(options.allowedTools, ["mcp__tncode__*", "mcp__visualize__*"]);
     // The bearer token reaches Claude Code only through setMcpServers, never in its arguments or environment.
     assert.equal(options.mcpServers, undefined);
-    assert.deepEqual(servers, { tncode: { type: "http", url: mcp.url, headers: mcp.headers, timeout: 65 * 60_000 } });
+    // Claude Code knows the widget tools as Claude Desktop's `visualize` server.
+    assert.deepEqual(servers, {
+      tncode: { type: "http", url: mcp[0].url, headers: mcp[0].headers, timeout: 65 * 60_000 },
+      visualize: { type: "http", url: mcp[1].url, headers: mcp[1].headers, timeout: 65 * 60_000 },
+    });
     assert.equal(JSON.stringify(options.env).includes("secret"), false);
     assert.equal(options.sessionId, host.saved[0]);
     assert.equal(options.resume, undefined);

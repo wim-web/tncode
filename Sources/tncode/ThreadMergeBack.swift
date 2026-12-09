@@ -71,7 +71,8 @@ enum MergeBack {
         func endTurn() {
             if let reply, reply.incompleteReply != .interrupted { finished = items.count }
         }
-        for message in messages[(fork + 1)...] {
+        // A widget stays in the fork: its HTML lives in the fork's history folder.
+        for message in messages[(fork + 1)...] where message.widget == nil {
             var turn = items.last?.turn ?? 0
             if message.role == .user || items.isEmpty {
                 endTurn()
@@ -80,7 +81,7 @@ enum MergeBack {
             }
             items.append(Item(id: message.id, role: message.role, text: message.text,
                               interrupted: message.incompleteReply == .interrupted, turn: turn))
-            if message.role == .assistant, message.isProgress != true { reply = message }
+            if message.isReply { reply = message }
         }
         endTurn()
         guard let finished else { return nil }

@@ -26,6 +26,10 @@ const calls = {
     { name: "mcp__tncode__request_secret", args: { label: "Deploy token", reason: "Push the release" } },
     { name: "mcp__tncode__read_thread", args: { threadId: "00000000-0000-4000-8000-000000000000" } },
   ],
+  "widget": [
+    { name: "mcp__visualize__read_me", args: { modules: ["mockup"] } },
+    { name: "mcp__visualize__show_widget", args: { title: "launch_states", widget_code: "<p>Preparing</p>" } },
+  ],
 };
 
 function chunk(delta, finish_reason = null) {
@@ -238,8 +242,8 @@ test("Every mode gets Pi's own tools, local tools stay opt-in, and unknown modes
   const { server, requests, endpoint } = await fixture();
   t.after(() => { server.closeAllConnections(); server.close(); });
   // request_secret hands its value over as a file for commands, so it comes with bash.
-  const piTools = ["ask_user_questions", "bash", "edit", "mcp__tncode__read_thread", "mcp__tncode__request_secret", "read",
-    "write"];
+  const piTools = ["ask_user_questions", "bash", "edit", "mcp__tncode__read_thread", "mcp__tncode__request_secret",
+    "mcp__visualize__read_me", "mcp__visualize__show_widget", "read", "write"];
   const modes = [
     ["fullAccess", true, piTools],
     ["autoAcceptEdits", true, piTools],
@@ -283,6 +287,33 @@ test("tncode's own tools come from its MCP server and run in Supervised without 
     { error: "The user has not attached a thread with this ID." },
   ]);
   assert.doesNotMatch(JSON.stringify(requests.get("tncode tools")), /fixture-token/);
+  worker.child.stdin.end();
+  assert.deepEqual(await worker.exit, [0, null]);
+});
+
+test("A widget from Pi's show_widget shows above its reply in Supervised without an approval card", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-widget-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { server, requests, endpoint } = await fixture();
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const project = join(directory, "project");
+  const worker = await openWorker(t, project, endpoint, "supervised");
+
+  worker.prompt("widget");
+  const { messages } = await worker.receive("finished");
+
+  const results = requests.get("widget")[1].messages.filter(({ role }) => role === "tool")
+    .map(({ content }) => typeof content === "string" ? content : content[0].text);
+  assert.match(results[0], /--color-text/);
+  const shown = JSON.parse(results[1]);
+  assert.equal(shown.status, "shown");
+  assert.equal(shown.title, "launch_states");
+  assert.deepEqual(messages.map(({ role, text, widget }) => ({ role, text, widget })), [
+    { role: "user", text: "widget", widget: undefined },
+    { role: "assistant", text: "launch_states", widget: { id: shown.widget.toUpperCase(), title: "launch_states" } },
+    { role: "assistant", text: "Fixture complete.", widget: undefined },
+  ]);
+  assert.equal(readFileSync(join(project, "session", "visualizations", shown.widget + ".html"), "utf8"), "<p>Preparing</p>");
   worker.child.stdin.end();
   assert.deepEqual(await worker.exit, [0, null]);
 });

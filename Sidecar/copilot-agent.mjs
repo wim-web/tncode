@@ -194,12 +194,14 @@ function describeEfforts(option) {
   return { efforts: list, ...(list.includes(option.currentValue) && { defaultEffort: option.currentValue }) };
 }
 
-// Copilot CLI refuses stdio MCP servers from a client, so tncode's server goes over HTTP, as T3 Code's mcpOverHttp.
+// Copilot CLI refuses stdio MCP servers from a client, so tncode's servers go over HTTP, as T3 Code's mcpOverHttp.
 function mcpServers(init, mcp) {
-  if (init?.agentCapabilities?.mcpCapabilities?.http !== true || typeof mcp?.url !== "string") return [];
-  const headers = Object.entries(record(mcp.headers) ?? {}).filter(([, value]) => typeof value === "string")
-    .map(([name, value]) => ({ name, value }));
-  return [{ type: "http", name: mcp.name || "tncode", url: mcp.url, headers }];
+  if (init?.agentCapabilities?.mcpCapabilities?.http !== true) return [];
+  return (mcp ?? []).filter((server) => typeof server?.url === "string").map((server) => {
+    const headers = Object.entries(record(server.headers) ?? {}).filter(([, value]) => typeof value === "string")
+      .map(([name, value]) => ({ name, value }));
+    return { type: "http", name: server.name || "tncode", url: server.url, headers };
+  });
 }
 
 function locate(runtime, project) {

@@ -6,6 +6,7 @@ import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { OpenCode } from "@opencode/client";
 import { AgentError, agentEnvironment, findAgent, programVersion } from "./agent-exec.mjs";
 import { tokenCount } from "./context-usage.mjs";
+import { mcpServerName } from "./mcp-server.mjs";
 import { createSubagentRegistry } from "./provider-subagents.mjs";
 import { mentionRange, skillMentionPattern } from "./skill-mentions.mjs";
 
@@ -234,9 +235,9 @@ export const agentPaths = (rules) => (Array.isArray(rules) ? rules : []).filter(
 /**
  * T3 Code's sessionRules for a runtime mode: Full access allows everything; otherwise OpenCode asks before commands,
  * edits (allowed under Auto-accept edits) and folders outside the project. Plan denies edits, the agent's own paths
- * stay allowed, and only this thread's tncode tools are allowed among tncode's.
+ * stay allowed, and only this thread's tncode tools (its servers `mcpNames`) are allowed among tncode's.
  */
-export function sessionRules({ permission, agent, paths = [], mcpName }) {
+export function sessionRules({ permission, agent, paths = [], mcpNames = [] }) {
   const plan = agent === "plan";
   const full = permission === "fullAccess";
   const rules = full ? [rule("*", "allow")] : [
@@ -246,8 +247,9 @@ export function sessionRules({ permission, agent, paths = [], mcpName }) {
   ];
   if (plan) rules.push(rule("edit", "deny"));
   if (!full || plan) rules.push(...paths);
-  if (mcpName) {
-    rules.push({ action: "tncode-*", resource: "*", effect: "deny" }, { action: `${mcpName}_*`, resource: "*", effect: "allow" });
+  if (mcpNames.length) {
+    rules.push({ action: "tncode-*", resource: "*", effect: "deny" },
+      ...mcpNames.map((name) => ({ action: `${name}_*`, resource: "*", effect: "allow" })));
   }
   return rules;
 }
@@ -653,7 +655,11 @@ export async function open(options) {
   const parsed = parseModel(model);
   if (!parsed) throw new AgentError("invalid_model", `OpenCode model '${model}' must use the provider/model format.`);
   const location = { directory: cwd };
+  // A shared server holds every thread's tools, so this thread's servers go under names of its own: tncode's under
+  // `tncode-<id>`, and another such as `visualize` under `tncode-<id>-visualize`.
   const mcpName = `tncode-${randomBytes(4).toString("hex")}`;
+  const servers = (mcp ?? []).filter((server) => typeof server?.url === "string")
+    .map((server) => ({ ...server, as: server.name === mcpServerName ? mcpName : `${mcpName}-${server.name}` }));
   let sessionID = typeof options.session === "string" && options.session ? options.session : undefined;
   let conn;
   let connecting;
@@ -686,7 +692,7 @@ export async function open(options) {
     get lostSession() { return sessionLost; },
   };
   const goalsSupported = () => compareVersions(conn?.version, "2.2.5") >= 0;
-  const mcpWanted = (server) => typeof mcp?.url === "string" && (!server?.external || loopback(server.url));
+  const mcpWanted = (server) => servers.length > 0 && (!server?.external || loopback(server.url));
 
   async function connect() {
     const previous = conn;
@@ -1151,7 +1157,7 @@ export async function open(options) {
     const agent = interactionMode === "plan" ? "plan" : "build";
     const variant = chosenVariant(parsed, catalog.get(model), effort, modelOptions);
     const ref = { ...parsed, ...(variant && { variant }) };
-    const rules = sessionRules({ permission, agent, paths: paths.get(agent) ?? [], mcpName: mcp ? mcpName : undefined });
+    const rules = sessionRules({ permission, agent, paths: paths.get(agent) ?? [], mcpNames: servers.map(({ as }) => as) });
     if (!sessionID) {
       const created = await client.session.create({ location, model: ref, agent, permissions: rules }, timeout(requestTimeoutMs));
       if (typeof created?.id !== "string") throw new AgentError("protocol_error", "OpenCode did not start a session.");
@@ -1183,10 +1189,11 @@ export async function open(options) {
     if (!mcpWanted(server) || mcpAdded === server) return;
     mcpAdded = server;
     try {
-      await server.client.experimental.mcp.add({
-        server: mcpName, location,
-        config: { type: "remote", url: mcp.url, headers: record(mcp.headers) ?? {}, oauth: false },
-      }, timeout(inventoryTimeoutMs));
+      for (const { as, url, headers } of servers) {
+        await server.client.experimental.mcp.add({
+          server: as, location, config: { type: "remote", url, headers: record(headers) ?? {}, oauth: false },
+        }, timeout(inventoryTimeoutMs));
+      }
       // OpenCode before 2.2.6 reloads an added server's tools after a moment.
       if (compareVersions(server.version, "2.2.6") < 0) await sleep(250);
     } catch {
@@ -1413,7 +1420,9 @@ export async function open(options) {
     if (!server) return;
     // A shared server keeps running: tncode's tools go, and work this thread left running stops.
     if (mcpAdded === server) {
-      await server.client.experimental.mcp.remove({ server: mcpName, location }, timeout(5000)).catch(() => {});
+      for (const { as } of servers) {
+        await server.client.experimental.mcp.remove({ server: as, location }, timeout(5000)).catch(() => {});
+      }
     }
     if (server.external && sessionID && rootBusy) {
       await server.client.session.interrupt({ sessionID }, timeout(1000)).catch(() => {});

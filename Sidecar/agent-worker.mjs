@@ -13,7 +13,8 @@ import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit
 import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt, pullRequestContentSchema } from "./pull-request-content.mjs";
 import { threadTitlePrompt, threadTitleReply, threadTitleSchema } from "./thread-title.mjs";
-import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
+import { startMcpServer } from "./mcp-server.mjs";
+import { createVisualizeTools, visualizeServerName } from "./visualize-tools.mjs";
 import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
@@ -35,7 +36,8 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   options.permission  "supervised" | "autoAcceptEdits" | "auto" | "fullAccess" (T3 Code's runtime modes)
 //   options.session     the agent's own session id saved for this thread, or undefined for a new thread and for a
 //                       fork that has not made its own session yet
-//   options.mcp         tncode's MCP server entry: { name: "tncode", type: "http", url, headers: { Authorization } }
+//   options.mcp         tncode's MCP server entries, each { name, type: "http", url, headers: { Authorization } }:
+//                       "tncode" with tncode's tools, then "visualize" with Claude Desktop's widget tools
 //   options.runtime     { binaryPath?, launchArgs?, home?, autoCompactWindow?, idleCompaction?, serverUrl?,
 //                       serverPassword?, env } from Settings › Providers; env is the agent's environment,
 //                       autoCompactWindow is Claude's "Auto-compact after", idleCompaction is Claude's "Compact idle
@@ -138,6 +140,7 @@ let questions;
 let secrets;
 let threadReader;
 let mcpServer;
+let visualizeServer;
 let pullRequests;
 let delegation;
 let automations;
@@ -145,6 +148,14 @@ let textRequest;
 
 function currentTurn() {
   return active?.cancelled ? undefined : active?.id;
+}
+
+/** A widget show_widget saved during the turn: the transcript keeps it with the turn and shows it now. */
+function showWidget({ id, title }) {
+  const run = active;
+  if (!run?.userRecord || !connected) return;
+  transcript.append({ kind: "visualization", turn: run.userRecord, widget: id, title });
+  emit({ type: "history", messages: transcript.history() });
 }
 
 /** tncode's approval card, for an agent that asks before a command or change. */
@@ -252,6 +263,8 @@ async function open(command) {
     automations = createAutomationTools({ enabled: command.automationTools === true, context: command.automationContext,
       threadID, currentTurn, emit, redact });
     mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools, ...delegation.tools, ...automations.tools] });
+    const visualize = createVisualizeTools({ sessionDir, currentTurn, onShown: showWidget });
+    visualizeServer = await startMcpServer({ name: visualizeServerName, tools: visualize.tools });
   } catch {
     throw new Error("tncode's tools could not start.");
   }
@@ -267,7 +280,8 @@ async function open(command) {
     permission: toolPermission,
     // A fork has no session of its own until its first turn made one.
     session: transcript.fork ? undefined : transcript.session,
-    mcp: { name: mcpServerName, ...mcpServer.config },
+    // tncode's own tools, then the widgets Claude Code knows as Claude Desktop's `visualize` server.
+    mcp: [mcpServer.config, visualizeServer.config],
     runtime: {
       namedClaude: isNamedClaude(config.provider),
       binaryPath: typeof runtime?.binaryPath === "string" && runtime.binaryPath.trim() ? runtime.binaryPath.trim() : undefined,
@@ -532,7 +546,8 @@ function forkConversation({ threadID: forkID, messageID }) {
   });
   if (!point) return finish("Choose a completed response to fork from.");
   try {
-    writeFork({ records, point, thread, destination: join(dirname(sessionDir), forkID), agent: agentConfig.provider });
+    writeFork({ records, point, thread, source: sessionDir, destination: join(dirname(sessionDir), forkID),
+      agent: agentConfig.provider });
     finish();
   } catch {
     finish("Could not save the fork history. Try again.");
@@ -857,6 +872,7 @@ input.on("close", () => {
   textRequest?.abort();
   stopActive();
   mcpServer?.close();
+  visualizeServer?.close();
   void agent?.close().catch(() => {}).finally(() => process.exit());
   if (!agent) setTimeout(() => process.exit(), 100);
 });

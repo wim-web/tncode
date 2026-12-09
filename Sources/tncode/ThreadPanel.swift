@@ -118,6 +118,7 @@ struct ThreadPanelPane: View {
                 }
             }
             .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
+            .environment(\.chatWidgetDirectory, model.historyDirectory(project: project.id, thread: thread.id))
             footer
         }
         .accessibilityElement(children: .contain)

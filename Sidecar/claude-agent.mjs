@@ -494,7 +494,7 @@ export async function open(options, overrides = {}) {
       systemPrompt: { type: "preset", preset: "claude_code", ...(append && { append }) },
       tools: { type: "preset", preset: "claude_code" },
       settingSources: ["user", "project", "local"],
-      ...(mcp && { allowedTools: [`mcp__${mcp.name}__*`] }),
+      ...(mcp?.length && { allowedTools: mcp.map(({ name }) => `mcp__${name}__*`) }),
       ...(resume ? { resume: sessionID } : { sessionId: sessionID }),
       ...(settings && { settings }),
       ...(directories.length && { additionalDirectories: directories }),
@@ -552,10 +552,11 @@ export async function open(options, overrides = {}) {
     const exited = handle.done.then(() => Promise.reject(handle.error ?? new Error("Claude Code exited.")));
     await within(Promise.race([handle.query.initializationResult(), exited]), bootTimeout, signal,
       "Claude Code did not start in time.");
-    if (!mcp) return;
-    const server = { type: mcp.type ?? "http", url: mcp.url, headers: mcp.headers, timeout: mcpToolTimeout };
+    if (!mcp?.length) return;
+    const servers = Object.fromEntries(mcp.map(({ name, type, url, headers }) =>
+      [name, { type: type ?? "http", url, headers, timeout: mcpToolTimeout }]));
     try {
-      await within(handle.query.setMcpServers({ [mcp.name]: server }), mcpTimeout, signal);
+      await within(handle.query.setMcpServers(servers), mcpTimeout, signal);
     } catch (error) {
       // Claude carries on without tncode's tools, as T3 Code's does.
       if (signal?.aborted) throw error;

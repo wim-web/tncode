@@ -1422,6 +1422,16 @@ final class WorkspaceModel: ObservableObject {
         return ThreadContextRecord(provider: record.provider, reading: reading)
     }
 
+    /// A thread's history folder, which keeps the widgets its agent showed (ChatWidget).
+    func historyDirectory(project: UUID, thread: UUID) -> URL? {
+        store?.history(project: project, conversation: thread)
+    }
+
+    /// A side chat's history folder, which keeps the widgets its agent showed (ChatWidget).
+    func sideChatHistoryDirectory(_ scope: SideChatScope) -> URL? {
+        store?.sideChatFolder(scope)
+    }
+
     /// `/clear` (T3 Code's fresh session): the thread has messages and no approval or question waits.
     var canClearContext: Bool {
         guard let conversation, !conversation.archived, conversation.importedPiSessionID == nil else { return false }
@@ -9329,7 +9339,7 @@ extension WorkspaceModel {
             completeDelegation(task.id, as: .failed, summary: error)
         } else if let history {
             let start = history.lastIndex { $0.role == .user }.map { $0 + 1 } ?? history.startIndex
-            let summary = history[start...].last { $0.role == .assistant && $0.isProgress != true }?.text
+            let summary = history[start...].last(where: \.isReply)?.text
             if delegatedTasks(for: thread.threadID).contains(where: { !$0.status.isTerminal || $0.needsDelivery }) {
                 do {
                     try updateDelegation(task.id) {

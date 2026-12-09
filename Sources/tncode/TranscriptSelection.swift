@@ -53,7 +53,8 @@ struct TranscriptSelectionDocument {
         guard messages.indices.contains(row) else { return row == messages.count && !partial.isEmpty ? .partial(partial) : nil }
         let message = messages[row]
         let found = message.id == foundMessageID
-        guard message.isProgress != true || found || expandedProgress.contains(message.id), !message.text.isEmpty else { return nil }
+        guard message.widget == nil, message.isProgress != true || found || expandedProgress.contains(message.id),
+              !message.text.isEmpty else { return nil }
         return .message(message.id, text: message.text, markdown: message.role == .assistant && !found)
     }
 

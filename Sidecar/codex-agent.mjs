@@ -902,7 +902,8 @@ export async function open(options) {
       if (value !== undefined) chosenOptions[id] = value;
     }
 
-    const threadConfig = Object.fromEntries(typeof mcp?.url === "string" && mcp.url ? [mcpEntry(mcp)] : []);
+    const threadConfig = Object.fromEntries((mcp ?? []).filter((server) => typeof server?.url === "string" && server.url)
+      .map(mcpEntry));
     // Commands keep the thread tncode started this helper for even under a shell_environment_policy that drops
     // inherited variables, as T3 Code sets it, so Thread details' Servers can find what they start.
     const appThread = (runtime?.env ?? process.env).T3CODE_THREAD_ID;

@@ -13,6 +13,7 @@ import { createExtensionUI } from "./extension-ui.mjs";
 import { applyExtensionFlags, piLaunchOptions } from "./launch-args.mjs";
 import { connectMcpTools } from "./mcp-bridge.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
+import { copyWidgets, createVisualizeTools, piWidget, visualizeServerName } from "./visualize-tools.mjs";
 import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
@@ -95,6 +96,8 @@ let pullRequests;
 let delegation;
 let automations;
 let mcpTools;
+let visualizeServer;
+let visualizeTools;
 let textRequest;
 const steeredMessages = new WeakMap();
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
@@ -235,6 +238,12 @@ function history() {
   const current = new Set(manager.getBranch().map(({ id }) => id));
   return visibleBranch().flatMap((entry) => {
     if (entry.type !== "message") return [];
+    // A widget shows where Pi called show_widget.
+    const widget = piWidget(entry.message);
+    if (widget) {
+      const title = redact(widget.title);
+      return [{ id: entry.id, role: "assistant", text: title, widget: { id: widget.id, title }, canFork: false }];
+    }
     const { role } = entry.message;
     if (role !== "user" && role !== "assistant") return [];
     const { workspaceInput, workspaceQueuedID, workspaceSubmissionID, workspaceAutomationTaskID } = entry.message;
@@ -282,6 +291,9 @@ function writeBranchedSession({ cwd, sourceFile, threadID, destination, prefix }
   const header = SessionManager.inMemory(cwd, { id: threadID, parentSession: sourceFile }).getHeader();
   const contents = [header, ...prefix].map((entry) => JSON.stringify(entry) + "\n").join("");
   writeFileSync(destination, contents, { flag: "wx", mode: 0o600, flush: true });
+  // The widgets the copied history shows.
+  copyWidgets(dirname(sourceFile), dirname(destination),
+    prefix.map((entry) => entry.type === "message" && piWidget(entry.message)?.id).filter(Boolean));
 }
 
 function forkConversation({ threadID, messageID }) {
@@ -724,13 +736,17 @@ async function open(command) {
         threadID, currentTurn, emit, redact });
       mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools, ...delegation.tools, ...automations.tools] });
       mcpTools = await connectMcpTools({ server: mcpServerName, config: mcpServer.config });
+      // Claude Desktop's widgets: Pi keeps each shown widget in show_widget's result, which history() reads.
+      visualizeServer = await startMcpServer({ name: visualizeServerName,
+        tools: createVisualizeTools({ sessionDir, currentTurn }).tools });
+      visualizeTools = await connectMcpTools({ server: visualizeServerName, config: visualizeServer.config });
     } catch {
       closeMcp();
       throw new Error("tncode's tools could not start.");
     }
     if (!connected) return closeMcp();
   }
-  const customTools = [questions?.tool, ...(mcpTools?.tools ?? [])].filter(Boolean);
+  const customTools = [questions?.tool, ...(mcpTools?.tools ?? []), ...(visualizeTools?.tools ?? [])].filter(Boolean);
   // Pi chooses its tools as it does on its own: its built-in tools, extension tools and MCP tools, narrowed by the
   // Launch arguments. A local model without tools gets none whatever they say.
   const toolOptions = noTools ? { tools: [] } : launch.tools;
@@ -1032,9 +1048,13 @@ function handleQueuedInput({ type, turnID, queuedID, text, attachments }) {
 
 function closeMcp() {
   void mcpTools?.close().catch(() => {});
+  void visualizeTools?.close().catch(() => {});
   mcpServer?.close();
+  visualizeServer?.close();
   mcpTools = undefined;
   mcpServer = undefined;
+  visualizeTools = undefined;
+  visualizeServer = undefined;
 }
 
 function currentTurn() {
