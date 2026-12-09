@@ -117,11 +117,22 @@ struct SelectableTranscriptText: NSViewRepresentable {
     }
 
     private func styledText(linkifiesPullRequests: Bool) -> NSAttributedString {
-        let palette = T3Palette(colorScheme, themes)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = spacing
+        let content = Self.styled(text, color: NSColor(color), size: size, weight: weight, code: code, monospaced: monospaced,
+                                  linkifies: linkifiesPullRequests, directory: directory, typography: typography,
+                                  palette: T3Palette(colorScheme, themes))
+        content.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: content.length))
+        return content
+    }
+
+    /// `text` in the transcript's fonts and colours, without a paragraph style: the characters are the text's own,
+    /// so an offset into one is an offset into the other.
+    static func styled(_ text: AttributedString, color: NSColor, size: CGFloat = T3Type.body, weight: Font.Weight = .regular,
+                       code: Bool = false, monospaced: Bool = false, linkifies: Bool, directory: String?,
+                       typography: T3Typography, palette: T3Palette) -> NSMutableAttributedString {
         let content = NSMutableAttributedString(attributedString: NSAttributedString(text))
-        if linkifiesPullRequests {
+        if linkifies {
             PullRequestChatLink.addMissingLinks(to: content)
             ChatFileLink.addMissingLinks(to: content, directory: directory)
         }
@@ -129,7 +140,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
         let font = code ? typography.codeNSFont
             : monospaced ? typography.monospacedNSFont(size: size, weight: weight)
             : typography.interfaceNSFont(size: size, weight: weight)
-        content.addAttributes([.paragraphStyle: paragraph, .foregroundColor: NSColor(color), .font: font], range: full)
+        content.addAttributes([.foregroundColor: color, .font: font], range: full)
         // A run's own colour, such as a highlighted token's in a code block, stands over the text's.
         for run in text.runs {
             guard let tint = run.foregroundColor else { continue }

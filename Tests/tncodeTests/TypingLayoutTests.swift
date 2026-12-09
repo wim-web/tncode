@@ -158,6 +158,15 @@ final class TypingLayoutTests: XCTestCase {
         })
         let anchoredLabel = try XCTUnwrap(anchoredRun.string.components(separatedBy: "\n").last)
         XCTAssertTrue(anchoredLabel.hasPrefix("Resize message "))
+        // The transcript holds the row at the top of the viewport in place. A tall reply is one text run that does
+        // not fit the viewport, so the message found can sit under one, near the composer: read it from the top.
+        let found = anchoredRun.convert(anchoredRun.bounds, to: nil)
+        var origin = clip.bounds.origin
+        origin.y += (viewportRect.maxY - 32 - found.maxY) * (clip.isFlipped ? 1 : -1)
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+        scroll.reflectScrolledClipView(clip)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        workspace.settle()
         try workspace.assertVisible(anchoredLabel)
 
         for size in [NSSize(width: 820, height: 560), NSSize(width: 1280, height: 820),
