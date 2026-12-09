@@ -394,6 +394,139 @@ final class AutomationTests: XCTestCase {
         XCTAssertThrowsError(try destination(["bindToCurrentThread": true], existing: foreign))
     }
 
+    func testRunsStayInTheirTasksHistoryWithTheirOutcome() throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        let task = try model.saveAutomation(AutomationTask(projectID: fixture.target, title: "Daily check",
+                                                           prompt: "Check the build", trigger: .interval(seconds: 60)))
+        XCTAssertNil(task.runs)
+
+        fixture.clock = fixture.clock.addingTimeInterval(60)
+        model.advanceAutomations()
+        let first = try XCTUnwrap(fixture.workers.last)
+        let firstThread = try XCTUnwrap(model.automationTasks.first?.lastThreadID)
+        XCTAssertEqual(model.automationTasks.first?.runs?.map(\.threadID), [firstThread])
+        XCTAssertEqual(model.automationTasks.first?.runs?.first?.startedAt, fixture.clock)
+        XCTAssertEqual(model.automationTasks.first?.runs?.first?.status, .running)
+        first.emit(.ready([]))
+        first.emit(.finished(turnID: try XCTUnwrap(first.prompts.first?.turnID), [], error: nil))
+        XCTAssertEqual(model.automationTasks.first?.runs?.map(\.status), [.succeeded])
+
+        fixture.clock = fixture.clock.addingTimeInterval(60)
+        model.advanceAutomations()
+        let second = try XCTUnwrap(fixture.workers.last)
+        let secondThread = try XCTUnwrap(model.automationTasks.first?.lastThreadID)
+        second.emit(.ready([]))
+        second.emit(.finished(turnID: try XCTUnwrap(second.prompts.first?.turnID), [], error: "The request failed."))
+        let runs = try XCTUnwrap(model.automationTasks.first?.runs)
+        XCTAssertEqual(runs.map(\.threadID), [secondThread, firstThread], "Newest first")
+        XCTAssertEqual(runs.map(\.status), [.failed, .succeeded])
+        XCTAssertEqual(runs.map(\.failure), ["The request failed.", nil])
+
+        // An edit keeps the history, and the history holds only the newest runs.
+        var edited = try XCTUnwrap(model.automationTasks.first)
+        edited.title = "Nightly check"
+        XCTAssertEqual(try model.saveAutomation(edited).runs, runs)
+        var workspace = model.workspace
+        for _ in 0..<AutomationRunRecord.limit {
+            workspace.recordAutomationRunStart(UUID(), of: task.id, in: firstThread, at: fixture.clock)
+        }
+        XCTAssertEqual(workspace.automationTasks?.first?.runs?.count, AutomationRunRecord.limit)
+        XCTAssertFalse(workspace.automationTasks?.first?.runs?.contains(runs[0]) ?? true)
+    }
+
+    func testTaskModelStartsNewThreadsAndMovesTheBoundThreadWhenItsRunStarts() throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        let inherited = try model.workspace.model.validated()
+        var chosen = inherited
+        chosen.model = "fixture-task-model"
+        chosen.thinkingLevel = .high
+
+        // A new thread starts on the task's model; a task without one follows its project.
+        var picked = AutomationTask(projectID: fixture.target, title: "Picked", prompt: "Check the build",
+                                    trigger: .interval(seconds: 60))
+        picked.modelSelection = chosen
+        try model.saveAutomation(picked)
+        try model.saveAutomation(AutomationTask(projectID: fixture.target, title: "Inherited", prompt: "Check the tests",
+                                                trigger: .interval(seconds: 60)))
+        XCTAssertEqual(model.automationDefaultModel(for: picked), inherited)
+        fixture.clock = fixture.clock.addingTimeInterval(60)
+        model.advanceAutomations()
+        XCTAssertEqual(fixture.workers.count, 2)
+        XCTAssertEqual(fixture.workers.compactMap(\.opening?.config), [chosen, inherited])
+        let threads = model.projects.first { $0.id == fixture.target }?.conversations ?? []
+        XCTAssertEqual(threads.map(\.modelSelection), [chosen, nil])
+        for worker in fixture.workers {
+            worker.emit(.ready([]))
+            worker.emit(.finished(turnID: try XCTUnwrap(worker.prompts.first?.turnID), [], error: nil))
+        }
+
+        // A task bound to the open thread reopens it on the task's model before the run's prompt goes out.
+        model.connect()
+        let open = try XCTUnwrap(fixture.workers.last)
+        XCTAssertEqual(open.opening?.config, inherited)
+        open.emit(.ready([]))
+        var bound = AutomationTask(projectID: fixture.selected, title: "Bound", prompt: "Summarize today",
+                                   trigger: .interval(seconds: 3600), threadMode: .continue, threadID: fixture.foreground)
+        bound.modelSelection = chosen
+        let saved = try model.saveAutomation(bound)
+        XCTAssertNil(model.conversation?.modelSelection, "Saving the task leaves the thread alone")
+        try model.runAutomationNow(saved.id)
+        XCTAssertEqual(model.conversation?.modelSelection, chosen)
+        XCTAssertTrue(open.prompts.isEmpty, "The run does not start on the thread's old model")
+        let reopened = try XCTUnwrap(fixture.workers.last)
+        XCTAssertFalse(reopened === open)
+        XCTAssertEqual(reopened.opening?.config, chosen)
+        reopened.emit(.ready([]))
+        XCTAssertEqual(reopened.prompts.map(\.text), ["Summarize today"])
+        XCTAssertEqual(reopened.prompts.first?.automationTaskID, saved.id)
+
+        // Without a pick the task follows its project, as one that starts new threads does, so the next run moves
+        // the thread back to the project's model.
+        reopened.emit(.finished(turnID: try XCTUnwrap(reopened.prompts.first?.turnID), [], error: nil))
+        var following = try XCTUnwrap(model.automationTasks.first { $0.id == saved.id })
+        following.modelSelection = nil
+        XCTAssertNil(try model.saveAutomation(following).modelSelection)
+        XCTAssertEqual(model.automationDefaultModel(for: following), inherited, "A bound task follows its project's model")
+        try model.runAutomationNow(saved.id)
+        XCTAssertEqual(try model.conversation?.modelSelection?.validated(), inherited)
+        XCTAssertEqual(reopened.prompts.count, 1, "The run does not start on the model the task left")
+        let returned = try XCTUnwrap(fixture.workers.last)
+        XCTAssertFalse(returned === reopened)
+        XCTAssertEqual(returned.opening?.config, inherited)
+        returned.emit(.ready([]))
+        XCTAssertEqual(returned.prompts.map(\.text), ["Summarize today"])
+    }
+
+    func testScheduleToolUpdateKeepsTheModelPickedForTheTask() async throws {
+        let fixture = try Fixture()
+        let model = fixture.open()
+        defer { model.terminate() }
+        var chosen = try model.workspace.model.validated()
+        chosen.thinkingLevel = .high
+        var task = AutomationTask(projectID: fixture.selected, title: "Daily report", prompt: "Write a report",
+                                  trigger: .interval(seconds: 3600))
+        task.modelSelection = chosen
+        let saved = try model.saveAutomation(task)
+        model.connect()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        worker.emit(.ready([]))
+        try model.updateToolApproval(.saveScheduledTask, asks: false)
+        model.draft = "Rename the report"
+        model.send()
+        let turn = try XCTUnwrap(worker.prompts.last?.turnID)
+        let update = try worker.call(.save, thread: fixture.foreground, turn: turn, arguments: [
+            "scheduledTaskId": saved.id.uuidString, "title": "Morning report", "bindToCurrentThread": false
+        ])
+        try await waitFor { worker.reply(update) != nil }
+        XCTAssertNil(worker.reply(update)?.error)
+        XCTAssertEqual(model.automationTasks.first?.title, "Morning report")
+        XCTAssertEqual(model.automationTasks.first?.modelSelection, chosen)
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         for _ in 0..<100 {
             if condition() { return }

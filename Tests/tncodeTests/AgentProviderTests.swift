@@ -63,11 +63,7 @@ final class AgentProviderTests: XCTestCase {
         model.draft = "Hello Claude"
         model.send()
         XCTAssertEqual(model.conversation?.historyModel?.provider, work)
-        // T3 Code's provider switch: a started thread may move to another account or agent, and only Pi's
-        // accounts, which keep the history another way, are held back.
-        let started = model.composerModelProviders()
-        XCTAssertTrue(started.filter { $0.provider.isAgent }.allSatisfy { !$0.locked })
-        XCTAssertTrue(started.filter { !$0.provider.isAgent }.allSatisfy(\.locked))
+        // T3 Code's provider switch: a started thread may move to another account or agent.
         XCTAssertNil(model.composerModelOptions().first { $0.settings.provider == main }?.unavailableReason)
         XCTAssertThrowsError(try model.removeAccount(work))
         try model.removeAccount(main)
@@ -453,9 +449,10 @@ final class AgentProviderTests: XCTestCase {
         _ = model.terminate()
     }
 
-    /// T3 Code's provider switch: a model of another agent picked in a started thread opens the thread on that
-    /// agent, and the next message makes it the history's owner. Pi keeps a thread's history another way.
-    func testAStartedThreadMovesToAnotherAgentPickedInItAndStaysOffPi() throws {
+    /// T3 Code's provider switch: a model of another agent, or of a Pi account, picked in a started thread opens the
+    /// thread on it in the same history folder, and the next message makes it the history's owner. The helpers hand
+    /// the history over (Sidecar/provider-switch.test.mjs).
+    func testAStartedThreadMovesToPiAndToAnotherAgentPickedInIt() throws {
         let fixture = try AgentFixture(model: #"{"provider": "codex", "model": "gpt-6.2-sol"}"#, providers: "{}")
         defer { fixture.cleanUp() }
         let model = fixture.open()
@@ -470,27 +467,46 @@ final class AgentProviderTests: XCTestCase {
         let scope = try XCTUnwrap(model.draftProjectScope)
         let starts = fixture.started.count
 
-        let pi = ModelSettings(provider: .piAnthropic, model: Provider.piAnthropic.defaultModel)
-        XCTAssertFalse(model.chooseComposerModel(.init(settings: pi, name: "Pi", unavailableReason: nil), in: scope))
-        XCTAssertTrue(model.composerModelOptions().filter { !$0.settings.provider.isAgent }
-            .allSatisfy { $0.unavailableReason != nil })
-        XCTAssertEqual(fixture.started.count, starts)
+        let folder = try XCTUnwrap(first.commands.compactMap { $0 as? OpenConversation }.last?.sessionDir)
+
+        fixture.secrets[Provider.openai.rawValue] = "fixture-key"
+        fixture.allowsPi = true
+        let pi = ModelSettings(provider: .openai, model: Provider.openai.defaultModel)
+        XCTAssertTrue(model.chooseComposerModel(.init(settings: pi, name: "Pi", unavailableReason: nil), in: scope))
+        XCTAssertTrue(first.closed)
+        XCTAssertEqual(fixture.started.count, starts, "Pi's helper opens the thread")
+        let onPi = fixture.worker
+        XCTAssertFalse(onPi === first)
+        let moved = try XCTUnwrap(onPi.commands.compactMap { $0 as? OpenConversation }.last)
+        XCTAssertEqual(moved.threadID, model.conversation?.id.uuidString)
+        XCTAssertEqual(moved.sessionDir, folder)
+        XCTAssertEqual(moved.config?.provider, .openai)
+        // Until a message goes out the history is still Codex's, and the thread can go back to it.
+        XCTAssertEqual(model.conversation?.historyModel?.provider, .codex)
+        XCTAssertEqual(model.effectiveModel.provider, .openai)
+        onPi.emit(.ready([user, reply]))
+        XCTAssertEqual(model.messages.map(\.text), ["Explain the change", "Done"])
+        let onward = try startTurn("Carry on", in: model, worker: onPi)
+        XCTAssertEqual(model.conversation?.historyModel?.provider, .openai)
+        let carried = ChatMessage(id: onward.turnID.uuidString, role: .user, text: "Carry on")
+        let answer = ChatMessage(id: "answer", role: .assistant, text: "Carried")
+        onPi.emit(.finished(turnID: onward.turnID, [user, reply, carried, answer], error: nil))
 
         let claude = ModelSettings(provider: .claude, model: Provider.claude.defaultModel)
         XCTAssertTrue(model.chooseComposerModel(.init(settings: claude, name: "Claude", unavailableReason: nil), in: scope))
-        XCTAssertTrue(first.closed)
+        XCTAssertTrue(onPi.closed)
         XCTAssertEqual(fixture.started.last?.script, "agent-worker.mjs")
         let second = fixture.worker
-        XCTAssertFalse(second === first)
+        XCTAssertFalse(second === onPi)
         let reopened = try XCTUnwrap(second.commands.compactMap { $0 as? OpenConversation }.last)
         XCTAssertEqual(reopened.threadID, model.conversation?.id.uuidString)
+        XCTAssertEqual(reopened.sessionDir, folder)
         XCTAssertEqual(reopened.config?.provider, .claude)
-        // Until a message goes out the history is still Codex's, and the thread can go back to it.
-        XCTAssertEqual(model.conversation?.historyModel?.provider, .codex)
+        XCTAssertEqual(model.conversation?.historyModel?.provider, .openai)
         XCTAssertEqual(model.effectiveModel.provider, .claude)
-        second.emit(.ready([user, reply]))
-        XCTAssertEqual(model.messages.map(\.text), ["Explain the change", "Done"])
-        _ = try startTurn("Carry on", in: model, worker: second)
+        second.emit(.ready([user, reply, carried, answer]))
+        XCTAssertEqual(model.messages.map(\.text), ["Explain the change", "Done", "Carry on", "Carried"])
+        _ = try startTurn("And on", in: model, worker: second)
         XCTAssertEqual(model.conversation?.historyModel?.provider, .claude)
         _ = model.terminate()
     }
@@ -662,6 +678,53 @@ final class AgentProviderTests: XCTestCase {
         XCTAssertEqual(occurrences.map(\.messageID), ["one", "two"])
     }
 
+    /// A thread that ran on an agent and on Pi has a history of each, and the one it ran on last holds all of it
+    /// (Sidecar/thread-history.mjs): Pi's session keeps the agent's records in an entry of its own.
+    func testSidebarSearchReadsAThreadThatRanOnAnAgentAndOnPi() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let thread = SidebarMessageSearch.Thread(projectID: UUID(), threadID: UUID())
+        var folder = root
+        for component in WorkspaceStore.historyComponents(project: thread.projectID, conversation: thread.threadID) {
+            folder.appendPathComponent(component, isDirectory: true)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let agentPart = """
+        {"id":"one","role":"user","text":"Rename the greeting"}
+        {"id":"two","role":"assistant","text":"Renamed the greeting to hello"}
+
+        """
+        let agentFile = folder.appendingPathComponent(WorkspaceHistory.agentMessagesFile)
+        try Data(agentPart.utf8).write(to: agentFile)
+        try Data("""
+        {"type":"session","version":3,"id":"\(thread.threadID.uuidString)"}
+        {"type":"custom","id":"held","parentId":null,"customType":"tncode.agentHistory","data":{"records":[\
+        {"id":"one","role":"user","text":"Rename the greeting"},{"id":"note","kind":"handoff","turn":"one"},\
+        {"id":"two","role":"assistant","text":"Renamed the greeting to hello"}]}}
+        {"type":"message","id":"three","parentId":"held","message":{"role":"user","content":"Now shout the greeting"}}
+        {"type":"message","id":"four","parentId":"three","message":{"role":"assistant","content":[{"type":"text","text":"The greeting shouts"}]}}
+
+        """.utf8).write(to: folder.appendingPathComponent(thread.threadID.uuidString + ".jsonl"))
+
+        // Last on Pi: its session has the agent's part and its own.
+        var matches = try await SidebarMessageSearch(query: "greeting", threads: [thread]).matches(in: root)
+        XCTAssertEqual(matches[thread.threadID]?.messageID, "four")
+        var occurrences = try await SidebarMessageSearch.occurrences(in: root, thread: thread, term: .literal("greeting"))
+        XCTAssertEqual(occurrences.map(\.messageID), ["one", "two", "three", "four"])
+
+        // Back on the agent: its history took Pi's messages in and went on.
+        try Data((agentPart + """
+        {"id":"three","role":"user","text":"Now shout the greeting","source":"pi"}
+        {"id":"four","role":"assistant","text":"The greeting shouts","source":"pi"}
+        {"id":"five","role":"user","text":"Whisper the greeting"}
+
+        """).utf8).write(to: agentFile)
+        matches = try await SidebarMessageSearch(query: "greeting", threads: [thread]).matches(in: root)
+        XCTAssertEqual(matches[thread.threadID]?.messageID, "five")
+        occurrences = try await SidebarMessageSearch.occurrences(in: root, thread: thread, term: .literal("greeting"))
+        XCTAssertEqual(occurrences.map(\.messageID), ["one", "two", "three", "four", "five"])
+    }
+
     func testProvidersAreGroupedAsAgentsThenPiAndPiSignInsSayTheyRunOnPi() {
         XCTAssertEqual(Provider.agentInstances, [.codex, .claude, .copilot, .opencode])
         XCTAssertEqual(Provider.legacyPiInstances, [.piCodex, .piAnthropic, .piCopilot, .openai, .anthropic, .local])
@@ -700,6 +763,8 @@ private final class AgentFixture {
     private(set) var keyReads = 0
     /// Keychain items the workspace can read, by account.
     var secrets: [String: String] = [:]
+    /// A thread that moves to Pi starts Pi's helper.
+    var allowsPi = false
 
     init(model: String, providers: String) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -729,8 +794,10 @@ private final class AgentFixture {
             self.keyReads += 1
             return self.secrets[account]
         }, makeProcess: { _, _ in
-            XCTFail("Agent threads must not start Pi.")
-            return AgentWorker()
+            if !self.allowsPi { XCTFail("Agent threads must not start Pi.") }
+            self.worker = AgentWorker()
+            self.workers.append(self.worker)
+            return self.worker
         }, makeAgentProcess: { script, cwd in
             self.started.append((script, cwd))
             self.worker = AgentWorker()

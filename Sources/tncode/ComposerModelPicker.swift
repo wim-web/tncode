@@ -75,12 +75,12 @@ struct ComposerModelPicker: View {
         self.setPermission = setPermission
         self.openSetup = openSetup
         self.close = close
-        // A started thread, or an account that still needs setup, opens on its own provider.
+        // An account that still needs setup opens on its own provider.
         let active = providers.first { $0.account == current.account }
         let pickableFavorite = providers.contains { provider in
-            !provider.locked && provider.setupReason == nil && provider.options.contains { favorites.contains($0.id) }
+            provider.setupReason == nil && provider.options.contains { favorites.contains($0.id) }
         }
-        let opensOnActive = providers.contains(where: \.locked) || active?.setupReason != nil || !pickableFavorite
+        let opensOnActive = active?.setupReason != nil || !pickableFavorite
         _tab = State(initialValue: opensOnActive ? .provider(current.account) : .favorites)
     }
 
@@ -159,13 +159,12 @@ struct ComposerModelPicker: View {
     }
 
     private func rows(searching: Bool) -> [ComposerModelOption] {
-        let reachable = providers.filter { !$0.locked }
         if searching {
-            return reachable.flatMap(listed).filter { $0.matches(query) }
+            return providers.flatMap(listed).filter { $0.matches(query) }
         }
         switch tab {
         case .favorites:
-            return reachable.flatMap(listed).filter { favorites.contains($0.id) }
+            return providers.flatMap(listed).filter { favorites.contains($0.id) }
         case .provider:
             guard let provider = selectedProvider else { return [] }
             let options = listed(provider)
@@ -188,22 +187,18 @@ struct ComposerModelPicker: View {
     private func railTarget(in accounts: [ComposerModelProvider], family: Provider) -> ComposerModelProvider? {
         if let selectedProvider, selectedProvider.provider.accountFamily == family { return selectedProvider }
         return accounts.first { $0.account == current.account }
-            ?? accounts.first { !$0.locked && $0.setupReason == nil }
-            ?? accounts.first { !$0.locked }
+            ?? accounts.first { $0.setupReason == nil }
             ?? accounts.first
     }
 
-    /// The agents, then Pi's accounts, as Settings → Providers groups them. In each group the providers this thread
-    /// can use come first; the rest stay visible but disabled.
+    /// The agents, then Pi's accounts, as Settings → Providers groups them.
     private var railGroups: [[ComposerModelProvider]] {
         let entries = providers.compactMap { provider -> ComposerModelProvider? in
             guard let family = provider.provider.accountFamily else { return provider }
             let accounts = accounts(of: family)
             return provider.account == accounts.first?.account ? railTarget(in: accounts, family: family) : nil
         }
-        return [entries.filter { $0.provider.isAgent }, entries.filter { !$0.provider.isAgent }]
-            .map { group in group.filter { !$0.locked } + group.filter(\.locked) }
-            .filter { !$0.isEmpty }
+        return [entries.filter { $0.provider.isAgent }, entries.filter { !$0.provider.isAgent }].filter { !$0.isEmpty }
     }
 
     private var providerRail: some View {
@@ -218,7 +213,7 @@ struct ComposerModelPicker: View {
                     Rectangle().fill(palette.border.opacity(0.7)).frame(height: 1).accessibilityHidden(true)
                     ForEach(group, id: \.railID) { provider in
                         railButton(.provider(provider.account), help: railHelp(provider),
-                                   identifier: "composer-model-provider-\(provider.railID)", disabled: provider.locked) {
+                                   identifier: "composer-model-provider-\(provider.railID)") {
                             ProviderGlyph(provider: provider.provider, size: 20)
                                 .foregroundStyle(palette.foreground)
                         }
@@ -238,9 +233,6 @@ struct ComposerModelPicker: View {
 
     private func railHelp(_ provider: ComposerModelProvider) -> String {
         let title = provider.provider.accountFamily.flatMap { accounts(of: $0).count > 1 ? $0.label : nil } ?? provider.title
-        if provider.locked {
-            return String(localized: "\(title) is unavailable in this thread. Start a new thread to switch providers.")
-        }
         if let reason = provider.setupReason {
             return String(localized: "\(title): Not ready. \(reason)")
         }
@@ -278,7 +270,7 @@ struct ComposerModelPicker: View {
     // MARK: Search and list
 
     private func accountSelect(_ provider: ComposerModelProvider, family: Provider) -> some View {
-        let accounts = accounts(of: family).filter { !$0.locked || $0.account == current.account }
+        let accounts = accounts(of: family)
         let selection = Binding(get: { provider.account }, set: { account in
             tab = .provider(account)
             searchFocused = true
@@ -326,7 +318,7 @@ struct ComposerModelPicker: View {
                            jumps: [ModelSettings.Identity: String], searching: Bool) -> some View {
         // Across providers, a model of an agent with several accounts says which account it is on.
         let severalAccounts = searching || tab == .favorites
-            ? [Provider.claude, .codex].filter { accounts(of: $0).filter { !$0.locked }.count > 1 } : []
+            ? [Provider.claude, .codex].filter { accounts(of: $0).count > 1 } : []
         return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(spacing: 2) {
@@ -759,7 +751,7 @@ struct ComposerModelPicker: View {
     }
 
     private func switchProvider(by step: Int) {
-        let tabs = [Tab.favorites] + railGroups.flatMap { $0 }.filter { !$0.locked }.map { .provider($0.account) }
+        let tabs = [Tab.favorites] + railGroups.flatMap { $0 }.map { .provider($0.account) }
         let index = tabs.firstIndex(of: tab).map { ($0 + step + tabs.count) % tabs.count } ?? (step > 0 ? 0 : tabs.count - 1)
         query = ""
         tab = tabs[index]

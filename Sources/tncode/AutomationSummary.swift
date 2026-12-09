@@ -123,9 +123,19 @@ extension Workspace {
     /// Keeps a task's status with its latest run, the one in its last thread. An older run of a task that starts a
     /// new thread each time, still finishing elsewhere, leaves the status alone.
     mutating func recordAutomationStatus(of run: AutomationRun, in threadID: UUID) {
-        guard let index = automationTasks?.firstIndex(where: { $0.id == run.taskID && $0.lastThreadID == threadID }),
-              automationTasks?[index].lastRunStatus != run.stage.runStatus else { return }
-        automationTasks?[index].lastRunStatus = run.stage.runStatus
+        guard let index = automationTasks?.firstIndex(where: { $0.id == run.taskID }) else { return }
+        let status = run.stage.runStatus
+        // The run's own line in the task's history follows it whichever thread is the task's latest.
+        if let record = automationTasks?[index].runs?.firstIndex(where: { $0.id == run.id }),
+           automationTasks?[index].runs?[record].status != status ||
+            automationTasks?[index].runs?[record].failure != run.failure {
+            automationTasks?[index].runs?[record].status = status
+            automationTasks?[index].runs?[record].failure = run.failure
+        }
+        guard automationTasks?[index].lastThreadID == threadID, automationTasks?[index].lastRunStatus != status else {
+            return
+        }
+        automationTasks?[index].lastRunStatus = status
     }
 
     /// T3 Code deletes a task with the thread it posts into: a task whose bound thread is gone goes too.
@@ -139,7 +149,7 @@ extension Workspace {
     /// Queues a run of a task bound to a thread in that thread, which starts it once nothing else runs there.
     /// Returns false, queuing nothing, while the thread's previous scheduled run has not finished: T3 Code skips an
     /// occurrence that would wait behind the last one.
-    mutating func queueBoundAutomationRun(for task: AutomationTask, in threadID: UUID) throws -> Bool {
+    mutating func queueBoundAutomationRun(for task: AutomationTask, in threadID: UUID, at date: Date) throws -> Bool {
         guard let index = threadIndex(of: threadID), projects[index.project].detached != true else {
             throw WorkspaceError("The scheduled task’s thread is unavailable.")
         }
@@ -148,7 +158,9 @@ extension Workspace {
             throw WorkspaceError("The scheduled task’s thread is archived. Unarchive it to run the task there.")
         }
         if let previous = projects[p].conversations[t].automationRun, !previous.stage.isSettled { return false }
-        projects[p].conversations[t].automationRun = AutomationRun(id: UUID(), task: task)
+        let run = AutomationRun(id: UUID(), task: task)
+        projects[p].conversations[t].automationRun = run
+        recordAutomationRunStart(run.id, of: task.id, in: threadID, at: date)
         return true
     }
 }

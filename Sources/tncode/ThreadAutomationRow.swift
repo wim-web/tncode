@@ -19,7 +19,7 @@ struct ThreadAutomationRow: View {
                 .foregroundStyle(palette.mutedForeground)
                 .frame(width: 16, height: 16)
                 .overlay(alignment: .topTrailing) {
-                    Circle().fill(dot(palette)).frame(width: 6, height: 6).offset(x: 4, y: -4)
+                    Circle().fill(status.dotColor(palette)).frame(width: 6, height: 6).offset(x: 4, y: -4)
                 }
                 .accessibilityHidden(true)
             // The next run's distance stays current while the card is open.
@@ -62,10 +62,12 @@ struct ThreadAutomationRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
     }
+}
 
+extension AutomationRunStatus {
     /// ThreadAutomationsSection's status dot colors.
-    private func dot(_ palette: T3Palette) -> Color {
-        switch status {
+    func dotColor(_ palette: T3Palette) -> Color {
+        switch self {
         case .never: palette.mutedForeground.opacity(0.4)
         case .running: palette.info
         case .succeeded: palette.success
@@ -75,7 +77,7 @@ struct ThreadAutomationRow: View {
 }
 
 /// The hover link under a message a scheduled task posted (T3 Code's Open automation): 12pt muted text that
-/// underlines on hover and opens the task in Settings › Scheduled tasks.
+/// underlines on hover and opens the task's page on the Scheduled tasks page.
 struct OpenAutomationLink: View {
     let open: () -> Void
     @State private var hovering = false

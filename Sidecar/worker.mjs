@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { createAgentQuestions } from "./agent-questions.mjs";
+import { agentHistory, readAgentRecords, sentAttachment } from "./agent-transcript.mjs";
 import { chatInstructions } from "./chat-instructions.mjs";
 import { hasOtherAgentProjectSkills, withOtherAgentSkills } from "./agent-skills.mjs";
 import { commitPrompt, formatCommitMessage } from "./commit-message.mjs";
+import { isSlashCommand, recoveryContext } from "./context-handoff.mjs";
 import { createContextUsageReporter, piCompaction, piContextUsage, piLiveContextUsage } from "./context-usage.mjs";
 import { reviewGuidePrompt, reviewGuideReply } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt } from "./pull-request-content.mjs";
@@ -20,8 +22,10 @@ import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
 import {
-  createThreadReader, freshContextPrevious, freshContextType, promptHandoff, threadContextNote, withInlineContext,
-} from "./thread-reader.mjs";
+  agentHistoryRecords, agentHistoryType, freshContextType, isPiRoute, isProvider, piMessageText as messageText, piRecords,
+  piReplyStatus as forkReplyStatus, piSentImages as sentImageBlocks, visibleSessionEntries,
+} from "./thread-history.mjs";
+import { createThreadReader, promptHandoff, threadContextNote, withInlineContext } from "./thread-reader.mjs";
 import { createTncodeExtension, parseCompactCommand, sessionCommands } from "./tncode-extension.mjs";
 import { fileChangeTools, installToolApproval, toolPermissions } from "./tool-approval.mjs";
 import { createWorkerOutput } from "./worker-output.mjs";
@@ -83,6 +87,8 @@ let credential;
 let savedLogin;
 let session;
 let manager;
+// The Pi account and model the thread is open on, which each message it sends keeps.
+let route;
 let inheritedCutoff;
 let initializing = false;
 let connected = true;
@@ -154,40 +160,6 @@ function guardModelStream(runtime) {
   };
 }
 
-function messageText(message) {
-  if (typeof message.content === "string") return message.content;
-  return message.content?.filter((block) => block.type === "text").map((block) => block.text).join("") ?? "";
-}
-
-function forkReplyStatus(entry) {
-  if (entry?.type !== "message" || entry.message.role !== "assistant") return;
-  const text = messageText(entry.message);
-  if (!text) return;
-  switch (entry.message.stopReason) {
-    case "stop":
-      return text.trim() ? "replayable" : "blank";
-    case "length":
-      return "truncated";
-    case "error":
-    case "aborted":
-      return "interrupted";
-  }
-}
-
-const imageMime = (mimeType) => mimeType === "image/png" || mimeType === "image/jpeg";
-
-function sentImageBlocks(message) {
-  const attachments = message.workspaceInput?.attachments?.filter(({ mimeType }) => imageMime(mimeType)) ?? [];
-  const images = Array.isArray(message.content) ? message.content.filter(({ type }) => type === "image") : [];
-  // Pi stores images in submission order. With missing blocks the remaining bytes cannot be identified.
-  if (attachments.length !== images.length) return new Map();
-  return new Map(attachments.flatMap(({ id }, index) => {
-    const { data, mimeType } = images[index];
-    return imageMime(mimeType) && typeof data === "string" && data.length > 0 &&
-      data.length <= Math.ceil(maxAttachmentBytes / 3) * 4 ? [[id, { data, mimeType }]] : [];
-  }));
-}
-
 function sentTextFile(attachment) {
   const { mimeType, textData: data } = attachment ?? {};
   if (mimeType !== "text/plain" || typeof data !== "string" ||
@@ -202,16 +174,78 @@ function sentTextFile(attachment) {
 
 // After /clear the conversation continues on a new root; the app still shows what came before it.
 function visibleBranch() {
-  const segments = [];
-  let branch = manager.getBranch();
-  for (let guard = 0; guard < 1000 && branch.length; guard += 1) {
-    segments.unshift(branch);
-    const previous = freshContextPrevious(branch[0]);
-    if (!previous || !manager.getEntry(previous)) break;
-    branch = manager.getBranch(previous);
-  }
-  const visible = segments.flat();
+  const visible = visibleSessionEntries(manager);
   return inheritedCutoff ? visible.slice(visible.findIndex(({ id }) => id === inheritedCutoff) + 1) : visible;
+}
+
+/**
+ * Takes in the part of the thread an agent's program ran since this session last saw it (thread-history.mjs):
+ * `records` is the agent's history in the thread's folder, and the ones the session lacks go into an entry Pi keeps
+ * out of the model's context. The next message hands them to the model (receivedHistory).
+ */
+function takeAgentHistory(records) {
+  if (!records.length) return;
+  const known = new Set(piRecords(manager.getEntries()).map(({ id }) => id));
+  // What the agent's history took from this session names the entry it came from.
+  const added = records.filter((record) => !known.has(record.id) && !(record.source === "pi" && known.has(record.turn)));
+  if (added.some(({ role }) => role === "user" || role === "assistant")) {
+    manager.appendCustomEntry(agentHistoryType, { records: added });
+  }
+}
+
+/** The agent's part of the thread that Pi's session holds and the model has not been told. */
+function owedHistory() {
+  const branch = manager.getBranch();
+  const told = branch.findLastIndex((entry) => entry.type === "message" && entry.message.role === "user" &&
+    entry.message.workspaceHandoff);
+  const first = branch.findIndex((entry, index) => index > told && agentHistoryRecords(entry)?.length);
+  if (first < 0) return;
+  const visible = visibleBranch();
+  const at = visible.findIndex(({ id }) => id === branch[first].id);
+  return {
+    records: piRecords(visible),
+    // The messages the session held before the agent's part came in.
+    after: at > 0 ? piRecords(visible.slice(0, at)).at(-1)?.id : undefined,
+    owed: branch.slice(first).flatMap((entry) => agentHistoryRecords(entry) ?? []),
+  };
+}
+
+/**
+ * T3 Code's provider switch for a thread that moved here from an agent's program: the context block that goes ahead
+ * of the message, with what Pi's session has not seen (context-handoff.mjs), and the note the message keeps of it.
+ * Undefined when nothing is owed. A fresh context asks for none, and a message that opens with a command leaves it
+ * for the next one, since Pi expands a command only at the start of the text. Throws when the request leaves no room.
+ */
+function receivedHistory(text, prepared, command) {
+  if (command.freshContext === true || isSlashCommand(text)) return;
+  const history = owedHistory();
+  if (!history) return;
+  const window = session.model?.contextWindow;
+  const context = recoveryContext({
+    threadID: manager.getSessionId(), records: history.records, after: history.after, userText: text,
+    attachments: prepared.input?.attachments,
+    modelContextWindow: Number.isInteger(window) && window > 0 ? window : undefined,
+  });
+  if (!context) return { note: { none: true } };
+  const previous = history.owed.findLast((record) => record.role === "user" && typeof record.model === "string");
+  return {
+    context: redact(context),
+    note: {
+      ...(previous?.model && { fromModel: previous.model }),
+      ...(isProvider(previous?.provider) && { fromProvider: previous.provider }),
+    },
+  };
+}
+
+/** The handoff a user message of Pi's started with, as the transcript shows it (TranscriptHandoffRow). */
+function sentHandoff({ workspaceModel: to, workspaceHandoff: from }) {
+  if (!from || typeof from !== "object" || from.none === true || !isPiRoute(to?.provider) ||
+      typeof to.model !== "string" || !to.model) return;
+  return {
+    provider: to.provider, model: to.model,
+    ...(typeof from.fromModel === "string" && from.fromModel && { fromModel: from.fromModel }),
+    ...(isProvider(from.fromProvider) && from.fromProvider !== to.provider && { fromProvider: from.fromProvider }),
+  };
 }
 
 function startFreshContext() {
@@ -225,7 +259,14 @@ function startFreshContext() {
 
 function readSentAttachment({ type, requestID, messageID, attachmentID }) {
   if (!session || !validID(requestID) || !validID(attachmentID) || typeof messageID !== "string") return;
-  const entry = visibleBranch().find(({ id }) => id === messageID);
+  const visible = visibleBranch();
+  const entry = visible.find(({ id }) => id === messageID);
+  if (!entry) {
+    // A message of the part of the thread an agent ran.
+    const value = sentAttachment(visible.flatMap((held) => agentHistoryRecords(held) ?? []), type, messageID, attachmentID);
+    emit(type === "readSentImage" ? { type: "sentImage", requestID, image: value } : { type: "sentFile", requestID, file: value });
+    return;
+  }
   const message = entry?.type === "message" && entry.message.role === "user" ? entry.message : undefined;
   if (type === "readSentImage") {
     emit({ type: "sentImage", requestID, image: message && sentImageBlocks(message).get(attachmentID) });
@@ -238,6 +279,9 @@ function readSentAttachment({ type, requestID, messageID, attachmentID }) {
 function history() {
   const current = new Set(manager.getBranch().map(({ id }) => id));
   return visibleBranch().flatMap((entry) => {
+    // The part of the thread an agent ran shows as the agent's history shows it. Pi forks from its own replies.
+    const held = agentHistoryRecords(entry);
+    if (held) return agentHistory(held).map((message) => ({ ...message, text: redact(message.text), canFork: false }));
     if (entry.type !== "message") return [];
     // A widget shows where Pi called show_widget.
     const widget = piWidget(entry.message);
@@ -252,6 +296,7 @@ function history() {
     const text = redact(workspaceInput?.text ?? messageText(entry.message));
     const forkStatus = forkReplyStatus(entry);
     const images = sentImageBlocks(entry.message);
+    const handoff = role === "user" ? sentHandoff(entry.message) : undefined;
     return text || attachments?.length ? [{
       id: entry.id, role, text, queuedID: workspaceQueuedID, submissionID: workspaceSubmissionID,
       automationTaskID: workspaceAutomationTaskID,
@@ -261,6 +306,7 @@ function history() {
       })),
       canFork: forkStatus === "replayable" && current.has(entry.id),
       incompleteReply: ["interrupted", "truncated"].includes(forkStatus) ? forkStatus : undefined,
+      ...(handoff && { handoffs: [handoff] }),
     }] : [];
   });
 }
@@ -638,7 +684,9 @@ async function open(command) {
   const files = readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl"));
   if (files.length > 1) throw new Error("This conversation has more than one history file.");
   let historyFile = files[0] && join(sessionDir, files[0]);
-  if (requireHistory && (!historyFile || statSync(historyFile).size === 0)) {
+  // The part of the thread an agent's program ran, for a thread that moved here (thread-history.mjs).
+  const agentRecords = config ? readAgentRecords(sessionDir) : [];
+  if (requireHistory && (!historyFile || statSync(historyFile).size === 0) && !agentRecords.length) {
     throw new Error(missingHistory);
   }
   if (!config) {
@@ -693,10 +741,15 @@ async function open(command) {
     ? SessionManager.open(historyFile, sessionDir, cwd)
     : SessionManager.create(cwd, sessionDir, { id: threadID });
   if (manager.getSessionId() !== threadID) throw new Error("Conversation history does not match its ID.");
-  if (forkMessageID && !hasForkHistory(manager, forkMessageID)) {
+  route = { provider: config.provider, model: config.model };
+  takeAgentHistory(agentRecords);
+  const held = manager.getBranch().flatMap((entry) => agentHistoryRecords(entry) ?? []);
+  // A fork made on an agent ends at a reply of the agent's.
+  if (forkMessageID && !hasForkHistory(manager, forkMessageID) && !held.some(({ id }) => id === forkMessageID)) {
     throw new Error("The fork history is incomplete.");
   }
-  if (command.requireHistory && !sideChatSource && !manager.getBranch().some((entry) => entry.type === "message")) {
+  if (command.requireHistory && !sideChatSource && !held.length &&
+      !manager.getBranch().some((entry) => entry.type === "message")) {
     throw new Error(missingHistory);
   }
   if (inheritedCutoff && !hasForkHistory(manager, inheritedCutoff)) {
@@ -714,6 +767,8 @@ async function open(command) {
         safeMessage.workspaceQueuedID = receipt.queuedID;
         safeMessage.workspaceSubmissionID = receipt.submissionID;
         if (receipt.automationTaskID) safeMessage.workspaceAutomationTaskID = receipt.automationTaskID;
+        if (receipt.model) safeMessage.workspaceModel = receipt.model;
+        if (receipt.handoff) safeMessage.workspaceHandoff = receipt.handoff;
         safeMessage.workspaceInput = redactValue(receipt.input);
         if (active?.receipt === receipt) active.receipt = undefined;
       }
@@ -951,16 +1006,35 @@ async function prompt(command) {
         error = inputError.message;
       }
     }
+    let received;
+    if (prepared && !run.cancelled) {
+      try {
+        received = receivedHistory(text, prepared, command);
+      } catch (budgetError) {
+        error = budgetError.message;
+        prepared = undefined;
+      }
+    }
     if (prepared && !run.cancelled) {
       if (sideChatContext && typeof sideChatContext === "string" && sideChatContext.length <= 8000) {
         prepared.prompt = redact(sideChatContext) + "\n\n" + prepared.prompt;
         prepared.input ??= { text: redact(text) };
       }
-      // A fork merged back into this thread: its conversation leads the prompt, and the transcript keeps the text.
+      const contexts = [];
+      if (received?.context) {
+        // Its omitted messages stay readable with read_thread.
+        threadReader?.remember([{ threadID: manager.getSessionId(), title: "", sessionDir: manager.getSessionDir() }]);
+        contexts.push(received.context);
+      }
+      // A fork merged back into this thread: its conversation leads the prompt after any history handed over, and the
+      // transcript keeps the text.
       const handoff = promptHandoff(command.contextHandoff);
       if (handoff) {
         threadReader?.remember(handoff.threads);
-        prepared.prompt = withInlineContext(redact(handoff.context), prepared.prompt);
+        contexts.push(redact(handoff.context));
+      }
+      if (contexts.length) {
+        prepared.prompt = withInlineContext(contexts.join("\n\n"), prepared.prompt);
         prepared.input ??= { text: redact(text) };
       }
       // Threads mentioned with `@` go along as T3 Code's thread context: a note the agent follows with tncode's read_thread.
@@ -977,7 +1051,10 @@ async function prompt(command) {
       if (command.freshContext === true) startFreshContext();
       // Pi may expand the text (skills, prompt templates); the transcript shows what the user wrote.
       prepared.input ??= { text: redact(text) };
-      run.receipt = { queuedID, submissionID, automationTaskID, input: prepared.input };
+      run.receipt = {
+        queuedID, submissionID, automationTaskID, input: prepared.input, model: route,
+        ...(received && { handoff: received.note }),
+      };
       if (restoreCompaction) session.setAutoCompactionEnabled(false);
       await session.prompt(prepared.prompt, {
         images: prepared.images,

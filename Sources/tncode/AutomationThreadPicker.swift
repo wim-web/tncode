@@ -54,18 +54,18 @@ struct AutomationDestinationField: View {
         return bound.displayTitle.isEmpty ? String(localized: "Untitled thread") : bound.displayTitle
     }
 
-    /// T3 Code's help line for each mode. tncode's editor has no workspace or model fields, so a thread the first run
-    /// starts works in the project folder with the default model.
+    /// T3 Code's help line for each mode. tncode's editor has no workspace field, so a thread the first run starts
+    /// works in the project folder. Runs use the task's model, which is its project's until one is picked.
     private var help: String {
         switch (mode, bound == nil) {
         case (.newThread, _):
-            String(localized: "Each run starts a new thread in the project folder with the default model.")
+            String(localized: "Each run starts a new thread in the project folder with the task’s model.")
         case (.continue, true):
-            String(localized: "The first run starts a thread in the project folder with the default model. Later runs continue that conversation.")
+            String(localized: "The first run starts a thread in the project folder with the task’s model. Later runs continue that conversation.")
         case (.freshSession, true):
-            String(localized: "The first run starts a thread in the project folder with the default model. Later runs post there, each in a fresh session without earlier runs' context.")
+            String(localized: "The first run starts a thread in the project folder with the task’s model. Later runs post there, each in a fresh session without earlier runs' context.")
         case (.continue, false):
-            String(localized: "Each run continues this conversation, in its workspace and with its current model.")
+            String(localized: "Each run continues this conversation, in its workspace and with the task’s model.")
         case (.freshSession, false):
             String(localized: "Each run starts a fresh session in this thread, without earlier runs' context.")
         }

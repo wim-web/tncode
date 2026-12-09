@@ -35,6 +35,20 @@ enum AutomationRunStatus: String, Codable {
     case never, running, succeeded, failed
 }
 
+/// One run of a task, kept on the task for the Scheduled tasks page's run history: the thread it ran in, when it
+/// started and how it went.
+struct AutomationRunRecord: Codable, Equatable, Identifiable {
+    /// The newest runs a task keeps.
+    static let limit = 50
+
+    /// `AutomationRun.id`.
+    let id: UUID
+    let threadID: UUID
+    let startedAt: Date
+    var status: AutomationRunStatus
+    var failure: String?
+}
+
 enum AutomationTrigger: Codable, Equatable {
     case once(Date)
     case fixedTime(hour: Int, minute: Int, weekdays: Set<Int>, timeZone: String)
@@ -105,6 +119,11 @@ struct AutomationTask: Codable, Equatable, Identifiable {
     var threadID: UUID?
     /// Kept on the task, as T3 Code keeps it, so a later run of another task in the same thread does not hide it.
     var lastRunStatus: AutomationRunStatus?
+    /// The model and effort runs use. Nil follows the destination: a new thread starts on its project's model, and a
+    /// thread the task is bound to keeps its own.
+    var modelSelection: ModelSettings?
+    /// The task's runs, newest first, up to `AutomationRunRecord.limit`.
+    var runs: [AutomationRunRecord]?
 
     init(id: UUID = UUID(), projectID: UUID, title: String = "", prompt: String,
          fixPrompt: String? = nil, trigger: AutomationTrigger, enabled: Bool = true,
@@ -146,6 +165,8 @@ struct AutomationTask: Codable, Equatable, Identifiable {
         }
         task.lastThreadID = previous?.lastThreadID
         task.lastRunStatus = previous?.lastRunStatus
+        task.runs = previous?.runs
+        task.modelSelection = try modelSelection.map { try $0.validated() }
         if previous?.trigger == task.trigger, previous?.projectID == task.projectID {
             task.nextRunAt = previous?.nextRunAt
             task.cursor = previous?.cursor
@@ -196,6 +217,9 @@ struct AutomationRun: Codable {
     var bound: Bool?
     /// The run's prompt starts a new provider session in its thread, without the earlier context.
     var freshSession: Bool?
+    /// The model the task chose when the run was queued; nil is its project's. A run in a thread the task is bound to
+    /// moves the thread to it as the run starts; a new thread is created on it.
+    var model: ModelSettings?
 
     init(id: UUID, task: AutomationTask, context: AutomationGitHubContext? = nil) {
         self.id = id
@@ -203,6 +227,7 @@ struct AutomationRun: Codable {
         prompt = task.prompt
         fixPrompt = task.fixPrompt
         self.context = context
+        model = task.modelSelection
         if task.destination != .newThread { bound = true }
         if task.destination == .freshSession { freshSession = true }
     }
@@ -253,6 +278,7 @@ extension Workspace {
         let title = context.map { task.title + " · #" + $0.url.lastPathComponent } ?? task.title
         var thread = Conversation(id: id, title: title, lastActiveAt: date)
         thread.automationRun = AutomationRun(id: id, task: task, context: context)
+        thread.modelSelection = task.modelSelection
         if let url = context?.url.absoluteString {
             if let issue = GitHubIssueReference(url: url) {
                 thread.linkedIssues = [.init(reference: issue, title: context?.title ?? title)]
@@ -261,7 +287,16 @@ extension Workspace {
             }
         }
         projects[projectIndex].conversations.append(thread)
+        recordAutomationRunStart(id, of: task.id, in: id, at: date)
         return id
+    }
+
+    /// Adds a run to its task's history, newest first.
+    mutating func recordAutomationRunStart(_ runID: UUID, of taskID: UUID, in threadID: UUID, at date: Date) {
+        guard let index = automationTasks?.firstIndex(where: { $0.id == taskID }) else { return }
+        let record = AutomationRunRecord(id: runID, threadID: threadID, startedAt: date, status: .running)
+        let earlier = automationTasks?[index].runs ?? []
+        automationTasks?[index].runs = Array(([record] + earlier).prefix(AutomationRunRecord.limit))
     }
 }
 

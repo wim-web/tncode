@@ -19,13 +19,15 @@ import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
+import { piSessionRecords } from "./thread-history.mjs";
 import { createThreadReader, promptHandoff, threadContextNote, withInlineContext } from "./thread-reader.mjs";
 import { toolPermissions } from "./tool-approval.mjs";
 import { createWorkerOutput } from "./worker-output.mjs";
 
 // One thread on an agent's own program (Codex app-server, Claude Code, GitHub Copilot over ACP, OpenCode's server), as
 // T3 Code runs each provider. It speaks the same lines with the app as worker.mjs does for Pi, keeps tncode's own
-// history of the thread (agent-transcript.mjs) and hands the agent tncode's MCP server.
+// history of the thread (agent-transcript.mjs) and hands the agent tncode's MCP server. A thread that ran on Pi opens
+// here with what Pi added (thread-history.mjs).
 //
 // An adapter module exports `open(options)` returning an AgentSession:
 //   options.cwd         the thread's folder
@@ -108,7 +110,8 @@ const adapters = {
 
 const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = process.stderr.write.bind(process.stderr);
-// Pi's SDK takes about a third of a second to load and only read_thread needs it, so it loads on the first read.
+// Pi's SDK takes about a third of a second to load. Only read_thread and a thread that ran on Pi need it, so it loads
+// on the first read or when the thread's folder holds a Pi session.
 const loadPi = () => import("@earendil-works/pi-coding-agent");
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -244,7 +247,9 @@ async function open(command) {
   if (typeof sessionDir !== "string" || !sessionDir) throw new Error("The thread’s history folder is missing.");
   mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
   agentConfig = { provider: config.provider.toLowerCase(), model: config.model.trim() };
-  transcript = openAgentTranscript(sessionDir, { agent: agentConfig.provider });
+  transcript = openAgentTranscript(sessionDir, {
+    agent: agentConfig.provider, foreign: await piSessionRecords(sessionDir, loadPi),
+  });
   if (command.requireHistory && !transcript.records().length) throw new Error("The linked thread’s history is missing.");
   if (typeof command.forkMessageID === "string" && !transcript.records().some(({ id }) => id === command.forkMessageID)) {
     throw new Error("The fork history is missing.");
@@ -681,8 +686,9 @@ async function prompt(command) {
     // T3 Code's "Recovered context" turn item, shown with the message as the context handoff from the model of the
     // turn before it.
     if (recovery?.context) {
-      // The turn the thread came from: after a move, the last one on another agent, which a native command sent here
-      // since does not hide. Messages name their agent; an older one without it ran on the agent the move left.
+      // The turn the thread came from: after a move, the last one on another agent or on Pi, which a native command
+      // sent here since does not hide. Messages name their agent; an older one without it ran on the agent the move
+      // left.
       const previous = earlier.findLast((record) => record.role === "user" && typeof record.model === "string" &&
         !(catchUp && record.provider === agentConfig.provider));
       const fromModel = previous?.model;

@@ -36,10 +36,10 @@ struct SidebarMessageSearch: Equatable, Sendable {
             let rootFD = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
             guard rootFD >= 0 else { throw WorkspaceHistory.accessError(errno) }
             defer { close(rootFD) }
-            guard let (file, agent) = try openHistory(in: rootFD, thread: thread) else { return [] }
-            defer { try? file.close() }
+            guard let history = try openHistory(in: rootFD, thread: thread) else { return [] }
+            defer { history.close() }
             var matches: [TranscriptOccurrence] = []
-            let valid = try visitMessages(in: file, threadID: thread.threadID, agent: agent) { id, message in
+            let valid = try visitMessages(in: history, threadID: thread.threadID) { id, message in
                 for range in term.ranges(in: message.visibleText).reversed() {
                     matches.append(TranscriptOccurrence(messageID: id, range: range))
                 }
@@ -68,10 +68,10 @@ struct SidebarMessageSearch: Equatable, Sendable {
         var matches: [UUID: Match] = [:]
         for thread in threads {
             try Task.checkCancellation()
-            guard let (file, agent) = try? Self.openHistory(in: rootFD, thread: thread) else { continue }
-            defer { try? file.close() }
+            guard let history = try? Self.openHistory(in: rootFD, thread: thread) else { continue }
+            defer { history.close() }
             do {
-                matches[thread.threadID] = try match(in: file, threadID: thread.threadID, agent: agent)
+                matches[thread.threadID] = try match(in: history, threadID: thread.threadID)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -81,9 +81,9 @@ struct SidebarMessageSearch: Equatable, Sendable {
         return matches
     }
 
-    private func match(in file: FileHandle, threadID: UUID, agent: Bool) throws -> Match? {
+    private func match(in history: History, threadID: UUID) throws -> Match? {
         var match: Match?
-        let valid = try Self.visitMessages(in: file, threadID: threadID, agent: agent) { id, message in
+        let valid = try Self.visitMessages(in: history, threadID: threadID) { id, message in
             guard match == nil else { return }
             let text = message.visibleText
             guard let hit = term.ranges(in: text, firstOnly: true).first,
@@ -98,29 +98,60 @@ struct SidebarMessageSearch: Equatable, Sendable {
         return valid ? match : nil
     }
 
-    /// A thread's history: Pi's session, or tncode's own for Codex, Claude and GitHub Copilot (agent-transcript.mjs).
-    private static func openHistory(in rootFD: Int32, thread: Thread) throws -> (FileHandle, agent: Bool)? {
-        if let file = try WorkspaceHistory.open(in: rootFD, projectID: thread.projectID, threadID: thread.threadID) {
-            return (file, false)
+    /// A thread's history: Pi's session, tncode's own for Codex, Claude and GitHub Copilot (agent-transcript.mjs), or
+    /// one of each for a thread that ran on both (thread-history.mjs).
+    private struct History {
+        let session: FileHandle?
+        let agent: FileHandle?
+
+        func close() {
+            try? session?.close()
+            try? agent?.close()
         }
-        return try WorkspaceHistory.open(in: rootFD, projectID: thread.projectID, threadID: thread.threadID,
-                                         named: WorkspaceHistory.agentMessagesFile).map { ($0, true) }
     }
 
-    /// Visits the messages newest first, as the transcript is searched from its end.
-    private static func visitMessages(in file: FileHandle, threadID: UUID, agent: Bool,
-                                      visit: (String, Message) -> Void) throws -> Bool {
-        guard agent else { return try visitBranch(in: file, threadID: threadID, visit: visit) }
+    private static func openHistory(in rootFD: Int32, thread: Thread) throws -> History? {
+        let session = try WorkspaceHistory.open(in: rootFD, projectID: thread.projectID, threadID: thread.threadID)
+        do {
+            let agent = try WorkspaceHistory.open(in: rootFD, projectID: thread.projectID, threadID: thread.threadID,
+                                                  named: WorkspaceHistory.agentMessagesFile)
+            return session == nil && agent == nil ? nil : History(session: session, agent: agent)
+        } catch {
+            try? session?.close()
+            throw error
+        }
+    }
+
+    /// Visits the messages newest first, as the transcript is searched from its end. When the thread has both
+    /// histories, the one it ran on last holds every message of the other.
+    private static func visitMessages(in history: History, threadID: UUID, visit: (String, Message) -> Void) throws -> Bool {
+        let agent = try history.agent.map(agentMessages) ?? []
+        let session = try history.session.flatMap { try branchMessages(in: $0, threadID: threadID) }
+        let messages: [(id: String, message: Message)]
+        if let session, !agent.isEmpty {
+            let held = Set(session.map(\.id))
+            messages = agent.allSatisfy { held.contains($0.id) } ? session : agent
+        } else if let session {
+            messages = session
+        } else if history.agent != nil {
+            messages = agent
+        } else {
+            return false
+        }
+        for (id, message) in messages {
+            try Task.checkCancellation()
+            visit(id, message)
+        }
+        return true
+    }
+
+    private static func agentMessages(in file: FileHandle) throws -> [(id: String, message: Message)] {
         let decoder = JSONDecoder()
         var records: [AgentRecord] = []
         try WorkspaceHistory.readLines(in: file) { line in
             if let record = try? decoder.decode(AgentRecord.self, from: line) { records.append(record) }
         }
-        for record in records.reversed() {
-            try Task.checkCancellation()
-            visit(record.id, Message(text: record.text, role: record.role))
-        }
-        return true
+        return records.reversed().map { ($0.id, Message(text: $0.text, role: $0.role)) }
     }
 
     private struct AgentRecord: Decodable {
@@ -129,8 +160,24 @@ struct SidebarMessageSearch: Equatable, Sendable {
         let text: String
     }
 
-    private static func visitBranch(in file: FileHandle, threadID: UUID,
-                                    visit: (String, Message) -> Void) throws -> Bool {
+    /// The agent's records a Pi session keeps for the part of the thread an agent ran. Its notes of compactions,
+    /// handoffs and widgets are not messages.
+    private struct HeldRecords: Decodable {
+        let records: [AgentRecord]
+
+        private enum Field: String, CodingKey { case records }
+        private struct Item: Decodable {
+            let record: AgentRecord?
+            init(from decoder: Decoder) throws { record = try? AgentRecord(from: decoder) }
+        }
+
+        init(from decoder: Decoder) throws {
+            records = try decoder.container(keyedBy: Field.self).decode([Item].self, forKey: .records).compactMap(\.record)
+        }
+    }
+
+    /// The session's messages newest first, or nil when the file holds no session that can be followed.
+    private static func branchMessages(in file: FileHandle, threadID: UUID) throws -> [(id: String, message: Message)]? {
         let decoder = JSONDecoder()
         var hasHeader = false
         var leaf: String?
@@ -150,17 +197,21 @@ struct SidebarMessageSearch: Equatable, Sendable {
             }
         }
 
-        guard hasHeader else { return false }
+        guard hasHeader else { return nil }
 
         // Pi reopens at the last entry and renders the path through parentId.
+        var messages: [(id: String, message: Message)] = []
         var visited = Set<String>()
         while let id = leaf, let entry = entries[id] {
             try Task.checkCancellation()
-            guard visited.insert(id).inserted else { return false }
-            if let message = entry.message { visit(id, message) }
+            guard visited.insert(id).inserted else { return nil }
+            if let message = entry.message { messages.append((id, message)) }
+            for record in (entry.records ?? []).reversed() {
+                messages.append((record.id, Message(text: record.text, role: record.role)))
+            }
             leaf = entry.parentID
         }
-        return leaf == nil
+        return leaf == nil ? messages : nil
     }
 
     private struct Entry: Decodable {
@@ -169,8 +220,10 @@ struct SidebarMessageSearch: Equatable, Sendable {
         let version: Int?
         let parentID: String?
         let message: Message?
+        /// The part of the thread an agent ran, in the entry worker.mjs keeps it in.
+        let records: [AgentRecord]?
 
-        private enum Field: String, CodingKey { case type, id, version, parentId, message }
+        private enum Field: String, CodingKey { case type, id, version, parentId, message, customType, data }
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Field.self)
@@ -179,6 +232,8 @@ struct SidebarMessageSearch: Equatable, Sendable {
             version = type == "session" ? try? fields.decode(Int.self, forKey: .version) : nil
             parentID = try? fields.decode(String.self, forKey: .parentId)
             message = type == "message" ? try? fields.decode(Message.self, forKey: .message) : nil
+            records = type == "custom" && (try? fields.decode(String.self, forKey: .customType)) == "tncode.agentHistory"
+                ? (try? fields.decode(HeldRecords.self, forKey: .data))?.records : nil
         }
     }
 

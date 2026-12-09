@@ -766,7 +766,8 @@ test("an agent's own commands reach the composer, and OpenCode's server settings
     { serverUrl: "http://127.0.0.1:4096", serverPassword: " secret " });
 });
 
-test("a folder with Pi's history does not open on an agent", async (t) => {
+// provider-switch.test.mjs moves a thread between an agent and Pi.
+test("a folder with a Pi file that holds no session opens on an agent with nothing to show", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const threadID = randomUUID().toUpperCase();
@@ -776,7 +777,8 @@ test("a folder with Pi's history does not open on an agent", async (t) => {
   writeFileSync(join(command.sessionDir, threadID + ".jsonl"), "{}\n");
   const worker = startWorker(t, home);
   worker.send(command);
-  assert.equal((await worker.next((event) => event.type === "fatal")).error, "This conversation was made with Pi.");
+  assert.deepEqual((await worker.next((event) => event.type === "ready" || event.type === "fatal")).messages, []);
+  assert.equal(existsSync(join(command.sessionDir, agentMessagesFile)), false);
 });
 
 test("an unsent draft moves to another agent, and its first message claims it", async (t) => {

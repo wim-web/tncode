@@ -6,8 +6,9 @@ import XCTest
 /// Renders the workspace offscreen for design comparison with T3 Code (1080×720, as in reference/screens captures).
 /// Set TNCODE_DESIGN_SNAPSHOTS to an output directory to write PNGs, and optionally
 /// TNCODE_DESIGN_STATES to a comma-separated list of empty, draft, thread, collapsed, sidebar, sidebar-folders,
-/// sidebar-folders-multiline, settings-<page> (for example settings-general, or settings-appearance#word-wrap to scroll
-/// to a row) or add-project, add-project-search and
+/// sidebar-folders-multiline, scheduled-tasks, scheduled-task (the Scheduled tasks page's list and one task's page,
+/// over the grouped two-line sidebar), settings-<page> (for example settings-general, or settings-appearance#word-wrap
+/// to scroll to a row) or add-project, add-project-search and
 /// add-project-url (Add project over a draft with fixture ghq repositories). The sidebar states show every row
 /// status: working, approval, done, failed, woke, unsent, pinned and snoozed, as cards or inside project folders
 /// on one or two lines. The window is never shown.
@@ -49,6 +50,8 @@ final class DesignSnapshotTests: XCTestCase {
         let settingsAnchor = anchorParts.count > 1 ? SettingsAnchor(rawValue: anchorParts[1]) : nil
         let settingsPage = baseName.hasPrefix("settings-") ? SettingsPage(rawValue: String(baseName.dropFirst("settings-".count))) : nil
         if baseName.hasPrefix("settings-"), settingsPage == nil { throw XCTSkip("Unknown settings page in \(name).") }
+        // "scheduled-tasks" is the Scheduled tasks page's list and "scheduled-task" one task's page.
+        let scheduledTasks = baseName.hasPrefix("scheduled-task")
         let sidebarStates = baseName.hasPrefix("sidebar")
         // "collapsed" is the thread state with the main sidebar hidden by its toggle (⌘B).
         let collapsed = baseName == "collapsed"
@@ -58,7 +61,8 @@ final class DesignSnapshotTests: XCTestCase {
         case "add-project-url": "https://github.com/wim-web/newtool"
         default: nil
         }
-        let state = addProjectQuery != nil ? "draft" : settingsPage == nil && !sidebarStates && !collapsed ? baseName : "thread"
+        let state = addProjectQuery != nil ? "draft"
+            : settingsPage == nil && !sidebarStates && !collapsed && !scheduledTasks ? baseName : "thread"
         let root = FileManager.default.temporaryDirectory.appending(path: "design-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let folders = ["tncode", "t3code", "dotfiles"].map { name in
@@ -109,6 +113,37 @@ final class DesignSnapshotTests: XCTestCase {
                                   model: ModelSettings(model: "claude-opus-4-5", thinkingLevel: .low),
                                   welcomeCompleted: true)
         if sidebarStates { workspace.snoozedShelfExpanded = true }
+        if scheduledTasks {
+            var morning = AutomationTask(projectID: first.id, title: "Check open pull requests",
+                                         prompt: "List the open pull requests and summarize the ones that wait for review or have a failing check.",
+                                         trigger: .fixedTime(hour: 9, minute: 0, weekdays: Set(1...5), timeZone: "Asia/Tokyo"),
+                                         threadMode: .continue, threadID: older.id)
+            morning.nextRunAt = now.addingTimeInterval(3600 * 14)
+            morning.lastRunStatus = .succeeded
+            morning.modelSelection = ModelSettings(model: "claude-opus-4-5", thinkingLevel: .high)
+            morning.runs = [
+                .init(id: UUID(), threadID: older.id, startedAt: now.addingTimeInterval(-3600 * 10), status: .succeeded),
+                .init(id: UUID(), threadID: older.id, startedAt: now.addingTimeInterval(-3600 * 34), status: .succeeded),
+                .init(id: UUID(), threadID: older.id, startedAt: now.addingTimeInterval(-3600 * 58), status: .failed,
+                      failure: "The scheduled turn stopped before it finished."),
+            ]
+            var watch = AutomationTask(projectID: first.id, title: "Watch CI on main",
+                                       prompt: "Check the latest CI run on main and report why it failed.",
+                                       trigger: .interval(seconds: 1800))
+            watch.nextRunAt = now.addingTimeInterval(60 * 12)
+            watch.lastRunStatus = .running
+            var updates = AutomationTask(projectID: second.id, title: "Review dependency updates",
+                                         prompt: "List the dependencies that can be updated.",
+                                         trigger: .fixedTime(hour: 10, minute: 0, weekdays: [1], timeZone: "Asia/Tokyo"))
+            updates.nextRunAt = now.addingTimeInterval(86400 * 5)
+            updates.lastRunStatus = .failed
+            var paused = AutomationTask(projectID: first.id, title: "Find untranslated strings",
+                                        prompt: "Look for keys without a Japanese translation.",
+                                        trigger: .fixedTime(hour: 17, minute: 0, weekdays: [5], timeZone: "Asia/Tokyo"),
+                                        enabled: false)
+            paused.nextRunAt = now.addingTimeInterval(86400 * 2)
+            workspace.automationTasks = [morning, watch, updates, paused]
+        }
         if let ghq {
             // A registered ghq checkout shows as Added.
             let added = ghq.folder("bitbucket.org/linough/smartbukkaku").resolvingSymlinksInPath()
@@ -163,16 +198,21 @@ final class DesignSnapshotTests: XCTestCase {
             started[3].connection.onEvent?(.finished(turnID: started[3].prompt.turnID, [], error: "The request failed."))
         }
         if let settingsPage { model.openSettings(settingsPage, anchor: settingsAnchor) }
+        if scheduledTasks {
+            model.openScheduledTasks(task: baseName == "scheduled-task" ? model.automationTasks.first?.id : nil)
+        }
         if addProjectQuery != nil { model.openFolder() }
         XCTAssertNil(model.startupFailure)
         let suite = "DesignSnapshot.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         // Appearance shows its nested two-line folder rows switch only while project grouping is on.
-        if baseName.hasPrefix("sidebar-folders") || settingsPage == .appearance {
+        if baseName.hasPrefix("sidebar-folders") || settingsPage == .appearance || scheduledTasks {
             defaults.set(true, forKey: SidebarPreference.groupByProject)
         }
-        if baseName == "sidebar-folders-multiline" { defaults.set(true, forKey: SidebarPreference.folderRowsMultiline) }
+        if baseName == "sidebar-folders-multiline" || scheduledTasks {
+            defaults.set(true, forKey: SidebarPreference.folderRowsMultiline)
+        }
         if collapsed { defaults.set(true, forKey: "sidebarHidden") }
         let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)!
         let pasteboard = NSPasteboard(name: .init("dev.tncode.design.\(UUID().uuidString)"))

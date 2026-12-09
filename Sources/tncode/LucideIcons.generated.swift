@@ -123,6 +123,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
     case table2 = "table-2"
     case terminal = "terminal"
     case textWrap = "text-wrap"
+    case timer = "timer"
     case trash2 = "trash-2"
     case triangleAlert = "triangle-alert"
     case unplug = "unplug"
@@ -252,6 +253,7 @@ enum LucideGlyph: String, CaseIterable, Sendable {
         case .table2: [.path("M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18")]
         case .terminal: [.path("M12 19h8"), .path("m4 17 6-6-6-6")]
         case .textWrap: [.path("m16 16-3 3 3 3"), .path("M3 12h14.5a1 1 0 0 1 0 7H13"), .path("M3 19h6"), .path("M3 5h18")]
+        case .timer: [.line(x1: 10, y1: 2, x2: 14, y2: 2), .line(x1: 12, y1: 14, x2: 15, y2: 11), .circle(cx: 12, cy: 14, r: 8)]
         case .trash2: [.path("M10 11v6"), .path("M14 11v6"), .path("M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"), .path("M3 6h18"), .path("M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2")]
         case .triangleAlert: [.path("m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"), .path("M12 9v4"), .path("M12 17h.01")]
         case .unplug: [.path("m19 5 3-3"), .path("m2 22 3-3"), .path("M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"), .path("M7.5 13.5 10 11"), .path("M10.5 16.5 13 14"), .path("m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z")]
