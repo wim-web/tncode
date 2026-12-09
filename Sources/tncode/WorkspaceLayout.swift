@@ -90,7 +90,9 @@ struct WorkspaceLayout {
 
     var composerLeading: CGFloat {
         let centered = (chatWidth - composerWidth) / 2
-        return min(centered, composerLaneEnd(gutter: 0) - composerWidth)
+        // Whole points: at half a point the lane sits half a pixel off on a 1x display, and a web view in a
+        // transcript row (a show_widget widget) then draws its whole page blurred.
+        return floor(min(centered, composerLaneEnd(gutter: 0) - composerWidth))
     }
 
     private func composerLaneEnd(gutter: CGFloat) -> CGFloat {
