@@ -378,7 +378,7 @@ private struct ChatMarkdownProse: View, Equatable {
 
 /// One block of a reply, built again only when the block or its emphasis changes. The palette and type come from
 /// its own environment, which updates it on its own.
-struct ChatMarkdownBlockView: View, Equatable {
+private struct ChatMarkdownBlockView: View, Equatable {
     let block: ChatMarkdownBlock
     let emphasis: Double
     @Environment(\.colorScheme) private var colorScheme
@@ -558,7 +558,7 @@ private struct ChatMarkdownTable: View {
 
 /// A table with a view for every cell, which a cell with an image needs. `TranscriptTableText` shows every other
 /// table as one text at the same places.
-struct ChatMarkdownTableGrid: View {
+private struct ChatMarkdownTableGrid: View {
     let header: [String]
     let rows: [[String]]
     let palette: T3Palette

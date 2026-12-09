@@ -76,7 +76,7 @@ enum TranscriptTable {
             paragraph.tabStops = stops
             paragraph.lineBreakMode = .byClipping
             // Under the row above: its padding, its rule and this row's padding. TextKit gives the first paragraph
-            // of a text no space above, so the view's inset is the header's.
+            // of a text no space above, so the view starts the text below the header's.
             paragraph.paragraphSpacingBefore = line == 0 ? 0 : padding(row: line - 1) + rule + padding(row: line)
             content.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: content.length))
             text.append(content)
@@ -173,20 +173,29 @@ struct TranscriptTableText: NSViewRepresentable {
             owner?.register(self)
         }
 
+        /// The header's text starts its padding below the view's top. An inset would do, but the text view moves an
+        /// inset to a whole point.
+        override var textContainerOrigin: NSPoint { NSPoint(x: 0, y: TranscriptTable.padding(row: 0)) }
+
         /// The rule under each row, across the table.
-        override func draw(_ dirtyRect: NSRect) {
-            super.draw(dirtyRect)
-            guard let layout, let layoutManager else { return }
+        var rules: [NSRect] {
+            guard let layout, let layoutManager else { return [] }
             func line(_ row: Int) -> NSRect {
                 layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: layout.rows[row]), effectiveRange: nil)
             }
-            ruleColor.setFill()
-            for row in layout.rows.indices {
+            return layout.rows.indices.map { row in
                 // The space above the next row's text starts with this row's padding and its rule.
                 let top = row + 1 < layout.rows.count ? line(row + 1).minY : line(row).maxY
-                let rule = NSRect(x: 0, y: textContainerOrigin.y + top + TranscriptTable.padding(row: row),
-                                  width: bounds.width, height: TranscriptTable.rule)
-                if rule.intersects(dirtyRect) { backingAlignedRect(rule, options: .alignAllEdgesNearest).fill() }
+                return NSRect(x: 0, y: textContainerOrigin.y + top + TranscriptTable.padding(row: row),
+                              width: bounds.width, height: TranscriptTable.rule)
+            }
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            ruleColor.setFill()
+            for rule in rules where rule.intersects(dirtyRect) {
+                backingAlignedRect(rule, options: .alignAllEdgesNearest).fill()
             }
         }
     }
@@ -199,7 +208,6 @@ struct TranscriptTableText: NSViewRepresentable {
         view.textContainer?.heightTracksTextView = false
         view.isHorizontallyResizable = false
         view.isVerticallyResizable = false
-        view.textContainerInset = NSSize(width: 0, height: TranscriptTable.padding(row: 0))
         return view
     }
 

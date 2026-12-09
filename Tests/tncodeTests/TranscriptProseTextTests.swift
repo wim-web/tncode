@@ -129,52 +129,74 @@ final class TranscriptProseTextTests: XCTestCase {
         XCTAssertEqual(view.position(at: NSPoint(x: 4, y: view.bounds.minY - 10)), segments[0].start)
     }
 
-    /// The run's paragraph styles stand in for the stack of views each block used to be. The lines of every part
-    /// have to be where that stack puts them, at any width and type size. The stack rounds each text view's height up
-    /// and its place to a whole point, so two parts next to each other may be a point and a half nearer or farther
-    /// there.
-    func testARunPlacesItsTextWhereEachBlocksOwnViewWould() throws {
+    /// The run's paragraph styles stand in for the stack of views each block used to be: body text with half its
+    /// line spacing above and below it, CSS's block margins between blocks, list items 4 apart, a marker in a column
+    /// 20 wide and an item's text 2 or 4 past it. Each distance is the one TextKit leaves between the same lines with
+    /// no space above any paragraph, plus the space the layout asks for there.
+    func testARunSpacesItsBlocksAsTheirOwnViewsDid() throws {
         _ = NSApplication.shared
-        let blocks = ChatMarkdownBlock.parse(Self.reply)
-        for (width, size) in [(480, 14), (736, 14), (300, 14), (480, 18)] as [(CGFloat, Int)] {
-            let context = "at width \(width), size \(size)"
+        for size in [14, 16, 20] {
+            let context = "at size \(size)"
             let typography = T3Typography(interfaceSize: size)
-            let owner = TranscriptSelectionController()
-            let separate = self.host(VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                    ChatMarkdownBlockView(block: block, emphasis: 0.9)
-                        .environment(\.transcriptBlock, index)
-                        .padding(.top, index == 0 ? 0 : ChatMarkdownView.gap(blocks[index - 1], block))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .environment(\.transcriptSelectionRow, .init(owner: owner, index: 0))
-            .t3Typography(typography), width: width)
-            let merged = self.host(ChatMarkdownView(text: Self.reply)
-                .environment(\.transcriptSelectionRow, .init(owner: owner, index: 0))
-                .t3Typography(typography), width: width)
-            let expected = try anchors(in: separate)
-            let actual = try anchors(in: merged)
-            XCTAssertEqual(textRuns(in: merged).count, 1)
-            XCTAssertEqual(actual.map(\.address), expected.map(\.address), context)
-            XCTAssertLessThanOrEqual(merged.fittingSize.height, separate.fittingSize.height + 0.5, context)
-            XCTAssertGreaterThanOrEqual(merged.fittingSize.height, separate.fittingSize.height - CGFloat(expected.count), context)
-            var before: (expected: NSPoint, actual: NSPoint)?
-            for (place, other) in zip(expected, actual) {
-                let part = "\(place.address) \(context)"
-                // Where the part starts across the line, how far its last line is below its first and where that
-                // line ends: its indent, its wrapping and its line spacing.
-                XCTAssertEqual(other.first.x, place.first.x, accuracy: 1, part)
-                XCTAssertEqual(other.last.x, place.last.x, accuracy: 1, part)
-                XCTAssertEqual(other.last.y - other.first.y, place.last.y - place.first.y, accuracy: 0.5, part)
-                // How far it starts below the part before it: the space between blocks and between list items.
-                if let before {
-                    XCTAssertEqual(other.first.y - before.actual.y, place.first.y - before.expected.y, accuracy: 1.5, part)
+            let scale = typography.scale
+            let halfLeading = 5.75 * scale / 2
+            let host = self.host(ChatMarkdownView(text: Self.reply + "\n\n### 小見出し\n\n見出しの下の段落")
+                .t3Typography(typography), width: 320)
+            let view = try XCTUnwrap(textRuns(in: host).first)
+            XCTAssertEqual(textRuns(in: host).count, 1)
+            let segments = try XCTUnwrap(view.segments)
+            let placed = try lines(of: view, removingSpaceAbove: false)
+            let plain = try lines(of: view, removingSpaceAbove: true)
+            // Blocks: heading, paragraph, bulleted list, numbered list, paragraph, heading, paragraph.
+            let aboveBlock: [Int: CGFloat] = [
+                1: 10.4 + halfLeading - 18 * 0.1 * scale,  // under a heading, whose own line spacing is a tenth of its size
+                2: 10.4, 3: 10.4, 4: 10.4,                  // between body blocks: the margin, the half leadings cancel
+                5: 20 - halfLeading,                        // a heading's margin above it, less the paragraph's leading
+                6: 10.4 + halfLeading - 16 * 0.1 * scale,
+            ]
+            for (previous, next) in zip(segments, segments.dropFirst()) {
+                let between = "\(next.start.block).\(next.start.line).\(next.start.cell) \(context)"
+                let added = placed.baseline(next.range.location) - placed.baseline(NSMaxRange(previous.range) - 1)
+                    - (plain.baseline(next.range.location) - plain.baseline(NSMaxRange(previous.range) - 1))
+                if next.start.block != previous.start.block {
+                    XCTAssertEqual(added, try XCTUnwrap(aboveBlock[next.start.block]), accuracy: 0.01, between)
+                } else if next.start.line != previous.start.line {
+                    XCTAssertEqual(added, 4, accuracy: 0.01, between)
                 } else {
-                    XCTAssertEqual(other.first.y, place.first.y, accuracy: 1, part)
+                    XCTAssertEqual(added, 0, accuracy: 0.01, between)
                 }
-                before = (place.last, other.last)
             }
+            // Across the line: a paragraph at the edge, a bullet in the middle of its column and a number against
+            // the column's right edge, each 20 further in for a nested item.
+            for segment in segments {
+                let glyphs = placed.layout.glyphRange(forCharacterRange: segment.range, actualCharacterRange: nil)
+                let first = placed.layout.boundingRect(forGlyphRange: NSRange(location: glyphs.location, length: 1), in: placed.container)
+                let nested: CGFloat = segment.start.block == 2 && segment.start.line == 2 ? 20 : 0
+                let place = "\(segment.start.block).\(segment.start.line).\(segment.start.cell) \(context)"
+                switch (segment.start.block, segment.start.cell) {
+                case (2, 0):
+                    XCTAssertEqual(placed.layout.boundingRect(forGlyphRange: glyphs, in: placed.container).midX, nested + 10, accuracy: 0.5, place)
+                case (2, 1):
+                    XCTAssertEqual(first.minX, nested + 22, accuracy: 0.01, place)
+                    // A wrapped line of an item starts under the item's text.
+                    if placed.baseline(NSMaxRange(segment.range) - 1) > placed.baseline(segment.range.location) {
+                        let last = placed.layout.lineFragmentUsedRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+                        XCTAssertEqual(last.minX, nested + 22, accuracy: 0.01, place)
+                    }
+                case (3, 0):
+                    XCTAssertEqual(placed.layout.boundingRect(forGlyphRange: glyphs, in: placed.container).maxX, 20, accuracy: 0.5, place)
+                case (3, 1):
+                    XCTAssertEqual(first.minX, 24, accuracy: 0.01, place)
+                default:
+                    XCTAssertEqual(first.minX, 0, accuracy: 0.01, place)
+                }
+            }
+            // The first item wraps at this width, or the wrapped line above checked nothing.
+            let wrapped = try XCTUnwrap(segments.first { $0.start.block == 2 && $0.start.cell == 1 })
+            XCTAssertGreaterThan(placed.baseline(NSMaxRange(wrapped.range) - 1), placed.baseline(wrapped.range.location), context)
+            // The run starts with a heading, which has no leading above it, and ends with a paragraph's half leading.
+            let text = placed.layout.usedRect(for: placed.container).height
+            XCTAssertEqual(host.fittingSize.height, ceil(text) + halfLeading, accuracy: 1, context)
         }
     }
 
@@ -241,35 +263,31 @@ final class TranscriptProseTextTests: XCTestCase {
                        T3Typography(interfaceSize: 20).interfaceNSFont(size: T3Type.body).pointSize)
     }
 
-    private struct Address: Hashable, CustomStringConvertible {
-        var description: String { "block \(block) line \(line) cell \(cell)" }
-        let block: Int
-        let line: Int
-        let cell: Int
-    }
-
-    /// Where the first and last character of each part of the selection document is drawn in `host`, in reading
-    /// order.
-    private func anchors(in host: NSView) throws -> [(address: Address, first: NSPoint, last: NSPoint)] {
-        var result: [(address: Address, first: NSPoint, last: NSPoint)] = []
-        for view in textRuns(in: host) {
-            let layout = try XCTUnwrap(view.layoutManager)
-            let container = try XCTUnwrap(view.textContainer)
-            layout.ensureLayout(for: container)
-            func place(of index: Int) -> NSPoint {
-                let glyph = layout.glyphIndexForCharacter(at: index)
-                let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                let location = layout.location(forGlyphAt: glyph)
-                return view.convert(NSPoint(x: line.minX + location.x + view.textContainerOrigin.x,
-                                            y: line.minY + location.y + view.textContainerOrigin.y), to: host)
-            }
-            let whole = TranscriptRunSegment(start: view.start, range: NSRange(location: 0, length: view.string.utf16.count))
-            for segment in view.segments ?? [whole] where segment.range.length > 0 {
-                result.append((Address(block: segment.start.block, line: segment.start.line, cell: segment.start.cell),
-                               place(of: segment.range.location), place(of: NSMaxRange(segment.range) - 1)))
+    /// The lines of `view`'s text at the width it is laid out for, as it shows them or with the space above every
+    /// paragraph removed.
+    private func lines(of view: TranscriptRunView, removingSpaceAbove: Bool) throws
+        -> (layout: NSLayoutManager, container: NSTextContainer, baseline: (Int) -> CGFloat) {
+        let text = NSMutableAttributedString(attributedString: try XCTUnwrap(view.textStorage))
+        if removingSpaceAbove {
+            text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+                guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle else { return }
+                style.paragraphSpacingBefore = 0
+                text.addAttribute(.paragraphStyle, value: style, range: range)
             }
         }
-        return result.sorted { ($0.address.block, $0.address.line, $0.address.cell) < ($1.address.block, $1.address.line, $1.address.cell) }
+        let storage = NSTextStorage(attributedString: text)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: try XCTUnwrap(view.textContainer).size)
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        return (layout, container, { index in
+            // The storage lives as long as the closure that reads its layout.
+            _ = storage
+            let glyph = layout.glyphIndexForCharacter(at: index)
+            return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + layout.location(forGlyphAt: glyph).y
+        })
     }
 
     /// A hosting view that has laid `content` out. A text view that grows after its first measurement is in place

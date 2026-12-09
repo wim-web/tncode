@@ -60,46 +60,63 @@ final class TranscriptTableTextTests: XCTestCase {
                        [NSRange(location: segments[3].range.location + 2, length: segments[4].range.location + 3 - segments[3].range.location - 2)])
     }
 
-    /// The tab stops and paragraph spacing stand in for the grid of text views the table used to be. The grid rounds
-    /// each text view's place to a whole point, so two rows may be a point and a half nearer or farther there.
-    func testATablePlacesItsCellsWhereTheGridWould() throws {
+    /// The tab stops and paragraph spacing stand in for the grid of text views the table used to be: a column as wide
+    /// as its widest cell, 12 on each side of a cell that has a neighbour there, the header 8.8 from the rules above
+    /// and below it and the other rows 7.2, and a rule 1 thick under every row.
+    func testATablePlacesItsCellsAndRulesAsTheGridDid() throws {
         _ = NSApplication.shared
-        guard case .table(let header, let rows)? = ChatMarkdownBlock.parse(Self.table).first else { return XCTFail("Not a table.") }
         for size in [14, 18] {
-            let typography = T3Typography(interfaceSize: size)
-            let owner = TranscriptSelectionController()
-            let grid = self.host(ChatMarkdownTableGrid(header: header, rows: rows, palette: T3Palette(.light), emphasis: 0.9)
-                .fixedSize()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .environment(\.transcriptSelectionRow, .init(owner: owner, index: 0))
-                .t3Typography(typography), width: 900)
-            let text = self.host(TranscriptTableText(header: header, rows: rows, emphasis: 0.9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .environment(\.transcriptSelectionRow, .init(owner: owner, index: 0))
-                .t3Typography(typography), width: 900)
-            let expected = try anchors(in: grid)
-            let actual = try anchors(in: text)
-            XCTAssertEqual(textRuns(in: text).count, 1)
-            XCTAssertEqual(actual.map(\.address), expected.map(\.address), "size \(size)")
-            XCTAssertEqual(text.fittingSize.height, grid.fittingSize.height, accuracy: 1.5, "size \(size)")
-            XCTAssertEqual(try XCTUnwrap(textRuns(in: text).first).frame.width,
-                           try XCTUnwrap(textRuns(in: grid).map { $0.convert($0.bounds, to: grid).maxX }.max()), accuracy: 1,
-                           "size \(size)")
-            var above: (expected: CGFloat, actual: CGFloat)?
-            var line = 0
-            for (place, other) in zip(expected, actual) {
-                let cell = "\(place.address) size \(size)"
-                XCTAssertEqual(other.first.x, place.first.x, accuracy: 1, cell)
-                XCTAssertEqual(other.last.x, place.last.x, accuracy: 1, cell)
-                XCTAssertEqual(other.last.y, other.first.y, accuracy: 0.5, cell)
-                if place.address.line != line, let above {
-                    XCTAssertEqual(other.first.y - above.actual, place.first.y - above.expected, accuracy: 1.5, cell)
-                }
-                if place.address.cell == 0 {
-                    above = (place.first.y, other.first.y)
-                    line = place.address.line
-                }
+            let context = "at size \(size)"
+            let host = self.host(ChatMarkdownView(text: Self.table).t3Typography(T3Typography(interfaceSize: size)), width: 900)
+            let view = try XCTUnwrap(textRuns(in: host).first as? TranscriptTableText.View)
+            let segments = try XCTUnwrap(view.segments)
+            let layout = try XCTUnwrap(view.layoutManager)
+            let container = try XCTUnwrap(view.textContainer)
+            func box(_ segment: TranscriptRunSegment) -> NSRect {
+                layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: segment.range, actualCharacterRange: nil), in: container)
             }
+            func line(_ row: Int) throws -> (top: CGFloat, bottom: CGFloat) {
+                // A row's line without the space above it: every cell of a row is on that line.
+                let start = try XCTUnwrap(segments.first { $0.start.line == row }).range.location
+                let glyph = layout.glyphIndexForCharacter(at: start)
+                let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                let used = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+                return (fragment.maxY - used.height, fragment.maxY)
+            }
+
+            // Columns: a row of four cells and a row of two, so the last cell of a row is not always the last column.
+            let counts = Dictionary(grouping: segments, by: \.start.line).mapValues(\.count)
+            var widths = [CGFloat](repeating: 0, count: 4)
+            for segment in segments {
+                let count = try XCTUnwrap(counts[segment.start.line])
+                let last = segment.start.cell == count - 1
+                let width = segment.range.length > 0 ? ceil(box(segment).width) : 0
+                widths[segment.start.cell] = max(widths[segment.start.cell], width + (last ? 0 : 12))
+            }
+            var left: [CGFloat] = [0]
+            for width in widths.dropLast() { left.append(try XCTUnwrap(left.last) + width + 12) }
+            for segment in segments where segment.range.length > 0 {
+                XCTAssertEqual(box(segment).minX, left[segment.start.cell], accuracy: 0.01,
+                               "row \(segment.start.line) column \(segment.start.cell) \(context)")
+            }
+            XCTAssertEqual(view.frame.width, ceil(widths.reduce(0, +) + 12 * 3), accuracy: 0.01, context)
+
+            // Rows and rules, down the view.
+            let rules = view.rules
+            XCTAssertEqual(rules.count, 5, context)
+            var top = view.textContainerOrigin.y
+            XCTAssertEqual(top, 8.8, accuracy: 0.01, context)
+            for row in 0..<5 {
+                let padding: CGFloat = row == 0 ? 8.8 : 7.2
+                let text = try line(row)
+                XCTAssertEqual(view.textContainerOrigin.y + text.top, top, accuracy: 0.01, "row \(row) \(context)")
+                XCTAssertEqual(rules[row].minY, view.textContainerOrigin.y + text.bottom + padding, accuracy: 0.01, "rule \(row) \(context)")
+                XCTAssertEqual(rules[row].height, 1, context)
+                XCTAssertEqual(rules[row].width, view.frame.width, context)
+                // Every row under the header has 7.2 above its text.
+                top = rules[row].maxY + 7.2
+            }
+            XCTAssertEqual(view.frame.height, ceil(try XCTUnwrap(rules.last).maxY), accuracy: 0.01, context)
         }
     }
 
@@ -118,35 +135,6 @@ final class TranscriptTableTextTests: XCTestCase {
         host.rootView = reply(.dark)
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, NSColor(T3Palette.dark.link))
-    }
-
-    private struct Address: Hashable, CustomStringConvertible {
-        let line: Int
-        let cell: Int
-        var description: String { "row \(line) column \(cell)" }
-    }
-
-    /// Where the first and last character of each cell with text is drawn in `host`, in reading order.
-    private func anchors(in host: NSView) throws -> [(address: Address, first: NSPoint, last: NSPoint)] {
-        var result: [(address: Address, first: NSPoint, last: NSPoint)] = []
-        for view in textRuns(in: host) {
-            let layout = try XCTUnwrap(view.layoutManager)
-            let container = try XCTUnwrap(view.textContainer)
-            layout.ensureLayout(for: container)
-            func place(of index: Int) -> NSPoint {
-                let glyph = layout.glyphIndexForCharacter(at: index)
-                let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                let location = layout.location(forGlyphAt: glyph)
-                return view.convert(NSPoint(x: line.minX + location.x + view.textContainerOrigin.x,
-                                            y: line.minY + location.y + view.textContainerOrigin.y), to: host)
-            }
-            let whole = TranscriptRunSegment(start: view.start, range: NSRange(location: 0, length: view.string.utf16.count))
-            for segment in view.segments ?? [whole] where segment.range.length > 0 {
-                result.append((Address(line: segment.start.line, cell: segment.start.cell),
-                               place(of: segment.range.location), place(of: NSMaxRange(segment.range) - 1)))
-            }
-        }
-        return result.sorted { ($0.address.line, $0.address.cell) < ($1.address.line, $1.address.cell) }
     }
 
     private func host<Content: View>(_ content: Content, width: CGFloat) -> NSHostingView<AnyView> {
