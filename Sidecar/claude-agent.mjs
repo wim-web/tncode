@@ -285,12 +285,16 @@ export async function open(options, overrides = {}) {
   const configHome = claudeHome(env, userHome);
 
   let sessionID = options.session ?? randomUUID();
-  // Whether Claude Code may already hold the conversation, so the next query resumes it.
+  // Whether Claude Code may already hold the conversation, so the next query resumes it. A new session holds one
+  // once it took a message: only then is it saved for the thread, so a thread that reopens before its first message
+  // reached Claude Code starts a session instead of resuming one that never existed.
   let resumable = Boolean(options.session);
+  let unsaved = !options.session;
   // T3 Code's missingNativeThreads: Claude Code did not have the conversation it was asked to resume, so the next
-  // query starts a new one, which the worker gives the thread's history.
+  // query starts a new one, which the worker gives the thread's history. It lasts until that one took a message.
   let lost = false;
-  if (!options.session) host.saveSession(sessionID);
+  // What stopped prepare() from starting Claude Code, for the turn it ran ahead of to report.
+  let startFailure;
   let setup;
   let policy;
   let announcedDowngrade = false;
@@ -562,7 +566,8 @@ export async function open(options, overrides = {}) {
     }
   }
 
-  async function ensureQuery(signal) {
+  /** `lossKnown` says the worker read `lostSession` as true for the turn this query is for. */
+  async function ensureQuery(signal, { lossKnown = false } = {}) {
     await closing;
     // A query that found its conversation gone ends; the turn goes on in a new one.
     if (live && !live.ended && live.missing && live.resumed) await closeQuery(live);
@@ -570,9 +575,12 @@ export async function open(options, overrides = {}) {
     await permissionPolicy();
     // T3 Code's resume fallback: the conversation is gone, so this turn starts a new one under a new session id.
     if (lost && resumable) {
+      // A loss found only after the worker put the prompt together fails this turn, so that the conversation does
+      // not go on without the thread's history: the message sent again takes it along.
+      if (!lossKnown) throw new AgentError("conversation_not_found", conversationNotFound);
       sessionID = randomUUID();
       resumable = false;
-      host.saveSession(sessionID);
+      unsaved = true;
     }
     const handle = startQuery({ resume: resumable });
     try {
@@ -585,14 +593,34 @@ export async function open(options, overrides = {}) {
       }
       throw Object.assign(error, { handle });
     }
-    resumable = true;
-    lost = false;
     if (closed) {
       await closeQuery(handle);
       throw new AgentError("aborted", "Stopped.");
     }
     live = handle;
     return handle;
+  }
+
+  /**
+   * Starts Claude Code on the saved conversation before the worker puts the turn's prompt together. A conversation
+   * Claude Code no longer has is then known for this turn, which starts a new one with the thread's history, instead
+   * of failing and leaving that to the message sent again. Only a query that resumes has something to find out.
+   */
+  function prepare() {
+    startFailure = undefined;
+    if (current || closed || lost || !resumable || (live && !live.ended)) return undefined;
+    return ensureQuery().then(() => {}, (error) => {
+      if (!lost) startFailure = error;
+    });
+  }
+
+  /** The turn's message is on its way to the query `handle`: Claude Code keeps the conversation from here on. */
+  function claimSession(handle) {
+    resumable = true;
+    if (!handle.resumed) lost = false;
+    if (!unsaved) return;
+    unsaved = false;
+    host.saveSession(sessionID);
   }
 
   function closeQuery(handle) {
@@ -873,6 +901,8 @@ export async function open(options, overrides = {}) {
 
   async function turn({ text, images = [], mentions, onText, onActivity, signal }) {
     if (closed) return { text: "", error: "This conversation is closed." };
+    // What the worker read before it put this turn's prompt together.
+    const lossKnown = lost;
     const run = {
       uuid: randomUUID(), prompts: new Set(), steers: new Map(), segments: [], blocks: new Map(), streamed: new Set(),
       bashCalls: new Set(), shells: new Map(), unattributedShells: new Map(), waitingForShells: false,
@@ -906,7 +936,12 @@ export async function open(options, overrides = {}) {
           host.notice("warning", "tncode could not confirm Claude bypass permissions here, so Full access is running " +
             "with approval checks.");
         }
-        handle = await ensureQuery(signal);
+        if (startFailure) {
+          const failure = startFailure;
+          startFailure = undefined;
+          throw failure;
+        }
+        handle = await ensureQuery(signal, { lossKnown });
         readAutoCompactWindow();
       } catch (error) {
         if (signal?.aborted) return { text: "" };
@@ -923,6 +958,9 @@ export async function open(options, overrides = {}) {
         };
         run.live = handle;
         signal?.addEventListener("abort", abort, { once: true });
+        // Claude Code said its conversation is gone since the query was handed to this turn.
+        if (handle.missing && handle.resumed) return run.finish({ error: conversationNotFound });
+        claimSession(handle);
         handle.input.push(userMessage(text, images, { uuid: run.uuid, skills: skillsByName(), mentions }));
         if (handle.ended) run.finish({ error: endedError(handle) });
       });
@@ -935,6 +973,7 @@ export async function open(options, overrides = {}) {
     supportsImages: true,
     skills: skills(),
     get lostSession() { return lost; },
+    prepare,
     get contextWindow() { return contextWindow(); },
     // Claude Code takes `/compact` as its command: the worker shows the turn as compacting, which also stops a steer.
     compacts: isCompactionCommand,
@@ -979,6 +1018,7 @@ export async function open(options, overrides = {}) {
       if (current || closed || typeof forked !== "string" || !forked) return false;
       sessionID = forked;
       resumable = true;
+      unsaved = false;
       lost = false;
       host.saveSession(sessionID);
       return true;
@@ -991,7 +1031,9 @@ export async function open(options, overrides = {}) {
       await closing;
       sessionID = randomUUID();
       resumable = false;
+      unsaved = false;
       lost = false;
+      startFailure = undefined;
       host.saveSession(sessionID);
       context.stream = undefined;
       context.compacted = undefined;

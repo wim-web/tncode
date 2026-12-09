@@ -11,6 +11,9 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
   // "lose" is a turn that finds its session gone, as Claude Code finds out when the turn starts. Either way the next
   // turn runs in a new session and answers with the prompt it got.
   let lost = session === "gone";
+  // A session named "missing" is one the agent finds gone only once it starts, which Claude Code, Copilot and
+  // OpenCode do ahead of the turn (prepare): the turn that follows already runs in a new session.
+  let unstarted = session === "missing";
   let recovered = 0;
   const replaceLost = () => {
     current = `fake-recovered-${++recovered}`;
@@ -20,6 +23,13 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
   const agent = {
     supportsImages: true,
     get lostSession() { return lost; },
+    prepare() {
+      if (!unstarted) return undefined;
+      return Promise.resolve().then(() => {
+        unstarted = false;
+        lost = true;
+      });
+    },
     contextWindow: model === "gpt-tiny" ? 30_000 : undefined,
     // A model named gpt-skills lists skills the way the Claude and Codex adapters return them.
     skills: model === "gpt-skills" ? [
@@ -39,6 +49,11 @@ export async function open({ model, effort, permission, session, mcp, runtime, c
     // `/compact` is this agent's compaction command, as it is Claude Code's.
     compacts: (text) => text.trim() === "/compact",
     async turn({ text, images, mentions, onText, onActivity, signal }) {
+      if (unstarted) {
+        unstarted = false;
+        lost = true;
+        return { text: "", error: "The session is gone." };
+      }
       if (lost) {
         replaceLost();
         return { text: `prompt=${text}` };

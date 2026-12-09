@@ -566,6 +566,36 @@ test("a session the agent could not load hands the history to its first turn, wi
   assert.equal(refused.messages.at(-1).handoffs, undefined);
 });
 
+test("a session the agent finds gone when it starts hands the history to that same turn", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID().toUpperCase();
+  const sessionDir = join(home, "sessions", threadID);
+  mkdirSync(sessionDir, { recursive: true });
+  const record = (role, text, extra) => JSON.stringify({ id: randomUUID(), at: 1, role, text, ...extra }) + "\n";
+  writeFileSync(join(sessionDir, agentThreadFile), JSON.stringify({ version: 1, agent: "codex", session: "missing" }) + "\n");
+  writeFileSync(join(sessionDir, agentMessagesFile),
+    record("user", "opening question", { provider: "codex", model: "gpt-before" }) + record("assistant", "opening answer"));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, threadID));
+  await worker.next((event) => event.type === "ready");
+  // The agent starts before the prompt is put together, so the message does not have to be sent a second time.
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "continue" });
+  const finished = await worker.next((event) => event.type === "finished");
+  assert.equal(finished.error, undefined);
+  const prompt = finished.messages.at(-1).text;
+  assert.ok(prompt.includes("]\nopening question") && prompt.includes("]\nopening answer"), prompt);
+  assert.ok(prompt.endsWith("User message:\ncontinue"), prompt);
+  assert.deepEqual(finished.messages.map(({ role, text }) => [role, text]).slice(0, 3),
+    [["user", "opening question"], ["assistant", "opening answer"], ["user", "continue"]]);
+  const saved = readFileSync(join(sessionDir, agentMessagesFile), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(saved.filter(({ kind }) => kind === "handoff").map(({ model, fromModel }) => [model, fromModel]),
+    [["gpt-test", "gpt-before"]]);
+  assert.equal(JSON.parse(readFileSync(join(sessionDir, agentThreadFile), "utf8")).session, "fake-recovered-1");
+  worker.close();
+  await worker.exited;
+});
+
 test("a message takes up to 100 attachments, as in T3 Code", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
