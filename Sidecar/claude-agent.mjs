@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { query as sdkQuery, resolveSettings as sdkResolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import { AgentError, claudeEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
+import { withChatInstructions } from "./chat-instructions.mjs";
 import { claudeCatalogContextWindow, claudeModelID, compileClaudeSelection, modelList } from "./claude-models.mjs";
 import { discoverClaudeSkills, planClaudeSkillDispatch, userInvocableSkills } from "./claude-skills.mjs";
 import { tokenCount } from "./context-usage.mjs";
@@ -495,7 +496,8 @@ export async function open(options, overrides = {}) {
       promptSuggestions: false,
       pathToClaudeCodeExecutable: program.path,
       env,
-      systemPrompt: { type: "preset", preset: "claude_code", ...(append && { append }) },
+      // The --append-system-prompt launch arguments, then what tncode adds.
+      systemPrompt: { type: "preset", preset: "claude_code", append: withChatInstructions(append) },
       tools: { type: "preset", preset: "claude_code" },
       settingSources: ["user", "project", "local"],
       ...(mcp?.length && { allowedTools: mcp.map(({ name }) => `mcp__${name}__*`) }),

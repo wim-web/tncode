@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { OpenCode } from "@opencode/client";
 import { AgentError, agentEnvironment, findAgent, programVersion } from "./agent-exec.mjs";
+import { chatInstructions } from "./chat-instructions.mjs";
 import { tokenCount } from "./context-usage.mjs";
 import { mcpServerName } from "./mcp-server.mjs";
 import { createSubagentRegistry } from "./provider-subagents.mjs";
@@ -672,6 +673,8 @@ export async function open(options) {
   let paths = new Map();
   let goal = null;
   let mcpAdded;
+  // The session that has tncode's instruction entry.
+  let instructed;
   let rootBusy = false;
   let approvals = Promise.resolve();
   let questions = Promise.resolve();
@@ -1182,6 +1185,17 @@ export async function open(options) {
       }
     }
     await addMcp();
+    await addInstructions();
+  }
+
+  // What tncode adds to the system prompt, as an instruction entry of the session where T3 Code puts its own. OpenCode
+  // keeps the entry with the session, so each session gets it once. An OpenCode without session instructions runs the
+  // thread without it.
+  async function addInstructions() {
+    if (instructed === sessionID) return;
+    instructed = sessionID;
+    await conn.client.experimental.session.instructions.entry.put({ sessionID, key: "tncode", value: chatInstructions },
+      timeout(inventoryTimeoutMs)).catch(() => {});
   }
 
   async function addMcp() {

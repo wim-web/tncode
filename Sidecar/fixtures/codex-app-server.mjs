@@ -237,7 +237,9 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
     case "initialized":
       return;
     case "config/read":
+      if (process.env.CODEX_FIXTURE_CONFIG_UNREADABLE === "1") return fail(-32603, "config.toml could not be parsed");
       return reply({ config: {
+        developer_instructions: process.env.CODEX_FIXTURE_DEVELOPER_INSTRUCTIONS || null,
         web_search: process.env.CODEX_FIXTURE_WEB_SEARCH || null,
         model_reasoning_summary: process.env.CODEX_FIXTURE_SUMMARY || null,
         service_tier: process.env.CODEX_FIXTURE_SERVICE_TIER || null,

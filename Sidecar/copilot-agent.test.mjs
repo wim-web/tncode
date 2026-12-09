@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { chatInstructions } from "./chat-instructions.mjs";
 import { copilotContextUsage, open, permissionDisposition, readLimits, signInMessage, status } from "./copilot-agent.mjs";
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 
@@ -125,9 +126,13 @@ test("a new thread starts a Copilot session with tncode's MCP server, its model 
   assert.deepEqual(reply.texts, ["Hel", "Hello", "Hello [gpt-5.3-codex high images=image/png]"]);
   // A subagent's tool call belongs to its own thread, not the parent's activity.
   assert.deepEqual(reply.activities, ["Read README.md"]);
+  // What tncode adds to the system prompt comes after the user's message, which Copilot reads first.
   assert.deepEqual(fake.params("session/prompt"), [{
     sessionId: "fake-session-1",
-    prompt: [{ type: "text", text: "hello there" }, { type: "image", data: png, mimeType: "image/png" }],
+    prompt: [
+      { type: "text", text: "hello there" }, { type: "image", data: png, mimeType: "image/png" },
+      { type: "text", text: chatInstructions },
+    ],
   }]);
 
   const [pid] = fake.pids();
@@ -208,7 +213,35 @@ test("images go only to a Copilot that takes them", async (t) => {
   assert.equal(agent.supportsImages, false);
   const reply = await turn(agent, "hello", { images: [{ mimeType: "image/png", data: png }] });
   assert.equal(reply.text, "Hello [gpt-5.3-codex medium images=]");
-  assert.deepEqual(fake.params("session/prompt")[0].prompt, [{ type: "text", text: "hello" }]);
+  assert.deepEqual(fake.params("session/prompt")[0].prompt,
+    [{ type: "text", text: "hello" }, { type: "text", text: chatInstructions }]);
+});
+
+test("tncode's addition to the system prompt goes once to each connection and again after a compaction", async (t) => {
+  const fake = fakeCopilot(t);
+  const agent = await openCopilot(t, fake);
+  const prompts = () => fake.params("session/prompt").map(({ prompt }) => prompt.map(({ text }) => text));
+  // A slash command stays as Copilot reads it, and the next message carries the addition instead.
+  await turn(agent, "/compact");
+  await turn(agent, "say hi");
+  await turn(agent, "say more");
+  assert.deepEqual(prompts(), [["/compact"], ["say hi", chatInstructions], ["say more"]]);
+
+  // Compacting drops it from what Copilot keeps of the session, whether the user or Copilot compacted it.
+  await turn(agent, "/compact");
+  await turn(agent, "after compact");
+  await turn(agent, "compacted");
+  await turn(agent, "after auto compact");
+  await turn(agent, "and then");
+  assert.deepEqual(prompts().slice(3), [
+    ["/compact"], ["after compact", chatInstructions], ["compacted"], ["after auto compact", chatInstructions],
+    ["and then"],
+  ]);
+
+  // A connection that reloads the session sends it again.
+  await turn(agent, "lost");
+  await turn(agent, "again");
+  assert.deepEqual(prompts().slice(-2), [["lost"], ["again", chatInstructions]]);
 });
 
 test("permission requests follow the thread's permission mode", async (t) => {

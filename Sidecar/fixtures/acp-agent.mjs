@@ -197,6 +197,13 @@ async function prompt(id, { sessionId, prompt: blocks }) {
     return send({ id, error: { code: -32603, message: "Internal error", data: { details: "session event delivery failed: session not found: " + sessionId } } });
   }
   if (word === "refuse") return answer("refusal");
+  if (word === "compacted") {
+    // Copilot compacted the session on its own; a subagent's compaction is its own.
+    event(sessionId, "session.compaction_complete", {}, "agent-1");
+    event(sessionId, "session.compaction_complete");
+    say("compacted");
+    return answer();
+  }
   if (word === "usage") {
     // Copilot turns its session.usage_info into ACP's usage_update; another session's is not this thread's.
     update("other-session", { sessionUpdate: "usage_update", used: 1, size: 2 });

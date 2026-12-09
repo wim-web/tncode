@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { createAgentQuestions } from "./agent-questions.mjs";
+import { chatInstructions } from "./chat-instructions.mjs";
 import { hasOtherAgentProjectSkills, withOtherAgentSkills } from "./agent-skills.mjs";
 import { commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { createContextUsageReporter, piCompaction, piContextUsage, piLiveContextUsage } from "./context-usage.mjs";
@@ -866,7 +867,7 @@ async function piResources(cwd, launch) {
         getAgentsFiles: () => ({ agentsFiles: [] }),
         getSystemPrompt: () => undefined,
         getSystemPromptSource: () => undefined,
-        getAppendSystemPrompt: () => [],
+        getAppendSystemPrompt: () => [chatInstructions],
         getAppendSystemPromptSources: () => [],
         extendResources: () => {},
         reload: async () => {},
@@ -887,6 +888,8 @@ async function piResources(cwd, launch) {
     skillsOverride: (result) => launch.resources.noSkills ? result : withOtherAgentSkills(result, {
       cwd, projectTrusted: settingsManager.isProjectTrusted(), loadSkillsFromDir,
     }),
+    // After the --append-system-prompt launch arguments or Pi's APPEND_SYSTEM.md, what tncode adds.
+    appendSystemPromptOverride: (base) => [...base, chatInstructions],
     extensionFactories: [createTncodeExtension({
       emit, skills: () => resourceLoader.getSkills().skills, quietUntrusted: launch.projectTrustOverride === false,
     })],

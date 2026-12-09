@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { chatInstructions } from "./chat-instructions.mjs";
 
 const edit = { name: "edit", args: { path: "edit.txt", edits: [{ oldText: "before", newText: "after" }] } };
 const write = (path) => ({ name: "write", args: { path, content: "approved\n" } });
@@ -69,7 +70,7 @@ async function fixture() {
   return { server, requests, endpoint: "http://127.0.0.1:" + server.address().port + "/v1" };
 }
 
-async function openWorker(t, directory, endpoint, toolPermission, localTools = true) {
+async function openWorker(t, directory, endpoint, toolPermission, localTools = true, { env = {}, launchArgs } = {}) {
   mkdirSync(directory);
   const agentDir = join(directory, "agent");
   mkdirSync(agentDir);
@@ -83,6 +84,7 @@ async function openWorker(t, directory, endpoint, toolPermission, localTools = t
       PI_OFFLINE: "1",
       PI_TELEMETRY: "0",
       SHELL: "/bin/sh",
+      ...env,
     },
     stdio: ["pipe", "pipe", "inherit"],
   });
@@ -121,6 +123,7 @@ async function openWorker(t, directory, endpoint, toolPermission, localTools = t
     sessionDir: join(directory, "session"),
     threadID,
     toolPermission,
+    launchArgs,
     config: { provider: "local", endpoint, model: "approval-fixture", contextWindow: 64_000, localTools },
   });
   await receive("ready");
@@ -316,4 +319,27 @@ test("A widget from Pi's show_widget shows above its reply in Supervised without
   assert.equal(readFileSync(join(project, "session", "visualizations", shown.widget + ".html"), "utf8"), "<p>Preparing</p>");
   worker.child.stdin.end();
   assert.deepEqual(await worker.exit, [0, null]);
+});
+
+test("Pi's system prompt adds tncode's addition after the user's own", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-system-prompt-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { server, requests, endpoint } = await fixture();
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const system = (prompt) => requests.get(prompt)[0].messages.find(({ role }) => role === "system").content;
+
+  // Pi puts what is appended to its system prompt in an addendum. Without a Pi home, the resources are in memory.
+  const bare = await openWorker(t, join(directory, "bare"), endpoint, "fullAccess", false);
+  bare.prompt("bare prompt");
+  await bare.receive("finished");
+  assert.ok(system("bare prompt").includes(`<addendum>\n${chatInstructions}\n</addendum>`));
+
+  // With a Pi home, the --append-system-prompt launch argument comes first.
+  const home = join(directory, "home");
+  mkdirSync(home);
+  const launched = await openWorker(t, join(directory, "launched"), endpoint, "fullAccess", false,
+    { env: { TNCODE_PI_HOME: home }, launchArgs: ["--append-system-prompt", "Be brief."] });
+  launched.prompt("launched prompt");
+  await launched.receive("finished");
+  assert.ok(system("launched prompt").includes(`<addendum>\nBe brief.\n\n${chatInstructions}\n</addendum>`));
 });
