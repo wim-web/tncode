@@ -200,6 +200,60 @@ final class TranscriptProseTextTests: XCTestCase {
         }
     }
 
+    /// Inline code sits on a box with room on each side, under the code alone: a newline after the code carries
+    /// none of it, so the box does not run on to the end of the line. Code that starts a paragraph or a list item has
+    /// its box where the text's column starts, and the code after the room.
+    func testInlineCodeHasABoxAroundTheCodeAlone() throws {
+        _ = NSApplication.shared
+        let reply = """
+        段落の中の `client_id` です。
+
+        - どのアプリか → `client_id`
+        - `scope` は権限
+
+        1. `first` で始まる項目
+
+        `code` で始まる段落
+        """
+        let host = self.host(ChatMarkdownView(text: reply), width: 480)
+        XCTAssertEqual(textRuns(in: host).count, 1)
+        let view = try XCTUnwrap(textRuns(in: host).first)
+        let storage = try XCTUnwrap(view.textStorage)
+        let layout = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        let whole = NSRange(location: 0, length: storage.length)
+        var spans: [NSRange] = []
+        storage.enumerateAttribute(.inlineCodeFill, in: whole) { value, range, _ in
+            if value != nil { spans.append(range) }
+        }
+        XCTAssertEqual(spans.map { (storage.string as NSString).substring(with: $0) },
+                       ["client_id", "client_id", "scope", "first", "code"])
+        storage.enumerateAttribute(.backgroundColor, in: whole) { value, _, _ in XCTAssertNil(value) }
+
+        let boxes = TranscriptInlineCode.boxes(in: layout, container: container, characters: whole)
+        XCTAssertEqual(boxes.count, spans.count)
+        func x(_ index: Int) -> CGFloat {
+            let glyph = layout.glyphIndexForCharacter(at: index)
+            return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX + layout.location(forGlyphAt: glyph).x
+        }
+        let padding = TranscriptInlineCode.padding
+        for (box, span) in zip(boxes, spans) {
+            let code = (storage.string as NSString).substring(with: span)
+            let font = try XCTUnwrap(storage.attribute(.font, at: span.location, effectiveRange: nil) as? NSFont)
+            let width = NSAttributedString(string: code, attributes: [.font: font]).size().width
+            XCTAssertEqual(box.rect.minX, x(span.location) - padding, accuracy: 0.01, code)
+            XCTAssertEqual(box.rect.width, width + padding * 2, accuracy: 0.5, code)
+            let glyph = layout.glyphIndexForCharacter(at: span.location)
+            let baseline = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + layout.location(forGlyphAt: glyph).y
+            XCTAssertLessThan(box.rect.minY, baseline - font.ascender + 0.01, code)
+            XCTAssertGreaterThan(box.rect.maxY, baseline - font.descender - 0.01, code)
+        }
+        // The bulleted item's text column, the numbered item's and the paragraph's.
+        XCTAssertEqual(boxes[2].rect.minX, 22, accuracy: 0.01)
+        XCTAssertEqual(boxes[3].rect.minX, 24, accuracy: 0.01)
+        XCTAssertEqual(boxes[4].rect.minX, 0, accuracy: 0.01)
+    }
+
     func testAStreamedReplyRewritesOnlyWhatChanged() throws {
         _ = NSApplication.shared
         let first = "## 見出し\n\n最初の段落です。\n\n- 項目\n\n伸びていく段落"

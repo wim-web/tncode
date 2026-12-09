@@ -94,6 +94,7 @@ enum TranscriptProse {
             content.addAttribute(.paragraphStyle, value: rest, range: full)
             let opening = (content.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
             content.addAttribute(.paragraphStyle, value: first, range: NSIntersectionRange(opening, full))
+            TranscriptInlineCode.indent(content)
         }
 
         switch block {
@@ -144,9 +145,13 @@ enum TranscriptProse {
         }
     }
 
-    /// The newline that ends `text`'s last paragraph, in that paragraph's attributes.
+    /// The newline that ends `text`'s last paragraph, in that paragraph's style and its last character's font. It
+    /// takes nothing else from that character: TextKit draws a newline's background, and inline code's box, to the
+    /// end of its line.
     static func newline(after text: NSAttributedString) -> NSAttributedString {
-        NSAttributedString(string: "\n", attributes: text.length > 0 ? text.attributes(at: text.length - 1, effectiveRange: nil) : [:])
+        guard text.length > 0 else { return NSAttributedString(string: "\n") }
+        let last = text.attributes(at: text.length - 1, effectiveRange: nil)
+        return NSAttributedString(string: "\n", attributes: last.filter { $0.key == .font || $0.key == .paragraphStyle })
     }
 }
 

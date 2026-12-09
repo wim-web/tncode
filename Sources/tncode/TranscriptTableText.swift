@@ -42,11 +42,13 @@ enum TranscriptTable {
         }
         // A column is as wide as its widest cell, to the whole point above as the grid's text views were, with the
         // padding after it. The last cell of a row has no padding after it, also in a row shorter than the others.
+        // A cell that starts with inline code also has the room before the code's box (`TranscriptInlineCode`).
         var columns = [CGFloat](repeating: 0, count: cells.map(\.count).max() ?? 0)
         var measured = widths(of: cells.flatMap { $0 }).makeIterator()
         for row in cells {
-            for column in row.indices {
-                columns[column] = max(columns[column], ceil(measured.next() ?? 0) + (column == row.count - 1 ? 0 : cellPadding))
+            for (column, cell) in row.enumerated() {
+                let width = ceil((measured.next() ?? 0) + TranscriptInlineCode.leadingRoom(cell))
+                columns[column] = max(columns[column], width + (column == row.count - 1 ? 0 : cellPadding))
             }
         }
         // Every column but the first has padding before its text, where its tab stop is.
@@ -79,6 +81,7 @@ enum TranscriptTable {
             // of a text no space above, so the view starts the text below the header's.
             paragraph.paragraphSpacingBefore = line == 0 ? 0 : padding(row: line - 1) + rule + padding(row: line)
             content.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: content.length))
+            TranscriptInlineCode.indent(content)
             text.append(content)
         }
         return Layout(text: text, parts: parts, rows: starts,

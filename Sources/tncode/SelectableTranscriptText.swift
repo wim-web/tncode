@@ -74,7 +74,9 @@ struct SelectableTranscriptText: NSViewRepresentable {
         while let reused = Self.viewPool.popLast() {
             if reused.superview == nil { return reused }
         }
-        let view = View()
+        // TextKit 1 from the start, as inline code's boxes are drawn from its layout manager: a text view made with a
+        // frame alone starts on TextKit 2 and converts itself the first time something asks for its layout manager.
+        let view = View(usingTextLayoutManager: false)
         view.prepareToShowText()
         return view
     }
@@ -106,6 +108,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
                                   linkifies: linkifiesPullRequests, directory: directory, typography: typography,
                                   palette: T3Palette(colorScheme, themes))
         content.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: content.length))
+        TranscriptInlineCode.indent(content)
         return content
     }
 
@@ -132,6 +135,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
         content.enumerateAttribute(.link, in: full) { value, range, _ in
             if value != nil { content.addAttribute(.foregroundColor, value: NSColor(palette.link), range: range) }
         }
+        var codeRanges: [NSRange] = []
         content.enumerateAttribute(.inlinePresentationIntent, in: full) { value, range, _ in
             guard let number = value as? NSNumber else { return }
             let intent = InlinePresentationIntent(rawValue: number.uintValue)
@@ -139,7 +143,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
             var font = typography.interfaceNSFont(size: size, weight: face)
             if intent.contains(.code) {
                 font = typography.monospacedNSFont(size: (size * 0.85).rounded(.toNearestOrEven), weight: face)
-                content.addAttribute(.backgroundColor, value: NSColor(palette.inlineCodeBackground), range: range)
+                codeRanges.append(range)
             }
             if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
             if intent.contains(.strikethrough) {
@@ -147,6 +151,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
             }
             content.addAttribute(.font, value: font, range: range)
         }
+        TranscriptInlineCode.mark(codeRanges, in: content, palette: palette)
         return content
     }
 

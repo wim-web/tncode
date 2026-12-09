@@ -19,7 +19,9 @@ struct T3Palette {
     let destructive: Color
     let userBubble: Color
     let codeBackground: Color
+    /// The box under inline code in a reply, and the hairline around it (`TranscriptInlineCode`).
     let inlineCodeBackground: Color
+    let inlineCodeBorder: Color
     let rowHover: Color
     let rowSelected: Color
     let composerFill: Color
@@ -71,7 +73,8 @@ struct T3Palette {
             destructive: c.error,
             userBubble: c.messageSurface,
             codeBackground: c.codeBackground,
-            inlineCodeBackground: c.text.opacity(0.10),
+            inlineCodeBackground: c.text.opacity(dark ? 0.07 : 0.05),
+            inlineCodeBorder: c.text.opacity(dark ? 0.12 : 0.10),
             rowHover: c.sidebarRowHover,
             rowSelected: c.sidebarRowSelected,
             composerFill: c.surface.opacity(0.8),
@@ -100,8 +103,9 @@ struct T3Palette {
     private init(canvas: Color, sidebar: Color, foreground: Color, mutedForeground: Color, muted: Color, border: Color,
                  input: Color, card: Color, popover: Color, primary: Color, primaryForeground: Color, ring: Color,
                  accentFill: Color, destructive: Color, userBubble: Color, codeBackground: Color,
-                 inlineCodeBackground: Color, rowHover: Color, rowSelected: Color, composerFill: Color,
-                 composerBorder: Color, outlineFill: Color, outlineBorder: Color, disabledSendFill: Color, link: Color,
+                 inlineCodeBackground: Color, inlineCodeBorder: Color, rowHover: Color, rowSelected: Color,
+                 composerFill: Color, composerBorder: Color, outlineFill: Color, outlineBorder: Color,
+                 disabledSendFill: Color, link: Color,
                  codeBorder: Color, sidebarForeground: Color, sidebarMuted: Color, secondaryLabel: Color,
                  sidebarIcon: Color, sidebarAccent: Color, rowActive: Color, rowActiveRing: Color, success: Color,
                  warning: Color, info: Color, isDark: Bool) {
@@ -122,6 +126,7 @@ struct T3Palette {
         self.userBubble = userBubble
         self.codeBackground = codeBackground
         self.inlineCodeBackground = inlineCodeBackground
+        self.inlineCodeBorder = inlineCodeBorder
         self.rowHover = rowHover
         self.rowSelected = rowSelected
         self.composerFill = composerFill
@@ -161,7 +166,8 @@ struct T3Palette {
         destructive: Color(hex: 0xFB414A),
         userBubble: Color(hex: 0x1E1E1E),
         codeBackground: Color.white.opacity(0.035),
-        inlineCodeBackground: Color(hex: 0xF5F5F5).opacity(0.10),
+        inlineCodeBackground: Color(hex: 0xF5F5F5).opacity(0.07),
+        inlineCodeBorder: Color(hex: 0xF5F5F5).opacity(0.12),
         rowHover: Color(hex: 0xF1F3F7, opacity: 0.08),
         rowSelected: Color(hex: 0xF1F3F7, opacity: 0.07),
         composerFill: Color(hex: 0x111111).opacity(0.8),
@@ -201,7 +207,8 @@ struct T3Palette {
         destructive: Color(hex: 0xFB2C36),
         userBubble: Color(hex: 0xEBEBED),
         codeBackground: Color(hex: 0xFAFAFA),
-        inlineCodeBackground: Color(hex: 0x18181B).opacity(0.10),
+        inlineCodeBackground: Color(hex: 0x18181B).opacity(0.05),
+        inlineCodeBorder: Color(hex: 0x18181B).opacity(0.10),
         rowHover: Color(hex: 0xFCFCFC),
         rowSelected: .white,
         composerFill: Color.white.opacity(0.8),
