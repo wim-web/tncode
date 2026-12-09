@@ -10,7 +10,7 @@ final class WorkspaceLayoutTests: XCTestCase {
             (1080, false, nil, 318, 701),
             (1080, true, nil, 318, 701),
             (1080, false, 463, 318, 238),
-            (1440, false, nil, 493.5, 710),
+            (1440, false, nil, 493, 710),
             (1440, true, nil, 393, 710),
             (1440, false, 540, 318, 521),
         ]
@@ -56,8 +56,8 @@ final class WorkspaceLayoutTests: XCTestCase {
 
     func testExpandedChatWidthsRespectTheCanvasAndPanels() {
         let samples: [(mode: ChatWidth, details: Bool, right: CGFloat?, x: CGFloat, width: CGFloat)] = [
-            (.comfortable, false, nil, 613.5, 710),
-            (.wide, false, nil, 405.5, 1126),
+            (.comfortable, false, nil, 613, 710),
+            (.wide, false, nil, 405, 1126),
             (.full, false, nil, 318, 1301),
             (.full, true, nil, 318, 1025),
             (.full, false, 540, 318, 761),

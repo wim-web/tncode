@@ -139,7 +139,7 @@ final class TranscriptProseTextTests: XCTestCase {
             let context = "at size \(size)"
             let typography = T3Typography(interfaceSize: size)
             let scale = typography.scale
-            let halfLeading = 5.75 * scale / 2
+            let halfLeading = typography.bodyLineSpacing / 2
             let host = self.host(ChatMarkdownView(text: Self.reply + "\n\n### 小見出し\n\n見出しの下の段落")
                 .t3Typography(typography), width: 320)
             let view = try XCTUnwrap(textRuns(in: host).first)

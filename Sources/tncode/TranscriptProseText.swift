@@ -19,7 +19,7 @@ enum TranscriptProse {
         let directory: String?
 
         var palette: T3Palette { T3Palette(colorScheme, themes) }
-        var bodySpacing: CGFloat { T3Type.bodyLineSpacing * typography.scale }
+        var bodySpacing: CGFloat { typography.bodyLineSpacing }
     }
 
     /// One part of the selection document in a piece's text.
@@ -52,7 +52,7 @@ enum TranscriptProse {
     /// spacing on each side, as CSS's half-leading does, and a heading has none.
     static func inset(_ block: ChatMarkdownBlock?, _ typography: T3Typography) -> CGFloat {
         switch block {
-        case .paragraph?, .list?: T3Type.bodyLineSpacing * typography.scale / 2
+        case .paragraph?, .list?: typography.bodyLineSpacing / 2
         default: 0
         }
     }
@@ -62,7 +62,7 @@ enum TranscriptProse {
     private static func lineSpacing(_ block: ChatMarkdownBlock, _ typography: T3Typography) -> CGFloat {
         switch block {
         case .heading(let level, _): ChatMarkdownBlock.headingSize(level) * 0.1 * typography.scale
-        default: T3Type.bodyLineSpacing * typography.scale
+        default: typography.bodyLineSpacing
         }
     }
 

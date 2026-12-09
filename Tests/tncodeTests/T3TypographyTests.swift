@@ -84,6 +84,31 @@ final class T3TypographyTests: XCTestCase {
         }
     }
 
+    /// T3 Code's `leading-relaxed` sets the line box from the font size alone, so body lines are 22.75px apart at
+    /// the 16px root in any family. TextKit starts from the family's own line height, which differs by family.
+    func testBodyLinesKeepT3CodesLineBoxInAnyFamily() {
+        XCTAssertEqual(T3Typography().bodyLineSpacing, 5.75, "SF Pro at the default size keeps its spacing.")
+        for family in ["", "Helvetica", "Menlo"] {
+            for size in [12, 16, 17, 20] {
+                let typography = T3Typography(sans: family, interfaceSize: size)
+                let font = typography.interfaceNSFont(size: T3Type.body)
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = typography.bodyLineSpacing
+                let storage = NSTextStorage(string: "first line\nsecond line",
+                                            attributes: [.font: font, .paragraphStyle: paragraph])
+                let layout = NSLayoutManager()
+                let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+                layout.addTextContainer(container)
+                storage.addLayoutManager(layout)
+                layout.ensureLayout(for: container)
+                let first = layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+                let second = layout.lineFragmentRect(forGlyphAt: layout.numberOfGlyphs - 1, effectiveRange: nil)
+                XCTAssertEqual(second.minY - first.minY, 22.75 * typography.scale, accuracy: 0.01,
+                               "\(family.isEmpty ? "the system font" : family) at size \(size)")
+            }
+        }
+    }
+
     func testViewsTakeTheEnvironmentsTypography() {
         func height<Content: View>(_ content: Content, _ typography: T3Typography) -> CGFloat {
             NSHostingView(rootView: content.environment(\.t3Typography, typography)).fittingSize.height

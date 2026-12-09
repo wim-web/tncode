@@ -281,7 +281,7 @@ private struct PanelMessageBody: View {
                 if role == .assistant {
                     ChatMarkdownView(text: text)
                 } else {
-                    let spacing = T3Type.bodyLineSpacing * typography.scale
+                    let spacing = typography.bodyLineSpacing
                     SelectableTranscriptText(TranscriptText.rendered(source, role: role), color: palette.foreground, spacing: spacing)
                         .padding(.vertical, spacing / 2)
                         .fixedSize(horizontal: false, vertical: true)

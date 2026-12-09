@@ -235,8 +235,11 @@ struct T3Palette {
 /// Type scale used by T3 Code (CSS px = pt).
 enum T3Type {
     static let body: CGFloat = 14
-    /// 14px text with a 22.75px line box (leading-relaxed).
-    static let bodyLineSpacing: CGFloat = 22.75 - 17
+    /// The line box of 14px text (leading-relaxed, 1.625).
+    static let bodyLineHeight: CGFloat = 22.75
+    /// The space SwiftUI's `Text` leaves between 14pt lines to fill that box. Text TextKit lays out takes
+    /// `T3Typography.bodyLineSpacing`, which measures the chosen family.
+    static let bodyLineSpacing: CGFloat = bodyLineHeight - 17
     static let small: CGFloat = 12
 }
 
