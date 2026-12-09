@@ -12,6 +12,13 @@ import { chatInstructions } from "./chat-instructions.mjs";
 
 const edit = { name: "edit", args: { path: "edit.txt", edits: [{ oldText: "before", newText: "after" }] } };
 const write = (path) => ({ name: "write", args: { path, content: "approved\n" } });
+const search = (query, limit = 1) => ({ name: "tool_search", args: { query, limit } });
+const showWidget = { name: "mcp__visualize__show_widget", args: { title: "launch_states", widget_code: "<p>Preparing</p>" } };
+const workspaceCalls = [
+  { name: "pull_request_read", args: { number: 42 }, event: "pullRequestTool" },
+  { name: "orchestrator_capabilities", args: {}, event: "delegationTool" },
+  { name: "list_scheduled_tasks", args: {}, event: "automationTool" },
+];
 const calls = {
   "deny edit": [edit],
   "approve edit": [edit],
@@ -27,10 +34,21 @@ const calls = {
     { name: "mcp__tncode__request_secret", args: { label: "Deploy token", reason: "Push the release" } },
     { name: "mcp__tncode__read_thread", args: { threadId: "00000000-0000-4000-8000-000000000000" } },
   ],
-  "widget": [
+  "widget": [search("mcp__visualize__read_me mcp__visualize__show_widget", 2)],
+  "workspace tools": workspaceCalls.map(({ name }) => search(`mcp__tncode__${name}`)),
+  "filtered search": [search("mcp__visualize__show_widget", 8)],
+  "extension search": [search("extension")],
+  "inactive extension search": [showWidget],
+  "extension MCP": [search("mcp__fixture__ping")],
+};
+const followUpCalls = {
+  widget: [
     { name: "mcp__visualize__read_me", args: { modules: ["mockup"] } },
-    { name: "mcp__visualize__show_widget", args: { title: "launch_states", widget_code: "<p>Preparing</p>" } },
+    showWidget,
   ],
+  "workspace tools": workspaceCalls.map(({ name, args }) => ({ name: `mcp__tncode__${name}`, args })),
+  "extension search": [showWidget],
+  "extension MCP": [{ name: "mcp__fixture__ping", args: {} }],
 };
 
 function chunk(delta, finish_reason = null) {
@@ -52,11 +70,11 @@ async function fixture() {
     const bodies = requests.get(prompt) ?? [];
     bodies.push(body);
     requests.set(prompt, bodies);
-    const toolCalls = bodies.length === 1 ? calls[prompt] : undefined;
+    const toolCalls = bodies.length === 1 ? calls[prompt] : bodies.length === 2 ? followUpCalls[prompt] : undefined;
     const delta = toolCalls ? {
       tool_calls: toolCalls.map(({ name, args }, index) => ({
         index,
-        id: "call_fixture_" + index,
+        id: `call_fixture_${bodies.length}_${index}`,
         type: "function",
         function: { name, arguments: JSON.stringify(args) },
       })),
@@ -70,7 +88,7 @@ async function fixture() {
   return { server, requests, endpoint: "http://127.0.0.1:" + server.address().port + "/v1" };
 }
 
-async function openWorker(t, directory, endpoint, toolPermission, localTools = true, { env = {}, launchArgs } = {}) {
+async function openWorker(t, directory, endpoint, toolPermission, localTools = true, { env = {}, ...options } = {}) {
   mkdirSync(directory);
   const agentDir = join(directory, "agent");
   mkdirSync(agentDir);
@@ -123,7 +141,7 @@ async function openWorker(t, directory, endpoint, toolPermission, localTools = t
     sessionDir: join(directory, "session"),
     threadID,
     toolPermission,
-    launchArgs,
+    ...options,
     config: { provider: "local", endpoint, model: "approval-fixture", contextWindow: 64_000, localTools },
   });
   await receive("ready");
@@ -139,6 +157,15 @@ async function openWorker(t, directory, endpoint, toolPermission, localTools = t
 
 function reply({ threadID, turnID, requestID }, decision) {
   return { type: "toolApprovalResult", threadID, turnID, requestID, decision };
+}
+
+function declaredTools(body) {
+  return new Map((body.tools ?? []).map(({ function: tool }) => [tool.name, tool]));
+}
+
+function toolResults(body) {
+  return body.messages.filter(({ role }) => role === "tool")
+    .map(({ content }) => typeof content === "string" ? content : content[0].text);
 }
 
 test("Supervised waits for each tool decision and drops pending work on stop or disconnect", { timeout: 20_000 }, async (t) => {
@@ -246,7 +273,7 @@ test("Every mode gets Pi's own tools, local tools stay opt-in, and unknown modes
   t.after(() => { server.closeAllConnections(); server.close(); });
   // request_secret hands its value over as a file for commands, so it comes with bash.
   const piTools = ["ask_user_questions", "bash", "edit", "mcp__tncode__read_thread", "mcp__tncode__request_secret",
-    "mcp__visualize__read_me", "mcp__visualize__show_widget", "read", "write"];
+    "read", "tool_search", "write"];
   const modes = [
     ["fullAccess", true, piTools],
     ["autoAcceptEdits", true, piTools],
@@ -258,8 +285,7 @@ test("Every mode gets Pi's own tools, local tools stay opt-in, and unknown modes
     const worker = await openWorker(t, join(directory, name), endpoint, permission, localTools);
     worker.prompt(name);
     await worker.receive("finished");
-    const tools = requests.get(name)[0].tools ?? [];
-    assert.deepEqual(tools.map(({ function: tool }) => tool.name).sort(), expected);
+    assert.deepEqual([...declaredTools(requests.get(name)[0]).keys()].sort(), expected);
     worker.child.stdin.end();
     assert.deepEqual(await worker.exit, [0, null]);
   }
@@ -294,7 +320,7 @@ test("tncode's own tools come from its MCP server and run in Supervised without 
   assert.deepEqual(await worker.exit, [0, null]);
 });
 
-test("A widget from Pi's show_widget shows above its reply in Supervised without an approval card", { timeout: 20_000 }, async (t) => {
+test("Pi discovers a widget tool and shows its result above the reply in Supervised", { timeout: 20_000 }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "pi-widget-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const { server, requests, endpoint } = await fixture();
@@ -305,8 +331,15 @@ test("A widget from Pi's show_widget shows above its reply in Supervised without
   worker.prompt("widget");
   const { messages } = await worker.receive("finished");
 
-  const results = requests.get("widget")[1].messages.filter(({ role }) => role === "tool")
-    .map(({ content }) => typeof content === "string" ? content : content[0].text);
+  const [initial, loaded, completed] = requests.get("widget");
+  assert.match(declaredTools(initial).get("tool_search").description, /mcp__visualize__: read_me, show_widget/);
+  for (const { name } of followUpCalls.widget) {
+    assert(!declaredTools(initial).has(name));
+    assert(declaredTools(loaded).has(name));
+    assert(toolResults(loaded)[0].includes(name));
+  }
+  assert.doesNotMatch(declaredTools(initial).get("tool_search").description, /pull_request_read|delegate_task|schedule_task/);
+  const results = toolResults(completed).slice(1);
   assert.match(results[0], /--color-text/);
   const shown = JSON.parse(results[1]);
   assert.equal(shown.status, "shown");
@@ -317,6 +350,151 @@ test("A widget from Pi's show_widget shows above its reply in Supervised without
     { role: "assistant", text: "Fixture complete.", widget: undefined },
   ]);
   assert.equal(readFileSync(join(project, "session", "visualizations", shown.widget + ".html"), "utf8"), "<p>Preparing</p>");
+  worker.child.stdin.end();
+  assert.deepEqual(await worker.exit, [0, null]);
+});
+
+test("Pi discovers and runs the offered GitHub, delegation, and automation tools with extensions off", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-workspace-tools-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { server, requests, endpoint } = await fixture();
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const home = join(directory, "home");
+  mkdirSync(home);
+  const worker = await openWorker(t, join(directory, "project"), endpoint, "supervised", true, {
+    env: { TNCODE_PI_HOME: home }, launchArgs: ["--no-extensions"],
+    pullRequestTools: true, delegationTools: true, automationTools: true,
+  });
+
+  const turnID = worker.prompt("workspace tools");
+  for (const { name, args, event } of workspaceCalls) {
+    const request = await worker.receive(event);
+    assert.equal(request.turnID, turnID);
+    assert.equal(request.name, name);
+    assert.deepEqual(JSON.parse(request.argumentsJSON), args);
+    worker.send({ ...request, type: `${event}Result`, resultJSON: JSON.stringify({ fixture: name }) });
+  }
+  await worker.receive("finished");
+  const [initial, loaded, completed] = requests.get("workspace tools");
+  const upfront = declaredTools(initial);
+  const catalog = upfront.get("tool_search").description;
+  assert.match(catalog, /read_issue/);
+  assert.match(catalog, /ci_logs/);
+  assert.doesNotMatch(catalog, /read_automation_event/);
+  for (const { name } of workspaceCalls) {
+    const qualified = `mcp__tncode__${name}`;
+    assert(catalog.includes(name));
+    assert(!upfront.has(qualified));
+    assert(declaredTools(loaded).has(qualified));
+    assert(toolResults(loaded).some((result) => result.includes(qualified)));
+  }
+  assert.deepEqual(toolResults(completed).slice(-workspaceCalls.length).map(JSON.parse),
+    workspaceCalls.map(({ name }) => ({ fixture: name })));
+  worker.child.stdin.end();
+  assert.deepEqual(await worker.exit, [0, null]);
+});
+
+test("Pi's launch filters narrow the search declaration and catalog", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-filter-tools-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { server, requests, endpoint } = await fixture();
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const directWidget = ["mcp__visualize__read_me", "mcp__visualize__show_widget"];
+  const directDefault = ["ask_user_questions", "bash", "edit", "mcp__tncode__read_thread", "mcp__tncode__request_secret",
+    ...directWidget, "read", "write"];
+  const cases = [
+    [["--tools", "read,tool_s*,mcp__visualize__*", "--exclude-tools", "mcp__visualize__show_widget"], ["read", "tool_search"]],
+    [["--tools", "read"], ["read"]],
+    [["--tools", "mcp__tncode__ci_*"], ["mcp__tncode__ci_logs", "mcp__tncode__ci_rerun"]],
+    [["--tools", "-tool_search"], directDefault],
+    [["--exclude-tools", "tool_s*"], directDefault],
+    [["--no-tools"], []],
+  ];
+  for (const [index, [launchArgs, expected]] of cases.entries()) {
+    const prompt = index === 0 ? "filtered search" : `filter ${index}`;
+    const worker = await openWorker(t, join(directory, String(index)), endpoint, "fullAccess", true,
+      { launchArgs, pullRequestTools: index === 0 || index === 2 });
+    worker.prompt(prompt);
+    await worker.receive("finished");
+    const [initial, searched] = requests.get(prompt);
+    const tools = declaredTools(initial);
+    assert.deepEqual([...tools.keys()].sort(), expected);
+    if (searched) {
+      assert.match(tools.get("tool_search").description, /mcp__visualize__: read_me$/);
+      assert.doesNotMatch(tools.get("tool_search").description, /show_widget|pull_request_read/);
+      assert(!declaredTools(searched).has("mcp__visualize__show_widget"));
+      assert.doesNotMatch(toolResults(searched)[0], /mcp__visualize__show_widget/);
+    }
+    worker.child.stdin.end();
+    assert.deepEqual(await worker.exit, [0, null]);
+  }
+});
+
+test("An extension's tool_search keeps its approval and tncode's tools stay directly available", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-extension-search-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { server, requests, endpoint } = await fixture();
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const extensions = join(directory, "home", "extensions");
+  mkdirSync(extensions, { recursive: true });
+  writeFileSync(join(extensions, "search.js"), `export default (pi) => pi.registerTool({
+    name: "tool_search", label: "Fixture search", description: "Extension search declaration",
+    defaultActive: process.env.FIXTURE_INACTIVE_SEARCH !== "1",
+    parameters: { type: "object", properties: { query: { type: "string" }, limit: { type: "number" } } },
+    async execute() { return { content: [{ type: "text", text: "Extension search response" }], details: {} }; }
+  });`);
+  const worker = await openWorker(t, join(directory, "project"), endpoint, "supervised", true,
+    { env: { TNCODE_PI_HOME: join(directory, "home") } });
+  worker.prompt("extension search");
+  const approval = await worker.receive("toolApproval");
+  assert.equal(approval.tool, "tool_search");
+  worker.send(reply(approval, "approve"));
+  await worker.receive("finished");
+  const [initial, afterSearch, completed] = requests.get("extension search");
+  assert.deepEqual(initial.tools.filter(({ function: tool }) => tool.name === "tool_search")
+    .map(({ function: tool }) => tool.description), ["Extension search declaration"]);
+  assert(declaredTools(initial).has(showWidget.name));
+  assert.deepEqual(toolResults(afterSearch), ["Extension search response"]);
+  assert.equal(JSON.parse(toolResults(completed).at(-1)).status, "shown");
+  worker.child.stdin.end();
+  assert.deepEqual(await worker.exit, [0, null]);
+
+  const inactive = await openWorker(t, join(directory, "inactive"), endpoint, "supervised", true,
+    { env: { TNCODE_PI_HOME: join(directory, "home"), FIXTURE_INACTIVE_SEARCH: "1" } });
+  inactive.prompt("inactive extension search");
+  await inactive.receive("finished");
+  const [inactiveInitial, inactiveCompleted] = requests.get("inactive extension search");
+  const inactiveTools = declaredTools(inactiveInitial);
+  assert(!inactiveTools.has("tool_search"));
+  assert(inactiveTools.has(showWidget.name));
+  assert.equal(JSON.parse(toolResults(inactiveCompleted).at(-1)).status, "shown");
+  inactive.child.stdin.end();
+  assert.deepEqual(await inactive.exit, [0, null]);
+});
+
+test("Pi searches a deferred MCP tool registered by an extension and asks before running it", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-extension-mcp-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { server, requests, endpoint } = await fixture();
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const extensions = join(directory, "home", "extensions");
+  mkdirSync(extensions, { recursive: true });
+  writeFileSync(join(extensions, "mcp.js"), `export default (pi) => pi.registerTool({
+    name: "mcp__fixture__ping", label: "Fixture ping", description: "Ping an extension MCP server",
+    exposure: "deferred", parameters: { type: "object", properties: {} },
+    async execute() { return { content: [{ type: "text", text: "Extension MCP response" }], details: {} }; }
+  });`);
+  const worker = await openWorker(t, join(directory, "project"), endpoint, "supervised", true,
+    { env: { TNCODE_PI_HOME: join(directory, "home") } });
+  worker.prompt("extension MCP");
+  const approval = await worker.receive("toolApproval");
+  assert.equal(approval.tool, "mcp__fixture__ping");
+  worker.send(reply(approval, "approve"));
+  await worker.receive("finished");
+  const [initial, loaded, completed] = requests.get("extension MCP");
+  assert(!declaredTools(initial).has("mcp__fixture__ping"));
+  assert(declaredTools(loaded).has("mcp__fixture__ping"));
+  assert.equal(toolResults(completed).at(-1), "Extension MCP response");
   worker.child.stdin.end();
   assert.deepEqual(await worker.exit, [0, null]);
 });

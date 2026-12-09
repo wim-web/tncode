@@ -13,7 +13,7 @@ import { reviewGuidePrompt, reviewGuideReply } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt } from "./pull-request-content.mjs";
 import { threadTitlePrompt, threadTitleReply } from "./thread-title.mjs";
 import { createExtensionUI } from "./extension-ui.mjs";
-import { applyExtensionFlags, piLaunchOptions } from "./launch-args.mjs";
+import { applyExtensionFlags, piLaunchOptions, piToolSearchAllowed } from "./launch-args.mjs";
 import { connectMcpTools } from "./mcp-bridge.mjs";
 import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
 import { copyWidgets, createVisualizeTools, piWidget, visualizeServerName } from "./visualize-tools.mjs";
@@ -40,6 +40,7 @@ if (process.env.TNCODE_PI_HOME) process.env.PI_CODING_AGENT_DIR = process.env.TN
 const {
   createAgentSession,
   createExtensionRuntime,
+  createToolSearchExtension,
   DefaultResourceLoader,
   formatDimensionNote,
   hasTrustRequiringProjectResources,
@@ -108,6 +109,7 @@ let visualizeTools;
 let textRequest;
 const steeredMessages = new WeakMap();
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
+const directMcpTools = new Set(["mcp__tncode__read_thread", "mcp__tncode__request_secret"]);
 const maxAttachments = 100;
 const maxAttachmentBytes = 4 * 1024 * 1024;
 const maxTotalAttachmentBytes = 20 * 1024 * 1024;
@@ -805,12 +807,19 @@ async function open(command) {
     }
     if (!connected) return closeMcp();
   }
-  const customTools = [questions?.tool, ...(mcpTools?.tools ?? []), ...(visualizeTools?.tools ?? [])].filter(Boolean);
-  // Pi chooses its tools as it does on its own: its built-in tools, extension tools and MCP tools, narrowed by the
-  // Launch arguments. A local model without tools gets none whatever they say.
-  const toolOptions = noTools ? { tools: [] } : launch.tools;
   extensionUI = createExtensionUI({ threadID, currentTurn, emit, redact });
   const { settingsManager, resourceLoader } = await piResources(cwd, launch);
+  const toolOptions = noTools ? { tools: [] } : launch.tools;
+  const extensionHasSearch = resourceLoader.getExtensions().extensions.some(({ tools }) => tools.has("tool_search"));
+  // Keep tncode tools directly selectable when search is off or belongs to a user extension.
+  const canDefer = piToolSearchAllowed(toolOptions) && !extensionHasSearch;
+  const customTools = [
+    ...(questions ? [questions.tool] : []),
+    ...[...(mcpTools?.tools ?? []), ...(visualizeTools?.tools ?? [])].map((tool) =>
+      !canDefer || directMcpTools.has(tool.name) ? tool : { ...tool, exposure: "deferred" }),
+  ];
+  const deferred = new Set(customTools.filter(({ exposure }) => exposure === "deferred").map(({ name }) => name));
+  if (deferred.size > 0) addTncodeToolSearch(customTools, deferred);
   const result = await createAgentSession({
     cwd,
     agentDir: piHome(),
@@ -890,6 +899,33 @@ function reportTurnContextUsage() {
 // Models and credentials come from modelRuntime, as before.
 function piHome() {
   return process.env.TNCODE_PI_HOME || undefined;
+}
+
+function addTncodeToolSearch(customTools, deferred) {
+  createToolSearchExtension()({
+    getActiveTools: () => session.getActiveToolNames(),
+    getAllTools: () => session.getAllTools(),
+    setActiveTools: (names) => session.setActiveToolsByName(names),
+    registerTool(definition) {
+      customTools.push({
+        ...definition,
+        defaultActive: true,
+        prepareLoadout({ registered }) {
+          const byPrefix = new Map();
+          for (const { name } of registered) {
+            if (!deferred.has(name)) continue;
+            const separator = name.lastIndexOf("__") + 2;
+            const prefix = name.slice(0, separator);
+            if (!byPrefix.has(prefix)) byPrefix.set(prefix, []);
+            byPrefix.get(prefix).push(name.slice(separator));
+          }
+          if (!byPrefix.size) return;
+          const catalog = [...byPrefix].map(([prefix, names]) => `${prefix}: ${names.join(", ")}`).join("\n");
+          return { descriptions: { [definition.name]: `${definition.description}\n\nSearch for tncode tools by name:\n${catalog}` } };
+        },
+      });
+    },
+  });
 }
 
 // Like the pi command: --approve or --no-approve decides first, a folder without project resources is trusted, and

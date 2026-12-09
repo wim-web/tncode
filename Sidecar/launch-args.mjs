@@ -54,6 +54,15 @@ export function piLaunchOptions(args, cwd, parseArgs) {
   };
 }
 
+export function piToolSearchAllowed({ tools, excludeTools, noTools }) {
+  const matches = (pattern) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`)
+    .test("tool_search");
+  if (excludeTools?.some(matches)) return false;
+  if (tools && !tools.some((name) => /^[+-]/.test(name))) return tools.some(matches);
+  const modifier = tools?.findLast((name) => name === "+tool_search" || name === "-tool_search");
+  return modifier ? modifier === "+tool_search" : noTools !== "all";
+}
+
 /** The pi command's applyExtensionFlagValues: each flag goes to the extension that registered it. */
 export function applyExtensionFlags(extensionsResult, flags) {
   if (!flags?.size) return;
