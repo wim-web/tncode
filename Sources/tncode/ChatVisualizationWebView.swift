@@ -5,11 +5,13 @@ import WebKit
 struct ChatVisualizationWebView: View {
     static let initialHeight: CGFloat = 320
     let html: String
+    /// The app's colors and fonts as CSS variables, for a show_widget widget; nil keeps the system's.
+    var theme: ChatWidgetTheme? = nil
     @State private var height = Self.initialHeight
     @State private var failed = false
 
     var body: some View {
-        VisualizationPage(html: html, height: $height, failed: $failed)
+        VisualizationPage(html: html, theme: theme, height: $height, failed: $failed)
             .frame(maxWidth: .infinity)
             .frame(height: failed ? 44 : height)
             .opacity(failed ? 0 : 1)
@@ -49,6 +51,7 @@ private final class VisualizationWebView: WKWebView {
 
 private struct VisualizationPage: NSViewRepresentable {
     let html: String
+    let theme: ChatWidgetTheme?
     @Binding var height: CGFloat
     @Binding var failed: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -75,6 +78,11 @@ private struct VisualizationPage: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.setAccessibilityIdentifier("chat-visualization")
+        // A themed widget is transparent, so the conversation shows behind it as its rules promise.
+        if theme != nil, webView.responds(to: NSSelectorFromString("_setDrawsBackground:"))
+            || webView.responds(to: NSSelectorFromString("setDrawsBackground:")) {
+            webView.setValue(false, forKey: "drawsBackground")
+        }
         return webView
     }
 
@@ -82,7 +90,7 @@ private struct VisualizationPage: NSViewRepresentable {
         webView.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
         context.coordinator.height = $height
         context.coordinator.failed = $failed
-        context.coordinator.load(html, in: webView)
+        context.coordinator.load(.init(html: html, theme: theme), in: webView)
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -103,15 +111,20 @@ private struct VisualizationPage: NSViewRepresentable {
         var height: Binding<CGFloat>?
         var failed: Binding<Bool>?
         var loadTask: Task<Void, Never>?
-        private var html: String?
+        private var page: Page?
         private var hasResourceRules = false
         private var documentID: UUID?
         private var allowsShellLoad = false
         private var navigation: WKNavigation?
 
-        func load(_ html: String, in webView: WKWebView) {
-            guard html != self.html else { return }
-            self.html = html
+        struct Page: Equatable {
+            let html: String
+            let theme: ChatWidgetTheme?
+        }
+
+        func load(_ page: Page, in webView: WKWebView) {
+            guard page != self.page else { return }
+            self.page = page
             loadTask?.cancel()
             navigation = nil
             webView.stopLoading()
@@ -129,7 +142,7 @@ private struct VisualizationPage: NSViewRepresentable {
                 documentID = id
                 allowsShellLoad = true
                 navigation = webView.loadHTMLString(
-                    VisualizationPage.document(html, id: id), baseURL: URL(string: "about:blank")
+                    VisualizationPage.document(page.html, id: id, theme: page.theme), baseURL: URL(string: "about:blank")
                 )
             }
         }
@@ -189,7 +202,12 @@ private struct VisualizationPage: NSViewRepresentable {
         """
     }
 
-    static func document(_ html: String, id: UUID) -> String {
+    private static let systemFrameStyle = """
+    :root { color-scheme: light dark; color: CanvasText; background: Canvas; }
+        body { display: flow-root; margin: 0; font: 14px -apple-system, sans-serif; }
+    """
+
+    static func document(_ html: String, id: UUID, theme: ChatWidgetTheme? = nil) -> String {
         let policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-src"
         let frame = """
         <!doctype html>
@@ -200,8 +218,7 @@ private struct VisualizationPage: NSViewRepresentable {
           <meta http-equiv="x-dns-prefetch-control" content="off">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <style>
-            :root { color-scheme: light dark; color: CanvasText; background: Canvas; }
-            body { display: flow-root; margin: 0; font: 14px -apple-system, sans-serif; }
+            \(theme?.frameStyle ?? Self.systemFrameStyle)
             .viz-dotted-background {
               background-image: radial-gradient(circle, color-mix(in srgb, CanvasText 14%, transparent) .8px, transparent .8px);
               background-position: center;
@@ -222,7 +239,7 @@ private struct VisualizationPage: NSViewRepresentable {
           <meta charset="utf-8">
           <meta http-equiv="Content-Security-Policy" content="\(policy) about:">
           <style>
-            :root { color-scheme: light dark; background: Canvas; }
+            :root { color-scheme: \(theme?.colorScheme ?? "light dark"); background: \(theme == nil ? "Canvas" : "transparent"); }
             html, body { height: 100%; margin: 0; overflow: hidden; }
             iframe { display: block; width: 100%; height: 100%; border: 0; }
           </style>

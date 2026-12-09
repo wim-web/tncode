@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentProviderKind } from "./agent-provider.mjs";
+import { copyWidgets } from "./visualize-tools.mjs";
 
 // tncode's own history for a thread that runs on an agent's program (Codex, Claude, GitHub Copilot), as T3 Code keeps
 // its own: what the user sent and the agent's replies, beside the id of the agent's session that continues it.
@@ -13,7 +14,9 @@ import { agentProviderKind } from "./agent-provider.mjs";
 // record notes a turn that carried the thread's history into a fresh session of the agent, because the agent no
 // longer held the conversation (T3 Code's "Recovered context" handoff turn item): the turn's user message, the model
 // it went to, and the model of the turn before it when the transcript knows it (`fromModel`). A user message keeps
-// the model it went to (`model`) and that model's agent (`provider`).
+// the model it went to (`model`) and that model's agent (`provider`). A `visualization` record notes a widget the
+// agent showed with show_widget during a turn: the turn's user message, the widget's id (`widget`, its HTML in the
+// folder's `visualizations`) and its title; the history shows it above the turn's reply.
 //
 // A turn's reply keeps where the agent holds the turn: the agent it ran on (`provider`), the agent's session it ran in
 // (`session`) and the agent's own mark for its end (`cursor`, what the adapter's turn() returned). A fork copies its
@@ -49,6 +52,8 @@ const isForkPoint = (record) => record?.role === "assistant" && record.isProgres
 const isCompaction = (record) => record?.kind === "compaction" && typeof record.turn === "string" && record.turn !== "";
 const isHandoff = (record) => record?.kind === "handoff" && typeof record.turn === "string" && record.turn !== "" &&
   agentProviderKind(record.provider) && typeof record.model === "string" && record.model !== "";
+const isWidget = (record) => record?.kind === "visualization" && typeof record.id === "string" && validID(record.widget) &&
+  typeof record.title === "string";
 
 /**
  * The agent a thread folder runs on and its session, the agents it ran on before (`others`) and the handoff its
@@ -83,7 +88,7 @@ export function readAgentThread(sessionDir) {
   }
 }
 
-/** The saved messages, compactions and handoffs, oldest first. Lines a crash cut short are skipped. */
+/** The saved messages, compactions, handoffs and widgets, oldest first. Lines a crash cut short are skipped. */
 export function readAgentRecords(sessionDir) {
   const path = join(sessionDir, agentMessagesFile);
   if (!existsSync(path)) return [];
@@ -91,7 +96,7 @@ export function readAgentRecords(sessionDir) {
     if (!line.trim()) return [];
     try {
       const record = JSON.parse(line);
-      return isMessage(record) || isCompaction(record) || isHandoff(record) ? [record] : [];
+      return isMessage(record) || isCompaction(record) || isHandoff(record) || isWidget(record) ? [record] : [];
     } catch {
       return [];
     }
@@ -142,7 +147,7 @@ export function agentHistory(records) {
     };
     compactions.set(record.turn, [...(compactions.get(record.turn) ?? []), compaction]);
   }
-  return records.filter(isMessage).map(({ id, role, text, queuedID, submissionID, automationTaskID, attachments,
+  const message = ({ id, role, text, queuedID, submissionID, automationTaskID, attachments,
     incompleteReply, isProgress, idleCompaction }) => ({
     id, role, text, queuedID, submissionID, automationTaskID,
     attachments: attachments?.map((attachment) => ({
@@ -155,7 +160,23 @@ export function agentHistory(records) {
     ...(role === "user" && idleCompactions.includes(idleCompaction) && { idleCompaction }),
     ...(role === "user" && handoffs.has(id) && { handoffs: handoffs.get(id) }),
     ...(role === "user" && compactions.has(id) && { compactions: compactions.get(id) }),
-  }));
+  });
+  // A turn's widgets show above its reply, after what it said along the way, as T3 Code shows an html_render page.
+  const history = [];
+  let widgets = [];
+  const showWidgets = () => {
+    history.push(...widgets.map(({ id, widget, title }) =>
+      ({ id, role: "assistant", text: title, widget: { id: widget.toUpperCase(), title }, canFork: false })));
+    widgets = [];
+  };
+  for (const record of records) {
+    if (isWidget(record)) widgets.push(record);
+    if (!isMessage(record)) continue;
+    if (record.role === "user" || record.isProgress !== true) showWidgets();
+    history.push(message(record));
+  }
+  showWidgets();
+  return history;
 }
 
 /**
@@ -276,13 +297,16 @@ export function forkPoint({
 
 /**
  * Copies the thread's history through the reply `point` names into the new thread folder `destination`, which the app
- * made empty. The copies keep their ids, so the app finds the fork's reply in both threads; they lose the ids that
- * tie a message to the source's composer and queue, and name the thread they came from.
+ * made empty, with the HTML of the widgets it shows from the source's folder `source`. The copies keep their ids, so
+ * the app finds the fork's reply in both threads; they lose the ids that tie a message to the source's composer and
+ * queue, and name the thread they came from.
  */
-export function writeFork({ records, point, thread, destination, agent }) {
+export function writeFork({ records, point, thread, source, destination, agent }) {
   const end = records.findIndex((record) => isMessage(record) && record.id === point.message);
   if (end < 0) throw new Error("The fork's reply is missing.");
-  const lines = records.slice(0, end + 1).map(({ queuedID, submissionID, ...record }) =>
+  const copied = records.slice(0, end + 1);
+  copyWidgets(source, destination, copied.filter(isWidget).map(({ widget }) => widget));
+  const lines = copied.map(({ queuedID, submissionID, ...record }) =>
     JSON.stringify(isMessage(record) && !validID(record.thread) ? { ...record, thread } : record) + "\n");
   writeFileSync(join(destination, agentThreadFile),
     JSON.stringify({ version: 1, agent, session: null, fork: point }) + "\n", { flag: "wx", mode: 0o600, flush: true });

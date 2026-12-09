@@ -54,11 +54,13 @@ function host({ approve = () => true, ask } = {}) {
   };
 }
 
-const mcp = {
-  name: "tncode", type: "http", url: "http://127.0.0.1:4321/mcp", headers: { Authorization: "Bearer secret" },
-};
+const mcp = [
+  { name: "tncode", type: "http", url: "http://127.0.0.1:4321/mcp", headers: { Authorization: "Bearer secret" } },
+  { name: "visualize", type: "http", url: "http://127.0.0.1:4322/mcp", headers: { Authorization: "Bearer other" } },
+];
 const mcpConfig = {
-  "mcp_servers.tncode": { url: mcp.url, http_headers: { Authorization: "Bearer secret" }, tool_timeout_sec: 3900 },
+  "mcp_servers.tncode": { url: mcp[0].url, http_headers: { Authorization: "Bearer secret" }, tool_timeout_sec: 3900 },
+  "mcp_servers.visualize": { url: mcp[1].url, http_headers: { Authorization: "Bearer other" }, tool_timeout_sec: 3900 },
   web_search: "live",
 };
 

@@ -36,6 +36,50 @@ test("only a turn's whole reply offers a fork", () => {
   }
 });
 
+test("a turn's widgets show above its reply, after what the turn said along the way", () => {
+  const first = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const second = "7C9E6679-7425-40DE-944B-E07FC1F90AE7";
+  const widget = (id, turn, title) => ({ kind: "visualization", id, turn, widget: id === "w1" ? first : second, title });
+  const records = [
+    user("u1"), reply("p1", { isProgress: true }), widget("w1", "u1", "launch_states"),
+    reply("p2", { isProgress: true }), widget("w2", "u1", "error_state"), reply("r1"),
+    user("u2"), widget("w3", "u2", "pending"),
+    { kind: "visualization", id: "bad", turn: "u2", widget: "../x", title: "bad" },
+  ];
+  assert.deepEqual(agentHistory(records).map(({ id, text, widget: shown, canFork }) => [id, text, shown, canFork]), [
+    ["u1", "ask u1", undefined, false],
+    ["p1", "answer p1", undefined, false],
+    ["p2", "answer p2", undefined, false],
+    ["w1", "launch_states", { id: first.toUpperCase(), title: "launch_states" }, false],
+    ["w2", "error_state", { id: second, title: "error_state" }, false],
+    ["r1", "answer r1", undefined, true],
+    ["u2", "ask u2", undefined, false],
+    // A turn still running shows its widgets last, where its reply will come.
+    ["w3", "pending", { id: second, title: "pending" }, false],
+  ]);
+});
+
+test("a fork copies the HTML of the widgets in the history it copies", (t) => {
+  const { folder, save } = sessions(t);
+  const source = randomUUID();
+  const fork = randomUUID();
+  const kept = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+  const later = "7C9E6679-7425-40DE-944B-E07FC1F90AE7";
+  const records = [
+    user("u1"), { kind: "visualization", id: "w1", turn: "u1", widget: kept, title: "kept" }, reply("r1"),
+    user("u2"), { kind: "visualization", id: "w2", turn: "u2", widget: later, title: "later" }, reply("r2"),
+  ];
+  save(source, records);
+  mkdirSync(join(folder(source), "visualizations"));
+  writeFileSync(join(folder(source), "visualizations", kept + ".html"), "<p>kept</p>");
+  writeFileSync(join(folder(source), "visualizations", later + ".html"), "<p>later</p>");
+  mkdirSync(folder(fork));
+  writeFork({ records, point: { thread: source, message: "r1" }, thread: source, source: folder(source),
+    destination: folder(fork), agent: "codex" });
+  assert.equal(readFileSync(join(folder(fork), "visualizations", kept + ".html"), "utf8"), "<p>kept</p>");
+  assert.throws(() => readFileSync(join(folder(fork), "visualizations", later + ".html")));
+});
+
 test("a fork's reply names the thread that ran its turn and the agent's session that holds it", () => {
   const thread = randomUUID();
   const other = randomUUID();

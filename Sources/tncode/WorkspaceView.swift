@@ -4586,6 +4586,7 @@ struct WorkspaceView: View {
                 .allowsHitTesting(false)
         }
         .environment(\.chatVisualizationDirectory, WorkspaceFilesLocation(thread: thread, project: project)?.directory)
+        .environment(\.chatWidgetDirectory, model.historyDirectory(project: project.id, thread: thread.id))
         .environment(\.runChatCommand, chatCommandRunner)
         .accessibilityIdentifier("transcript")
     }
@@ -5229,9 +5230,16 @@ struct WorkspaceView: View {
         let message = row.message
         let isMatch = row.selection != nil
         VStack(alignment: .leading, spacing: 0) {
-            // T3 Code shows a `/compact` message as its compaction, and a turn's compactions
-            // after its message.
-            if !TranscriptCompactionRow.replacesMessage(message) {
+            if let widget = message.widget {
+                // A widget the agent showed with show_widget, as Claude Desktop shows it in the conversation.
+                ChatWidgetPreview(widget: widget)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("transcript-message-\(message.id)")
+            } else if !TranscriptCompactionRow.replacesMessage(message) {
+                // T3 Code shows a `/compact` message as its compaction, and a turn's compactions
+                // after its message.
                 messageRow(message.text, role: message.role, attachments: message.attachments ?? [],
                            attachmentOwner: .sent(thread: row.threadID, message: message.id),
                            selection: row.selection,

@@ -50,6 +50,7 @@ struct SideChatPane: View {
                     .padding(.bottom, 12)
             }
             .environment(\.chatVisualizationDirectory, model.workingDirectory)
+            .environment(\.chatWidgetDirectory, model.sideChatHistoryDirectory(scope))
             composer
         }
         .accessibilityElement(children: .contain)
@@ -246,14 +247,22 @@ private struct PanelMessageRow: View, Equatable {
 
     var body: some View {
         let message = inputs.message
-        PanelMessageBody(source: message.text, role: message.role, attachments: message.attachments ?? [],
-                         palette: T3Palette(inputs.colorScheme, inputs.themes), typography: inputs.typography)
-            .environment(\.transcriptSelectionRow, .init(owner: selection, index: inputs.index))
-            .modifier(TranscriptProgressDisclosure(id: message.isProgress == true ? message.id : nil,
-                                                   expanded: expandedProgress))
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("\(inputs.identifier)-message-\(message.id)")
-            .padding(.bottom, 16)
+        Group {
+            if let widget = message.widget {
+                ChatWidgetPreview(widget: widget)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+            } else {
+                PanelMessageBody(source: message.text, role: message.role, attachments: message.attachments ?? [],
+                                 palette: T3Palette(inputs.colorScheme, inputs.themes), typography: inputs.typography)
+                    .environment(\.transcriptSelectionRow, .init(owner: selection, index: inputs.index))
+                    .modifier(TranscriptProgressDisclosure(id: message.isProgress == true ? message.id : nil,
+                                                           expanded: expandedProgress))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("\(inputs.identifier)-message-\(message.id)")
+        .padding(.bottom, 16)
     }
 }
 

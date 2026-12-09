@@ -10,8 +10,14 @@ import { copilotContextUsage, open, permissionDisposition, readLimits, signInMes
 import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
-const mcp = { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } };
-const mcpEntry = { type: "http", name: "tncode", url: mcp.url, headers: [{ name: "Authorization", value: "Bearer secret" }] };
+const mcp = [
+  { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } },
+  { name: "visualize", type: "http", url: "http://127.0.0.1:4101/mcp", headers: { Authorization: "Bearer other" } },
+];
+const mcpEntries = [
+  { type: "http", name: "tncode", url: mcp[0].url, headers: [{ name: "Authorization", value: "Bearer secret" }] },
+  { type: "http", name: "visualize", url: mcp[1].url, headers: [{ name: "Authorization", value: "Bearer other" }] },
+];
 
 // A fake `copilot` in a fresh folder: findAgent runs only an executable outside the project and any repository.
 function fakeCopilot(t, env = {}) {
@@ -105,7 +111,7 @@ test("a new thread starts a Copilot session with tncode's MCP server, its model 
   for (const name of ["assistant.message_delta", "session.compaction_complete", "tool.execution_start"]) {
     assert.ok(events.includes(name), name);
   }
-  assert.deepEqual(fake.params("session/new"), [{ cwd: fake.cwd, mcpServers: [mcpEntry] }]);
+  assert.deepEqual(fake.params("session/new"), [{ cwd: fake.cwd, mcpServers: mcpEntries }]);
   // The model first, then the effort it lists; Copilot's own mode stays as it is.
   assert.deepEqual(fake.params("session/set_config_option"), [
     { sessionId: "fake-session-1", configId: "model", value: "gpt-5.3-codex" },
@@ -152,7 +158,7 @@ test("an existing thread loads its Copilot session without its replay, and a fai
   const fake = fakeCopilot(t);
   const { seen, host } = fakeHost();
   const agent = await openCopilot(t, fake, { session: "saved-1", host });
-  assert.deepEqual(fake.params("session/load"), [{ sessionId: "saved-1", cwd: fake.cwd, mcpServers: [mcpEntry] }]);
+  assert.deepEqual(fake.params("session/load"), [{ sessionId: "saved-1", cwd: fake.cwd, mcpServers: mcpEntries }]);
   assert.deepEqual(fake.params("session/new"), []);
   assert.deepEqual(seen.saved, []);
   assert.deepEqual(fake.params("session/set_config_option")[0], { sessionId: "saved-1", configId: "model", value: "gpt-5.3-codex" });

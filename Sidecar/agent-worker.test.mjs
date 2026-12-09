@@ -907,6 +907,36 @@ function forkFixture(t, model) {
   };
 }
 
+test("a widget from show_widget shows above its turn's reply, reopens, and goes along with a fork", async (t) => {
+  const { open, folder } = forkFixture(t, "gpt-forks");
+  const sourceID = randomUUID().toUpperCase();
+  const source = await open(sourceID);
+  const { messages } = await source.send("widget");
+  // Claude Desktop's widget shows as soon as the agent shows it, then above the turn's reply.
+  const live = source.worker.events.filter((event) => event.type === "history").at(-1).messages;
+  assert.deepEqual(live.map(({ role, widget }) => [role, widget?.title]), [["user", undefined], ["assistant", "launch_states"]]);
+  assert.deepEqual(messages.map(({ role, text, isProgress, canFork }) => [role, text.split(" ")[0], isProgress, canFork]), [
+    ["user", "widget", undefined, false], ["assistant", "Drawing", true, false],
+    ["assistant", "launch_states", undefined, false], ["assistant", "guide=true", undefined, true],
+  ]);
+  const { widget } = messages[2];
+  assert.match(widget.id, /^[0-9A-F-]{36}$/);
+  assert.deepEqual(JSON.parse(messages[3].text.split("shown=")[1]), {
+    status: "shown", widget: widget.id, title: "launch_states",
+    note: "Shown to the user inline in this conversation, above your reply. Don't describe or repeat it; reply with " +
+      "only what it doesn't already say.",
+  });
+  const html = (threadID) => readFileSync(join(folder(threadID), "visualizations", `${widget.id}.html`), "utf8");
+  assert.equal(html(sourceID), "<p>Preparing</p>");
+
+  const forkID = randomUUID().toUpperCase();
+  assert.deepEqual(await source.fork(messages[3].id, forkID), { type: "forked", threadID: forkID });
+  assert.equal(html(forkID), "<p>Preparing</p>");
+  source.worker.close();
+  await source.worker.exited;
+  assert.deepEqual((await open(sourceID)).ready.messages, messages);
+});
+
 test("a fork starts with the thread's history through a reply, and its first turn continues in a copy of the agent's session", async (t) => {
   const { open, thread, records } = forkFixture(t, "gpt-forks");
   const sourceID = randomUUID().toUpperCase();

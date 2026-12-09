@@ -1413,10 +1413,7 @@ final class WorkspaceStore {
 
     func sideChatHistory(_ scope: SideChatScope) throws -> URL {
         let root = root.resolvingSymlinksInPath().standardizedFileURL
-        let folder = Self.historyComponents(project: scope.projectID, conversation: scope.parentID)
-            .reduce(root) { $0.appendingPathComponent($1, isDirectory: true) }
-            .appendingPathComponent("side-chats", isDirectory: true)
-            .appendingPathComponent(scope.id.uuidString, isDirectory: true)
+        let folder = Self.sideChatComponents(scope).reduce(root) { $0.appendingPathComponent($1, isDirectory: true) }
         guard folder.resolvingSymlinksInPath().path == folder.path else {
             throw WorkspaceError("The side chat history must be inside this workspace.")
         }
@@ -1500,6 +1497,15 @@ final class WorkspaceStore {
 
     static func historyComponents(project: UUID, conversation: UUID) -> [String] {
         ["sessions", project.uuidString, conversation.uuidString]
+    }
+
+    static func sideChatComponents(_ scope: SideChatScope) -> [String] {
+        historyComponents(project: scope.projectID, conversation: scope.parentID) + ["side-chats", scope.id.uuidString]
+    }
+
+    /// A side chat's history folder as `sideChatHistory` finds it, without checking the folder on disk.
+    func sideChatFolder(_ scope: SideChatScope) -> URL {
+        Self.sideChatComponents(scope).reduce(root) { $0.appendingPathComponent($1, isDirectory: true) }
     }
 
     func makeScratchProject(for thread: Conversation) throws -> Project {

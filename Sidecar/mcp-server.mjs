@@ -17,10 +17,11 @@ const path = "/mcp";
 const errorCodes = { parse: -32700, invalidRequest: -32600, methodNotFound: -32601, invalidParams: -32602 };
 
 /**
- * Starts the server. Each tool is `{ name, title, description, inputSchema, annotations?, call(args, { signal }) }`,
- * where `call` returns an MCP CallToolResult. Returns the entry agents connect with and `close()`.
+ * Starts the server, which introduces itself as `name`. Each tool is
+ * `{ name, title, description, inputSchema, annotations?, call(args, { signal }) }`, where `call` returns an MCP
+ * CallToolResult. Returns the entry agents connect with and `close()`.
  */
-export async function startMcpServer({ tools, version = "1.0.0" }) {
+export async function startMcpServer({ tools, name = mcpServerName, version = "1.0.0" }) {
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const token = randomBytes(32).toString("base64url");
   const expected = Buffer.from(`Bearer ${token}`);
@@ -75,7 +76,7 @@ export async function startMcpServer({ tools, version = "1.0.0" }) {
         return reply(response, 200, rpcResult(id, {
           protocolVersion: protocolVersions.includes(requested) ? requested : protocolVersions[0],
           capabilities: { tools: {} },
-          serverInfo: { name: mcpServerName, version },
+          serverInfo: { name, version },
         }));
       }
       case "ping":
@@ -139,8 +140,8 @@ export async function startMcpServer({ tools, version = "1.0.0" }) {
   const url = `http://127.0.0.1:${server.address().port}${path}`;
 
   return {
-    /** The entry an agent's MCP settings take, under `mcpServerName`. */
-    config: { type: "http", url, headers: { Authorization: `Bearer ${token}` } },
+    /** The entry an agent's MCP settings take, under the server's name. */
+    config: { name, type: "http", url, headers: { Authorization: `Bearer ${token}` } },
     close() {
       for (const controller of running.values()) controller.abort();
       server.closeAllConnections();

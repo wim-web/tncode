@@ -10,6 +10,7 @@ struct TranscriptHostedEnvironment {
         let themes: T3ThemeChoice
         let typography: T3Typography
         let visualizationDirectory: String?
+        let widgetDirectory: URL?
     }
 
     let key: Key
@@ -28,7 +29,8 @@ struct TranscriptHostedEnvironment {
             colorScheme: environment.colorScheme,
             themes: environment.t3Themes,
             typography: environment.t3Typography,
-            visualizationDirectory: environment.chatVisualizationDirectory
+            visualizationDirectory: environment.chatVisualizationDirectory,
+            widgetDirectory: environment.chatWidgetDirectory
         )
         runChatCommand = environment.runChatCommand
         openWorkspaceFile = environment.openWorkspaceFile
@@ -61,6 +63,7 @@ private struct HostedCellView<Content: View>: View {
         .environment(\.t3Themes, environment.key.themes)
         .t3Typography(environment.key.typography)
         .environment(\.chatVisualizationDirectory, environment.key.visualizationDirectory)
+        .environment(\.chatWidgetDirectory, environment.key.widgetDirectory)
         .environment(\.runChatCommand, environment.runChatCommand)
         .environment(\.openWorkspaceFile, environment.openWorkspaceFile)
         .environment(\.openURL, environment.openURL)

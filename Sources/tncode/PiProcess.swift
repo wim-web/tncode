@@ -22,6 +22,19 @@ struct ChatMessage: Codable, Equatable, Identifiable {
     var handoffs: [TranscriptHandoff]? = nil
     /// The compactions the agent finished in this message's turn (agent-transcript.mjs).
     var compactions: [TranscriptCompaction]? = nil
+    /// A widget the agent showed with show_widget (visualize-tools.mjs): the row shows it in place of `text`, which
+    /// holds its title.
+    var widget: ChatWidget? = nil
+
+    /// What the turn said, as opposed to a widget it showed along the way.
+    var isReply: Bool { role == .assistant && isProgress != true && widget == nil }
+}
+
+/// A widget from the `visualize` MCP server's show_widget, which every agent reaches (visualize-tools.mjs). Its HTML
+/// stays in the thread's history folder, under `visualizations/<id>.html`.
+struct ChatWidget: Codable, Equatable, Hashable {
+    let id: UUID
+    let title: String
 }
 
 /// A command in the composer's `/` and `$` menus: Pi RPC's get_commands with /compact first, or the skills of
