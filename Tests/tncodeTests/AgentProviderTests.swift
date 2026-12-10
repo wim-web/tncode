@@ -432,7 +432,7 @@ final class AgentProviderTests: XCTestCase {
         model.refreshProviderLimits(automatic: true)
         XCTAssertEqual(fixture.started.count, 1)
         XCTAssertTrue(model.limitsProviders.isEmpty)
-        clock = clock.addingTimeInterval(ProviderLimitsStore.pollInterval)
+        clock = clock.addingTimeInterval(ProviderLimitsStore.agentRecheckInterval)
         model.refreshProviderLimits(automatic: true)
         XCTAssertEqual(fixture.started.count, 2)
         let status = #"{"type":"agentStatus","provider":"codex","installed":true,"auth":"authenticated","supportsLimits":true,"models":[]}"#

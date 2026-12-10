@@ -972,6 +972,7 @@ struct WorkspaceView: View {
             if utilityPage == nil, model.startupFailure == nil {
                 SidebarLimitsRow(store: model.providerLimits, stored: $sidebarLimits, running: model.phase.isRunning,
                                  refresh: { model.refreshProviderLimits(automatic: true) },
+                                 poll: { model.pollProviderLimits() },
                                  openUsage: {
                                      UsageSettingsView.showLimitsNext()
                                      model.openSettings(.usage)

@@ -195,8 +195,21 @@ extension Provider {
 @MainActor
 final class ProviderLimitsStore: ObservableObject {
     typealias Helper = PiJSONProcess<ProviderLimitsEvent>
-    static let automaticInterval: TimeInterval = 60
-    static let pollInterval: TimeInterval = 300
+    /// A view or a finished reply reuses a reading this recent.
+    static let automaticInterval: TimeInterval = 120
+    /// The sidebar polls as the Claude app's menu bar does: every 15 minutes, or every 5 after activity in the last 30.
+    static let idlePollInterval: TimeInterval = 15 * 60
+    static let activePollInterval: TimeInterval = 5 * 60
+    static let activityWindow: TimeInterval = 30 * 60
+    /// How often the sidebar asks whether a poll is due. The poll itself goes out only once its interval has passed.
+    static let pollTick: Duration = .seconds(60)
+    /// How long a native agent's status stands before a limits refresh checks it again.
+    static let agentRecheckInterval: TimeInterval = 5 * 60
+
+    static func pollInterval(lastActivity: Date?, now: Date) -> TimeInterval {
+        guard let lastActivity, now.timeIntervalSince(lastActivity) < activityWindow else { return idlePollInterval }
+        return activePollInterval
+    }
 
     @Published private(set) var limits: [Provider: ProviderLimits] = [:]
     @Published private var helpers: [Source: Helper] = [:]
@@ -238,7 +251,9 @@ final class ProviderLimitsStore: ObservableObject {
         self.now = now
     }
 
-    func refresh(_ piProviders: [Provider], agents: [AgentProbeRequest.Agent] = [], automatic: Bool) {
+    /// An automatic refresh reuses each source's reading from within `reuseWithin`; a manual one reads again.
+    func refresh(_ piProviders: [Provider], agents: [AgentProbeRequest.Agent] = [], automatic: Bool,
+                 reuseWithin: TimeInterval = ProviderLimitsStore.automaticInterval) {
         let pi = Provider.legacyPiInstances.filter { $0.limitsSource != nil && piProviders.contains($0) }
         let previous = requested
         requested = [.pi: .pi(pi)]
@@ -250,7 +265,7 @@ final class ProviderLimitsStore: ObservableObject {
             lastChecks[source] = nil
         }
         for (source, accounts) in requested where helpers[source] == nil {
-            if automatic, let checked = lastChecks[source], now().timeIntervalSince(checked) < Self.automaticInterval {
+            if automatic, let checked = lastChecks[source], now().timeIntervalSince(checked) < reuseWithin {
                 continue
             }
             read(accounts, from: source)

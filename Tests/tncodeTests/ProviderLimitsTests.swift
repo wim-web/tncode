@@ -133,6 +133,68 @@ final class ProviderLimitsTests: XCTestCase {
         XCTAssertEqual(store.limits[.piCopilot]?.windows, [])
     }
 
+    func testPollIntervalFollowsTheClaudeAppMenuBar() {
+        XCTAssertEqual(ProviderLimitsStore.automaticInterval, 120)
+        XCTAssertEqual(ProviderLimitsStore.pollInterval(lastActivity: nil, now: now), 15 * 60)
+        XCTAssertEqual(ProviderLimitsStore.pollInterval(lastActivity: now.addingTimeInterval(-29 * 60), now: now), 5 * 60)
+        XCTAssertEqual(ProviderLimitsStore.pollInterval(lastActivity: now.addingTimeInterval(-30 * 60), now: now), 15 * 60)
+    }
+
+    func testSidebarPollReadsEveryFiveMinutesAfterAPromptAndOtherwiseEveryFifteen() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "provider-limits-poll-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pi = root.appending(path: "pi")
+        try FileManager.default.createDirectory(at: pi, withIntermediateDirectories: true)
+        try Data(#"{"anthropic":{"type":"oauth","access":"a","refresh":"r","expires":1}}"#.utf8)
+            .write(to: pi.appending(path: "auth.json"))
+        let older = Conversation(id: UUID(), title: "Older", lastActiveAt: now.addingTimeInterval(-3600))
+        let prompted = Conversation(id: UUID(), title: "Prompted", lastActiveAt: now)
+        let project = Project(id: UUID(), path: root.path, title: "Fixture",
+                              conversations: [older, prompted], selectedConversation: older.id)
+        try WorkspaceStore(root: root).save(Workspace(projects: [project], selectedProject: project.id, welcomeCompleted: true))
+        var clock = now
+        var started = 0
+        let store = ProviderLimitsStore(loginDirectory: pi, now: { clock },
+                                        makeAgentHelper: { throw WorkspaceError("No agents in this test.") },
+                                        makeHelper: { directory in
+            started += 1
+            return try Self.helper(replying: #"{"type":"done"}"#, in: directory)
+        })
+        let model = WorkspaceModel(root: root, keychainService: "dev.tncode.provider-limits-test", now: { clock },
+                                   piAgentDirectory: pi, credentialExists: { _ in false }, readCredential: { _ in nil },
+                                   makeProcess: { _, _ in throw WorkspaceError("No Pi helper in this test.") },
+                                   makeAgentProcess: { _, _ in throw WorkspaceError("No agents in this test.") },
+                                   providerLimits: store)
+        defer { _ = model.terminate() }
+        XCTAssertEqual(model.limitsProviders, [.piAnthropic])
+        XCTAssertEqual(model.limitsActivity, now, "The latest prompt in any thread")
+
+        model.pollProviderLimits()
+        try await until("the first reading") { !store.refreshing }
+        XCTAssertEqual(started, 1)
+
+        clock = now.addingTimeInterval(4 * 60)
+        model.pollProviderLimits()
+        XCTAssertFalse(store.refreshing, "A reading newer than 5 minutes is reused")
+        clock = now.addingTimeInterval(5 * 60)
+        model.pollProviderLimits()
+        XCTAssertTrue(store.refreshing, "A prompt in the last 30 minutes polls every 5")
+        try await until("the second reading") { !store.refreshing }
+        XCTAssertEqual(started, 2)
+
+        clock = now.addingTimeInterval(31 * 60)
+        model.pollProviderLimits()
+        XCTAssertTrue(store.refreshing, "Without activity, a reading 26 minutes old is read again")
+        try await until("the third reading") { !store.refreshing }
+        clock = now.addingTimeInterval(45 * 60)
+        model.pollProviderLimits()
+        XCTAssertFalse(store.refreshing, "Without activity, a reading newer than 15 minutes is reused")
+        model.refreshProviderLimits(automatic: true)
+        XCTAssertTrue(store.refreshing, "A finished reply still reads a reading older than 2 minutes")
+        try await until("the fourth reading") { !store.refreshing }
+        XCTAssertEqual(started, 4)
+    }
+
     func testLimitsProvidersAreSignedInAndTurnedOn() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "provider-limits-model-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -293,8 +355,8 @@ final class ProviderLimitsTests: XCTestCase {
             }
             // The sidebar's limits row above the footer buttons, then the details it opens.
             let sidebar = VStack(alignment: .leading, spacing: 0) {
-                SidebarLimitsRow(store: filled, stored: .constant(""), running: false, refresh: {}, openUsage: {},
-                                 chooseLimits: {})
+                SidebarLimitsRow(store: filled, stored: .constant(""), running: false, refresh: {}, poll: {},
+                                 openUsage: {}, chooseLimits: {})
                 HStack(spacing: 4) {
                     ForEach([LucideGlyph.settings, .gitPullRequestArrow, .circleDot, .chartNoAxesColumn], id: \.self) { glyph in
                         LucideIcon(glyph).foregroundStyle(palette.sidebarIcon).frame(width: 32, height: 32)

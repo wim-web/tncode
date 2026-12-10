@@ -1072,14 +1072,27 @@ final class WorkspaceModel: ObservableObject {
 
     var limitsProviders: [Provider] { workspace.agentProviders.filter(hasAgentLimits) + piLimitsProviders }
 
-    func refreshProviderLimits(automatic: Bool) {
+    func refreshProviderLimits(automatic: Bool, reuseWithin: TimeInterval = ProviderLimitsStore.automaticInterval) {
         if !automatic {
             checkAgents()
-        } else if let lastAgentCheckAt, now().timeIntervalSince(lastAgentCheckAt) >= ProviderLimitsStore.pollInterval {
+        } else if let lastAgentCheckAt,
+                  now().timeIntervalSince(lastAgentCheckAt) >= ProviderLimitsStore.agentRecheckInterval {
             checkAgents(onlyMissingLimits: true)
         }
         let agents = workspace.agentProviders.filter(hasAgentLimits).map(agentProbe)
-        providerLimits.refresh(piLimitsProviders, agents: agents, automatic: automatic)
+        providerLimits.refresh(piLimitsProviders, agents: agents, automatic: automatic, reuseWithin: reuseWithin)
+    }
+
+    /// The sidebar's poll: a reading older than the poll interval, which follows the latest activity, is read again.
+    func pollProviderLimits() {
+        refreshProviderLimits(automatic: true,
+                              reuseWithin: ProviderLimitsStore.pollInterval(lastActivity: limitsActivity, now: now()))
+    }
+
+    /// Now while a reply runs in any thread, otherwise the latest prompt sent in any thread.
+    var limitsActivity: Date? {
+        if phase.isRunning || backgroundTurns.values.contains(.working) { return now() }
+        return workspace.projects.flatMap(\.conversations).compactMap(\.lastActiveAt).max()
     }
 
     private func refreshLimitsIfRequested() {
