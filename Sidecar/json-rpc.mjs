@@ -65,7 +65,7 @@ export class JsonRpcProcess {
 
   get stopped() { return this.#stopped; }
 
-  call(method, params, { signal, timeoutMs } = {}) {
+  call(method, params, { signal, timeoutMs, onResult } = {}) {
     if (this.#stopped) return Promise.reject(this.#stopped);
     const { label } = this.#options;
     if (signal?.aborted) return Promise.reject(new AgentError("cancelled", `The ${label} request was cancelled.`));
@@ -76,7 +76,7 @@ export class JsonRpcProcess {
         this.#settle(id, new AgentError("timeout", `${label} did not answer ${method} in time.`)), timeoutMs);
       signal?.addEventListener("abort", abort, { once: true });
       this.#pending.set(id, {
-        resolve, reject,
+        resolve, reject, onResult,
         cleanup() {
           clearTimeout(timer);
           signal?.removeEventListener("abort", abort);
@@ -95,8 +95,14 @@ export class JsonRpcProcess {
     if (!pending) return;
     this.#pending.delete(id);
     pending.cleanup();
-    if (error) pending.reject(error);
-    else pending.resolve(result);
+    if (error) return pending.reject(error);
+    try {
+      // A response and the notifications that follow it may arrive in the same stdout chunk.
+      pending.onResult?.(result);
+      pending.resolve(result);
+    } catch (error) {
+      pending.reject(error);
+    }
   }
 
   async #write(message) {

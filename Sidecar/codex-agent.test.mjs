@@ -542,6 +542,23 @@ test("steering adds input to the running turn, and is refused once the turn ends
   assert.equal(await agent.steer({ text: "late" }), false);
 });
 
+test("a message still streaming when the steer lands keeps the rest of its text", async (t) => {
+  const { agent } = await session(t, fixture(t));
+  const beforeSteer = [];
+  let steered;
+  const result = await agent.turn({
+    text: "steer",
+    onText: (text) => {
+      if (text === "working") steered = agent.steer({
+        text: "follow-up", onAccepted: (prefix) => { beforeSteer.push(prefix); return true; },
+      });
+    },
+  });
+  assert.equal(await steered, true);
+  assert.deepEqual(beforeSteer, ["working"]);
+  assert.equal(result.text, " + follow-up");
+});
+
 test("a failed turn reports Codex's error with the reply so far", async (t) => {
   const f = fixture(t);
   const { agent } = await session(t, f);

@@ -83,7 +83,10 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //                       says that turn is still the session's last, and `next` is the cursor of the turn after it
 //                       when tncode's history has it. False, or a rejection, when the agent cannot cut the session
 //                       there; the thread then starts a new session, which the worker gives the thread's history
-//   steer?({ text, images, mentions }) → Promise<boolean>   adds input to the running turn; false when the agent refused it
+//   steer?({ text, images, mentions, onAccepted }) → Promise<boolean>   adds input to the running turn; false when
+//                       the agent refused it. Codex calls onAccepted(precedingText) at its acknowledgement, before
+//                       streaming the rest of the turn. A true callback result means the worker recorded the steer.
+//                       Other agents only return whether they accepted the input.
 //   compacts?(text) → boolean   whether the message is the agent's own compaction command, whose turn only compacts:
 //                       the turn reads as compacting, takes no steer, and Skip compaction stops it
 //   stopSubagent?(nativeId) → Promise<boolean>   stops one of the agent's own subagents, where the agent can
@@ -115,7 +118,7 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 const loadPi = () => import("@earendil-works/pi-coding-agent");
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-const { emit, close: closeOutput, setResponseStreaming } = createWorkerOutput(write, { keepsReplyAcrossHistory: true });
+const { emit, close: closeOutput, setResponseStreaming, resetReply } = createWorkerOutput(write, { keepsReplyAcrossHistory: true });
 const contextReporter = createContextUsageReporter(emit);
 // Agents sign in on their own; nothing of the app's needs removing from what they say.
 const redact = (text) => text;
@@ -596,11 +599,10 @@ async function prompt(command) {
   // The scheduled task that sent the message stays on it, for the transcript's Open automation link.
   const automationTaskID = validID(command.automationTaskID) ? command.automationTaskID : undefined;
   const controller = new AbortController();
-  const run = { id: turnID, mode: "waiting", cancelled: false, controller };
+  const run = { id: turnID, mode: "waiting", cancelled: false, controller, reply: "" };
   active = run;
   setResponseStreaming(command.responseStreaming);
   let error;
-  let reply = "";
   try {
     let prepared;
     try {
@@ -721,14 +723,14 @@ async function prompt(command) {
       signal: controller.signal,
       onText: (value) => {
         if (active !== run || typeof value !== "string") return;
-        reply = value;
+        run.reply = value;
         emit({ type: "partial", text: value });
       },
       onActivity: (label) => {
         if (active === run && typeof label === "string" && label) emit({ type: "activity", text: label });
       },
     });
-    if (typeof result?.text === "string") reply = result.text;
+    if (typeof result?.text === "string") run.reply = result.text;
     if (typeof result?.cursor === "string" && result.cursor) run.cursor = result.cursor;
     if (typeof result?.progress === "string" && result.progress.trim()) {
       transcript.append({ role: "assistant", text: result.progress, isProgress: true });
@@ -738,6 +740,7 @@ async function prompt(command) {
     if (!run.cancelled) error = turnError?.message || "The agent could not complete the request.";
   } finally {
     setInputMode("waiting");
+    const reply = run.reply;
     if (reply.trim()) {
       transcript.append({
         role: "assistant", text: reply, incompleteReply: run.cancelled || error ? "interrupted" : undefined,
@@ -784,10 +787,22 @@ function steer({ turnID, queuedID, text, attachments }) {
   try { prepared = prepareInput(text, attachments); }
   catch (error) { return reject(error.message); }
   const mentions = { from: 0, to: text.length };
-  void agent.steer({ text: prepared.prompt, images: prepared.images, mentions }).then((accepted) => {
-    if (!accepted || active !== run || run.cancelled) return reject();
+  let recorded = false;
+  const record = (precedingText) => {
+    if (active !== run || run.cancelled) return false;
+    if (typeof precedingText === "string") {
+      if (precedingText.trim()) transcript.append({ role: "assistant", text: precedingText, isProgress: true });
+      run.reply = "";
+      resetReply();
+    }
     transcript.append({ role: "user", text, queuedID, attachments: prepared.attachments });
     emit({ type: "history", messages: transcript.history() });
+    recorded = true;
+    return true;
+  };
+  void agent.steer({ text: prepared.prompt, images: prepared.images, mentions, onAccepted: record }).then((accepted) => {
+    if (recorded) return;
+    if (!accepted || !record()) reject();
   }, (error) => reject(error?.message));
 }
 

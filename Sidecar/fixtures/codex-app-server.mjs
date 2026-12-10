@@ -205,6 +205,18 @@ async function playTurn(threadId, turnId, prompt, cwd) {
       notify("item/agentMessage/delta", { ...at, itemId: "m1", delta: ` + ${steered.input[0].text}` });
       return complete();
     }
+    case "steer-between-updates": {
+      say("before", "First update", "commentary");
+      await waitFor("turn/steer");
+      say("after", "Second update", "commentary");
+      notify("item/started", { ...at, item: { type: "commandExecution", id: "cmd", command: "ls", cwd } });
+      say("answer", "Final reply", "final_answer");
+      return notify("turn/completed", { threadId, turn: { id: turnId, status: "completed", items: [
+        { id: "before", type: "agentMessage", text: "First update", phase: "commentary" },
+        { id: "after", type: "agentMessage", text: "Second update", phase: "commentary" },
+        { id: "answer", type: "agentMessage", text: "Final reply", phase: "final_answer" },
+      ] } });
+    }
     case "fail":
       notify("error", { ...at, willRetry: true, error: { message: "Reconnecting... 1/5" } });
       notify("error", { ...at, willRetry: false, error: { message: "stream disconnected" } });
