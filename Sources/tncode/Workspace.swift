@@ -179,8 +179,7 @@ struct ModelSettings: Codable, Equatable {
             case .low: "Low"
             case .medium: "Medium"
             case .high: "High"
-            case .xhigh: "Extra high"
-            case .max: "Maximum"
+            case .xhigh, .max: rawValue
             case .ultra: "Ultra"
             }
         }
