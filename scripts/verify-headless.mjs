@@ -107,6 +107,7 @@ async function verify() {
     "WorkspacePerformanceTests/testMeasureWorkspaceUpdates", // scripts/measure-workspace-performance.mjs
     "SettingsPerformanceTests/testMeasureSettingsScroll", // scripts/measure-settings-performance.mjs
     "TranscriptRowCostTests/testMeasureRowCosts", // TNCODE_DESIGN_SNAPSHOTS
+    "SettingsPixelAlignmentTests/testOpeningSettingsLeavesScrollViewsAndTheFocusedFieldOnWholePixels", // TNCODE_DESIGN_SNAPSHOTS
     "EnvironmentIdentificationTests/testRenderStageArtworkSnapshots", // TNCODE_STAGE_SNAPSHOTS
   ]);
 

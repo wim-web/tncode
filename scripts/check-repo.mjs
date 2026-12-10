@@ -392,6 +392,31 @@ function checkLazyRowTextSelection(root, errors) {
   }
 }
 
+// A view that scales in or out goes through `t3ScaleTransition`. SwiftUI scales the AppKit views inside too, and a
+// scroll view or a focused field laid out under the scale stays a fraction of a point off when it ends: a 1x
+// display then draws their text blurred. `t3ScaleTransition` moves them back onto whole pixels.
+function checkScaleTransitions(root, errors) {
+  const dir = join(root, "Sources/tncode");
+  if (!existsSync(dir)) return;
+  const allowed = new Set(["ScaleTransition.swift"]);
+  const files = readdirSync(dir).filter(name => name.endsWith(".swift") && !allowed.has(name)).sort();
+  const scaleTransitionRe =
+    /(?:\.transition\(|\.combined\(\s*with\s*:|\b(?:insertion|removal)\s*:)\s*(?:AnyTransition)?\.scale\b|\.scale\s*\(\s*scale\s*:/g;
+
+  for (const file of files) {
+    const fullPath = join(dir, file);
+    const relPath = relative(root, fullPath);
+    const cleaned = stripSwiftCommentsAndStrings(readFileSync(fullPath, "utf8"));
+    for (const match of cleaned.matchAll(scaleTransitionRe)) {
+      const line = lineAt(cleaned, match.index);
+      errors.push(
+        `${relPath}:${line}: a raw \`.scale\` transition leaves scroll views and focused fields a fraction of a ` +
+        `point off, blurred on a 1x display; use \`t3ScaleTransition\` (Sources/tncode/ScaleTransition.swift).`
+      );
+    }
+  }
+}
+
 function parseStringsFile(source) {
   const entries = [];
   let i = 0;
@@ -702,6 +727,7 @@ export function checkRepo(root = resolve(import.meta.dirname, "..")) {
   checkKeyMonitors(root, errors);
   checkFonts(root, errors);
   checkLazyRowTextSelection(root, errors);
+  checkScaleTransitions(root, errors);
   checkLocalization(root, errors);
   return errors;
 }
