@@ -121,7 +121,8 @@ const contextReporter = createContextUsageReporter(emit);
 const redact = (text) => text;
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
 const maxAttachments = 100;
-const maxAttachmentBytes = 4 * 1024 * 1024;
+// The app shrinks images under Pi's default resize budget, strictly below 4.5 MiB of base64. Text has its own limit.
+const maxAttachmentBase64 = 4.5 * 1024 * 1024;
 const maxTotalAttachmentBytes = 20 * 1024 * 1024;
 const maxTextAttachmentBytes = 64 * 1024;
 
@@ -193,7 +194,7 @@ function prepareInput(text, attachments = []) {
     const { id, name, payload } = attachment ?? {};
     const { mimeType, data } = payload ?? {};
     if (!validID(id) || ids.has(id) || typeof name !== "string" || !name ||
-        typeof data !== "string" || data.length > 4 * Math.ceil(maxAttachmentBytes / 3)) {
+        typeof data !== "string" || data.length >= maxAttachmentBase64) {
       throw new Error("Attach the unavailable files again or remove them to send.");
     }
     const decoded = Buffer.from(data, "base64");

@@ -60,7 +60,7 @@ const server = createServer(async (request, response) => {
       assert.ok(Buffer.byteLength(largeText) >= 32 * 1024);
       assert.equal(text, `Large paste ${run}\n\nAttached text file "pasted-text.txt":\n${largeText}`);
       const png = readFileSync(join(root, `normalized-${run}.png`));
-      assert.ok(png.length <= 4 * 1024 * 1024);
+      assert.ok(png.toString("base64").length < 4.5 * 1024 * 1024);
       assert.deepEqual(urls, [`data:image/png;base64,${png.toString("base64")}`]);
     }
     response.writeHead(200, { "Content-Type": "text/event-stream" });

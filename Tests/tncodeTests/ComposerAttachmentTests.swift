@@ -40,13 +40,56 @@ final class ComposerAttachmentTests: XCTestCase {
 
         // Kept as it is: under the per-image budget and 2000pt, so each copy adds exactly its own bytes.
         let image = try makeAttachmentImage(width: 900, height: 900, type: .png, noisy: true)
-        XCTAssertLessThan(image.count, ComposerAttachment.maxFileBytes)
+        XCTAssertLessThan(image.count, ComposerAttachment.maxImageBytes)
         let fit = ComposerAttachment.maxTotalBytes / image.count
         XCTAssertGreaterThan(fit, 4)
         XCTAssertTrue(model.attach(Array(repeating: .image(image, .png), count: fit + 1), to: target))
         XCTAssertEqual(model.composerAttachments.count, fit)
         XCTAssertEqual(model.composerAttachments.last?.payload?.data, image)
         XCTAssertEqual(model.error, String(localized: "Attachments must total 20 MB or less."))
+    }
+
+    func testFilesAreRefusedForTheirKindWithoutALimitForEveryFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func refusal(_ load: () throws -> ComposerAttachment.Payload) -> String? {
+            do { _ = try load(); return nil } catch { return error.localizedDescription }
+        }
+        let longText = String(localized: "Text files must be 64 KB or smaller.")
+        let notText = String(localized: "Choose a PNG, JPEG, or UTF-8 text file.")
+
+        // Several megabytes of text are refused for being text over 64 KB, also when the 64 KB cut splits a character.
+        let log = Data(String(repeating: "log line\n", count: 600_000).utf8)
+        XCTAssertGreaterThan(log.count, 5 * 1024 * 1024)
+        XCTAssertEqual(refusal { try ComposerAttachment.payload(for: log) }, longText)
+        XCTAssertNotEqual(ComposerAttachment.maxTextBytes % 3, 0)
+        XCTAssertEqual(refusal { try ComposerAttachment.payload(for: Data(String(repeating: "あ", count: 30_000).utf8)) },
+                       longText)
+        var binary = Data(repeating: 0x41, count: 5 * 1024 * 1024)
+        binary[10] = 0
+        XCTAssertEqual(refusal { try ComposerAttachment.payload(for: binary) }, notText)
+
+        // Files too large to read are judged by their extension.
+        for (name, message) in [("server.log", longText), ("manual.pdf", notText),
+                                ("photo.png", String(localized: "Image sources must be 50 MB or smaller."))] {
+            let url = root.appendingPathComponent(name)
+            XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+            let file = try FileHandle(forWritingTo: url)
+            try file.truncate(atOffset: 51 * 1024 * 1024)
+            try file.close()
+            XCTAssertEqual(refusal { try ComposerAttachmentInput.file(url).load() }, message, name)
+        }
+
+        // Attaching shrinks an image under the budget, so only a saved image over it is dropped.
+        let large = try makeAttachmentImage(width: 2200, height: 1600, type: .png, noisy: true)
+        XCTAssertGreaterThan(large.count, ComposerAttachment.maxImageBytes)
+        let attached = try ComposerAttachmentInput.image(large, .png).load()
+        XCTAssertLessThanOrEqual(attached.data.count, ComposerAttachment.maxImageBytes)
+        for (payload, kept) in [(ComposerAttachment.Payload(mimeType: "image/png", data: large), false), (attached, true)] {
+            let saved = try JSONEncoder().encode(ComposerAttachment(name: "large.png", payload: payload))
+            XCTAssertEqual(try JSONDecoder().decode(ComposerAttachment.self, from: saved).payload, kept ? payload : nil)
+        }
     }
 
     func testFilePreviewSizeReadsLikeT3() {
@@ -337,7 +380,7 @@ final class ComposerAttachmentTests: XCTestCase {
 
         let largeText = "\u{FEFF}" + String(repeating: "  日本語 👩🏽‍💻 e\u{301}\r\n", count: 1300)
         let largeImage = try makeAttachmentImage(width: 2200, height: 1600, type: .png, noisy: true)
-        XCTAssertGreaterThan(largeImage.count, ComposerAttachment.maxFileBytes)
+        XCTAssertGreaterThan(largeImage.count, ComposerAttachment.maxImageBytes)
         let target = model.attachmentTarget(for: threadID)
         var sentImageID: UUID?
         for run in 1...2 {
