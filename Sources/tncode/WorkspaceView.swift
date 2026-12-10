@@ -4408,7 +4408,6 @@ struct WorkspaceView: View {
                 $0.role == .user && ($0.text == launch.prompt || (launch.launchID != nil && $0.submissionID == launch.launchID))
             } ? nil : launch
         }
-        transcriptForkAvailability.setEnabled(model.canForkResponses)
 
         let headerKey = TranscriptHeaderKey(threadID: thread.id, missingMatch: missingMatch, parentThreadID: parent?.threadID)
         let forkSummaries = project.conversations.compactMap { child -> TranscriptForkSummary? in
@@ -4600,6 +4599,11 @@ struct WorkspaceView: View {
         .environment(\.chatWidgetDirectory, model.historyDirectory(project: project.id, thread: thread.id))
         .environment(\.runChatCommand, chatCommandRunner)
         .accessibilityIdentifier("transcript")
+        // Not set while the body runs: the fork buttons sit in the rows' own hosting cells, and a change there while
+        // this graph updates makes AttributeGraph abort (forking set `forkRequest` and crashed the app).
+        .onChange(of: model.canForkResponses, initial: true) { _, enabled in
+            transcriptForkAvailability.setEnabled(enabled)
+        }
     }
 
     /// The open thread's first message while its worktree or local thread is set up.
@@ -6569,7 +6573,8 @@ private struct SidebarFolderActionGlyph: View {
 }
 
 /// Observed only by `ForkResponseButton`, so a thread finishing `.connecting -> .ready` enables the fork button
-/// without invalidating or rebuilding any transcript row.
+/// without invalidating or rebuilding any transcript row. Set it only outside a view update (`onChange`), never from a
+/// body: the buttons live in other hosting cells, and invalidating them mid-update aborts the app.
 @MainActor @Observable
 private final class TranscriptForkAvailability {
     private(set) var enabled = false
