@@ -5784,9 +5784,9 @@ struct WorkspaceView: View {
     private var composerModelButton: some View {
         let settings = model.effectiveModel
         let provider = settings.provider
-        let accountName = provider.instanceTitle(displayName: model.workspace.preferences(for: provider).displayName)
-        let name = provider.accountFamily.map { !model.workspace.namedAccounts(of: $0).isEmpty } == true
-            ? "\(accountName) · \(model.effectiveModelName)" : model.effectiveModelName
+        let accountName = model.providerTitle(provider)
+        let fullName = model.modelName(settings)
+        let shortName = ComposerModelName.short(fullName, provider: provider)
         let current = (try? settings.validated()) ?? settings
         // As T3 Code's trigger: the level it runs at (or Thinking on or off), a lightning bolt for a faster speed,
         // Ultracode's icon while it is on, and the context window.
@@ -5799,7 +5799,7 @@ struct WorkspaceView: View {
         let speedNote = mark.map { $0 == .ultrafast ? String(localized: "Ultrafast mode on") : String(localized: "Fast mode on") }
         let ultracode = options.ultracode?.isOn == true
         let contextWindow = options.all.first { $0.id == "contextWindow" }?.valueLabel
-        let title = ([name, level, speedNote, ultracode ? String(localized: "Ultracode") : nil, contextWindow] as [String?])
+        let title = ([accountName, fullName, level, speedNote, ultracode ? String(localized: "Ultracode") : nil, contextWindow] as [String?])
             .compactMap { $0 }.joined(separator: " ")
         return Button {
             if composerModelPicker != nil { return closeComposerModelPicker() }
@@ -5811,8 +5811,13 @@ struct WorkspaceView: View {
                     .frame(width: 16, height: 16)
                     .accessibilityHidden(true)
                 HStack(spacing: 4) {
-                    Text(name)
+                    Text(verbatim: accountName)
+                        .t3Font(size: 12)
+                        .frame(maxWidth: 80, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(verbatim: shortName)
                         .foregroundStyle(palette.foreground.opacity(0.8))
+                        .layoutPriority(1)
                     if let level {
                         Text(verbatim: level)
                     }
@@ -5824,8 +5829,6 @@ struct WorkspaceView: View {
                 }
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: 224, alignment: .leading)
-                .fixedSize(horizontal: true, vertical: false)
             }
             .t3Font(size: 14, weight: .medium)
         }

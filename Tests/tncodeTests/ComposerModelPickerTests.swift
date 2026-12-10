@@ -6,6 +6,30 @@ import XCTest
 
 @MainActor
 final class ComposerModelPickerTests: XCTestCase {
+    func testShortModelNamesKeepEnoughInformationToIdentifyTheModel() throws {
+        let google = try XCTUnwrap(Provider.piAPIKey("google"))
+        let xai = try XCTUnwrap(Provider.piAPIKey("xai"))
+        let cases: [(String, Provider, String)] = [
+            ("GPT-6.1-Sol", .codex, "6.1 Sol"),
+            ("gpt-5-mini", .codexAccount(UUID()), "5 mini"),
+            ("GPT-5.5", .codex, "GPT-5.5"),
+            ("Gemini 2.5 Flash", google, "2.5 Flash"),
+            ("Gemini 2.5 Flash", .copilot, "Gemini 2.5 Flash"),
+            ("Grok 4 Pro", xai, "4 Pro"),
+            ("Grok 4 Pro · xAI", .opencode, "Grok 4 Pro · xAI"),
+            ("Muse Atlas", .copilot, "Atlas"),
+            ("Anthropic: Claude Sonnet 4.6", .copilot, "Sonnet 4.6"),
+            ("OpenAI: GPT-6.2 Sol · OpenAI", .opencode, "6.2 Sol · OpenAI"),
+            ("claude-opus-5-5", .claude, "opus-5-5"),
+            ("Vendor: My Model", .local, "My Model"),
+            ("Vendor: 2.0 Pro", .local, "Vendor: 2.0 Pro"),
+            ("qwen3:8b", .local, "qwen3:8b"),
+        ]
+        for (name, provider, expected) in cases {
+            XCTAssertEqual(ComposerModelName.short(name, provider: provider), expected, name)
+        }
+    }
+
     func testOffscreenPickerSendsSelectedModelsThroughPi() async throws {
         try requireTestDesktop()
         let env = ProcessInfo.processInfo.environment
