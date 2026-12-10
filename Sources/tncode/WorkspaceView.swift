@@ -4919,11 +4919,41 @@ struct WorkspaceView: View {
         return TranscriptStreamReader(stream: model.stream) { stream in
             // Read here, in the reader's body, so a new activity updates the row.
             let activity = stream.activity
+            // While background shells run, the row also offers their Details and Stop, so a long-running command
+            // can be inspected and ended without ending the turn itself.
+            let showsBackgroundActions = !background.isEmpty && model.pendingToolApproval == nil &&
+                model.pendingAgentQuestion == nil
             // The row's size is fixed and its text lies over it: the time changes every second and the activity with
             // every tool, and text that took part in the row's size would have the transcript laid out again each time.
             Color.clear
                 .frame(height: 24)
                 .frame(maxWidth: .infinity)
+                .overlay(alignment: .trailing) {
+                    if showsBackgroundActions, let thread = model.conversation {
+                        HStack(spacing: 6) {
+                            Button {
+                                guard let project = model.project else { return }
+                                backgroundWorkDetails = BackgroundWorkDetailsRequest(threadID: thread.id,
+                                                                                       projectID: project.id)
+                            } label: {
+                                Text("Details")
+                            }
+                            .buttonStyle(T3ChipButtonStyle(height: 20, horizontalPadding: 4,
+                                                           foreground: palette.secondaryLabel))
+                            .accessibilityIdentifier("transcript-working-background-details")
+                            Button {
+                                model.stopBackgroundWork(of: thread.id)
+                            } label: {
+                                if model.isStoppingBackgroundWork(of: thread.id) { Text("Stopping…") } else { Text("Stop") }
+                            }
+                            .buttonStyle(T3ChipButtonStyle(height: 20, horizontalPadding: 4,
+                                                           foreground: palette.secondaryLabel))
+                            .disabled(!model.canStopBackgroundWork(of: thread.id))
+                            .accessibilityIdentifier("transcript-working-background-stop")
+                        }
+                        .padding(.trailing, 4)
+                    }
+                }
                 .overlay(alignment: .leading) {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -4960,7 +4990,8 @@ struct WorkspaceView: View {
                         .t3Font(size: 14)
                         .monospacedDigit()
                         .foregroundStyle(palette.mutedForeground)
-                        .padding(.horizontal, 4)
+                        .padding(.leading, 4)
+                        .padding(.trailing, showsBackgroundActions ? 104 : 4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -5152,8 +5183,8 @@ struct WorkspaceView: View {
         }
     }
 
-    /// The background work banner's actions, as T3 Code's: how long its one item has run, Details, and Stop, which
-    /// works between turns.
+    /// The background work banner's actions, as T3 Code's: how long its one item has run, Details, and Stop.
+    /// While a turn runs the working row offers the same Details and Stop instead of this banner.
     @ViewBuilder
     private func backgroundWorkActions(_ thread: Conversation, subagents: [Conversation],
                                        tasks: [AgentBackgroundTask]) -> some View {

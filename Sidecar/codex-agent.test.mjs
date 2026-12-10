@@ -156,6 +156,32 @@ test("Codex's background terminals reach the app after the turn, and Stop on bac
   assert.deepEqual(reports.at(-1), []);
 });
 
+test("Stop on background work cleans Codex's terminals while a turn runs", async (t) => {
+  const f = fixture(t);
+  const fake = host();
+  const reports = [];
+  fake.backgroundTasks = (tasks) => reports.push(tasks);
+  const { agent } = await session(t, f, { host: fake });
+  assert.deepEqual(await agent.turn({ text: "serve" }), { text: "The dev server runs in the background.", cursor: "turn-1" });
+
+  const controller = new AbortController();
+  let cleaned;
+  const result = agent.turn({
+    text: "wait", signal: controller.signal,
+    onText: (value) => {
+      if (value === "partial") {
+        cleaned = agent.stopBackgroundWork();
+        controller.abort();
+      }
+    },
+  });
+  assert.deepEqual(await result, { text: "partial", cursor: "turn-2" });
+  assert.equal(await cleaned, true);
+  assert.deepEqual(f.requests("thread/backgroundTerminals/clean").map((request) => request.params),
+    [{ threadId: "thread-new" }]);
+  assert.deepEqual(reports.at(-1), []);
+});
+
 test("a Codex without the background terminals API shows none and is not asked again", async (t) => {
   const f = fixture(t, { CODEX_FIXTURE_TERMINALS: "unsupported" });
   const fake = host();

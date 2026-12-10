@@ -19,19 +19,23 @@ struct BackgroundWorkDetailsCard: View {
     @Environment(\.t3Themes) private var t3Themes
 
     var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
         let subagents = model.backgroundSubagents(of: request.threadID)
-        let tasks = model.phase.isRunning ? [] : model.backgroundTasks(of: request.threadID)
+        // The shells a running turn started are shown too, so their command and output can be read while
+        // they run, not only once the turn ended.
+        let tasks = model.backgroundTasks(of: request.threadID)
         VStack(alignment: .leading, spacing: 0) {
             T3DialogHeader(title: String(localized: "Background work"), bottomPadding: 12)
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     ForEach(subagents) { subagent in
-                        section(title: Self.subagentTitle(subagent), waiting: true, command: nil, outputFile: nil,
+                        section(title: Self.subagentTitle(subagent), waiting: true,
+                                startedAt: subagent.providerSubagent?.startedAt, command: nil, outputFile: nil,
                                 subagent: subagent.id)
                     }
                     ForEach(tasks) { task in
-                        section(title: Self.taskTitle(task), waiting: false, command: task.command,
-                                outputFile: task.outputFile, subagent: nil)
+                        section(title: Self.taskTitle(task), waiting: false, startedAt: task.startedAt,
+                                command: task.command, outputFile: task.outputFile, subagent: nil)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -40,6 +44,22 @@ struct BackgroundWorkDetailsCard: View {
             }
             .frame(maxHeight: 560)
             .fixedSize(horizontal: false, vertical: true)
+            if !subagents.isEmpty || !tasks.isEmpty {
+                HStack {
+                    Spacer()
+                    Button {
+                        model.stopBackgroundWork(of: request.threadID)
+                    } label: {
+                        if model.isStoppingBackgroundWork(of: request.threadID) { Text("Stopping…") } else { Text("Stop") }
+                    }
+                    .buttonStyle(T3ChipButtonStyle(height: 24, horizontalPadding: 8,
+                                                   foreground: palette.destructiveForeground))
+                    .disabled(!model.canStopBackgroundWork(of: request.threadID))
+                    .accessibilityIdentifier("background-work-details-stop")
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 16)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("background-work-details")
@@ -65,8 +85,11 @@ struct BackgroundWorkDetailsCard: View {
     }
 
     @ViewBuilder
-    private func section(title: String, waiting: Bool, command: String?, outputFile: String?, subagent: UUID?) -> some View {
+    private func section(title: String, waiting: Bool, startedAt: Date?, command: String?, outputFile: String?,
+                         subagent: UUID?) -> some View {
         let palette = T3Palette(colorScheme, t3Themes)
+        let status = waiting ? String(localized: "Waiting", comment: "status of background work")
+                             : String(localized: "Running", comment: "status of background work")
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(verbatim: title)
@@ -74,11 +97,19 @@ struct BackgroundWorkDetailsCard: View {
                     .foregroundStyle(palette.foreground)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(waiting ? String(localized: "Waiting", comment: "status of background work")
-                             : String(localized: "Running", comment: "status of background work"))
-                    .t3Font(size: 12)
-                    .foregroundStyle(palette.mutedForeground)
-                    .fixedSize()
+                Group {
+                    if let startedAt {
+                        TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                            Text(verbatim: "\(status) · \(WorkspaceView.elapsedLabel(context.date.timeIntervalSince(startedAt)))")
+                        }
+                        .monospacedDigit()
+                    } else {
+                        Text(verbatim: status)
+                    }
+                }
+                .t3Font(size: 12)
+                .foregroundStyle(palette.mutedForeground)
+                .fixedSize()
             }
             if let command, !command.isEmpty {
                 Text(verbatim: command)
