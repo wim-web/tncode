@@ -25,12 +25,17 @@ struct ThreadPullRequestLink: Codable, Equatable, Identifiable {
         let count: Int
     }
 
+    struct AutomaticWatchRegistration: Codable, Equatable {
+        let baseline: ThreadPullRequestSnapshot?
+    }
+
     let reference: GitHubPullRequestReference
     var title: String
     var source: Source?
     var stackPosition: StackPosition?
     var linkedAt: Date?
     var registrationID: UUID?
+    var pendingAutomaticWatch: AutomaticWatchRegistration?
     var snapshot: ThreadPullRequestSnapshot?
 
     var id: GitHubPullRequestReference { reference }

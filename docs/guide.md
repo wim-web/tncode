@@ -220,7 +220,9 @@ From either Issue detail view, edit the title or description and select **Save**
 
 Use the controls beside **Labels** and **Assignees** to add or remove a label or person. Open the issue's state menu to choose one of the repository's available statuses. **Close issue** and **Reopen issue** follow your GitHub account's permissions. You can also ask the agent to file an issue, link it to the thread, comment on it, or change its state. For example, “File an issue for the failing import and link it here.”
 
-Ask an agent to watch a PR to resume the thread when GitHub reports changes. A workflow awaiting maintainer approval wakes the thread once for that commit. If an unmerged PR leaves the merge queue, the thread receives GitHub's reason when one is available. Watches run while tncode is open and resume after relaunch.
+To resume a thread when GitHub reports changes, turn on **Automatically watch linked pull requests** in **Settings → Threads**. This applies to open PRs linked after you turn it on. For an individual PR, choose **Watch for changes** or **Stop watching** in its **Linked items** menu. You can also ask the agent to watch a PR.
+
+A workflow awaiting maintainer approval wakes the thread once for that commit. If an unmerged PR leaves the merge queue, the thread receives GitHub's reason when one is available. Watches run while tncode is open and resume after relaunch.
 
 For a failed GitHub Actions check, choose **View log** to read up to the last 200 lines and 96 KiB of the selected job. **Retry** fetches it again after access is restored.
 

@@ -1564,6 +1564,7 @@ final class WorkspaceModel: ObservableObject {
         pullRequestWatchLoop?.cancel()
         pullRequestWatchLoop = nil
         pullRequestPoll?.task.cancel()
+        startingPullRequestWatches.removeAll()
         automationLoop?.cancel()
         automationLoop = nil
         automationGitHubPoll?.cancel()
@@ -2725,7 +2726,7 @@ final class WorkspaceModel: ObservableObject {
             clearPendingPullRequestCheckout(checkout, in: &updated.projects[index])
             updated.projects[index].selectDraft(seed: draft)
             updated.selectedProject = project.id
-            try finishPullRequestPromptLink(review, with: updated)
+            try finishPullRequestPromptLink(review, with: updated, watchingNewLinksIn: index)
             return nil
         }
     }
@@ -2843,10 +2844,13 @@ final class WorkspaceModel: ObservableObject {
         return checkout
     }
 
-    private func finishPullRequestPromptLink(_ review: PromptLinkReview, with state: Workspace) throws {
+    private func finishPullRequestPromptLink(_ review: PromptLinkReview, with state: Workspace,
+                                             watchingNewLinksIn project: Int) throws {
         var updated = state
         updated.welcomeCompleted = true
+        let starts = markNewPullRequestWatches(in: &updated, project: project, thread: 0)
         try persist(updated)
+        startPendingPullRequestWatches(starts.links, in: starts.key)
         lastOpenedPromptLink = review
         showingWelcome = false
         showArchive = false
@@ -2884,9 +2888,13 @@ final class WorkspaceModel: ObservableObject {
         revealPullRequestThread()
     }
 
-    func savePullRequestThreadState(_ state: Workspace, selectingThread: Bool) throws {
+    func savePullRequestThreadState(_ state: Workspace, selectingThread: Bool,
+                                    watchingNewLinksIn target: (project: Int, thread: Int)? = nil) throws {
+        var updated = state
+        let starts = target.map { markNewPullRequestWatches(in: &updated, project: $0.project, thread: $0.thread) }
         let oldScope = gitHubScope
-        try persist(state)
+        try persist(updated)
+        if let starts { startPendingPullRequestWatches(starts.links, in: starts.key) }
         if selectingThread {
             let reconnect = gitHubScope != oldScope || phase == .closed || failedStartupDraftProject != nil
             finishOpeningThreadLink()
@@ -3135,7 +3143,10 @@ final class WorkspaceModel: ObservableObject {
         let conversation = try linkedItemsThread(in: scope, revision: revision)
         guard !conversation.archived else { throw WorkspaceError("Reopen Linked items for the current thread.") }
         guard !conversation.pullRequestLinks.contains(where: { $0.id == details.reference }) else { return }
-        try saveThread(scope.threadID) { $0.setPullRequestLink(details, source: .manual, at: now()) }
+        try savePullRequestThread(.init(projectID: scope.projectID, threadID: scope.threadID),
+                                  navigation: .visit, watchNewLinks: true) {
+            $0.setPullRequestLink(details, source: .manual, at: now())
+        }
     }
 
     func updateThreadPullRequestPreferences(_ preferences: ThreadPullRequestPreferences) throws {
@@ -3446,12 +3457,16 @@ final class WorkspaceModel: ObservableObject {
         let isOpen = project?.id == projectID && conversation?.id == id
         if archived && isOpen && workspace.projects[p].isScratch {
             let thread = Conversation(id: UUID(), title: "New thread", isDraft: true)
-            try openScratchDraft(thread, updating: { $0.projects[p].conversations[t].archived = true })
+            try openScratchDraft(thread, updating: {
+                $0.projects[p].conversations[t].archived = true
+                $0.projects[p].conversations[t].clearPendingPullRequestWatches()
+            })
             closeLingeringAgent(id)
             return
         }
         var updated = workspace
         updated.projects[p].conversations[t].archived = archived
+        if archived { updated.projects[p].conversations[t].clearPendingPullRequestWatches() }
         if archived && isOpen { updated.projects[p].selectDraft(startingIn: updated.newThreadWorkspace(for: updated.projects[p])) }
         try persist(updated)
         if isOpen {
@@ -3482,7 +3497,10 @@ final class WorkspaceModel: ObservableObject {
         }
         thread.shelf = shelf
         if shelf != .pinned { thread.sidebarPinOrder = nil }
-        if shelf == .settled { thread.sidebarActiveOrder = nil }
+        if shelf == .settled {
+            thread.sidebarActiveOrder = nil
+            thread.clearPendingPullRequestWatches()
+        }
         if shelf != .active { thread.snoozedUntil = nil }
     }
 
@@ -5353,7 +5371,7 @@ final class WorkspaceModel: ObservableObject {
     /// Links a pull request the Git actions opened, or found already open, to its thread, as `pull_request_create`
     /// does.
     func linkGitActionsPullRequest(_ details: GitHubPullRequestDetails, created: Bool, projectID: UUID, threadID: UUID) throws {
-        try savePullRequestThread(ThreadKey(projectID: projectID, threadID: threadID)) {
+        try savePullRequestThread(.init(projectID: projectID, threadID: threadID), watchNewLinks: true) {
             $0.setPullRequestLink(details, source: created ? .created : .branch, at: now())
         }
     }
@@ -7725,9 +7743,62 @@ extension WorkspaceModel {
 
     func canStartPullRequestWatch(in scope: ThreadGitHubScope) -> Bool {
         let key = ThreadKey(projectID: scope.projectID, threadID: scope.threadID)
-        guard scope == gitHubScope, let state = pullRequestThread(key), state.thread.threadShelf != .settled,
-              FileManager.default.fileExists(atPath: scope.directory) else { return false }
-        return (try? modelSettings(for: state.thread, in: state.project).validated().supportsTools) == true
+        guard scope == gitHubScope, let state = pullRequestThread(key) else { return false }
+        return canStartPullRequestWatch(for: state.thread, in: state.project)
+    }
+
+    private func canStartPullRequestWatch(for thread: Conversation, in project: Project) -> Bool {
+        thread.threadShelf != .settled && FileManager.default.fileExists(atPath: thread.workingLocation.directory(in: project)) &&
+            (try? modelSettings(for: thread, in: project).validated().supportsTools) == true
+    }
+
+    private func markNewPullRequestWatches(in state: inout Workspace, project p: Int, thread t: Int)
+        -> (key: ThreadKey, links: [ThreadPullRequestLink]) {
+        let project = state.projects[p]
+        let thread = project.conversations[t]
+        let key = ThreadKey(projectID: project.id, threadID: thread.id)
+        guard state.threadPullRequests.watchNewLinks, project.detached != true, !thread.archived,
+              thread.automationRun?.context == nil, thread.importedPiSessionID == nil,
+              canStartPullRequestWatch(for: thread, in: project) else { return (key, []) }
+        let previous = workspace.projects.first { $0.id == project.id }?.conversations.first { $0.id == thread.id }
+        let existing = Set(previous?.pullRequestLinks.map(\.reference) ?? [])
+        var links = thread.pullRequestLinks
+        var pending: [ThreadPullRequestLink] = []
+        for index in links.indices where links[index].isOpen && !existing.contains(links[index].reference) {
+            links[index].pendingAutomaticWatch = .init(baseline: links[index].snapshot)
+            pending.append(links[index])
+        }
+        if !pending.isEmpty { state.projects[p].conversations[t].linkedPullRequests = links }
+        return (key, pending)
+    }
+
+    private func startPendingPullRequestWatches(_ links: [ThreadPullRequestLink], in key: ThreadKey) {
+        guard !links.isEmpty else { return }
+        Task { [weak self] in
+            for link in links {
+                guard let self, self.pullRequestWatchLoop != nil else { return }
+                await self.startPendingPullRequestWatch(link, in: key)
+            }
+        }
+    }
+
+    private func startPendingPullRequestWatch(_ link: ThreadPullRequestLink, in key: ThreadKey) async {
+        let reference = link.reference
+        guard let registration = link.registrationID, let state = pullRequestThread(key),
+              state.thread.automationRun?.context == nil,
+              canStartPullRequestWatch(for: state.thread, in: state.project),
+              startingPullRequestWatches[.init(thread: key, reference: reference)] == nil else { return }
+        let scope = ThreadGitHubScope(project: state.project, thread: state.thread)
+        _ = try? await startPullRequestWatch(reference, in: key, reader: linkedGitHubReader(in: scope),
+                                            source: link.source, until: nil, automatic: true) {
+            try Task.checkCancellation()
+            guard let current = self.pullRequestThread(key),
+                  scope == ThreadGitHubScope(project: current.project, thread: current.thread),
+                  self.canStartPullRequestWatch(for: current.thread, in: current.project),
+                  current.thread.pullRequestLinks.contains(where: {
+                      $0.reference == reference && $0.registrationID == registration && $0.pendingAutomaticWatch != nil
+                  }) else { throw CancellationError() }
+        }
     }
 
     func setPullRequestWatching(_ watching: Bool, reference: GitHubPullRequestReference, in scope: ThreadGitHubScope) async throws {
@@ -7764,7 +7835,7 @@ extension WorkspaceModel {
 
     private func startPullRequestWatch(
         _ reference: GitHubPullRequestReference, in key: ThreadKey, reader: GitHubReader,
-        source: ThreadPullRequestLink.Source?, until: PullRequestWatchUntil?,
+        source: ThreadPullRequestLink.Source?, until: PullRequestWatchUntil?, automatic: Bool = false,
         validate: GitHubAgentPullRequests.BeforeWrite
     ) async throws -> (watch: ThreadPullRequestWatch?, details: GitHubPullRequestDetails?) {
         try validate()
@@ -7788,7 +7859,7 @@ extension WorkspaceModel {
             if startingPullRequestWatches[target] == registration { startingPullRequestWatches[target] = nil }
         }
         let service = GitHubAgentPullRequests(reader: reader, repository: reference.repository)
-        let startedAt = now()
+        let startedAt = (automatic ? originalLink?.linkedAt : nil) ?? now()
         let snapshot = try await service.watchSnapshot(reference, requireFeedback: true)
         try validate()
         guard startingPullRequestWatches[target] == registration,
@@ -7798,12 +7869,18 @@ extension WorkspaceModel {
                 $0.reference == reference && $0.registrationID == originalLink.registrationID
             }) else { throw CancellationError() }
         }
-        guard snapshot.details.pullRequest.state.uppercased() == "OPEN" else { return (nil, snapshot.details) }
-        let watch = ThreadPullRequestWatch(id: registration, reference: reference, until: until ?? .checks,
-                                          cursor: .init(snapshot, now: startedAt))
-        try savePullRequestThread(key) {
-            $0.setPullRequestLink(snapshot.details, source: source, at: now())
-            $0.pullRequestWatches = ($0.pullRequestWatches ?? []) + [watch]
+        let baseline = automatic ? originalLink?.pendingAutomaticWatch?.baseline : nil
+        let watch = snapshot.details.pullRequest.state.uppercased() == "OPEN"
+            ? ThreadPullRequestWatch(id: registration, reference: reference, until: until ?? .checks,
+                                     cursor: .init(snapshot, now: startedAt, linkBaseline: baseline),
+                                     automatic: automatic ? true : nil)
+            : nil
+        if watch != nil || originalLink?.pendingAutomaticWatch != nil {
+            try savePullRequestThread(key) { thread in
+                thread.setPullRequestLink(snapshot.details, source: source, at: now())
+                thread.clearPendingPullRequestWatches([reference])
+                if let watch { thread.pullRequestWatches = (thread.pullRequestWatches ?? []) + [watch] }
+            }
         }
         startPullRequestWatchLoop()
         return (watch, snapshot.details)
@@ -7820,7 +7897,9 @@ extension WorkspaceModel {
 
     func isWatchingPullRequest(_ reference: GitHubPullRequestReference, in scope: ThreadGitHubScope) -> Bool {
         let key = ThreadKey(projectID: scope.projectID, threadID: scope.threadID)
-        return pullRequestThread(key)?.thread.pullRequestWatches?.contains { $0.reference == reference } == true
+        guard let thread = pullRequestThread(key)?.thread else { return false }
+        return thread.pullRequestWatches?.contains { $0.reference == reference } == true ||
+            thread.pullRequestLinks.contains { $0.reference == reference && $0.pendingAutomaticWatch != nil }
     }
 
     private func pullRequestThread(_ key: ThreadKey) -> (project: Project, thread: Conversation)? {
@@ -7831,14 +7910,17 @@ extension WorkspaceModel {
         return (project, thread)
     }
 
-    private func savePullRequestThread(_ key: ThreadKey, _ edit: (inout Conversation) -> Void) throws {
+    private func savePullRequestThread(_ key: ThreadKey, navigation: NavigationChange = .replace,
+                                       watchNewLinks: Bool = false, _ edit: (inout Conversation) -> Void) throws {
         guard let p = workspace.projects.firstIndex(where: { $0.id == key.projectID }),
               let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == key.threadID }) else {
             throw WorkspaceError("This pull request's thread is unavailable.")
         }
         var updated = workspace
         edit(&updated.projects[p].conversations[t])
-        try persist(updated, navigation: .replace)
+        let starts = watchNewLinks ? markNewPullRequestWatches(in: &updated, project: p, thread: t).links : []
+        try persist(updated, navigation: navigation)
+        startPendingPullRequestWatches(starts, in: key)
     }
 
     private func appToolTurnIsRunning(_ key: ThreadKey, turnID: UUID, worker: any PiConnection) -> Bool {
@@ -8002,7 +8084,9 @@ extension WorkspaceModel {
         if let createTarget {
             let result = try await service.create(args, target: createTarget, beforeWrite: validateTurn)
             try validateTurn()
-            try savePullRequestThread(key) { $0.setPullRequestLink(result.0, source: result.created ? .created : .agent, at: now()) }
+            try savePullRequestThread(key, watchNewLinks: true) {
+                $0.setPullRequestLink(result.0, source: result.created ? .created : .agent, at: now())
+            }
             return service.representation(result.0).merging(["created": result.created]) { _, created in created }
         }
         switch tool {
@@ -8039,7 +8123,7 @@ extension WorkspaceModel {
             _ = try await reader.repository(matching: repository)
             try validateTurn()
             let alreadyLinked = pullRequestThread(key)?.thread.pullRequestLinks.contains { $0.reference == reference } == true
-            try savePullRequestThread(key) { $0.setPullRequestLink(details, source: .agent, at: now()) }
+            try savePullRequestThread(key, watchNewLinks: true) { $0.setPullRequestLink(details, source: .agent, at: now()) }
             return service.representation(details).merging(["alreadyLinked": alreadyLinked]) { _, value in value }
         case .unlink, .unwatch:
             try validateTurn()
@@ -8262,7 +8346,8 @@ extension WorkspaceModel {
         let entries = page.map { link -> [String: Any] in
             let watch = thread.pullRequestWatches?.first { $0.reference == link.reference }
             return GitHubAgentPullRequests.identity(link.reference).merging([
-                "title": link.title, "watching": watch != nil, "waiting": watch?.waiting ?? false,
+                "title": link.title, "watching": watch != nil || link.pendingAutomaticWatch != nil,
+                "waiting": watch?.waiting ?? (link.pendingAutomaticWatch != nil),
                 "state": link.snapshot?.toolState?.rawValue as Any? ?? NSNull(),
                 "headBranch": link.snapshot?.headBranch as Any? ?? NSNull(),
                 "baseBranch": link.snapshot?.baseBranch as Any? ?? NSNull(),
@@ -8321,7 +8406,7 @@ extension WorkspaceModel {
         let toLink = references.filter { !existing.contains($0) }
         let links = toLink.compactMap { resolved[$0] }
         if !links.isEmpty {
-            try savePullRequestThread(key) { thread in
+            try savePullRequestThread(key, watchNewLinks: true) { thread in
                 thread.linkedPullRequests = thread.pullRequestLinks + links
                 thread.restoreDismissedPullRequests(links.map(\.reference))
             }
@@ -8551,7 +8636,7 @@ extension WorkspaceModel {
         }
         if links != current.pullRequestLinks {
             let key = ThreadKey(projectID: scope.projectID, threadID: scope.threadID)
-            try? savePullRequestThread(key) { $0.linkedPullRequests = links }
+            try? savePullRequestThread(key, watchNewLinks: true) { $0.linkedPullRequests = links }
         }
         if var branch, case .found(let layers) = results[branch.reference] {
             branch.stackPosition = layers.first(where: { $0.reference == branch.reference })?.stackPosition
@@ -8581,7 +8666,7 @@ extension WorkspaceModel {
         guard thread.isDraft != true, thread.ownsBranchPullRequest(.init(details, at: now())),
               thread.dismissedPullRequests?.contains(details.reference) != true,
               !thread.pullRequestLinks.contains(where: { $0.reference == details.reference }) else { return }
-        try? savePullRequestThread(key) { $0.setPullRequestLink(details, source: .branch, at: now()) }
+        try? savePullRequestThread(key, watchNewLinks: true) { $0.setPullRequestLink(details, source: .branch, at: now()) }
     }
 
     /// A thread whose turn ended looks up its branch's pull request, as T3 Code's ThreadPullRequestService does after
@@ -8627,8 +8712,11 @@ extension WorkspaceModel {
         let preferences = workspace.threadPullRequests
         return gitHubScope.map { !selectedPullRequestLinks(in: $0).isEmpty } == true || workspace.projects.contains { project in
             project.detached != true && project.conversations.contains { thread in
-                !thread.archived && (thread.pullRequestWatches?.isEmpty == false || thread.pullRequestWakes?.isEmpty == false ||
-                    thread.showsOpenPullRequest ||
+                !thread.archived && (thread.pullRequestWatches?.contains {
+                    $0.automatic != true || thread.isDraft != true
+                } == true || thread.pullRequestWakes?.isEmpty == false || thread.showsOpenPullRequest ||
+                    (!thread.workingLocation.needsWorktree && thread.worktreeLaunch == nil && thread.threadShelf != .settled &&
+                        thread.pullRequestLinks.contains { $0.pendingAutomaticWatch != nil }) ||
                     (preferences.automaticSettlement && thread.threadShelf == .active && thread.isDraft != true &&
                         (preferences.inactivityDays != nil || !thread.pullRequestLinks.isEmpty)))
             }
@@ -8677,6 +8765,10 @@ extension WorkspaceModel {
                 let links = scope == selected ? selectedPullRequestLinks(in: scope) : thread.pullRequestLinks
                 guard merged.isEmpty || links.contains(where: { merged.contains($0.reference) }) else { continue }
                 let key = ThreadKey(projectID: project.id, threadID: thread.id)
+                for link in links where link.pendingAutomaticWatch != nil && (merged.isEmpty || merged.contains(link.reference)) {
+                    await startPendingPullRequestWatch(link, in: key)
+                    guard !Task.isCancelled else { return }
+                }
                 let watches = pullRequestThread(key)?.thread.pullRequestWatches ?? []
                 let settle = preferences.automaticSettlement && canAutoSettlePullRequestThread(thread)
                 // The sidebar shows the thread's pull requests, so the open ones refresh even when it cannot settle.
@@ -8736,9 +8828,11 @@ extension WorkspaceModel {
     private func advancePullRequestWatch(_ watch: ThreadPullRequestWatch, with details: GitHubPullRequestDetails,
                                          key: ThreadKey, scope: ThreadGitHubScope, reader: GitHubReader) async {
         let reference = watch.reference
+        guard watch.automatic != true || pullRequestThread(key)?.thread.isDraft != true else { return }
         guard let snapshot = try? await GitHubAgentPullRequests(reader: reader, repository: reference.repository)
                 .watchSnapshot(details, requireFeedback: false),
               !Task.isCancelled, let current = pullRequestThread(key),
+              watch.automatic != true || current.thread.isDraft != true,
               scope == ThreadGitHubScope(project: current.project, thread: current.thread),
               current.thread.pullRequestLinks.contains(where: { $0.reference == reference }),
               current.thread.pullRequestWatches?.contains(watch) == true else { return }
@@ -8760,6 +8854,7 @@ extension WorkspaceModel {
               thread.snoozeStatus(at: now())?.isSnoozed != true,
               thread.composerText?.isEmpty != false, (thread.composerAttachments ?? []).isEmpty,
               (thread.queuedMessages ?? []).isEmpty, (thread.pullRequestWatches ?? []).isEmpty,
+              !thread.pullRequestLinks.contains(where: { $0.pendingAutomaticWatch != nil }),
               (thread.pullRequestWakes ?? []).isEmpty, parkedTurns[thread.id] == nil,
               !delegatedTasks(for: thread.id).contains(where: { !$0.status.isTerminal || $0.needsDelivery }),
               thread.automationRun?.stage == nil || thread.automationRun?.stage == .finished ||

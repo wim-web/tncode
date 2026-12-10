@@ -257,6 +257,8 @@ final class KeybindingsTests: XCTestCase {
         search.query = "keybindings"
         XCTAssertEqual(search.results(available: availability).first?.page, .keybindings)
         XCTAssertNil(search.results(available: availability).first?.keybinding)
+        search.query = "PR monitoring"
+        XCTAssertEqual(search.results(available: availability).first?.anchor, .watchNewPullRequestLinks)
         search.query = "sidebar: toggle"
         let toggle = search.results(available: availability).first
         XCTAssertEqual(toggle?.keybinding, .sidebarToggle)

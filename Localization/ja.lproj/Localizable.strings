@@ -2836,6 +2836,8 @@
 "Load new commits" = "新しいコミットを読み込む";
 "New commits are available. You are reviewing %@." = "新しいコミットがあります。現在レビューしているコミットは %@ です。";
 
+"Automatically watch linked pull requests" = "紐づけたプルリクエストを自動で監視";
+"Start watching open pull requests when they are linked to a thread." = "オープンなプルリクエストをスレッドに紐づけたとき、監視を開始します。";
 "Proactive pull request panels" = "プルリクエストパネルを自動表示";
 "Open the right panel when a thread gets a linked pull request." = "スレッドにプルリクエストがリンクされたとき、右パネルを開きます。";
 "Auto-settle merged threads" = "マージされたスレッドを自動整理";

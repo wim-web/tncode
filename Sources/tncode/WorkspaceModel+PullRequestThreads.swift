@@ -138,7 +138,7 @@ extension WorkspaceModel {
         draft.setPullRequestLink(details, linked: true)
         updated.projects[index].selectDraft(seed: draft)
         updated.selectedProject = project.id
-        try savePullRequestThreadState(updated, selectingThread: true)
+        try savePullRequestThreadState(updated, selectingThread: true, watchingNewLinksIn: (index, 0))
     }
 
     func setPullRequestThreadLink(
@@ -148,7 +148,7 @@ extension WorkspaceModel {
         let (project, thread) = try pullRequestThreadIndices(target)
         var updated = workspace
         updated.projects[project].conversations[thread].setPullRequestLink(details, linked: linked)
-        try savePullRequestThreadState(updated, selectingThread: false)
+        try savePullRequestThreadState(updated, selectingThread: false, watchingNewLinksIn: linked ? (project, thread) : nil)
     }
 
     func openPullRequestThread(_ target: PullRequestThreadTarget, for reference: GitHubPullRequestReference) throws {
@@ -211,8 +211,9 @@ extension WorkspaceModel {
             var updated = workspace
             let location = ThreadLocation.worktree(path: worktree.path, base: worktree.head)
             let prompt = checkout.prompt
+            let thread: Int
             if let target = checkout.draft {
-                let (_, thread) = try pullRequestThreadIndices(target)
+                thread = try pullRequestThreadIndices(target).thread
                 var draft = updated.projects[index].conversations[thread]
                 draft.location = location
                 draft.worktreeStartsFromRemote = nil
@@ -224,6 +225,7 @@ extension WorkspaceModel {
                 updated.projects[index].conversations[thread] = draft
                 updated.projects[index].selectedConversation = draft.id
             } else {
+                thread = 0
                 var draft = Conversation(id: worktree.owner, title: "New thread", location: location, isDraft: true)
                 if !prompt.isEmpty { draft.composerText = current.details.threadPrompt(prompt) }
                 draft.setPullRequestLink(current.details, linked: true)
@@ -231,7 +233,7 @@ extension WorkspaceModel {
             }
             clearPendingPullRequestCheckout(worktree, in: &updated.projects[index])
             updated.selectedProject = current.project.id
-            try savePullRequestThreadState(updated, selectingThread: true)
+            try savePullRequestThreadState(updated, selectingThread: true, watchingNewLinksIn: (index, thread))
         }
     }
 
