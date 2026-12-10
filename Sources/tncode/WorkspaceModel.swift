@@ -4726,7 +4726,7 @@ final class WorkspaceModel: ObservableObject {
 
     func applySettings(_ settings: ModelSettings, in scope: ModelSettingsScope,
                        newKey: String, removeKey: Bool) throws {
-        guard !operationsInProgress, store != nil else {
+        guard !blocksLeavingThread, !phase.isRunning || (newKey.isEmpty && !removeKey), store != nil else {
             throw WorkspaceError("Wait for the current operation to finish.")
         }
         let settings = try settings.validated()
@@ -4757,7 +4757,7 @@ final class WorkspaceModel: ObservableObject {
         try persistModelDefaults(updated)
         defer {
             let route = try? effectiveModel.validated()
-            if (affectsActiveProject && route != connectedModel) ||
+            if !phase.isRunning, (affectsActiveProject && route != connectedModel) ||
                 ((removeKey || replacement != nil) && settings.account == route?.account) {
                 connect(keepingThread: true)
             }
@@ -4771,7 +4771,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func resetProjectModel(_ id: UUID) throws {
-        guard !operationsInProgress, store != nil else {
+        guard !blocksLeavingThread, store != nil else {
             throw WorkspaceError("Wait for the current operation to finish.")
         }
         let index = try modelSettingsProjectIndex(id)
@@ -4779,23 +4779,38 @@ final class WorkspaceModel: ObservableObject {
         var updated = workspace
         updated.projects[index].modelOverride = nil
         try persistModelDefaults(updated)
-        if project?.id == id, connectedModel != (try? effectiveModel.validated()) { connect(keepingThread: true) }
+        if !phase.isRunning, project?.id == id, connectedModel != (try? effectiveModel.validated()) {
+            connect(keepingThread: true)
+        }
     }
 
     private func persistModelDefaults(_ updated: Workspace) throws {
         guard let store else { throw WorkspaceError("Could not open the workspace.") }
         var next = updated
+        var runningModels = parkedTurns.compactMapValues { $0.phase.isRunning ? $0.model : nil }
+        if phase.isRunning, let connectedThread { runningModels[connectedThread.threadID] = connectedModel }
         for (p, project) in workspace.projects.enumerated() {
-            let previous = selectableModel(project.modelOverride ?? workspace.model)
-            let replacement = selectableModel(next.projects[p].modelOverride ?? next.model)
-            guard (try? previous.validated())?.account != (try? replacement.validated())?.account else { continue }
+            let previous = try? selectableModel(project.modelOverride ?? workspace.model).validated()
+            let replacement = try? selectableModel(next.projects[p].modelOverride ?? next.model).validated()
+            guard previous != replacement else { continue }
             for (t, thread) in project.conversations.enumerated()
                 where thread.modelSelection == nil && thread.importedPiSessionID == nil {
-                guard thread.historyModel != nil || thread.isDraft == false || thread.forkOrigin != nil ||
+                if previous?.account != replacement?.account,
+                   thread.historyModel != nil || thread.isDraft == false || thread.forkOrigin != nil ||
                         thread.composerSubmission != nil || thread.worktreeLaunch?.awaitingHistory == true ||
-                        store.hasSavedHistory(project: project.id, conversation: thread.id) else { continue }
-                let prior = modelSettings(for: thread, in: project)
-                next.projects[p].conversations[t].historyModel = (try? prior.validated()) ?? prior
+                        store.hasSavedHistory(project: project.id, conversation: thread.id) {
+                    let prior = modelSettings(for: thread, in: project)
+                    next.projects[p].conversations[t].historyModel = (try? prior.validated()) ?? prior
+                }
+                // A thread with a live turn keeps its model even when the new default shares its account.
+                if let running = runningModels[thread.id] {
+                    let route = next.modelSettings(for: next.projects[p].conversations[t], in: next.projects[p],
+                                                   selectable: selectableModel)
+                    if (try? route.validated()) != running {
+                        next.projects[p].conversations[t].historyModel = running
+                        next.projects[p].conversations[t].retainsHistoryModel = true
+                    }
+                }
             }
         }
         try persist(next)

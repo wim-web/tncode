@@ -350,6 +350,27 @@ final class QueuedMessageTests: XCTestCase {
     }
 
     @MainActor
+    func testUnrecordedFirstTurnInheritsDefaultChangedBeforeRejection() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        model.startScratchThread()
+        let worker = fixture.worker
+        worker.emit(.ready([]))
+        model.draft = "Retry this prompt"
+        model.send()
+        let attempt = try XCTUnwrap(worker.prompts.first)
+        var replacement = model.effectiveModel
+        replacement.model = "new-default"
+        try model.applySettings(replacement, in: .workspace, newKey: "", removeKey: false)
+        worker.finish(attempt, recorded: false, error: "Rejected before recording")
+
+        XCTAssertEqual(model.draft, "Retry this prompt")
+        XCTAssertEqual(model.effectiveModel, replacement)
+    }
+
+    @MainActor
     func testSubmittedThreadKeepsAccountUntilAnotherIsPickedInIt() async throws {
         let fixture = try QueueFixture()
         defer { fixture.cleanUp() }
@@ -615,6 +636,67 @@ final class QueuedMessageTests: XCTestCase {
         try model.applySettings(newDefault, in: .workspace, newKey: "", removeKey: false)
         XCTAssertNil(model.workspace.lastPickedModel)
         XCTAssertEqual(model.workspace.newThreadModel(in: model.project), try newDefault.validated())
+    }
+
+    @MainActor
+    func testSavingDefaultModelDuringTurn() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let original = model.effectiveModel
+        let background = fixture.worker
+        let backgroundPrompt = try background.start("Continue in the background", in: model)
+        model.selectConversation(fixture.other, in: fixture.project)
+        let worker = fixture.worker
+        worker.emit(.ready([]))
+        let prompt = try worker.start("Keep going", in: model)
+        var next = original
+        next.model = "new-default"
+        try model.applySettings(next, in: .workspace, newKey: "", removeKey: false)
+        let data = try Data(contentsOf: fixture.root.appendingPathComponent("workspace.json"))
+        let saved = try JSONDecoder().decode(Workspace.self, from: data)
+        XCTAssertEqual(saved.model, next)
+        XCTAssertEqual(saved.effectiveModel(), original)
+
+        worker.emit(.partial("Still working"))
+        XCTAssertEqual(model.partial, "Still working")
+        let history = model.messages + [ChatMessage(id: "reply", role: .assistant, text: "Finished")]
+        worker.emit(.finished(turnID: prompt.turnID, history, error: nil))
+        XCTAssertEqual(model.messages.last?.text, "Finished")
+        XCTAssertEqual(model.effectiveModel, original)
+
+        model.addConversation()
+        XCTAssertEqual(model.effectiveModel, next)
+        XCTAssertEqual(fixture.worker.commands.compactMap { $0 as? OpenConversation }.last?.config, next)
+
+        model.selectConversation(fixture.thread, in: fixture.project)
+        XCTAssertEqual(model.effectiveModel, original)
+        background.finish(backgroundPrompt)
+        XCTAssertEqual(model.phase, .ready)
+    }
+
+    @MainActor
+    func testResettingProjectModelDuringTurn() throws {
+        let fixture = try QueueFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        let inherited = model.effectiveModel
+        var override = inherited
+        override.model = "project-model"
+        try model.applySettings(override, in: .project(fixture.project), newKey: "", removeKey: false)
+        let worker = fixture.worker
+        worker.emit(.ready([]))
+        let prompt = try worker.start("Keep going", in: model)
+        try model.resetProjectModel(fixture.project)
+        worker.emit(.partial("Still working"))
+        XCTAssertEqual(model.partial, "Still working")
+        worker.finish(prompt)
+        XCTAssertEqual(model.effectiveModel, override)
+
+        model.addConversation()
+        XCTAssertEqual(fixture.worker.commands.compactMap { $0 as? OpenConversation }.last?.config, inherited)
     }
 
     /// T3 Code lets you switch threads while one works; the turn keeps going and the sidebar shows it.
