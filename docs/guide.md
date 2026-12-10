@@ -11,7 +11,9 @@ Install Xcode with Swift 6.2 or later and Node.js 22.19 or newer with npm. From 
 open "dist/tncode.app"
 ```
 
-The app bundles Node.js and Pi. The build uses the current Mac's architecture and ad-hoc signing.
+The app bundles Node.js and Pi. Local builds use the current Mac's architecture and ad-hoc signing. GitHub Actions signs every release with the same self-signed certificate and the bundle ID `dev.tncode.app`. When the signed release first reads an existing Keychain item, macOS may ask you to allow access again. Later releases can reuse that permission. Gatekeeper may still warn when you first open a download.
+
+The release workflow imports the base64-encoded PKCS#12 identity from the Actions secret `TNCODE_CERTIFICATE_P12` using the password in `TNCODE_CERTIFICATE_PASSWORD`. To restore the signing identity on a new runner or repository, reuse the backed-up PKCS#12 file and its password. Replacing the certificate changes the app's Keychain identity.
 
 `./scripts/build-app.sh --install` puts the app in `~/Applications` instead of `dist`, so it stays when the checkout is removed. If the installed copy is running, the script stops without replacing it: a running app starts its thread workers from its own bundle. Quit it and run the script again.
 
