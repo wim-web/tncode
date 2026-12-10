@@ -14,8 +14,8 @@ import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
 const mcp = [
-  { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } },
-  { name: "visualize", type: "http", url: "http://127.0.0.1:4101/mcp", headers: { Authorization: "Bearer other" } },
+  { name: "tncode_threads", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } },
+  { name: "tncode_visualize", type: "http", url: "http://127.0.0.1:4101/mcp", headers: { Authorization: "Bearer other" } },
 ];
 
 // A fake `opencode` in a fresh folder: findAgent runs only an executable outside the project and any repository.
@@ -153,11 +153,11 @@ test("models are listed by name with their provider, OpenCode's default and with
 test("permission rules follow T3 Code's runtime modes, plan mode and the thread's own MCP servers", () => {
   const paths = [{ action: "edit", resource: "/plans/*", effect: "allow" }];
   const mcpRules = [
-    { action: "tncode-*", resource: "*", effect: "deny" }, { action: "tncode-ab_*", resource: "*", effect: "allow" },
+    { action: "tncode-*", resource: "*", effect: "deny" }, { action: "tncode-ab-threads_*", resource: "*", effect: "allow" },
     { action: "tncode-ab-visualize_*", resource: "*", effect: "allow" },
   ];
   assert.deepEqual(sessionRules({ permission: "supervised", agent: "build", paths,
-    mcpNames: ["tncode-ab", "tncode-ab-visualize"] }), [
+    mcpNames: ["tncode-ab-threads", "tncode-ab-visualize"] }), [
     { action: "shell", resource: "*", effect: "ask" }, { action: "edit", resource: "*", effect: "ask" },
     { action: "external_directory", resource: "*", effect: "ask" }, ...paths, ...mcpRules,
   ]);
@@ -305,7 +305,7 @@ test("a configured server URL is read with its password, as T3 Code's probe repo
     "The OpenCode server URL must start with http:// or https://.");
 });
 
-test("a new thread starts a session with its model, rules and tncode's MCP server, and streams the reply", async (t) => {
+test("a new thread starts a session with its model, rules and tncode's MCP servers, and streams the reply", async (t) => {
   const fake = fakeOpenCode(t);
   const { seen, host } = fakeHost();
   const agent = await openOpenCode(t, fake, { host, model: "opencode/hy4-flash-free", effort: "off" });
@@ -324,11 +324,10 @@ test("a new thread starts a session with its model, rules and tncode's MCP serve
   assert.equal(result.texts.at(-1), "Echo: hello $review-code");
 
   const [created] = fake.requests("POST", "/api/session");
-  // Each of the thread's servers goes under a name of its own; Claude Desktop's widgets go beside tncode's tools.
   const added = fake.requests("PUT", /^\/api\/experimental\/mcp\//);
   const mcpNames = added.map(({ path }) => path.split("/").at(-1));
-  assert.match(mcpNames[0], /^tncode-[0-9a-f]{8}$/);
-  assert.deepEqual(mcpNames, [mcpNames[0], `${mcpNames[0]}-visualize`]);
+  assert.match(mcpNames[0], /^tncode-[0-9a-f]{8}-threads$/);
+  assert.deepEqual(mcpNames, [mcpNames[0], mcpNames[0].replace(/-threads$/, "-visualize")]);
   assert.deepEqual(created.body, {
     location: { directory: fake.cwd }, model: { providerID: "opencode", id: "hy4-flash-free", variant: "none" }, agent: "build",
     permissions: sessionRules({ permission: "supervised", agent: "build", mcpNames }),

@@ -42,7 +42,14 @@ const issueDefinitions = [
     true, issueThread],
 ];
 
-const definitions = [
+const ciDefinitions = [
+  ["ci_logs", "Read the tail of failing GitHub Actions job logs, or the log for a named check.",
+    true, { ...target, check: string, tailLines: { ...positive, maximum: 2000 } }],
+  ["ci_rerun", "Rerun failed GitHub Actions jobs on this PR's head, or rerun a named job.",
+    false, { ...target, check: string }],
+];
+
+const pullRequestDefinitions = [
   ["pull_request_list", "List pull requests in this checkout's GitHub repository. Pass nextCursor as cursor to continue.",
     true, { state: choice("open", "closed", "merged", "all"), involvement: choice("all", "authored", "reviewing"),
       query: { ...string, maxLength: 200 }, cursor: string, page: positive, limit: { ...positive, maximum: 100 } }],
@@ -59,10 +66,6 @@ const definitions = [
     false, { ...target, reviewThreadId: string, body: string, resolved: boolean }],
   ["pull_request_merge", "Merge the specified PR at expectedHeadSha from pull_request_read. Set stack to merge this PR and the open GitHub stack layers below it. Auto-merge can merge later pushes once requirements pass.",
     false, { ...target, expectedHeadSha: string, method: choice("squash", "merge", "rebase"), auto: boolean, stack: boolean }, ["expectedHeadSha"]],
-  ["ci_logs", "Read the tail of failing GitHub Actions job logs, or the log for a named check.",
-    true, { ...target, check: string, tailLines: { ...positive, maximum: 2000 } }],
-  ["ci_rerun", "Rerun failed GitHub Actions jobs on this PR's head, or rerun a named job.",
-    false, { ...target, check: string }],
   ["link_pull_request", "Link a pull request in this checkout's repository to this thread.", false, target],
   ["link_pull_requests", "Link up to 100 PR URLs in this checkout's repository to this thread. Reports invalid URLs and already-linked PRs separately.",
     false, { urls: { type: "array", items: string, minItems: 1, maxItems: 100 } }, ["urls"]],
@@ -90,8 +93,8 @@ export function createPullRequestTools({ enabled, threadID, currentTurn, emit, r
     request.finish(toolError("The GitHub tool call was cancelled."));
   }
 
-  return {
-    tools: enabled ? [...definitions, ...issueDefinitions].map(([name, description, readOnly, properties, required = []]) => ({
+  function toolsFor(definitions) {
+    return enabled ? definitions.map(([name, description, readOnly, properties, required = []]) => ({
       name,
       description,
       inputSchema: { type: "object", properties, required, additionalProperties: false },
@@ -119,7 +122,13 @@ export function createPullRequestTools({ enabled, threadID, currentTurn, emit, r
           emit({ type: "pullRequestTool", requestID, threadID, turnID, name, argumentsJSON: JSON.stringify(args) });
         });
       },
-    })) : [],
+    })) : [];
+  }
+
+  return {
+    pullRequestTools: toolsFor(pullRequestDefinitions),
+    issueTools: toolsFor(issueDefinitions),
+    ciTools: toolsFor(ciDefinitions),
     respond({ requestID, threadID: requestedThread, turnID, resultJSON, error }) {
       const request = pending.get(requestID?.toLowerCase());
       if (!request || requestedThread?.toLowerCase() !== threadID.toLowerCase() ||

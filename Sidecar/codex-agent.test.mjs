@@ -56,12 +56,12 @@ function host({ approve = () => true, ask } = {}) {
 }
 
 const mcp = [
-  { name: "tncode", type: "http", url: "http://127.0.0.1:4321/mcp", headers: { Authorization: "Bearer secret" } },
-  { name: "visualize", type: "http", url: "http://127.0.0.1:4322/mcp", headers: { Authorization: "Bearer other" } },
+  { name: "tncode_threads", type: "http", url: "http://127.0.0.1:4321/mcp", headers: { Authorization: "Bearer secret" } },
+  { name: "tncode_visualize", type: "http", url: "http://127.0.0.1:4322/mcp", headers: { Authorization: "Bearer other" } },
 ];
 const mcpConfig = {
-  "mcp_servers.tncode": { url: mcp[0].url, http_headers: { Authorization: "Bearer secret" }, tool_timeout_sec: 3900 },
-  "mcp_servers.visualize": { url: mcp[1].url, http_headers: { Authorization: "Bearer other" }, tool_timeout_sec: 3900 },
+  "mcp_servers.tncode_threads": { url: mcp[0].url, http_headers: { Authorization: "Bearer secret" }, tool_timeout_sec: 3900 },
+  "mcp_servers.tncode_visualize": { url: mcp[1].url, http_headers: { Authorization: "Bearer other" }, tool_timeout_sec: 3900 },
   web_search: "live",
 };
 
@@ -214,7 +214,7 @@ test("permission modes map to Codex's approval policy, reviewer and sandbox", ()
   assert.throws(() => turnPermissions("readFiles"), /unknown permissions/);
 });
 
-test("a new thread starts on its first turn with tncode's MCP server, live search and the permissions", async (t) => {
+test("a new thread starts on its first turn with tncode's MCP servers, live search and the permissions", async (t) => {
   const f = fixture(t);
   const runtime = { ...f.runtime, launchArgs: "--enable 'some feature'", home: "~/codex" };
   const { agent, host: fake } = await session(t, f, { permission: "auto", effort: "off", runtime });
@@ -241,7 +241,7 @@ test("a new thread starts on its first turn with tncode's MCP server, live searc
   assert.deepEqual(result, { text: "Hello\n\nWorld", cursor: "turn-1" });
   assert.deepEqual(texts, ["Hel", "Hello", "Hello\n\nWorld"]);
   // A command shows its script without Codex's shell wrapper, unless arguments follow the script.
-  assert.deepEqual(activities, ["ls -la", "web search", "web search: tncode codex", "tncode/read_thread",
+  assert.deepEqual(activities, ["ls -la", "web search", "web search: tncode codex", "tncode_threads/read_thread",
     "bash -lc 'a' b", "edit src/a.txt and 1 more"]);
   assert.deepEqual(fake.calls.sessions, ["thread-new"]);
 

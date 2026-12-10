@@ -132,7 +132,7 @@ async function playTurn(threadId, turnId, prompt, cwd) {
       notify("item/completed", { ...at, item: { type: "agentMessage", id: "m1", text: "Hello" } });
       notify("item/started", { ...at, item: { type: "webSearch", id: "search-1", query: "" } });
       notify("item/completed", { ...at, item: { type: "webSearch", id: "search-1", query: "tncode codex" } });
-      notify("item/started", { ...at, item: { type: "mcpToolCall", id: "mcp-1", server: "tncode", tool: "read_thread" } });
+      notify("item/started", { ...at, item: { type: "mcpToolCall", id: "mcp-1", server: "tncode_threads", tool: "read_thread" } });
       notify("item/started", { ...at, item: { type: "commandExecution", id: "cmd-2", command: "bash -lc 'a' b" } });
       notify("item/started", { ...at, item: { type: "fileChange", id: "edit-0", changes: [
         { path: `${cwd}/src/a.txt`, kind: { type: "update" }, diff: "" },

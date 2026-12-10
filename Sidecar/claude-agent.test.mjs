@@ -19,8 +19,8 @@ import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
 const mcp = [
-  { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } },
-  { name: "visualize", type: "http", url: "http://127.0.0.1:4101/mcp", headers: { Authorization: "Bearer other" } },
+  { name: "tncode_threads", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } },
+  { name: "tncode_visualize", type: "http", url: "http://127.0.0.1:4101/mcp", headers: { Authorization: "Bearer other" } },
 ];
 const program = { path: "/opt/claude/bin/claude", folders: ["/opt/claude/bin"] };
 
@@ -79,7 +79,7 @@ const turnOf = (session, text, extra = {}) => session.turn({ text, images: [], s
 const notFound = "Claude Code could not find this conversation to resume. Send the message again to continue in a new " +
   "Claude session with this thread's history.";
 
-test("each permission mode starts Claude Code with T3 Code's SDK options and tncode's MCP server", async (t) => {
+test("each permission mode starts Claude Code with T3 Code's SDK options and tncode's MCP servers", async (t) => {
   const modes = [
     ["supervised", "default"], ["autoAcceptEdits", "acceptEdits"], ["auto", "auto"], ["fullAccess", "bypassPermissions"],
   ];
@@ -100,13 +100,12 @@ test("each permission mode starts Claude Code with T3 Code's SDK options and tnc
     assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: chatInstructions });
     assert.deepEqual(options.tools, { type: "preset", preset: "claude_code" });
     assert.deepEqual(options.settingSources, ["user", "project", "local"]);
-    assert.deepEqual(options.allowedTools, ["mcp__tncode__*", "mcp__visualize__*"]);
+    assert.deepEqual(options.allowedTools, ["mcp__tncode_threads__*", "mcp__tncode_visualize__*"]);
     // The bearer token reaches Claude Code only through setMcpServers, never in its arguments or environment.
     assert.equal(options.mcpServers, undefined);
-    // Claude Code knows the widget tools as Claude Desktop's `visualize` server.
     assert.deepEqual(servers, {
-      tncode: { type: "http", url: mcp[0].url, headers: mcp[0].headers, timeout: 65 * 60_000 },
-      visualize: { type: "http", url: mcp[1].url, headers: mcp[1].headers, timeout: 65 * 60_000 },
+      tncode_threads: { type: "http", url: mcp[0].url, headers: mcp[0].headers, timeout: 65 * 60_000 },
+      tncode_visualize: { type: "http", url: mcp[1].url, headers: mcp[1].headers, timeout: 65 * 60_000 },
     });
     assert.equal(JSON.stringify(options.env).includes("secret"), false);
     assert.equal(options.sessionId, host.saved[0]);
@@ -340,7 +339,7 @@ test("top-level replies stream as text, tool calls show as activity, and errors 
       record.emit(
         ...reply(uuid, "Hello world"),
         toolUse(uuid, ["Bash", { command: "npm test\nnpm run lint" }], ["Edit", { file_path: "/w/a.js" }],
-          ["mcp__tncode__read_thread", { threadID: "x" }], ["WebFetch", { url: "https://example.com" }], ["TodoWrite", {}]),
+          ["mcp__tncode_threads__read_thread", { threadId: "x" }], ["WebFetch", { url: "https://example.com" }], ["TodoWrite", {}]),
         // A subagent's words are not the reply.
         ...reply(uuid, "Subagent notes", { parent: "tool_9" }),
         // Output for another prompt, such as a background task's turn, is not this turn's.
@@ -356,7 +355,7 @@ test("top-level replies stream as text, tool calls show as activity, and errors 
   const done = await turnOf(session, "work", { onText: (text) => texts.push(text), onActivity: (label) => activity.push(label) });
   assert.deepEqual(done, { text: "Hello world\n\nDone." });
   assert.deepEqual(texts, ["Hello ", "Hello world", "Hello world\n\nDon", "Hello world\n\nDone."]);
-  assert.deepEqual(activity, ["npm test", "/w/a.js", "tncode/read_thread", "https://example.com", "TodoWrite"]);
+  assert.deepEqual(activity, ["npm test", "/w/a.js", "tncode_threads/read_thread", "https://example.com", "TodoWrite"]);
 
   assert.deepEqual(await turnOf(session, "fail"), { text: "", error: "Claude API is overloaded (529). Try again shortly." });
   assert.deepEqual(host.notices, [["warning", "Claude API overloaded. Retrying (attempt 1 of 10)."]]);

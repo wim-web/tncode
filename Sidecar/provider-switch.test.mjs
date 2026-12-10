@@ -169,7 +169,7 @@ test("a thread moves from an agent to Pi and back, and each side is handed what 
   ]);
   const third = await chat.send("four");
   const backPrompt = third.at(-1).text;
-  assert.ok(backPrompt.startsWith("gpt-test | auto | high | fake-session-1 | images=0 | tncode | loopback | " +
+  assert.ok(backPrompt.startsWith("gpt-test | auto | high | fake-session-1 | images=0 | tncode_threads | loopback | " +
     `Context handoff (delta_since_target_last_seen):\nProvider context handoff. Thread: ${chat.threadID}. ` +
     "Covered app runs: 2-3."), backPrompt);
   assert.ok(backPrompt.includes("\nSource item range: 3 through 6.\n"), backPrompt);
@@ -219,7 +219,7 @@ test("a thread that started on Pi moves to an agent, and forks carry both parts"
   const moved = await chat.open("claude");
   assert.deepEqual(moved.map(({ id, canFork }) => [id, canFork]), [[onPi[0].id, false], [onPi[1].id, true]]);
   const first = await chat.send("beta");
-  assert.ok(first.at(-1).text.includes(" | new | images=0 | tncode | loopback | Context handoff (full_thread_summary):\n"),
+  assert.ok(first.at(-1).text.includes(" | new | images=0 | tncode_threads | loopback | Context handoff (full_thread_summary):\n"),
     first.at(-1).text);
   assert.ok(first.at(-1).text.includes("; item=2; status=completed]\npi: alpha\n\n"));
   assert.deepEqual(first.at(-2).handoffs, [{ provider: "claude", model: "claude-test", fromModel: model, fromProvider: "local" }]);

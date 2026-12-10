@@ -7,7 +7,6 @@ import { OpenCode } from "@opencode/client";
 import { AgentError, agentEnvironment, findAgent, programVersion } from "./agent-exec.mjs";
 import { chatInstructions } from "./chat-instructions.mjs";
 import { tokenCount } from "./context-usage.mjs";
-import { mcpServerName } from "./mcp-server.mjs";
 import { createSubagentRegistry } from "./provider-subagents.mjs";
 import { mentionRange, skillMentionPattern } from "./skill-mentions.mjs";
 
@@ -15,7 +14,7 @@ import { mentionRange, skillMentionPattern } from "./skill-mentions.mjs";
 // starts its own server on 127.0.0.1 with a password of its own, or attaches to the server at Settings › Providers ›
 // Server URL. OpenCode reads, edits and runs commands itself; tncode sets the session's permission rules by the
 // thread's permission mode, answers what OpenCode asks with tncode's approval and question cards, streams the reply
-// from the server's event stream and hands OpenCode tncode's MCP server.
+// from the server's event stream and hands OpenCode the thread's MCP servers.
 //
 // options.runtime reads { binaryPath?, serverUrl?, serverPassword?, env }, T3 Code's OpenCode settings: the server is
 // started from the binary unless a server URL is set.
@@ -656,11 +655,10 @@ export async function open(options) {
   const parsed = parseModel(model);
   if (!parsed) throw new AgentError("invalid_model", `OpenCode model '${model}' must use the provider/model format.`);
   const location = { directory: cwd };
-  // A shared server holds every thread's tools, so this thread's servers go under names of its own: tncode's under
-  // `tncode-<id>`, and another such as `visualize` under `tncode-<id>-visualize`.
-  const mcpName = `tncode-${randomBytes(4).toString("hex")}`;
+  // A shared OpenCode server holds every thread's tools. For example, `tncode_threads` becomes `tncode-<id>-threads`.
+  const mcpPrefix = `tncode-${randomBytes(4).toString("hex")}`;
   const servers = (mcp ?? []).filter((server) => typeof server?.url === "string")
-    .map((server) => ({ ...server, as: server.name === mcpServerName ? mcpName : `${mcpName}-${server.name}` }));
+    .map((server) => ({ ...server, as: `${mcpPrefix}-${server.name.replace(/^tncode_/, "")}` }));
   let sessionID = typeof options.session === "string" && options.session ? options.session : undefined;
   let conn;
   let connecting;

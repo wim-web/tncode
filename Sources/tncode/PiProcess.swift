@@ -30,8 +30,8 @@ struct ChatMessage: Codable, Equatable, Identifiable {
     var isReply: Bool { role == .assistant && isProgress != true && widget == nil }
 }
 
-/// A widget from the `visualize` MCP server's show_widget, which every agent reaches (visualize-tools.mjs). Its HTML
-/// stays in the thread's history folder, under `visualizations/<id>.html`.
+/// A widget from `tncode_visualize`'s `show_widget`. Its HTML stays in the thread's history folder at
+/// `visualizations/<id>.html`.
 struct ChatWidget: Codable, Equatable, Hashable {
     let id: UUID
     let title: String

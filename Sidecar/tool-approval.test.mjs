@@ -13,12 +13,16 @@ import { chatInstructions } from "./chat-instructions.mjs";
 const edit = { name: "edit", args: { path: "edit.txt", edits: [{ oldText: "before", newText: "after" }] } };
 const write = (path) => ({ name: "write", args: { path, content: "approved\n" } });
 const search = (query, limit = 1) => ({ name: "tool_search", args: { query, limit } });
-const showWidget = { name: "mcp__visualize__show_widget", args: { title: "launch_states", widget_code: "<p>Preparing</p>" } };
+const showWidget = { name: "mcp__tncode_visualize__show_widget", args: { title: "launch_states", widget_code: "<p>Preparing</p>" } };
 const workspaceCalls = [
-  { name: "pull_request_read", args: { number: 42 }, event: "pullRequestTool" },
-  { name: "orchestrator_capabilities", args: {}, event: "delegationTool" },
-  { name: "list_scheduled_tasks", args: {}, event: "automationTool" },
+  { server: "tncode_pull_requests", name: "pull_request_read", args: { number: 42 }, event: "pullRequestTool" },
+  { server: "tncode_issues", name: "read_issue", args: { key: "#42" }, event: "pullRequestTool" },
+  { server: "tncode_ci", name: "ci_logs", args: { number: 42, check: "Build" }, event: "pullRequestTool" },
+  { server: "tncode_delegation", name: "orchestrator_capabilities", args: {}, event: "delegationTool" },
+  { server: "tncode_automations", name: "list_scheduled_tasks", args: {}, event: "automationTool" },
 ];
+const workspaceToolName = ({ server, name }) => `mcp__${server}__${name}`;
+const readAutomationEvent = "mcp__tncode_automations__read_automation_event";
 const calls = {
   "deny edit": [edit],
   "approve edit": [edit],
@@ -31,22 +35,25 @@ const calls = {
   "auto edit": [edit, write("written.txt")],
   "auto command": [{ name: "bash", args: { command: "printf '%s\\n' ran >> shell.txt" } }],
   "tncode tools": [
-    { name: "mcp__tncode__request_secret", args: { label: "Deploy token", reason: "Push the release" } },
-    { name: "mcp__tncode__read_thread", args: { threadId: "00000000-0000-4000-8000-000000000000" } },
+    { name: "mcp__tncode_secrets__request_secret", args: { label: "Deploy token", reason: "Push the release" } },
+    { name: "mcp__tncode_threads__read_thread", args: { threadId: "00000000-0000-4000-8000-000000000000" } },
   ],
-  "widget": [search("mcp__visualize__read_me mcp__visualize__show_widget", 2)],
-  "workspace tools": workspaceCalls.map(({ name }) => search(`mcp__tncode__${name}`)),
-  "filtered search": [search("mcp__visualize__show_widget", 8)],
+  "widget": [search("mcp__tncode_visualize__read_me mcp__tncode_visualize__show_widget", 2)],
+  "workspace tools": workspaceCalls.map((tool) => search(workspaceToolName(tool))),
+  "automation event": [search(readAutomationEvent)],
+  "filtered search": [search("mcp__tncode_visualize__show_widget", 8)],
+  "legacy excluded search": [search("mcp__tncode_ci__ci_logs mcp__tncode_visualize__show_widget", 8)],
   "extension search": [search("extension")],
   "inactive extension search": [showWidget],
   "extension MCP": [search("mcp__fixture__ping")],
 };
 const followUpCalls = {
   widget: [
-    { name: "mcp__visualize__read_me", args: { modules: ["mockup"] } },
+    { name: "mcp__tncode_visualize__read_me", args: { modules: ["mockup"] } },
     showWidget,
   ],
-  "workspace tools": workspaceCalls.map(({ name, args }) => ({ name: `mcp__tncode__${name}`, args })),
+  "workspace tools": workspaceCalls.map((tool) => ({ name: workspaceToolName(tool), args: tool.args })),
+  "automation event": [{ name: readAutomationEvent, args: {} }],
   "extension search": [showWidget],
   "extension MCP": [{ name: "mcp__fixture__ping", args: {} }],
 };
@@ -272,7 +279,7 @@ test("Every mode gets Pi's own tools, local tools stay opt-in, and unknown modes
   const { server, requests, endpoint } = await fixture();
   t.after(() => { server.closeAllConnections(); server.close(); });
   // request_secret hands its value over as a file for commands, so it comes with bash.
-  const piTools = ["ask_user_questions", "bash", "edit", "mcp__tncode__read_thread", "mcp__tncode__request_secret",
+  const piTools = ["ask_user_questions", "bash", "edit", "mcp__tncode_secrets__request_secret", "mcp__tncode_threads__read_thread",
     "read", "tool_search", "write"];
   const modes = [
     ["fullAccess", true, piTools],
@@ -293,7 +300,7 @@ test("Every mode gets Pi's own tools, local tools stay opt-in, and unknown modes
     /This thread has unknown permissions/);
 });
 
-test("tncode's own tools come from its MCP server and run in Supervised without an approval card", { timeout: 20_000 }, async (t) => {
+test("Thread and secret tools run in Supervised without an approval card", { timeout: 20_000 }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "pi-tncode-mcp-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const { server, requests, endpoint } = await fixture();
@@ -332,7 +339,8 @@ test("Pi discovers a widget tool and shows its result above the reply in Supervi
   const { messages } = await worker.receive("finished");
 
   const [initial, loaded, completed] = requests.get("widget");
-  assert.match(declaredTools(initial).get("tool_search").description, /mcp__visualize__: read_me, show_widget/);
+  assert.match(declaredTools(initial).get("tool_search").description, /mcp__tncode_visualize__: read_me, show_widget/);
+  assert.match(declaredTools(initial).get("tool_search").description, /interactive widgets inline/);
   for (const { name } of followUpCalls.widget) {
     assert(!declaredTools(initial).has(name));
     assert(declaredTools(loaded).has(name));
@@ -378,12 +386,15 @@ test("Pi discovers and runs the offered GitHub, delegation, and automation tools
   const [initial, loaded, completed] = requests.get("workspace tools");
   const upfront = declaredTools(initial);
   const catalog = upfront.get("tool_search").description;
-  assert.match(catalog, /read_issue/);
-  assert.match(catalog, /ci_logs/);
+  assert.match(catalog, /GitHub pull requests.*mcp__tncode_pull_requests__/);
+  assert.match(catalog, /GitHub issues.*mcp__tncode_issues__/);
+  assert.match(catalog, /GitHub Actions check logs.*mcp__tncode_ci__/);
+  assert.match(catalog, /child agent.*mcp__tncode_delegation__/);
+  assert.match(catalog, /Schedule future work.*mcp__tncode_automations__/);
   assert.doesNotMatch(catalog, /read_automation_event/);
-  for (const { name } of workspaceCalls) {
-    const qualified = `mcp__tncode__${name}`;
-    assert(catalog.includes(name));
+  for (const tool of workspaceCalls) {
+    const qualified = workspaceToolName(tool);
+    assert(catalog.includes(tool.name));
     assert(!upfront.has(qualified));
     assert(declaredTools(loaded).has(qualified));
     assert(toolResults(loaded).some((result) => result.includes(qualified)));
@@ -394,36 +405,64 @@ test("Pi discovers and runs the offered GitHub, delegation, and automation tools
   assert.deepEqual(await worker.exit, [0, null]);
 });
 
+test("Pi discovers the triggering GitHub event with scheduling disabled", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-automation-event-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { server, requests, endpoint } = await fixture();
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const event = { url: "https://example.invalid/issues/42", title: "Fixture issue", body: "Fixture details" };
+  const worker = await openWorker(t, join(directory, "project"), endpoint, "supervised", true,
+    { automationContext: event });
+  worker.prompt("automation event");
+  await worker.receive("finished");
+  const [initial, loaded, completed] = requests.get("automation event");
+  const catalog = declaredTools(initial).get("tool_search").description;
+  assert.match(catalog, /GitHub event that triggered this run.*mcp__tncode_automations__: read_automation_event/);
+  assert.doesNotMatch(catalog, /schedule_task|scheduled tasks/);
+  assert(!declaredTools(initial).has(readAutomationEvent));
+  assert(declaredTools(loaded).has(readAutomationEvent));
+  assert.deepEqual(JSON.parse(toolResults(completed).at(-1)), event);
+  worker.child.stdin.end();
+  assert.deepEqual(await worker.exit, [0, null]);
+});
+
 test("Pi's launch filters narrow the search declaration and catalog", { timeout: 20_000 }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "pi-filter-tools-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const { server, requests, endpoint } = await fixture();
   t.after(() => { server.closeAllConnections(); server.close(); });
-  const directWidget = ["mcp__visualize__read_me", "mcp__visualize__show_widget"];
-  const directDefault = ["ask_user_questions", "bash", "edit", "mcp__tncode__read_thread", "mcp__tncode__request_secret",
+  const directWidget = ["mcp__tncode_visualize__read_me", "mcp__tncode_visualize__show_widget"];
+  const directDefault = ["ask_user_questions", "bash", "edit", "mcp__tncode_secrets__request_secret", "mcp__tncode_threads__read_thread",
     ...directWidget, "read", "write"];
+  const directCI = ["mcp__tncode_ci__ci_logs", "mcp__tncode_ci__ci_rerun"];
   const cases = [
-    [["--tools", "read,tool_s*,mcp__visualize__*", "--exclude-tools", "mcp__visualize__show_widget"], ["read", "tool_search"]],
+    [["--tools", "read,tool_s*,mcp__tncode_visualize__*", "--exclude-tools", "mcp__tncode_visualize__show_widget"], ["read", "tool_search"], true],
     [["--tools", "read"], ["read"]],
-    [["--tools", "mcp__tncode__ci_*"], ["mcp__tncode__ci_logs", "mcp__tncode__ci_rerun"]],
+    [["--tools", "mcp__tncode_ci__*"], directCI, true],
     [["--tools", "-tool_search"], directDefault],
     [["--exclude-tools", "tool_s*"], directDefault],
     [["--no-tools"], []],
+    [["--tools", "mcp__tncode__ci_*"], directCI, true],
+    [["--exclude-tools", "mcp__tncode__*,mcp__visualize__*"], ["ask_user_questions", "bash", "edit", "read", "tool_search", "write"], true],
   ];
-  for (const [index, [launchArgs, expected]] of cases.entries()) {
-    const prompt = index === 0 ? "filtered search" : `filter ${index}`;
+  for (const [index, [launchArgs, expected, pullRequestTools]] of cases.entries()) {
+    const prompt = index === 0 ? "filtered search" : index === 7 ? "legacy excluded search" : `filter ${index}`;
     const worker = await openWorker(t, join(directory, String(index)), endpoint, "fullAccess", true,
-      { launchArgs, pullRequestTools: index === 0 || index === 2 });
+      { launchArgs, pullRequestTools });
     worker.prompt(prompt);
     await worker.receive("finished");
     const [initial, searched] = requests.get(prompt);
     const tools = declaredTools(initial);
     assert.deepEqual([...tools.keys()].sort(), expected);
-    if (searched) {
-      assert.match(tools.get("tool_search").description, /mcp__visualize__: read_me$/);
-      assert.doesNotMatch(tools.get("tool_search").description, /show_widget|pull_request_read/);
-      assert(!declaredTools(searched).has("mcp__visualize__show_widget"));
-      assert.doesNotMatch(toolResults(searched)[0], /mcp__visualize__show_widget/);
+    if (prompt === "filtered search") {
+      assert.match(tools.get("tool_search").description, /mcp__tncode_visualize__: read_me$/);
+      assert.doesNotMatch(tools.get("tool_search").description, /show_widget|pull_request_read|interactive widgets inline/);
+      assert(!declaredTools(searched).has("mcp__tncode_visualize__show_widget"));
+      assert.doesNotMatch(toolResults(searched)[0], /mcp__tncode_visualize__show_widget/);
+    } else if (prompt === "legacy excluded search") {
+      assert.doesNotMatch(tools.get("tool_search").description, /mcp__tncode_/);
+      assert.deepEqual([...declaredTools(searched).keys()].sort(), expected);
+      assert.doesNotMatch(toolResults(searched)[0], /mcp__tncode_/);
     }
     worker.child.stdin.end();
     assert.deepEqual(await worker.exit, [0, null]);

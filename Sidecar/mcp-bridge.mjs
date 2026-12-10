@@ -17,7 +17,11 @@ export async function connectMcpTools({ server, config }) {
   try {
     await client.connect(new StreamableHttpTransport({ url: config.url, headers: config.headers, openGetStream: false }));
     const tools = await client.listTools();
-    return { tools: tools.map((tool) => piTool(client, server, tool)), close: () => client.close() };
+    return {
+      server, instructions: client.instructions,
+      tools: tools.map((tool) => piTool(client, server, tool)),
+      close: () => client.close(),
+    };
   } catch (error) {
     await client.close().catch(() => {});
     throw error;
