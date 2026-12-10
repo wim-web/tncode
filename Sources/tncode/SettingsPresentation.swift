@@ -61,7 +61,7 @@ struct SettingsPresentation: ViewModifier {
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
                     .ignoresSafeArea()
                     .id(request.id)
-                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                    .t3ScaleTransition(from: 0.985)
                 }
             }
             .animation(.easeOut(duration: 0.15), value: model.settingsRequest?.id)

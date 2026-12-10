@@ -2212,8 +2212,7 @@ struct WorkspaceView: View {
                                         maxHeight: presentation == .inline ? layout.detailsHeight : layout.detailsPopoverHeight)
                         }
                         // The inline card appears in place; the popover scales in from 98% like PopoverPopup.
-                        .transition(presentation == .popover
-                                    ? .scale(scale: 0.98, anchor: .topTrailing).combined(with: .opacity) : .identity)
+                        .t3ScaleTransition(from: 0.98, anchor: .topTrailing, enabled: presentation == .popover)
                     }
                 }
                 .overlayPreferenceValue(BrowserMiniPlayerObstacles.self) { anchors in

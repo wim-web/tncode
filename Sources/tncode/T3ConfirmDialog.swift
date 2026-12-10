@@ -282,7 +282,7 @@ private struct T3DialogPresenter<Item, Card: View>: ViewModifier {
                                 .frame(width: 0, height: 0)
                                 .accessibilityHidden(true)
                             }
-                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                            .t3ScaleTransition(from: 0.98)
                     }
                 }
                 .ignoresSafeArea()
