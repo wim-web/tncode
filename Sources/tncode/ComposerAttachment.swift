@@ -143,7 +143,6 @@ struct ComposerAttachment: Codable, Equatable, Identifiable {
 
     /// T3 Code's limit per message (`getProviderAttachmentLimitError`).
     static let maxCount = 100
-    static let maxFileBytes = 4 * 1024 * 1024
     /// Base64 makes these 26.7 MB, under Anthropic's 32 MB request limit with room for the conversation. Drafts are
     /// rewritten into workspace.json as they change, so T3 Code's 80 MiB would stall typing for most of a second.
     static let maxTotalBytes = 20 * 1024 * 1024
@@ -151,8 +150,9 @@ struct ComposerAttachment: Codable, Equatable, Identifiable {
     static let imageTypes: [UTType: String] = [.png: "image/png", .jpeg: "image/jpeg"]
     fileprivate static let maxImageSourceBytes = 50 * 1024 * 1024
     private static let maxImageEdge = 2000
-    // Pi's default resize budget is strictly below 4.5 MiB of base64.
-    private static let maxImageBytes = (9 * 1024 * 1024 / 2 / 4 - 1) * 3
+    /// Pi's default resize budget is strictly below 4.5 MiB of base64. Attaching shrinks larger images to fit, and the
+    /// sidecar refuses any over it. Text has its own limit, `maxTextBytes`.
+    static let maxImageBytes = (9 * 1024 * 1024 / 2 / 4 - 1) * 3
 
     let id: UUID
     let name: String
@@ -186,15 +186,15 @@ struct ComposerAttachment: Codable, Equatable, Identifiable {
     }
 
     private static func sourceSizeError(for url: URL) -> Error {
-        if let type = UTType(filenameExtension: url.pathExtension), imageTypes[type] != nil || type == .tiff {
-            return ComposerImageError.sourceBytes
-        }
-        return WorkspaceError("Files must be 4 MB or smaller.")
+        let type = UTType(filenameExtension: url.pathExtension)
+        if let type, imageTypes[type] != nil || type == .tiff { return ComposerImageError.sourceBytes }
+        // Too large to read, so only the name says whether it is text.
+        if type?.conforms(to: .text) == true { return WorkspaceError("Text files must be 64 KB or smaller.") }
+        return WorkspaceError("Choose a PNG, JPEG, or UTF-8 text file.")
     }
 
     static func payload(for data: Data) throws -> Payload {
         guard !data.isEmpty else { throw WorkspaceError("The file is empty.") }
-        guard data.count <= maxFileBytes else { throw WorkspaceError("Files must be 4 MB or smaller.") }
         if let source = imageSource(for: data), let type = CGImageSourceGetType(source) {
             guard let mimeType = imageTypes[UTType(type as String) ?? .image] else {
                 throw WorkspaceError("Choose a PNG or JPEG image.")
@@ -203,17 +203,28 @@ struct ComposerAttachment: Codable, Equatable, Identifiable {
                   previewEdge(source) != nil else {
                 throw WorkspaceError("The image is damaged or too large to preview.")
             }
+            // Attaching shrinks images under the budget; this refuses a saved draft's image that is not.
+            guard data.count <= maxImageBytes else { throw ComposerImageError.tooLarge }
             return Payload(mimeType: mimeType, data: data)
         }
         return try textPayload(for: data)
     }
 
     fileprivate static func textPayload(for data: Data) throws -> Payload {
-        guard !data.isEmpty, !data.contains(0), String(data: data, encoding: .utf8) != nil else {
+        // A file over the limit is judged by its start, so a large one is not decoded on the main thread just to
+        // say why it is refused.
+        let oversized = data.count > maxTextBytes
+        let sample = oversized ? data.prefix(maxTextBytes) : data
+        guard !sample.isEmpty, !sample.contains(0), isUTF8(sample, endingMidCharacter: oversized) else {
             throw WorkspaceError("Choose a PNG, JPEG, or UTF-8 text file.")
         }
         guard data.count <= maxTextBytes else { throw WorkspaceError("Text files must be 64 KB or smaller.") }
         return Payload(mimeType: "text/plain", data: data)
+    }
+
+    /// Whether `bytes` are UTF-8. A sample cut from a longer file may end partway through a character of up to 4 bytes.
+    private static func isUTF8(_ bytes: Data, endingMidCharacter: Bool) -> Bool {
+        (0...(endingMidCharacter ? 3 : 0)).contains { String(data: bytes.dropLast($0), encoding: .utf8) != nil }
     }
 
     fileprivate static func imageSource(for data: Data) -> CGImageSource? {

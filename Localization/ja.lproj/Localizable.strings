@@ -288,7 +288,6 @@
 "The image is damaged or too large to decode." = "画像が破損しているか、大きすぎてデコードできません。";
 "This image has multiple frames. Attach a single-frame PNG or JPEG." = "この画像には複数のフレームがあります。単一フレームの PNG または JPEG を添付してください。";
 "The image is too large to attach, even after compression." = "画像は圧縮しても大きすぎるため、添付できません。";
-"Files must be 4 MB or smaller." = "ファイルは 4 MB 以下にしてください。";
 "The file is empty." = "ファイルが空です。";
 "Choose a PNG or JPEG image." = "PNG または JPEG の画像を選択してください。";
 "The image is damaged or too large to preview." = "画像が破損しているか、大きすぎてプレビューできません。";
