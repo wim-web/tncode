@@ -81,6 +81,12 @@ struct ThreadPullRequestPreferences: Codable, Equatable {
     var settleOnMerge = true
     var inactivityDays: Int?
     var keepPullRequests = false
+    var watchNewLinksEnabled: Bool?
+
+    var watchNewLinks: Bool {
+        get { watchNewLinksEnabled == true }
+        set { watchNewLinksEnabled = newValue ? true : nil }
+    }
 
     var automaticSettlement: Bool { settleOnMerge || inactivityDays != nil }
 

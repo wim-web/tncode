@@ -80,6 +80,10 @@ private struct ThreadPullRequestSettingsView: View {
 
     var body: some View {
         SettingsSection("Pull requests") {
+            toggle(String(localized: "Automatically watch linked pull requests"),
+                   description: String(localized: "Start watching open pull requests when they are linked to a thread."),
+                   key: \.watchNewLinks, anchor: .watchNewPullRequestLinks)
+            SettingsDivider()
             toggle(String(localized: "Proactive pull request panels"),
                    description: String(localized: "Open the right panel when a thread gets a linked pull request."),
                    key: \.proactivePanels, anchor: .proactivePullRequestPanels)

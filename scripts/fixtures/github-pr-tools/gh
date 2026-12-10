@@ -38,7 +38,12 @@ case "$1 $2" in
         printf '{"number":%s,"title":"Fixture PR","state":"%s","isDraft":false,"author":{"login":"owner"},"headRefName":"%s","headRefOid":"%s","baseRefName":"main","body":"Example","url":"https://github.com/%s/pull/%s","mergeable":"%s","statusCheckRollup":[{"name":"build","status":"%s","conclusion":"SUCCESS"}]%s}\n' "$number" "$state" "$branch" "$head" "$repo" "$number" "$mergeable" "$status" "$source"
         ;;
     "pr diff") cat "$PR_FIXTURE_DIR/diff" ;;
-    "api user") printf 'owner\n' ;;
+    "api user")
+        if [ -f "$PR_FIXTURE_DIR/watch-blocked" ]; then
+            touch "$PR_FIXTURE_DIR/watch-attempted"
+            exit 1
+        fi
+        printf 'owner\n' ;;
     "api repos/fixture/workspace/issues/42/comments")
         if [ "$6" = POST ]; then
             printf 'comment\n' >> "$PR_FIXTURE_DIR/writes"

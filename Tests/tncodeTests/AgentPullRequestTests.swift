@@ -322,6 +322,101 @@ final class AgentPullRequestTests: XCTestCase {
         XCTAssertEqual(fixture.workers.count, 2)
     }
 
+    func testAutomaticallyWatchesOnlyNewOpenLinksAndCanStopWatching() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        let model = fixture.open(connect: false)
+        let scope = try XCTUnwrap(model.gitHubScope)
+        let old = try XCTUnwrap(GitHubPullRequestReference(url: fixture.url))
+        let new = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/fixture/foreign/pull/42"))
+        let closed = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/fixture/workspace/pull/43"))
+
+        try await model.linkPullRequest(fixture.url, in: scope, repository: nil)
+        try model.updateThreadPullRequestPreferences(.init(watchNewLinksEnabled: true))
+        try await model.linkPullRequest(fixture.url, in: scope, repository: nil)
+        try await model.linkPullRequest(closed.url.absoluteString, in: scope, repository: nil)
+        try await model.linkPullRequest(new.url.absoluteString, in: scope, repository: nil)
+        try await until { model.conversation?.pullRequestWatches?.first?.reference == new }
+        XCTAssertFalse(model.isWatchingPullRequest(old, in: scope))
+        XCTAssertFalse(model.isWatchingPullRequest(closed, in: scope))
+        XCTAssertEqual(model.conversation?.pullRequestWatches?.map(\.reference), [new])
+
+        try await model.setPullRequestWatching(false, reference: new, in: scope)
+        try await model.linkPullRequest(new.url.absoluteString, in: scope, repository: nil)
+        await model.pollPullRequestWatches()
+        XCTAssertFalse(model.isWatchingPullRequest(new, in: scope))
+        XCTAssertEqual(model.conversation?.pullRequestLinks.count, 3)
+        let index = fixture.root.appendingPathComponent(WorkspaceStore.indexName)
+        let saved = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: index))
+        XCTAssertTrue(saved.threadPullRequests.watchNewLinks)
+        XCTAssertNil(saved.activeProject?.conversations.first?.pullRequestWatches)
+    }
+
+    func testAutomaticallyWatchesAgentLinkAndCapturesChecksThatFinishDuringRegistration() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        let turn = try worker.start(in: model)
+        let scope = try XCTUnwrap(model.gitHubScope)
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: fixture.url))
+        try model.updateThreadPullRequestPreferences(.init(watchNewLinksEnabled: true))
+
+        try fixture.blockWatchRegistration()
+        let result = try worker.invoke(.link, arguments: ["number": 42], thread: fixture.owner, prompt: turn)
+        try await until { model.pendingToolApproval?.requestID == result.uuidString }
+        model.respond(to: result.uuidString, with: .approve)
+        try await until { worker.result(result) != nil }
+        XCTAssertNil(try XCTUnwrap(worker.result(result)).error)
+        try await until { fixture.watchRegistrationAttempted }
+        XCTAssertTrue(model.isWatchingPullRequest(reference, in: scope))
+        XCTAssertNil(model.conversation?.pullRequestWatches)
+        try fixture.phase("changed")
+        try fixture.unblockWatchRegistration()
+        // Let the failed first attempt unwind and then allow the existing poll to retry it.
+        for _ in 0..<100 {
+            await model.pollPullRequestWatches()
+            if model.conversation?.pullRequestWatches?.first != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await model.pollPullRequestWatches()
+
+        let wakes = try XCTUnwrap(model.conversation?.pullRequestWakes)
+        XCTAssertEqual(wakes.count, 1)
+        XCTAssertTrue(wakes.first?.changes.contains("The pull request checks passed.") == true)
+        XCTAssertEqual(worker.prompts.count, 1)
+        await model.pollPullRequestWatches()
+        XCTAssertEqual(model.conversation?.pullRequestWakes, wakes)
+    }
+
+    func testAutomaticWatchCanBeUnlinkedBeforeRegistrationAndDoesNotStartAnUntouchedDraft() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        let model = fixture.open(connect: false)
+        let scope = try XCTUnwrap(model.gitHubScope)
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: fixture.url))
+        let details = try await model.linkedGitHubReader(in: scope).linkedPullRequestDetails(for: reference)
+        try model.updateThreadPullRequestPreferences(.init(watchNewLinksEnabled: true))
+
+        try model.linkGitActionsPullRequest(details, created: true, projectID: scope.projectID, threadID: scope.threadID)
+        try model.unlinkPullRequest(reference, in: scope)
+        await model.pollPullRequestWatches()
+        XCTAssertFalse(model.isWatchingPullRequest(reference, in: scope))
+        XCTAssertTrue(model.conversation?.pullRequestLinks.isEmpty == true)
+
+        let projects = try await model.pullRequestProjects(for: reference)
+        try await model.startPullRequestThread("", details: details, in: try XCTUnwrap(projects.first), from: nil)
+        let draft = try XCTUnwrap(model.conversation)
+        XCTAssertTrue(draft.isDraft == true)
+        try await until { model.conversation?.pullRequestWatches?.first?.reference == reference }
+        try fixture.phase("changed")
+        await model.pollPullRequestWatches()
+        XCTAssertEqual(model.conversation?.id, draft.id)
+        XCTAssertTrue(model.conversation?.isDraft == true)
+        XCTAssertNil(model.conversation?.pullRequestWakes)
+        XCTAssertTrue(fixture.workers.allSatisfy { $0.prompts.isEmpty })
+    }
+
     func testWatchQueuesForItsOwnerAcrossSelectionAndRestart() async throws {
         let fixture = try PullRequestAgentFixture(permission: .fullAccess)
         defer { fixture.close() }
@@ -791,6 +886,18 @@ private final class PullRequestAgentFixture {
 
     private func json(_ object: Any, to file: String) throws {
         try JSONSerialization.data(withJSONObject: object).write(to: root.appendingPathComponent(file))
+    }
+
+    var watchRegistrationAttempted: Bool {
+        FileManager.default.fileExists(atPath: root.appendingPathComponent("watch-attempted").path)
+    }
+
+    func blockWatchRegistration() throws {
+        try Data().write(to: root.appendingPathComponent("watch-blocked"))
+    }
+
+    func unblockWatchRegistration() throws {
+        try FileManager.default.removeItem(at: root.appendingPathComponent("watch-blocked"))
     }
 
     func stack(lowerHead: String) throws {

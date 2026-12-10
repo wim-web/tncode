@@ -171,6 +171,7 @@ final class AppearanceSettingsTests: XCTestCase {
             ("threadTitleInterval", { $0.threadTitles = .init(interval: 2) }),
             ("threadTitleModel", { $0.threadTitles = .init(model: .chatGPT) }),
             ("confirmThreadArchive", { $0.confirmThreadArchive = true }),
+            ("watchNewLinks", { $0.threadPullRequestPreferences = .init(watchNewLinksEnabled: true) }),
             ("proactivePanels", { $0.threadPullRequestPreferences = .init(proactivePanels: true) }),
             ("settleOnMerge", { $0.threadPullRequestPreferences = .init(settleOnMerge: false) }),
             ("inactivityDays", { $0.threadPullRequestPreferences = .init(inactivityDays: 7) }),
@@ -186,6 +187,16 @@ final class AppearanceSettingsTests: XCTestCase {
             XCTAssertEqual(workspace.worktreesDirectory, clean.worktreesDirectory)
             XCTAssertEqual(workspace.selectedProject, clean.selectedProject)
         }
+    }
+
+    func testLegacyPullRequestPreferencesLeaveAutomaticWatchOff() throws {
+        let data = Data(#"{"proactivePanels":true,"settleOnMerge":false,"keepPullRequests":true}"#.utf8)
+        let preferences = try JSONDecoder().decode(ThreadPullRequestPreferences.self, from: data)
+
+        XCTAssertFalse(preferences.watchNewLinks)
+        XCTAssertTrue(preferences.proactivePanels)
+        XCTAssertFalse(preferences.settleOnMerge)
+        XCTAssertTrue(preferences.keepPullRequests)
     }
 
     func testNativeWindowAndSwiftUIHostingInheritAppAppearance() async throws {

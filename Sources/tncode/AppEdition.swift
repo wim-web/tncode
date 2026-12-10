@@ -104,6 +104,7 @@ enum AppEditionSeed {
                 for thread in workspace.projects[position].conversations.indices {
                     let conversation = workspace.projects[position].conversations[thread]
                     guard conversation.pullRequestWatches != nil || conversation.pullRequestWakes != nil ||
+                          conversation.pullRequestLinks.contains(where: { $0.pendingAutomaticWatch != nil }) ||
                           conversation.automationRun != nil else { continue }
                     if var run = conversation.automationRun,
                        ![.finished, .failed, .declined].contains(run.stage) {
@@ -111,6 +112,7 @@ enum AppEditionSeed {
                         run.failure = String(localized: "This run belongs to the original workspace.")
                         workspace.projects[position].conversations[thread].automationRun = run
                     }
+                    workspace.projects[position].conversations[thread].clearPendingPullRequestWatches()
                     workspace.projects[position].conversations[thread].pullRequestWatches = nil
                     workspace.projects[position].conversations[thread].pullRequestWakes = nil
                     changed = true

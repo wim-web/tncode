@@ -9,6 +9,7 @@ struct ThreadPullRequestWatch: Codable, Equatable {
     let reference: GitHubPullRequestReference
     var until: PullRequestWatchUntil
     var cursor: PullRequestWatchCursor
+    var automatic: Bool?
 
     var waiting: Bool {
         until == .merged || cursor.isWaitingForChecks(at: Date())
@@ -111,7 +112,8 @@ struct PullRequestWatchCursor: Codable, Equatable {
         return pendingJobs ?? (checks == .pending)
     }
 
-    init(_ snapshot: PullRequestWatchSnapshot, after previous: Self? = nil, now: Date = Date()) {
+    init(_ snapshot: PullRequestWatchSnapshot, after previous: Self? = nil, now: Date = Date(),
+         linkBaseline: ThreadPullRequestSnapshot? = nil) {
         let details = snapshot.details
         head = details.headOID
         let sameHead = previous?.head == head
@@ -120,14 +122,25 @@ struct PullRequestWatchCursor: Codable, Equatable {
         let approval = WorkflowApproval(snapshot, after: previousApproval, notice: notice)
         self.approval = approval
         let failed = details.checks.filter { $0.phase == .failed }
-        failureIDs = Set(failed.map { "\($0.workflowName ?? "")/\($0.name)/\($0.url?.absoluteString ?? "")" })
-        if !failed.isEmpty { checks = .failed }
-        else if !approval.held.isEmpty { checks = .pending }
-        else if details.checks.isEmpty { checks = .none }
-        else if details.checks.allSatisfy({ $0.phase == .completed }),
-                snapshot.workflowApprovals != nil || (sameHead && previous?.checks == .passed) { checks = .passed }
-        else { checks = .pending }
-        pendingJobs = details.checks.contains { $0.phase == .pending }
+        let pending = details.checks.contains { $0.phase == .pending }
+        let failures = Set(failed.map { "\($0.workflowName ?? "")/\($0.name)/\($0.url?.absoluteString ?? "")" })
+        // Checks may finish while the watch reads its feedback and merge queue baselines.
+        let checksAtLink = previous == nil && linkBaseline?.head == head
+            ? linkBaseline.flatMap { Checks(rawValue: $0.checks.rawValue) } : nil
+        if let checksAtLink {
+            checks = checksAtLink
+            failureIDs = checksAtLink == .failed ? failures : []
+            pendingJobs = checksAtLink == .pending || pending
+        } else {
+            failureIDs = failures
+            if !failed.isEmpty { checks = .failed }
+            else if !approval.held.isEmpty { checks = .pending }
+            else if details.checks.isEmpty { checks = .none }
+            else if details.checks.allSatisfy({ $0.phase == .completed }),
+                    snapshot.workflowApprovals != nil || (sameHead && previous?.checks == .passed) { checks = .passed }
+            else { checks = .pending }
+            pendingJobs = pending
+        }
         let start = sameHead ? previous?.checksAwaitedSince : now
         if checks == .none, let start,
            snapshot.workflowApprovals == nil || now.timeIntervalSince(start) < Self.registrationInterval {
@@ -342,9 +355,19 @@ extension Conversation {
     }
 
     mutating func stopPullRequestWatches(_ references: Set<GitHubPullRequestReference>) {
+        clearPendingPullRequestWatches(references)
         pullRequestWatches?.removeAll { references.contains($0.reference) }
         if pullRequestWatches?.isEmpty == true { pullRequestWatches = nil }
         pullRequestWakes?.removeAll { references.contains($0.reference) }
         if pullRequestWakes?.isEmpty == true { pullRequestWakes = nil }
+    }
+
+    mutating func clearPendingPullRequestWatches(_ references: Set<GitHubPullRequestReference>? = nil) {
+        guard var links = linkedPullRequests,
+              links.contains(where: { $0.pendingAutomaticWatch != nil }) else { return }
+        for index in links.indices where references?.contains(links[index].reference) != false {
+            links[index].pendingAutomaticWatch = nil
+        }
+        linkedPullRequests = links
     }
 }
