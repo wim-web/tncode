@@ -30,50 +30,40 @@ jobs:
       - name: Build the app
         run: ./scripts/build-app.sh dist
 
+      - name: Install the release signing tool
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=apple-codesign-0.29.0-aarch64-apple-darwin
+          curl --fail --silent --show-error --location --retry 3 -o "$archive.tar.gz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/$archive.tar.gz"
+          echo "d1a532150adaf90048260d76359261aa716abafc45c53c5dc18845029184334a  $archive.tar.gz" | shasum -a 256 --check
+          tar -xzf "$archive.tar.gz" --strip-components 1 "$archive/rcodesign"
+
       - name: Sign the release
         env:
           TNCODE_CERTIFICATE_P12: ${{ secrets.TNCODE_CERTIFICATE_P12 }}
           TNCODE_CERTIFICATE_PASSWORD: ${{ secrets.TNCODE_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
-          : "${TNCODE_CERTIFICATE_P12:?Missing signing certificate}"
-          : "${TNCODE_CERTIFICATE_PASSWORD:?Missing certificate password}"
           umask 077
           signing_dir=$(mktemp -d "$RUNNER_TEMP/tncode-sign.XXXXXXXX")
-          keychain="$signing_dir/signing.keychain-db"
-          trap 'security delete-keychain "$keychain" >/dev/null 2>&1 || true; rm -rf "$signing_dir"' EXIT
-          printf '%s' "$TNCODE_CERTIFICATE_P12" | base64 -D > "$signing_dir/identity.p12"
-          /usr/bin/openssl pkcs12 -in "$signing_dir/identity.p12" -nokeys -clcerts \
-            -passin env:TNCODE_CERTIFICATE_PASSWORD -out "$signing_dir/certificate.pem"
+          trap 'rm -rf "$signing_dir"' EXIT
+          printf '%s' "${TNCODE_CERTIFICATE_P12:?Missing signing certificate}" | base64 -D > "$signing_dir/identity.p12"
+          printf '%s' "${TNCODE_CERTIFICATE_PASSWORD:?Missing certificate password}" > "$signing_dir/password"
+          unset TNCODE_CERTIFICATE_P12 TNCODE_CERTIFICATE_PASSWORD
 
-          identity=BD4A065918A7C625960338A55969126B2D57E998
-          fingerprint=$(/usr/bin/openssl x509 -in "$signing_dir/certificate.pem" -noout -sha1 -fingerprint)
-          fingerprint=${fingerprint##*=}
-          [[ "${fingerprint//:/}" == "$identity" ]] || {
-            echo 'The certificate does not match the tncode release signing identity.' >&2
-            exit 1
-          }
-          password=$(openssl rand -hex 32)
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 3600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$signing_dir/identity.p12" -k "$keychain" -f pkcs12 \
-            -P "$TNCODE_CERTIFICATE_PASSWORD" -x -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
-          # Only the disposable signing runner needs to trust the certificate for code signing.
-          sudo -n security add-trusted-cert -d -p codeSign -r trustRoot \
-            -k /Library/Keychains/System.keychain "$signing_dir/certificate.pem"
-
-          sign() {
-            local target=$1 identifier=$2
-            local requirement="identifier \"$identifier\" and certificate leaf = H\"$identity\""
-            codesign --force --keychain "$keychain" --sign "$identity" --identifier "$identifier" \
-              -r="designated => $requirement" "$target"
-            codesign --verify --strict -R="$requirement" "$target"
-          }
-          sign dist/tncode.app/Contents/Helpers/node dev.tncode.node
-          sign dist/tncode.app dev.tncode.app
-          codesign --verify --deep --strict dist/tncode.app
+          certificate='certificate leaf = H"BD4A065918A7C625960338A55969126B2D57E998"'
+          app_requirement="identifier \"dev.tncode.app\" and $certificate"
+          node_requirement="identifier \"dev.tncode.node\" and $certificate"
+          csreq -r "=$app_requirement" -b "$signing_dir/app.req"
+          csreq -r "=$node_requirement" -b "$signing_dir/node.req"
+          "$RUNNER_TEMP/rcodesign" --config-file /dev/null sign --timestamp-url none \
+            --p12-file "$signing_dir/identity.p12" --p12-password-file "$signing_dir/password" \
+            --code-requirements-file "$signing_dir/app.req" \
+            --binary-identifier 'Contents/Helpers/node:dev.tncode.node' \
+            --code-requirements-file "Contents/Helpers/node:$signing_dir/node.req" dist/tncode.app
+          codesign --verify --strict -R="$node_requirement" dist/tncode.app/Contents/Helpers/node
+          codesign --verify --deep --strict -R="$app_requirement" dist/tncode.app
 
       - name: Publish the release
         env:
