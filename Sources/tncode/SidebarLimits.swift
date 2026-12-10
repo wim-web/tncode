@@ -86,12 +86,14 @@ extension ProviderLimits {
 
 /// The limits row above the sidebar footer: one double ring per chosen account (5 hours outside, the week
 /// inside). Selecting it shows every window with the time until it resets; right-click chooses the accounts.
-/// While it shows, the limits are checked every five minutes, after a reply and when the details open.
+/// While it shows, the limits are checked every 15 minutes, or every 5 after a prompt or a running reply in the last
+/// 30 minutes, and also after a reply and when the details open.
 struct SidebarLimitsRow: View {
     @ObservedObject var store: ProviderLimitsStore
     @Binding var stored: String
     let running: Bool
     let refresh: () -> Void
+    let poll: () -> Void
     let openUsage: () -> Void
     let chooseLimits: () -> Void
     @State private var showingDetails = false
@@ -138,8 +140,8 @@ struct SidebarLimitsRow: View {
         .task(id: selection.showsNothing) {
             guard !selection.showsNothing else { return }
             while !Task.isCancelled {
-                refresh()
-                try? await Task.sleep(for: .seconds(ProviderLimitsStore.pollInterval))
+                poll()
+                try? await Task.sleep(for: ProviderLimitsStore.pollTick)
             }
         }
         .onChange(of: running) { _, running in
