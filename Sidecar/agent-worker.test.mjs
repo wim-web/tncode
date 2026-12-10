@@ -153,6 +153,23 @@ test("the agent's background shells reach the app with only the fields it reads"
   worker.close();
 });
 
+test("Stop on background work reaches the agent while its turn runs", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const worker = startWorker(t, home);
+  worker.send(openCommand(home, randomUUID()));
+  await worker.next((event) => event.type === "ready");
+  const turnID = randomUUID();
+  worker.send({ type: "prompt", turnID, text: "wait forever" });
+  await worker.next((event) => event.type === "partial" && event.text === "partial reply");
+  worker.send({ type: "stopBackgroundWork" });
+  assert.deepEqual(await worker.next((event) => event.type.startsWith("background")),
+    { type: "backgroundTasks", tasks: [] });
+  worker.send({ type: "cancel", turnID });
+  await worker.next((event) => event.type === "finished");
+  worker.close();
+});
+
 test("Stop on background work reaches the agent between turns, and the app hears when it could not stop", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));

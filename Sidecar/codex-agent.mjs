@@ -1078,9 +1078,10 @@ export async function open(options) {
       return true;
     },
 
-    // Stop on background work, as T3 Code offers it: between turns, Codex ends the thread's background terminals.
+    // Stop on background work, as T3 Code offers it: Codex ends the thread's background terminals, between
+    // turns and while one runs.
     async stopBackgroundWork() {
-      if (running() || closed || terminals.unsupported) return false;
+      if (closed || terminals.unsupported) return false;
       if (!threadId) return true;
       try {
         await rpc.call("thread/backgroundTerminals/clean", { threadId }, { timeoutMs: requestTimeout });

@@ -11030,9 +11030,11 @@ extension WorkspaceModel {
         return !stop.ids.isDisjoint(with: backgroundWorkIDs(of: threadID))
     }
 
-    /// Stop works while the open thread's agent runs here between turns, as T3 Code turns it off while a run is live.
+    /// Stop works while the open thread's agent runs here and between its turns: the working row offers it while
+    /// a turn runs, and the composer banner once the turn ended.
     func canStopBackgroundWork(of threadID: UUID) -> Bool {
-        conversation?.id == threadID && process != nil && connectedThread?.threadID == threadID && phase == .ready &&
+        conversation?.id == threadID && process != nil && connectedThread?.threadID == threadID &&
+            (phase == .ready || phase.canStop) &&
             !isStoppingBackgroundWork(of: threadID) && !backgroundWorkIDs(of: threadID).isEmpty
     }
 

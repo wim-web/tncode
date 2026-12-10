@@ -172,7 +172,7 @@ final class ProviderSubagentTests: XCTestCase {
         XCTAssertNil(BackgroundTaskOutput.tail(of: "/etc/hosts"), "only a task's output file is read")
     }
 
-    func testStopEndsTheOpenThreadsBackgroundWorkBetweenTurnsAndSaysWhenItCouldNot() throws {
+    func testStopEndsTheOpenThreadsBackgroundWorkDuringAndBetweenTurnsAndSaysWhenItCouldNot() throws {
         let fixture = try Fixture()
         defer { fixture.close() }
         let model = fixture.open()
@@ -184,9 +184,8 @@ final class ProviderSubagentTests: XCTestCase {
         let prompt = try XCTUnwrap(worker.prompts.last)
         let watch = AgentBackgroundTask(id: "watch", kind: .monitor, label: "tail -f server.log")
         worker.emit(.backgroundTasks([watch]))
-        XCTAssertFalse(model.canStopBackgroundWork(of: fixture.parentID), "Stop waits for the turn to end, as in T3 Code")
-        worker.finish(prompt, reply: "Watching.")
-        XCTAssertTrue(model.canStopBackgroundWork(of: fixture.parentID))
+        XCTAssertTrue(model.canStopBackgroundWork(of: fixture.parentID),
+                      "Stop works while the turn that started the work still runs")
 
         model.stopBackgroundWork(of: fixture.parentID)
         XCTAssertEqual(worker.backgroundStops, 1)
@@ -198,8 +197,20 @@ final class ProviderSubagentTests: XCTestCase {
         XCTAssertFalse(model.isStoppingBackgroundWork(of: fixture.parentID))
         XCTAssertFalse(model.canStopBackgroundWork(of: fixture.parentID), "nothing is left to stop")
 
-        worker.emit(.backgroundTasks([watch]))
+        // A shell the agent starts again is a new task, so the first Stop's 10-second pause does not hold it.
+        let watchAgain = AgentBackgroundTask(id: "watch-again", kind: .monitor, label: "tail -f server.log")
+        worker.emit(.backgroundTasks([watchAgain]))
+        worker.finish(prompt, reply: "Watching.")
+        XCTAssertTrue(model.canStopBackgroundWork(of: fixture.parentID), "Stop still works between turns")
         model.stopBackgroundWork(of: fixture.parentID)
+        XCTAssertEqual(worker.backgroundStops, 2)
+        worker.emit(.backgroundTasks([]))
+        XCTAssertFalse(model.isStoppingBackgroundWork(of: fixture.parentID))
+
+        let watchThird = AgentBackgroundTask(id: "watch-third", kind: .monitor, label: "tail -f server.log")
+        worker.emit(.backgroundTasks([watchThird]))
+        model.stopBackgroundWork(of: fixture.parentID)
+        XCTAssertEqual(worker.backgroundStops, 3)
         worker.emit(.backgroundWorkStopFailed)
         XCTAssertEqual(model.error, String(localized: "Failed to stop background work."))
         XCTAssertFalse(model.isStoppingBackgroundWork(of: fixture.parentID))

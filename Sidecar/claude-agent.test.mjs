@@ -504,16 +504,18 @@ test("Claude's task output is found under its per-user temp root, in the session
     `/work/cache/claude-${uid}`);
 });
 
-test("Stop on background work closes Claude Code between turns, ending its monitors, and the next turn resumes", async (t) => {
+test("Stop on background work stops each shell while a turn runs, and closes Claude Code between turns", async (t) => {
   let sessionRef;
   let duringTurn;
   const sdk = fakeClaudeSdk({
     async onPrompt(record, message) {
       if (message.message.content === "watch") {
-        duringTurn = await sessionRef.stopBackgroundWork();
         record.emit(toolUse(message.uuid, ["Monitor", { command: "tail -f server.log" }]),
           { type: "system", subtype: "task_started", task_id: "m1", task_type: "local_bash", tool_use_id: "tool_0",
-            is_backgrounded: true, session_id: "s-1" },
+            is_backgrounded: true, session_id: "s-1" });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        duringTurn = await sessionRef.stopBackgroundWork();
+        record.emit({ type: "system", subtype: "task_notification", task_id: "m1", status: "killed" },
           ...reply(message.uuid, "Watching."), result(message.uuid));
       } else {
         record.emit(...reply(message.uuid, "Again."), result(message.uuid));
@@ -526,8 +528,10 @@ test("Stop on background work closes Claude Code between turns, ending its monit
   sessionRef = session;
   t.after(() => session.close());
   assert.deepEqual(await turnOf(session, "watch"), { text: "Watching." });
-  assert.equal(duringTurn, false, "a running turn keeps its background work");
-  assert.deepEqual(host.background.at(-1).map((task) => task.id), ["m1"]);
+  assert.equal(duringTurn, true, "a running turn's background work can be stopped alone");
+  assert.deepEqual(sdk.queries[0].stoppedTasks, ["m1"]);
+  assert.equal(sdk.queries.length, 1, "the turn's process was not closed");
+  assert.deepEqual(host.background.at(-1), []);
   assert.equal(await session.stopBackgroundWork(), true);
   assert.equal(sdk.queries[0].closed, true);
   assert.deepEqual(host.background.at(-1), []);

@@ -89,8 +89,9 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   compacts?(text) → boolean   whether the message is the agent's own compaction command, whose turn only compacts:
 //                       the turn reads as compacting, takes no steer, and Skip compaction stops it
 //   stopSubagent?(nativeId) → Promise<boolean>   stops one of the agent's own subagents, where the agent can
-//   stopBackgroundWork?() → Promise<boolean>   between turns, ends the agent's background shells, monitors and
-//                       subagents (T3 Code's Stop on background work); false when it could not
+//   stopBackgroundWork?() → Promise<boolean>   ends the agent's background shells, monitors and subagents
+//                       (T3 Code's Stop on background work), between turns or while a turn runs; false when
+//                       it could not
 //   freshSession?() → Promise<void>   the next turn starts a new session of the agent's own, without the earlier
 //                       context (/clear, and scheduled tasks that run in a fresh session); tncode's history keeps
 //                       the earlier messages, and saveSession names the new session once it exists
@@ -463,11 +464,12 @@ function backgroundTaskList(tasks) {
   });
 }
 
-// T3 Code's Stop on background work: between turns the agent ends its background shells, monitors and subagents.
+// T3 Code's Stop on background work: the agent ends its background shells, monitors and subagents, between
+// turns by ending them with its process and while a turn runs by ending each alone where it can.
 async function stopBackgroundWork() {
   let stopped = false;
   try {
-    stopped = !active && await agent?.stopBackgroundWork?.() === true;
+    stopped = await agent?.stopBackgroundWork?.() === true;
   } catch {
     stopped = false;
   }

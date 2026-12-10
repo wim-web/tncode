@@ -239,7 +239,7 @@ export function claudeBackgroundTasks(report, {
     flush();
   }
 
-  return { receive, clear };
+  return { receive, clear, ids: () => [...tasks.keys()] };
 }
 
 const forkTimeout = 30_000;
@@ -995,9 +995,23 @@ export async function open(options, overrides = {}) {
       }
     },
     // T3 Code's Stop on background work: with no turn running, Claude Code's process closes, and its background
-    // shells, monitors and subagents with it. The next message resumes the conversation in a new process.
+    // shells, monitors and subagents with it, and the next message resumes the conversation in a new process.
+    // While a turn runs, stop_task ends each background shell and monitor alone, as it ends a subagent, and the
+    // turn goes on without them.
     async stopBackgroundWork() {
-      if (current || closed) return false;
+      if (closed) return false;
+      if (current) {
+        const handle = live;
+        if (!handle || handle.ended) return false;
+        let stopped = false;
+        for (const id of backgroundTasks.ids()) {
+          try {
+            await within(Promise.resolve().then(() => handle.query.stopTask(id)), interruptTimeout);
+            stopped = true;
+          } catch { /* the next shell may still stop */ }
+        }
+        return stopped;
+      }
       if (live && !live.ended) await closeQuery(live);
       return true;
     },
