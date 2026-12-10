@@ -4883,7 +4883,12 @@ final class WorkspaceModel: ObservableObject {
     private func defaultWorktreeLocation(branch: String, in project: Project) async throws -> ThreadLocation {
         let git = GitWorkspace(path: project.path)
         guard try await git.isInsideWorkTree() else { return .project }
-        guard let base = try await git.defaultWorktreeBase() else {
+        let refs = try await git.branchRefs()
+        guard let base = GitBranchRef.defaultWorktreeBase(in: refs, current: try await git.currentBranch()) else {
+            // A repository just made with `git init` has no branch to choose in Thread workspace yet.
+            if refs.isEmpty, try await git.headObjectID() == nil {
+                throw WorkspaceError("This repository has no commits yet. Make the first commit and retry, or work locally.")
+            }
             throw WorkspaceError("Choose a base branch in Thread workspace.")
         }
         return .newWorktree(branch: branch, base: base.id)
