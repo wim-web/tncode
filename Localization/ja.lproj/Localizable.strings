@@ -2192,6 +2192,7 @@
 "Default workspace" = "デフォルトのワークスペース";
 "New thread mode" = "新しいスレッドのモード";
 "Choose a base branch in Thread workspace." = "「スレッドのワークスペース」でベースブランチを選んでください。";
+"This repository has no commits yet. Make the first commit and retry, or work locally." = "このリポジトリにはまだコミットがありません。最初のコミットをしてから再試行するか、ローカルで作業してください。";
 "Ask before commands and file changes." = "コマンドとファイルの変更の前に確認します。";
 "Auto-approve edits, ask before other actions." = "編集は自動承認し、その他の操作の前に確認します。";
 "Allow commands and edits without prompts." = "確認なしでコマンドと編集を許可します。";

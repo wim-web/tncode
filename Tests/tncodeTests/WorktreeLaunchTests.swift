@@ -352,6 +352,27 @@ final class WorktreeLaunchTests: XCTestCase {
         XCTAssertNil(try fixture.savedThread().worktreeStartsFromRemote)
     }
 
+    /// A repository just made with `git init` has no branch to choose in Thread workspace, so the failure says why.
+    func testNewWorktreeInARepositoryWithoutCommitsAsksForTheFirstCommit() async throws {
+        let fixture = try await Fixture()
+        let folder = try await GitWorkspace.createRepository(named: "unborn", in: fixture.root)
+        let model = fixture.open()
+        defer { model.terminate() }
+        try model.updateDefaultThreadEnvMode(.worktree)
+        try model.openProject(folder)
+        await ready(model)
+        let threadID = try XCTUnwrap(model.conversation?.id)
+
+        model.draft = Fixture.draft
+        model.send()
+        await failed(model)
+        XCTAssertEqual(try fixture.savedThread().worktreeLaunch?.failure,
+                       "This repository has no commits yet. Make the first commit and retry, or work locally.")
+        XCTAssertEqual(try fixture.savedThread().workingLocation,
+                       .newWorktree(branch: ThreadLocation.defaultWorktreeBranch(for: threadID), base: ""))
+        XCTAssertEqual(try fixture.prompts(), [])
+    }
+
     func testRemoteStartsFallBackToTheLocalRefWhenTheRemoteBranchIsMissing() async throws {
         let fixture = try await Fixture()
         let remote = try fixture.installRemote()
