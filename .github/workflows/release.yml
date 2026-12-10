@@ -30,6 +30,41 @@ jobs:
       - name: Build the app
         run: ./scripts/build-app.sh dist
 
+      - name: Install the release signing tool
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=apple-codesign-0.29.0-aarch64-apple-darwin
+          curl --fail --silent --show-error --location --retry 3 -o "$archive.tar.gz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/$archive.tar.gz"
+          echo "d1a532150adaf90048260d76359261aa716abafc45c53c5dc18845029184334a  $archive.tar.gz" | shasum -a 256 --check
+          tar -xzf "$archive.tar.gz" --strip-components 1 "$archive/rcodesign"
+
+      - name: Sign the release
+        env:
+          TNCODE_CERTIFICATE_P12: ${{ secrets.TNCODE_CERTIFICATE_P12 }}
+          TNCODE_CERTIFICATE_PASSWORD: ${{ secrets.TNCODE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          signing_dir=$(mktemp -d "$RUNNER_TEMP/tncode-sign.XXXXXXXX")
+          trap 'rm -rf "$signing_dir"' EXIT
+          printf '%s' "${TNCODE_CERTIFICATE_P12:?Missing signing certificate}" | base64 -D > "$signing_dir/identity.p12"
+          printf '%s' "${TNCODE_CERTIFICATE_PASSWORD:?Missing certificate password}" > "$signing_dir/password"
+          unset TNCODE_CERTIFICATE_P12 TNCODE_CERTIFICATE_PASSWORD
+
+          certificate='certificate leaf = H"BD4A065918A7C625960338A55969126B2D57E998"'
+          app_requirement="identifier \"dev.tncode.app\" and $certificate"
+          node_requirement="identifier \"dev.tncode.node\" and $certificate"
+          csreq -r "=$app_requirement" -b "$signing_dir/app.req"
+          csreq -r "=$node_requirement" -b "$signing_dir/node.req"
+          "$RUNNER_TEMP/rcodesign" --config-file /dev/null sign --timestamp-url none \
+            --p12-file "$signing_dir/identity.p12" --p12-password-file "$signing_dir/password" \
+            --code-requirements-file "$signing_dir/app.req" \
+            --binary-identifier 'Contents/Helpers/node:dev.tncode.node' \
+            --code-requirements-file "Contents/Helpers/node:$signing_dir/node.req" dist/tncode.app
+          codesign --verify --strict -R="$node_requirement" dist/tncode.app/Contents/Helpers/node
+          codesign --verify --deep --strict -R="$app_requirement" dist/tncode.app
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
