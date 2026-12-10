@@ -689,8 +689,19 @@ export async function open(options) {
     run.resolve();
   }
 
+  function remainingMessages(run) {
+    const messages = [];
+    for (const [id, value] of run.messages) {
+      // Codex deltas extend an item, and item/completed or turn/completed can repeat the whole item.
+      const saved = run.beforeSteer?.get(id);
+      const rest = saved && value.startsWith(saved) ? value.slice(saved.length) : value;
+      if (rest.trim()) messages.push([id, rest]);
+    }
+    return messages;
+  }
+
   function notifyText(run, ended = false) {
-    const messages = [...run.messages].filter(([, value]) => value.trim());
+    const messages = remainingMessages(run);
     const hasAnswer = messages.some(([id]) => {
       const phase = run.items.get(id)?.phase;
       return phase === "final_answer" || (ended && phase === "partial_answer");
@@ -1020,15 +1031,27 @@ export async function open(options) {
       }
     },
 
-    async steer({ text: prompt, images = [], mentions }) {
+    async steer({ text: prompt, images = [], mentions, onAccepted }) {
       const run = running();
       if (!run) return false;
       await run.started;
       if (!run.turnId || run.ended) return false;
       try {
         const input = userInput(codexSkillMentionText(prompt, mentions), images);
-        await rpc.call("turn/steer", { threadId, expectedTurnId: run.turnId, input }, { timeoutMs: 30_000 });
-        return true;
+        let accepted = !onAccepted;
+        await rpc.call("turn/steer", { threadId, expectedTurnId: run.turnId, input }, {
+          timeoutMs: 30_000,
+          onResult: () => {
+            if (!onAccepted || run.ended) return;
+            const precedingText = remainingMessages(run).map(([, value]) => value).join("\n\n");
+            accepted = onAccepted(precedingText);
+            if (!accepted) return;
+            run.beforeSteer = new Map(run.messages);
+            run.progress = "";
+            run.text = "";
+          },
+        });
+        return accepted;
       } catch {
         return false;
       }

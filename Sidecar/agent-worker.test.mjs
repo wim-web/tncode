@@ -10,10 +10,10 @@ import { agentMessagesFile, agentThreadFile } from "./agent-transcript.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
 
-function startWorker(t, home) {
+function startWorker(t, home, adapterEnv = { TNCODE_TEST_AGENT_ADAPTER: join(import.meta.dirname, "fixtures/fake-agent.mjs") }) {
   const child = spawn(process.execPath, [join(import.meta.dirname, "agent-worker.mjs")], {
     cwd: home,
-    env: { HOME: home, PATH: "/usr/bin:/bin", TNCODE_TEST_AGENT_ADAPTER: join(import.meta.dirname, "fixtures/fake-agent.mjs") },
+    env: { HOME: home, PATH: "/usr/bin:/bin", ...adapterEnv },
     stdio: ["pipe", "pipe", "ignore"],
   });
   t.after(() => child.kill());
@@ -71,6 +71,41 @@ test("progress reopens separately from the final reply", async (t) => {
   worker.close();
   await worker.exited;
   const reopened = startWorker(t, home);
+  reopened.send(open);
+  assert.deepEqual((await reopened.next((event) => event.type === "ready")).messages, messages);
+  reopened.close();
+});
+
+test("Codex commentary stays on its side of a steer during streaming and after reopening", { timeout: 15_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const binaryPath = join(home, "codex");
+  writeFileSync(binaryPath, '#!/bin/sh\nexec "$FIXTURE_NODE" "$FIXTURE_SERVER" "$@"\n', { mode: 0o700 });
+  const env = {
+    FIXTURE_NODE: process.execPath, FIXTURE_SERVER: join(import.meta.dirname, "fixtures/codex-app-server.mjs"),
+    CODEX_FIXTURE_LOG: join(home, "requests.log"),
+  };
+  const open = openCommand(home, randomUUID(), { runtime: { binaryPath } });
+  const worker = startWorker(t, home, env);
+  worker.send(open);
+  await worker.next((event) => event.type === "ready");
+  const turnID = randomUUID();
+  const queuedID = randomUUID();
+  worker.send({ type: "prompt", turnID, text: "steer-between-updates" });
+  await worker.next((event) => event.type === "partial" && event.text === "First update");
+  worker.send({ type: "steer", turnID, queuedID, text: "Second prompt" });
+  const live = await worker.next((event) => event.type === "history" && event.messages.some((item) => item.queuedID === queuedID));
+  assert.deepEqual(live.messages.map((item) => item.text), ["steer-between-updates", "First update", "Second prompt"]);
+  const { messages } = await worker.next((event) => event.type === "finished");
+  assert.ok(worker.events.some((event) => event.type === "partial" && event.text === "Second update"));
+  assert.ok(!worker.events.some((event) => event.type === "partial" && event.text.includes("First update")));
+  assert.deepEqual(messages.map(({ role, text, isProgress }) => [role, text, isProgress]), [
+    ["user", "steer-between-updates", undefined], ["assistant", "First update", true],
+    ["user", "Second prompt", undefined], ["assistant", "Second update", true], ["assistant", "Final reply", undefined],
+  ]);
+  worker.close();
+  await worker.exited;
+  const reopened = startWorker(t, home, env);
   reopened.send(open);
   assert.deepEqual((await reopened.next((event) => event.type === "ready")).messages, messages);
   reopened.close();

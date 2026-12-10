@@ -39,6 +39,7 @@ export function createWorkerOutput(write, { keepsReplyAcrossHistory = false, now
   }
 
   return {
+    resetReply: reset,
     emit(event) {
       if (!write) return;
       if (event.type === "partial" && event.text) {
