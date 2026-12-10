@@ -178,7 +178,7 @@ try {
   await receive("partial");
   assert.equal(users().filter((text) => text === "Retry explicitly").length, 1);
   assert.deepEqual(requests.at(-1).body.tools.map(({ function: tool }) => tool.name).sort(),
-    ["ask_user_questions", "bash", "edit", "mcp__tncode__read_thread", "mcp__tncode__request_secret",
+    ["ask_user_questions", "bash", "edit", "mcp__tncode_secrets__request_secret", "mcp__tncode_threads__read_thread",
       "read", "tool_search", "write"]);
   complete();
   const followed = await receive("finished");

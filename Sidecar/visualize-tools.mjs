@@ -3,16 +3,15 @@ import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { toolError, toolJSON } from "./mcp-server.mjs";
 
-// Claude Desktop's `visualize` MCP server, which Claude Code knows by name: `read_me` hands over the rules for a
-// widget and `show_widget` shows one inline in the conversation. tncode serves the same two tools to every agent on a
-// server of that name. A widget's HTML stays in the thread's history folder (`visualizations/<id>.html`), so the
-// transcript shows it again when the thread reopens: the agent's transcript keeps a `visualization` record for it,
-// and Pi keeps the call's result.
+// `tncode_visualize` serves Claude Desktop's `read_me` and `show_widget` tools to each agent. Widget HTML stays in
+// the thread's history folder (`visualizations/<id>.html`). The agent's transcript keeps a `visualization`
+// record for it, and Pi keeps the call's result.
 
-export const visualizeServerName = "visualize";
+export const visualizeServerName = "tncode_visualize";
 export const widgetFolder = "visualizations";
 /** The name Pi gives show_widget, through mcp-bridge.mjs. */
 export const piShowWidget = `mcp__${visualizeServerName}__show_widget`;
+const piWidgetResultTools = new Set([piShowWidget, "mcp__visualize__show_widget"]);
 // The MCP server reads at most 1 MiB of a request, and JSON can double what it escapes.
 const maxWidgetCharacters = 400_000;
 const maxTitle = 200;
@@ -147,7 +146,7 @@ export function createVisualizeTools({ sessionDir, currentTurn, onShown = () => 
 
 /** The widget a Pi show_widget result shows, or undefined. */
 export function piWidget(message) {
-  if (message?.role !== "toolResult" || message.toolName !== piShowWidget || message.isError) return;
+  if (message?.role !== "toolResult" || !piWidgetResultTools.has(message.toolName) || message.isError) return;
   const text = message.content?.find?.((block) => block?.type === "text")?.text;
   let result;
   try { result = JSON.parse(text); } catch { return; }

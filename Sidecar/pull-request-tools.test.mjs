@@ -2,8 +2,16 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { connectMcpTools } from "./mcp-bridge.mjs";
-import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
+import { startMcpServer } from "./mcp-server.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
+
+async function connectGroup(t, name, tools) {
+  const server = await startMcpServer({ name, tools });
+  t.after(() => server.close());
+  const connection = await connectMcpTools({ server: name, config: server.config });
+  t.after(() => connection.close());
+  return connection.tools;
+}
 
 test("Pi reaches the PR tools through the shared MCP server and gets a result only for its turn", async (t) => {
   const threadID = randomUUID();
@@ -18,11 +26,8 @@ test("Pi reaches the PR tools through the shared MCP server and gets a result on
       bridge.respond({ ...event, requestID: event.requestID.toUpperCase(), resultJSON: '{"title":"secret"}' });
     },
   });
-  const server = await startMcpServer({ tools: bridge.tools });
-  t.after(() => server.close());
-  const connection = await connectMcpTools({ server: mcpServerName, config: server.config });
-  t.after(() => connection.close());
-  const tool = connection.tools.find(({ name }) => name === "mcp__tncode__pull_request_read");
+  const tools = await connectGroup(t, "tncode_pull_requests", bridge.pullRequestTools);
+  const tool = tools.find(({ name }) => name === "mcp__tncode_pull_requests__pull_request_read");
   const reply = await tool.execute("call", { number: 42 }, new AbortController().signal);
   assert.deepEqual(JSON.parse(reply.content[0].text), { title: "[removed]" });
   assert.equal(requests.length, 1);
@@ -37,7 +42,7 @@ test("PR tools reject idle calls and cancel in-flight requests when the turn end
   let turnID;
   const events = [];
   const bridge = createPullRequestTools({ enabled: true, threadID, currentTurn: () => turnID, emit: (event) => events.push(event), redact: String });
-  const tool = bridge.tools.find(({ name }) => name === "pull_request_merge");
+  const tool = bridge.pullRequestTools.find(({ name }) => name === "pull_request_merge");
   const controller = new AbortController();
   assert.equal((await tool.call({}, { signal: controller.signal })).isError, true);
   assert.equal(events.length, 0);
@@ -61,13 +66,14 @@ test("GitHub tools advertise batch caps and route expanded arguments through MCP
       bridge.respond({ ...event, resultJSON: "{}" });
     },
   });
-  const server = await startMcpServer({ tools: bridge.tools });
-  t.after(() => server.close());
-  const connection = await connectMcpTools({ server: mcpServerName, config: server.config });
-  t.after(() => connection.close());
-  assert.equal(connection.tools.length, 26);
-  const get = (name) => connection.tools.find((tool) => tool.name === "mcp__tncode__" + name);
-  const execute = (name, args) => get(name).execute("call", args, new AbortController().signal);
+  const tools = [
+    ...await connectGroup(t, "tncode_pull_requests", bridge.pullRequestTools),
+    ...await connectGroup(t, "tncode_issues", bridge.issueTools),
+    ...await connectGroup(t, "tncode_ci", bridge.ciTools),
+  ];
+  assert.equal(tools.length, 26);
+  const execute = (name, args) => tools.find((tool) => tool.name.endsWith("__" + name))
+    .execute("call", args, new AbortController().signal);
   const url = "https://github.com/fixture/workspace/pull/42";
   for (const [name, args] of [
     ["link_pull_requests", { urls: Array(101).fill(url) }],
@@ -119,7 +125,7 @@ test("Issue tools publish the eight names and route arguments and results for th
     ["list_thread_issues", {}, true],
   ];
   for (const [name, args, readOnly] of cases) {
-    const tool = bridge.tools.find((candidate) => candidate.name === name);
+    const tool = bridge.issueTools.find((candidate) => candidate.name === name);
     assert.equal(tool.annotations.readOnlyHint, readOnly);
     const result = await tool.call(args, { signal: new AbortController().signal });
     assert.deepEqual(JSON.parse(result.content[0].text), { key: "42" });

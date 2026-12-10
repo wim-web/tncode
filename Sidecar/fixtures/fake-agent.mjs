@@ -1,7 +1,7 @@
 // A stand-in agent adapter for agent-worker.test.mjs: it answers each prompt by its first word.
 export async function open({ model, effort, permission, session, mcp: servers, runtime, contextWindows, host }) {
   const server = (name) => servers.find((entry) => entry.name === name);
-  const mcp = server("tncode");
+  const threads = server("tncode_threads");
   if (!session) host.saveSession("fake-session-1");
   host.notice("info", `opened ${model}`);
   let steered = [];
@@ -76,6 +76,7 @@ export async function open({ model, effort, permission, session, mcp: servers, r
       const typed = mentions ? text.slice(mentions.from, mentions.to) : undefined;
       if (typed?.startsWith("mentions")) return { text: `typed=${typed}` };
       const word = text.split(/\s/, 1)[0];
+      if (word === "mcp-servers") return { text: JSON.stringify(servers.map(({ name }) => name)) };
       if (word === "phases") return { text: "Final reply", progress: "First update\n\nSecond update" };
       if (word === "stream") {
         for (const text of ["A", "AB", "ABC"]) onText(text);
@@ -159,7 +160,7 @@ export async function open({ model, effort, permission, session, mcp: servers, r
       // "widget" says something, shows a widget with Claude Desktop's show_widget, then answers.
       if (word === "widget") {
         const { McpClient, StreamableHttpTransport } = await import("@earendil-works/pi-mcp");
-        const visualize = server("visualize");
+        const visualize = server("tncode_visualize");
         const client = new McpClient({ name: "fake-agent", version: "1.0.0" });
         await client.connect(new StreamableHttpTransport({ url: visualize.url, headers: visualize.headers }));
         try {
@@ -177,6 +178,7 @@ export async function open({ model, effort, permission, session, mcp: servers, r
       }
       if (word === "read-thread" || word === "read-pr") {
         const { McpClient, StreamableHttpTransport } = await import("@earendil-works/pi-mcp");
+        const mcp = word === "read-pr" ? server("tncode_pull_requests") : threads;
         const client = new McpClient({ name: "fake-agent", version: "1.0.0" });
         await client.connect(new StreamableHttpTransport({ url: mcp.url, headers: mcp.headers }));
         try {
@@ -191,8 +193,8 @@ export async function open({ model, effort, permission, session, mcp: servers, r
       onActivity("read");
       onText("Hello");
       return {
-        text: [model, permission, effort ?? "default", session ?? "new", `images=${images.length}`, mcp.name,
-          mcp.url.startsWith("http://127.0.0.1:") ? "loopback" : "remote", text].join(" | "),
+        text: [model, permission, effort ?? "default", session ?? "new", `images=${images.length}`, threads.name,
+          threads.url.startsWith("http://127.0.0.1:") ? "loopback" : "remote", text].join(" | "),
       };
     },
     async steer({ text }) {

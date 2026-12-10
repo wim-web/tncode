@@ -24,17 +24,17 @@ async function serve(t, options) {
 
 const text = (result) => result.content[0].text;
 
-test("the visualize server offers Claude Desktop's read_me and show_widget under the same names", async (t) => {
+test("tncode_visualize offers read_me and show_widget", async (t) => {
   const { server, client } = await serve(t, { sessionDir: folder(t), currentTurn: () => "turn" });
-  assert.equal(server.config.name, "visualize");
-  assert.equal(client.serverInfo.name, "visualize");
+  assert.equal(server.config.name, "tncode_visualize");
+  assert.equal(client.serverInfo.name, "tncode_visualize");
   const tools = await client.listTools();
   assert.deepEqual(tools.map(({ name, annotations }) => [name, annotations]),
     [["read_me", { readOnlyHint: true }], ["show_widget", { readOnlyHint: true }]]);
   const show = tools.find(({ name }) => name === "show_widget");
   assert.deepEqual(show.inputSchema.required, ["title", "widget_code"]);
   assert.deepEqual(Object.keys(show.inputSchema.properties), ["loading_messages", "title", "widget_code"]);
-  assert.equal(piShowWidget, "mcp__visualize__show_widget");
+  assert.equal(piShowWidget, "mcp__tncode_visualize__show_widget");
 });
 
 test("read_me hands over the core rules and only the modules asked for", async (t) => {
@@ -103,7 +103,7 @@ test("piWidget reads the widget only from a successful show_widget result", () =
   assert.deepEqual(piWidget(result(piShowWidget, { status: "shown", widget: id, title: "flow" })),
     { id: id.toUpperCase(), title: "flow" });
   assert.equal(piWidget(result(piShowWidget, { status: "shown", widget: id, title: "flow" }, { isError: true })), undefined);
-  assert.equal(piWidget(result("mcp__tncode__read_thread", { status: "shown", widget: id, title: "flow" })), undefined);
+  assert.equal(piWidget(result("mcp__tncode_threads__read_thread", { status: "shown", widget: id, title: "flow" })), undefined);
   assert.equal(piWidget(result(piShowWidget, { status: "shown", widget: "../x", title: "flow" })), undefined);
   assert.equal(piWidget(result(piShowWidget, { status: "saved", widget: id, title: "flow" })), undefined);
   assert.equal(piWidget({ role: "toolResult", toolName: piShowWidget, content: [{ type: "text", text: "not json" }] }), undefined);

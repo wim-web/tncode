@@ -13,8 +13,8 @@ import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit
 import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt, pullRequestContentSchema } from "./pull-request-content.mjs";
 import { threadTitlePrompt, threadTitleReply, threadTitleSchema } from "./thread-title.mjs";
-import { startMcpServer } from "./mcp-server.mjs";
-import { createVisualizeTools, visualizeServerName } from "./visualize-tools.mjs";
+import { startThreadMcpServers } from "./thread-mcp-servers.mjs";
+import { createVisualizeTools } from "./visualize-tools.mjs";
 import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
@@ -26,7 +26,7 @@ import { createWorkerOutput } from "./worker-output.mjs";
 
 // One thread on an agent's own program (Codex app-server, Claude Code, GitHub Copilot over ACP, OpenCode's server), as
 // T3 Code runs each provider. It speaks the same lines with the app as worker.mjs does for Pi, keeps tncode's own
-// history of the thread (agent-transcript.mjs) and hands the agent tncode's MCP server. A thread that ran on Pi opens
+// history of the thread (agent-transcript.mjs) and hands the agent the thread's MCP servers. A thread that ran on Pi opens
 // here with what Pi added (thread-history.mjs).
 //
 // An adapter module exports `open(options)` returning an AgentSession:
@@ -38,8 +38,7 @@ import { createWorkerOutput } from "./worker-output.mjs";
 //   options.permission  "supervised" | "autoAcceptEdits" | "auto" | "fullAccess" (T3 Code's runtime modes)
 //   options.session     the agent's own session id saved for this thread, or undefined for a new thread and for a
 //                       fork that has not made its own session yet
-//   options.mcp         tncode's MCP server entries, each { name, type: "http", url, headers: { Authorization } }:
-//                       "tncode" with tncode's tools, then "visualize" with Claude Desktop's widget tools
+//   options.mcp         the thread's MCP server entries, each { name, type: "http", url, headers: { Authorization } }
 //   options.runtime     { binaryPath?, launchArgs?, home?, autoCompactWindow?, idleCompaction?, serverUrl?,
 //                       serverPassword?, env } from Settings › Providers; env is the agent's environment,
 //                       autoCompactWindow is Claude's "Auto-compact after", idleCompaction is Claude's "Compact idle
@@ -143,12 +142,17 @@ let approval;
 let questions;
 let secrets;
 let threadReader;
-let mcpServer;
-let visualizeServer;
+let mcpServers = [];
 let pullRequests;
 let delegation;
 let automations;
 let textRequest;
+
+function closeMcpServers() {
+  const servers = mcpServers;
+  mcpServers = [];
+  for (const server of servers) server.close();
+}
 
 function currentTurn() {
   return active?.cancelled ? undefined : active?.id;
@@ -268,13 +272,15 @@ async function open(command) {
     delegation = createDelegationTools({ enabled: command.delegationTools === true, threadID, currentTurn, emit, redact });
     automations = createAutomationTools({ enabled: command.automationTools === true, context: command.automationContext,
       threadID, currentTurn, emit, redact });
-    mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools, ...delegation.tools, ...automations.tools] });
     const visualize = createVisualizeTools({ sessionDir, currentTurn, onShown: showWidget });
-    visualizeServer = await startMcpServer({ name: visualizeServerName, tools: visualize.tools });
+    mcpServers = await startThreadMcpServers({ threadReader, secrets, pullRequests, delegation, automations, visualize });
   } catch {
     throw new Error("tncode's tools could not start.");
   }
-  if (!connected) return;
+  if (!connected) {
+    closeMcpServers();
+    return;
+  }
 
   const openAgent = await loadAdapter(providerKind);
   const session = await openAgent({
@@ -286,8 +292,7 @@ async function open(command) {
     permission: toolPermission,
     // A fork has no session of its own until its first turn made one.
     session: transcript.fork ? undefined : transcript.session,
-    // tncode's own tools, then the widgets Claude Code knows as Claude Desktop's `visualize` server.
-    mcp: [mcpServer.config, visualizeServer.config],
+    mcp: mcpServers.map(({ config }) => config),
     runtime: {
       namedClaude: isNamedClaude(config.provider),
       binaryPath: typeof runtime?.binaryPath === "string" && runtime.binaryPath.trim() ? runtime.binaryPath.trim() : undefined,
@@ -880,8 +885,7 @@ input.on("close", () => {
   closeOutput();
   textRequest?.abort();
   stopActive();
-  mcpServer?.close();
-  visualizeServer?.close();
+  closeMcpServers();
   void agent?.close().catch(() => {}).finally(() => process.exit());
   if (!agent) setTimeout(() => process.exit(), 100);
 });

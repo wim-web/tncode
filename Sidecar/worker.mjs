@@ -13,10 +13,10 @@ import { reviewGuidePrompt, reviewGuideReply } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt } from "./pull-request-content.mjs";
 import { threadTitlePrompt, threadTitleReply } from "./thread-title.mjs";
 import { createExtensionUI } from "./extension-ui.mjs";
-import { applyExtensionFlags, piLaunchOptions, piToolSearchAllowed } from "./launch-args.mjs";
+import { applyExtensionFlags, piLaunchOptions, piMcpToolOptions, piToolSearchAllowed } from "./launch-args.mjs";
 import { connectMcpTools } from "./mcp-bridge.mjs";
-import { mcpServerName, startMcpServer } from "./mcp-server.mjs";
-import { copyWidgets, createVisualizeTools, piWidget, visualizeServerName } from "./visualize-tools.mjs";
+import { startThreadMcpServers } from "./thread-mcp-servers.mjs";
+import { copyWidgets, createVisualizeTools, piWidget } from "./visualize-tools.mjs";
 import { createAutomationTools } from "./automation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
@@ -99,17 +99,15 @@ let questions;
 let secrets;
 let extensionUI;
 let threadReader;
-let mcpServer;
 let pullRequests;
 let delegation;
 let automations;
-let mcpTools;
-let visualizeServer;
-let visualizeTools;
+let mcpServers = [];
+let mcpClients = [];
 let textRequest;
 const steeredMessages = new WeakMap();
 const validID = (id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id);
-const directMcpTools = new Set(["mcp__tncode__read_thread", "mcp__tncode__request_secret"]);
+const directMcpTools = new Set(["mcp__tncode_threads__read_thread", "mcp__tncode_secrets__request_secret"]);
 const maxAttachments = 100;
 // The app shrinks images under Pi's default resize budget, strictly below 4.5 MiB of base64. Text has its own limit.
 const maxAttachmentBase64 = 4.5 * 1024 * 1024;
@@ -790,33 +788,35 @@ async function open(command) {
     threadReader.remember(command.readableThreads);
     // A secret card hands the agent a file for its commands.
     secrets = createSecretRequests({ threadID, currentTurn, emit, redact });
-    // tncode's own tools live on its MCP server, which any agent can connect to; Pi reaches them through the bridge.
     try {
       pullRequests = createPullRequestTools({ enabled: command.pullRequestTools === true, threadID, currentTurn, emit, redact });
       delegation = createDelegationTools({ enabled: command.delegationTools === true, threadID, currentTurn, emit, redact });
       automations = createAutomationTools({ enabled: command.automationTools === true, context: command.automationContext,
         threadID, currentTurn, emit, redact });
-      mcpServer = await startMcpServer({ tools: [threadReader.tool, secrets.tool, ...pullRequests.tools, ...delegation.tools, ...automations.tools] });
-      mcpTools = await connectMcpTools({ server: mcpServerName, config: mcpServer.config });
-      // Claude Desktop's widgets: Pi keeps each shown widget in show_widget's result, which history() reads.
-      visualizeServer = await startMcpServer({ name: visualizeServerName,
-        tools: createVisualizeTools({ sessionDir, currentTurn }).tools });
-      visualizeTools = await connectMcpTools({ server: visualizeServerName, config: visualizeServer.config });
+      const visualize = createVisualizeTools({ sessionDir, currentTurn });
+      mcpServers = await startThreadMcpServers({ threadReader, secrets, pullRequests, delegation, automations, visualize });
+      if (!connected) return closeMcp();
+      const connections = await Promise.allSettled(mcpServers.map(({ config }) => connectMcpTools({ server: config.name, config })));
+      mcpClients = connections.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+      if (!connected) return closeMcp();
+      const failed = connections.find(({ status }) => status === "rejected");
+      if (failed) throw failed.reason;
     } catch {
       closeMcp();
-      throw new Error("tncode's tools could not start.");
+      if (connected) throw new Error("tncode's tools could not start.");
+      return;
     }
-    if (!connected) return closeMcp();
   }
   extensionUI = createExtensionUI({ threadID, currentTurn, emit, redact });
   const { settingsManager, resourceLoader } = await piResources(cwd, launch);
-  const toolOptions = noTools ? { tools: [] } : launch.tools;
+  const mcpTools = mcpClients.flatMap(({ tools }) => tools);
+  const toolOptions = noTools ? { tools: [] } : piMcpToolOptions(launch.tools, mcpTools);
   const extensionHasSearch = resourceLoader.getExtensions().extensions.some(({ tools }) => tools.has("tool_search"));
   // Keep tncode tools directly selectable when search is off or belongs to a user extension.
   const canDefer = piToolSearchAllowed(toolOptions) && !extensionHasSearch;
   const customTools = [
     ...(questions ? [questions.tool] : []),
-    ...[...(mcpTools?.tools ?? []), ...(visualizeTools?.tools ?? [])].map((tool) =>
+    ...mcpTools.map((tool) =>
       !canDefer || directMcpTools.has(tool.name) ? tool : { ...tool, exposure: "deferred" }),
   ];
   const deferred = new Set(customTools.filter(({ exposure }) => exposure === "deferred").map(({ name }) => name));
@@ -912,17 +912,17 @@ function addTncodeToolSearch(customTools, deferred) {
         ...definition,
         defaultActive: true,
         prepareLoadout({ registered }) {
-          const byPrefix = new Map();
-          for (const { name } of registered) {
-            if (!deferred.has(name)) continue;
-            const separator = name.lastIndexOf("__") + 2;
-            const prefix = name.slice(0, separator);
-            if (!byPrefix.has(prefix)) byPrefix.set(prefix, []);
-            byPrefix.get(prefix).push(name.slice(separator));
-          }
-          if (!byPrefix.size) return;
-          const catalog = [...byPrefix].map(([prefix, names]) => `${prefix}: ${names.join(", ")}`).join("\n");
-          return { descriptions: { [definition.name]: `${definition.description}\n\nSearch for tncode tools by name:\n${catalog}` } };
+          const visible = new Set(registered.filter(({ name }) => deferred.has(name)).map(({ name }) => name));
+          const catalog = mcpClients.flatMap(({ server, instructions, tools }) => {
+            const prefix = `mcp__${server}__`;
+            const names = tools.filter(({ name }) => visible.has(name)).map(({ name }) => name.slice(prefix.length));
+            if (!names.length) return [];
+            const usage = names.length === tools.length && instructions ? instructions + " " : "";
+            return [`${usage}${prefix}: ${names.join(", ")}`];
+          });
+          if (!catalog.length) return;
+          return { descriptions: { [definition.name]:
+            `${definition.description}\n\nSearch for tncode tools by name.\n${catalog.join("\n")}` } };
         },
       });
     },
@@ -1167,14 +1167,10 @@ function handleQueuedInput({ type, turnID, queuedID, text, attachments }) {
 }
 
 function closeMcp() {
-  void mcpTools?.close().catch(() => {});
-  void visualizeTools?.close().catch(() => {});
-  mcpServer?.close();
-  visualizeServer?.close();
-  mcpTools = undefined;
-  mcpServer = undefined;
-  visualizeTools = undefined;
-  visualizeServer = undefined;
+  for (const client of mcpClients) void client.close().catch(() => {});
+  for (const server of mcpServers) server.close();
+  mcpClients = [];
+  mcpServers = [];
 }
 
 function currentTurn() {

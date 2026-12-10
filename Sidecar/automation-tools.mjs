@@ -82,6 +82,10 @@ export function createAutomationTools({ enabled, context, threadID, currentTurn,
   })) : [];
   return {
     tools: [...schedulingTools, ...eventTools],
+    instructions: [
+      enabled && "Schedule future work by time or GitHub event. List, update, pause or delete scheduled tasks.",
+      context && "Read the GitHub event that triggered this run.",
+    ].filter(Boolean).join(" "),
     respond({ requestID, threadID: requestedThread, turnID, resultJSON, error }) {
       const request = pending.get(requestID?.toLowerCase());
       if (!request || requestedThread?.toLowerCase() !== threadID.toLowerCase() ||

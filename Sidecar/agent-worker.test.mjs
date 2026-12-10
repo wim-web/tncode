@@ -294,7 +294,7 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
   assert(!worker.events.some((event) => event.type === "partial"));
   assert.deepEqual(finished.messages.map(({ role, text }) => [role, text]), [
     ["user", "hello there"],
-    ["assistant", "gpt-test | auto | high | new | images=1 | tncode | loopback | hello there"],
+    ["assistant", "gpt-test | auto | high | new | images=1 | tncode_threads | loopback | hello there"],
   ]);
   assert.equal(finished.messages[0].submissionID, submissionID);
   assert.deepEqual(finished.messages[0].attachments,
@@ -327,7 +327,7 @@ test("an agent thread runs turns, keeps tncode's own history and reopens the age
   const next = randomUUID().toUpperCase();
   reopened.send({ type: "prompt", turnID: next, text: "again" });
   const done = await reopened.next((event) => event.type === "finished");
-  assert.equal(done.messages.at(-1).text, "gpt-test | auto | high | fake-session-1 | images=0 | tncode | loopback | again");
+  assert.equal(done.messages.at(-1).text, "gpt-test | auto | high | fake-session-1 | images=0 | tncode_threads | loopback | again");
 
   // Another agent opens the thread with the same history.
   reopened.close();
@@ -376,7 +376,7 @@ test("a thread moves to another agent and back, and each is handed what it has n
   assert.equal((await send("/status")).messages.at(-2).handoffs, undefined);
   const first = await send("two");
   const firstPrompt = first.messages.at(-1).text;
-  assert.ok(firstPrompt.startsWith("claude-test | auto | default | new | images=0 | tncode | loopback | " +
+  assert.ok(firstPrompt.startsWith("claude-test | auto | default | new | images=0 | tncode_threads | loopback | " +
     `Context handoff (full_thread_summary):\nProvider context handoff. Thread: ${threadID}. Covered app runs: 1-2.`), firstPrompt);
   assert.ok(firstPrompt.includes("; item=1; status=completed]\none\n\n"));
   assert.ok(firstPrompt.endsWith("\n\nUser message:\ntwo"));
@@ -384,7 +384,7 @@ test("a thread moves to another agent and back, and each is handed what it has n
     [{ provider: "claude", model: "claude-test", fromModel: "gpt-test", fromProvider: "codex" }]);
   assert.equal(savedThread().catchUp, undefined);
   // Once told, Claude's session holds the thread.
-  assert.equal((await send("three")).messages.at(-1).text, "claude-test | auto | default | new | images=0 | tncode | loopback | three");
+  assert.equal((await send("three")).messages.at(-1).text, "claude-test | auto | default | new | images=0 | tncode_threads | loopback | three");
   const seenByClaude = savedRecords().at(-1).id;
 
   // Codex takes its own session back and is handed only what Claude's turns added.
@@ -395,7 +395,7 @@ test("a thread moves to another agent and back, and each is handed what it has n
   });
   const back = await send("four");
   const backPrompt = back.messages.at(-1).text;
-  assert.ok(backPrompt.startsWith("gpt-test | auto | high | fake-session-1 | images=0 | tncode | loopback | " +
+  assert.ok(backPrompt.startsWith("gpt-test | auto | high | fake-session-1 | images=0 | tncode_threads | loopback | " +
     `Context handoff (delta_since_target_last_seen):\nProvider context handoff. Thread: ${threadID}. Covered app runs: 2-4.`), backPrompt);
   assert.ok(backPrompt.includes("\nSource item range: 3 through 8.\n"), backPrompt);
   assert.ok(backPrompt.includes("; item=3; status=completed]\n/status\n\n"));
@@ -413,7 +413,7 @@ test("a thread moves to another agent and back, and each is handed what it has n
     others: { claude: { session: "fake-session-1", seen: seenByClaude } },
   });
   const plain = await send("five");
-  assert.equal(plain.messages.at(-1).text, "gpt-test | auto | high | fake-session-1 | images=0 | tncode | loopback | five");
+  assert.equal(plain.messages.at(-1).text, "gpt-test | auto | high | fake-session-1 | images=0 | tncode_threads | loopback | five");
   assert.equal(plain.messages.at(-2).handoffs, undefined);
 
   // A fresh context starts the next agent without the thread.
@@ -826,7 +826,7 @@ test("an unsent draft moves to another agent, and its first message claims it", 
   assert.equal(existsSync(threadFile), false);
   switched.send({ type: "prompt", turnID: randomUUID(), text: "hello" });
   const { messages } = await switched.next((event) => event.type === "finished");
-  assert.equal(messages.at(-1).text, "claude-test | auto | default | new | images=0 | tncode | loopback | hello");
+  assert.equal(messages.at(-1).text, "claude-test | auto | default | new | images=0 | tncode_threads | loopback | hello");
   switched.close();
   await switched.exited;
   assert.deepEqual(JSON.parse(readFileSync(threadFile, "utf8")), { version: 1, agent: "claude", session: "fake-session-1" });
@@ -934,6 +934,28 @@ test("agent-status reports each agent's program and leaves out what the app does
     { type: "agentStatus", provider: "claude", installed: true, auth: "unknown", models: [], error: "The probe crashed." },
     { type: "done" },
   ]);
+});
+
+test("native agent workers mount the MCP servers available to the thread", { timeout: 15_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const always = ["tncode_threads", "tncode_secrets", "tncode_visualize"];
+  for (const [options, expected] of [
+    [{}, always],
+    [{ automationContext: { url: "https://github.com/owner/repo/issues/1", title: "Issue", body: "Details" } },
+      [...always, "tncode_automations"]],
+    [{ pullRequestTools: true, delegationTools: true, automationTools: true },
+      [...always, "tncode_pull_requests", "tncode_issues", "tncode_ci", "tncode_delegation", "tncode_automations"]],
+  ]) {
+    const worker = startWorker(t, home);
+    worker.send(openCommand(home, randomUUID(), options));
+    await worker.next((event) => event.type === "ready");
+    worker.send({ type: "prompt", turnID: randomUUID(), text: "mcp-servers" });
+    const { messages } = await worker.next((event) => event.type === "finished");
+    assert.deepEqual(JSON.parse(messages.at(-1).text).sort(), [...expected].sort());
+    worker.close();
+    await worker.exited;
+  }
 });
 
 test("native agent workers pass PR tool calls to the owning app turn", { timeout: 15_000 }, async (t) => {
@@ -1070,7 +1092,7 @@ test("a fork starts with the thread's history through a reply, and its first tur
   await child.worker.exited;
   const reopened = await open(forkID, { forkMessageID: messages[1].id });
   assert.equal((await reopened.send("again")).messages.at(-1).text,
-    `gpt-forks | auto | high | ${copy} | images=0 | tncode | loopback | again`);
+    `gpt-forks | auto | high | ${copy} | images=0 | tncode_threads | loopback | again`);
 });
 
 test("a fork whose agent cannot copy the session starts a new one with the copied history, as T3 Code's portable fork", async (t) => {
@@ -1086,7 +1108,7 @@ test("a fork whose agent cannot copy the session starts a new one with the copie
   const first = await child.send("carry on");
   assert.equal(first.error, undefined);
   const prompt = first.messages.at(-1).text;
-  assert.ok(prompt.startsWith("gpt-test | auto | high | new | images=0 | tncode | loopback | " +
+  assert.ok(prompt.startsWith("gpt-test | auto | high | new | images=0 | tncode_threads | loopback | " +
     `Context handoff (full_thread_summary):\nProvider context handoff. Thread: ${forkID}. `), prompt);
   assert.ok(prompt.endsWith(`\n\n[Historical user; user_message; thread=${forkID}; item=1; status=completed]\n` +
     "which-session first question\n\n" +

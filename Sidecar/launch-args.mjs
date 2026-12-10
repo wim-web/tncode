@@ -54,9 +54,28 @@ export function piLaunchOptions(args, cwd, parseArgs) {
   };
 }
 
+function toolNamePattern(pattern) {
+  return new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`);
+}
+
+export function piMcpToolOptions(options, mcpTools) {
+  const legacyNames = mcpTools.map(({ name }) => {
+    const [, server, tool] = name.split("__");
+    const legacyServer = server === "tncode_visualize" ? "visualize" : "tncode";
+    return { name, legacy: `mcp__${legacyServer}__${tool}` };
+  });
+  // Preserve saved selectors for tncode's renamed tools. Extensions can still use the old names.
+  const expand = (selectors, allowModifiers) => selectors?.flatMap((selector) => {
+    const modifier = allowModifiers ? selector.match(/^[+-]/)?.[0] ?? "" : "";
+    const pattern = toolNamePattern(selector.slice(modifier.length));
+    return [selector, ...legacyNames.flatMap(({ name, legacy }) =>
+      pattern.test(legacy) && !pattern.test(name) ? [modifier + name] : [])];
+  });
+  return { ...options, ...defined({ tools: expand(options.tools, true), excludeTools: expand(options.excludeTools, false) }) };
+}
+
 export function piToolSearchAllowed({ tools, excludeTools, noTools }) {
-  const matches = (pattern) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`)
-    .test("tool_search");
+  const matches = (pattern) => toolNamePattern(pattern).test("tool_search");
   if (excludeTools?.some(matches)) return false;
   if (tools && !tools.some((name) => /^[+-]/.test(name))) return tools.some(matches);
   const modifier = tools?.findLast((name) => name === "+tool_search" || name === "-tool_search");

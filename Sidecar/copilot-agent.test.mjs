@@ -12,12 +12,12 @@ import { assertPublishedStatus } from "./fixtures/agent-status.mjs";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
 const mcp = [
-  { name: "tncode", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } },
-  { name: "visualize", type: "http", url: "http://127.0.0.1:4101/mcp", headers: { Authorization: "Bearer other" } },
+  { name: "tncode_threads", type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: "Bearer secret" } },
+  { name: "tncode_visualize", type: "http", url: "http://127.0.0.1:4101/mcp", headers: { Authorization: "Bearer other" } },
 ];
 const mcpEntries = [
-  { type: "http", name: "tncode", url: mcp[0].url, headers: [{ name: "Authorization", value: "Bearer secret" }] },
-  { type: "http", name: "visualize", url: mcp[1].url, headers: [{ name: "Authorization", value: "Bearer other" }] },
+  { type: "http", name: "tncode_threads", url: mcp[0].url, headers: [{ name: "Authorization", value: "Bearer secret" }] },
+  { type: "http", name: "tncode_visualize", url: mcp[1].url, headers: [{ name: "Authorization", value: "Bearer other" }] },
 ];
 
 // A fake `copilot` in a fresh folder: findAgent runs only an executable outside the project and any repository.
@@ -92,7 +92,7 @@ const alive = (pid) => {
   }
 };
 
-test("a new thread starts a Copilot session with tncode's MCP server, its model and effort, and streams the reply", async (t) => {
+test("a new thread starts a Copilot session with tncode's MCP servers, its model and effort, and streams the reply", async (t) => {
   const fake = fakeCopilot(t);
   const { seen, host } = fakeHost();
   const agent = await openCopilot(t, fake, { effort: "high", host, runtime: { ...fake.runtime, launchArgs: "--log-level 'debug'" } });

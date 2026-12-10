@@ -21,7 +21,7 @@ const errorCodes = { parse: -32700, invalidRequest: -32600, methodNotFound: -326
  * `{ name, title, description, inputSchema, annotations?, call(args, { signal }) }`, where `call` returns an MCP
  * CallToolResult. Returns the entry agents connect with and `close()`.
  */
-export async function startMcpServer({ tools, name = mcpServerName, version = "1.0.0" }) {
+export async function startMcpServer({ tools, name = mcpServerName, version = "1.0.0", instructions }) {
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const token = randomBytes(32).toString("base64url");
   const expected = Buffer.from(`Bearer ${token}`);
@@ -76,7 +76,8 @@ export async function startMcpServer({ tools, name = mcpServerName, version = "1
         return reply(response, 200, rpcResult(id, {
           protocolVersion: protocolVersions.includes(requested) ? requested : protocolVersions[0],
           capabilities: { tools: {} },
-          serverInfo: { name, version },
+          serverInfo: { name, version, ...(instructions && { description: instructions }) },
+          ...(instructions && { instructions }),
         }));
       }
       case "ping":
