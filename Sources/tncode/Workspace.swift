@@ -593,7 +593,11 @@ struct Conversation: Codable, Identifiable {
     var automationRun: AutomationRun?
     var snoozedUntil: Date?
     var modelSelection: ModelSettings?
-    var historyModel: ModelSettings?
+    var historyModel: ModelSettings? {
+        didSet { if historyModel == nil { retainsHistoryModel = nil } }
+    }
+    /// A default changed during a turn. Keep its model for as long as the thread keeps that history.
+    var retainsHistoryModel: Bool?
     var sideChats: [SideChat]?
     // Pi session files do not identify the authenticated account. Imported sessions are read-only.
     var importedPiSessionID: String?
@@ -902,7 +906,8 @@ struct Workspace: Codable {
     func modelSettings(for thread: Conversation?, in project: Project,
                        selectable: (ModelSettings) -> ModelSettings = { $0 }) -> ModelSettings {
         let inherited = thread?.awaitsFirstSend == false ? project.modelOverride ?? model : newThreadModel(in: project)
-        let choice = selectable(thread?.modelSelection ?? inherited)
+        let retained = thread?.retainsHistoryModel == true ? thread?.historyModel : nil
+        let choice = selectable(thread?.modelSelection ?? retained ?? inherited)
         guard let owner = thread?.historyModel else { return choice }
         guard let validated = try? choice.validated() else { return owner }
         if validated.account == owner.account { return choice }
