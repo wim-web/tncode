@@ -18,7 +18,11 @@ function window(id, kind, usedPercent, { resetsAt, windowMinutes, model } = {}) 
   return { id, kind, usedPercent, ...(resetsAt && { resetsAt }), ...(windowMinutes && { windowMinutes }), ...(model && { model }) };
 }
 
-/** Claude reports 0–100 utilization for its 5-hour and weekly windows, plus weekly allowances for some models. */
+/**
+ * Claude reports 0–100 utilization for its 5-hour and weekly windows, plus weekly allowances for some models.
+ * Opus and Sonnet have their own keys. Claude Code's /usage reply lists the other models' allowances, such as
+ * Fable's, in `model_scoped` under the name the server gives them.
+ */
 export function claudeWindows(data) {
   const windows = [];
   const fixed = [["five_hour", "session", SESSION_MINUTES], ["seven_day", "weekly", WEEK_MINUTES]];
@@ -26,11 +30,21 @@ export function claudeWindows(data) {
     const used = percent(data?.[key]?.utilization);
     if (used !== undefined) windows.push(window(key, kind, used, { resetsAt: isoDate(data[key].resets_at), windowMinutes }));
   }
+  const models = new Set();
   for (const [key, model] of [["seven_day_opus", "Opus"], ["seven_day_sonnet", "Sonnet"]]) {
     const used = percent(data?.[key]?.utilization);
     if (used !== undefined) {
+      models.add(model.toLowerCase());
       windows.push(window(key, "weekly", used, { resetsAt: isoDate(data[key].resets_at), windowMinutes: WEEK_MINUTES, model }));
     }
+  }
+  for (const row of Array.isArray(data?.model_scoped) ? data.model_scoped : []) {
+    const model = typeof row?.display_name === "string" ? row.display_name.trim() : "";
+    const used = percent(row?.utilization);
+    if (!model || used === undefined || models.has(model.toLowerCase())) continue;
+    models.add(model.toLowerCase());
+    windows.push(window(`seven_day_model:${model}`, "weekly", used,
+      { resetsAt: isoDate(row.resets_at), windowMinutes: WEEK_MINUTES, model }));
   }
   return windows;
 }

@@ -1208,6 +1208,12 @@ test("limits read the subscription windows from the configured CLI without a pro
         five_hour: { utilization: 0, resets_at: "2026-11-30T17:00:00Z" },
         seven_day: { utilization: 60, resets_at: null },
         seven_day_sonnet: { utilization: 12.5, resets_at: null },
+        model_scoped: [
+          { display_name: "Fable", utilization: 41, resets_at: "2026-12-04T09:00:00Z" },
+          { display_name: "sonnet", utilization: 99, resets_at: null },
+          { display_name: " ", utilization: 5, resets_at: null },
+          { display_name: "Haiku", utilization: null, resets_at: null },
+        ],
       },
     },
   });
@@ -1221,6 +1227,8 @@ test("limits read the subscription windows from the configured CLI without a pro
     { id: "five_hour", kind: "session", usedPercent: 0, resetsAt: "2026-11-30T17:00:00.000Z", windowMinutes: 300 },
     { id: "seven_day", kind: "weekly", usedPercent: 60, windowMinutes: 10080 },
     { id: "seven_day_sonnet", kind: "weekly", usedPercent: 12.5, windowMinutes: 10080, model: "Sonnet" },
+    { id: "seven_day_model:Fable", kind: "weekly", usedPercent: 41, resetsAt: "2026-12-04T09:00:00.000Z",
+      windowMinutes: 10080, model: "Fable" },
   ] });
   const [probe] = sdk.queries;
   assert.deepEqual(probe.usageOptions, { skipBehaviors: true });
