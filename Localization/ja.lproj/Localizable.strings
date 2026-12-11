@@ -2838,6 +2838,21 @@
 
 "Automatically watch linked pull requests" = "紐づけたプルリクエストを自動で監視";
 "Start watching open pull requests when they are linked to a thread." = "オープンなプルリクエストをスレッドに紐づけたとき、監視を開始します。";
+"Watched pull request changes" = "監視中のプルリクエストの変化";
+"Merge conflicts appear" = "競合が発生した";
+"Checks fail" = "チェックが失敗した";
+"New comments or reviews arrive" = "新しいコメント・レビューが付いた";
+"All checks pass" = "チェックがすべて通った";
+"Merged or closed" = "マージまたはクローズされた";
+"Fix automatically merges the base branch and pushes the resolution, without a rebase or force push." = "「自動で対応」では、ベースブランチをマージして競合を解決し、プッシュします。リベースと force push はしません。";
+"Fix automatically reads the failure and pushes a fix. After 3 fixes that leave checks failing, it reports instead." = "「自動で対応」では、失敗の原因を調べて修正をプッシュします。3 回直してもチェックが通らなければ、報告に切り替えます。";
+"Comments, line comments and reviews from other accounts, bots included." = "自分以外のアカウントからのコメント、行コメント、レビューが対象です。ボットも含みます。";
+"Every check on the latest commit has finished without a failure." = "最新のコミットのチェックが、失敗なくすべて終わったときです。";
+"The watch ends either way." = "どちらを選んでも、監視はここで終わります。";
+"Do nothing" = "何もしない";
+"Report" = "報告する";
+"Fix automatically" = "自動で対応";
+"Report starts a turn in which the agent reads the change and replies without changing anything. Fix automatically also lets it commit and push to the pull request's branch. A watch an agent starts reports every change. Checks awaiting approval, merge queue removals and checks that never start are always reported." = "「報告する」では、エージェントがターンを始めて変化を調べ、何も変更せずに返信します。「自動で対応」では、プルリクエストのブランチへのコミットとプッシュまで行います。エージェントが始めた監視は、すべての変化を報告します。承認待ちのチェック、マージキューからの除外、始まらないチェックは、設定にかかわらず報告します。";
 "Proactive pull request panels" = "プルリクエストパネルを自動表示";
 "Open the right panel when a thread gets a linked pull request." = "スレッドにプルリクエストがリンクされたとき、右パネルを開きます。";
 "Auto-settle merged threads" = "マージされたスレッドを自動整理";

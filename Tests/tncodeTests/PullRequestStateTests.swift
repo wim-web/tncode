@@ -125,4 +125,141 @@ final class PullRequestStateTests: XCTestCase {
         XCTAssertNotNil(baseline.cursor.advance(removal("second", at: 10_001, reason: nil),
                                                 reference: reference, now: start).wake)
     }
+
+    func testWatchReactsToEachChangeAsTheSettingsSay() throws {
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/fixture/repo/pull/7"))
+        let start = Date(timeIntervalSince1970: 10_000)
+        func snapshot(_ states: [String] = ["SUCCESS"], head: String = "one", state: String = "OPEN",
+                      mergeability: String = "MERGEABLE", feedback: [String] = []) throws -> PullRequestWatchSnapshot {
+            let checks = try states.enumerated().map { index, status in
+                let data = try JSONSerialization.data(withJSONObject: ["name": "job-\(index)", "status": status])
+                return try JSONDecoder().decode(GitHubCheck.self, from: data)
+            }
+            return .init(details: .init(pullRequest: .init(number: 7, title: "PR", state: state, isDraft: false, author: nil),
+                                        reference: reference, headRef: "branch", headOID: head, baseRef: "main",
+                                        body: "", checks: checks, mergeability: mergeability),
+                         feedback: feedback.map { .init(id: $0, byViewer: false) }, workflowApprovals: [], mergeQueue: nil)
+        }
+        func watch(automatic: Bool? = nil, manual: Bool? = nil, _ snapshot: PullRequestWatchSnapshot) -> ThreadPullRequestWatch {
+            .init(id: UUID(), reference: reference, until: .checks, cursor: .init(snapshot, now: start),
+                  automatic: automatic, manual: manual)
+        }
+        func advance(_ watch: ThreadPullRequestWatch, _ snapshot: PullRequestWatchSnapshot,
+                     _ preferences: ThreadPullRequestPreferences = .defaults)
+            -> (cursor: PullRequestWatchCursor, wake: PullRequestWatchWake?, ended: Bool) {
+            watch.cursor.advance(snapshot, reference: reference, now: start) { watch.reaction(to: $0, preferences: preferences) }
+        }
+
+        // The defaults fix conflicts and failing checks and stay quiet about the rest.
+        let pending = try snapshot(["IN_PROGRESS"])
+        for started in [watch(automatic: true, pending), watch(manual: true, pending)] {
+            let broken = advance(started, try snapshot(["FAILURE"], mergeability: "CONFLICTING", feedback: ["comment:1"]))
+            XCTAssertEqual(broken.wake?.changes, ["The pull request has merge conflicts.", "New failing checks: 1."])
+            XCTAssertEqual(broken.wake?.fixes, [.conflicts, .failedChecks])
+            XCTAssertTrue(broken.wake?.prompt.contains("Do not rebase or force-push.") == true)
+            XCTAssertTrue(broken.wake?.prompt.contains("find the cause in the failure logs") == true)
+            XCTAssertFalse(broken.wake?.prompt.contains("New comments and reviews:") == true)
+            XCTAssertNil(advance(started, try snapshot(feedback: ["comment:1"])).wake)
+            let merged = advance(started, try snapshot(state: "MERGED"))
+            XCTAssertNil(merged.wake)
+            XCTAssertTrue(merged.ended)
+        }
+
+        // Ignored changes still move the cursor, so a later choice to report does not replay them.
+        var chatty = ThreadPullRequestPreferences()
+        for event in PullRequestWatchEvent.allCases { chatty.setReaction(.report, to: event) }
+        let automatic = watch(automatic: true, pending)
+        var seen = automatic
+        seen.cursor = advance(automatic, try snapshot(feedback: ["comment:1"])).cursor
+        XCTAssertNil(advance(seen, try snapshot(feedback: ["comment:1"]), chatty).wake)
+        let reported = advance(automatic, try snapshot(["FAILURE"], mergeability: "CONFLICTING", feedback: ["comment:1"]), chatty)
+        XCTAssertEqual(reported.wake?.changes.count, 3)
+        XCTAssertNil(reported.wake?.fixes)
+        XCTAssertTrue(reported.wake?.prompt.contains("A watch notification alone does not authorize a merge or other write.") == true)
+        XCTAssertEqual(advance(automatic, try snapshot(), chatty).wake?.changes, ["The pull request checks passed."])
+        XCTAssertEqual(advance(automatic, try snapshot(state: "CLOSED"), chatty).wake?.changes, ["The pull request was closed."])
+
+        // A watch the agent asked for hears of everything and still fixes what the settings allow.
+        let requested = watch(pending)
+        let all = advance(requested, try snapshot(["FAILURE"], feedback: ["comment:1"]))
+        XCTAssertEqual(all.wake?.changes, ["New pull request comments or reviews: 1.", "New failing checks: 1."])
+        XCTAssertEqual(all.wake?.fixes, [.failedChecks])
+        XCTAssertEqual(advance(requested, try snapshot(state: "MERGED")).wake?.changes, ["The pull request was merged."])
+        var careful = ThreadPullRequestPreferences()
+        careful.setReaction(.act, to: .feedback)
+        careful.setReaction(.ignore, to: .failedChecks)
+        let addressed = advance(requested, try snapshot(["FAILURE"], feedback: ["comment:1"]), careful)
+        XCTAssertEqual(addressed.wake?.fixes, [.feedback])
+        XCTAssertEqual(addressed.wake?.changes.count, 2)
+        XCTAssertTrue(addressed.wake?.prompt.contains("Do not reply on GitHub or resolve review threads.") == true)
+    }
+
+    func testWatchStopsFixingChecksThatKeepFailing() throws {
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/fixture/repo/pull/7"))
+        let start = Date(timeIntervalSince1970: 10_000)
+        func snapshot(_ states: [String], head: String) throws -> PullRequestWatchSnapshot {
+            let checks = try states.enumerated().map { index, status in
+                let data = try JSONSerialization.data(withJSONObject: ["name": "job-\(index)", "status": status])
+                return try JSONDecoder().decode(GitHubCheck.self, from: data)
+            }
+            return .init(details: .init(pullRequest: .init(number: 7, title: "PR", state: "OPEN", isDraft: false, author: nil),
+                                        reference: reference, headRef: "branch", headOID: head, baseRef: "main",
+                                        body: "", checks: checks), feedback: [], workflowApprovals: [], mergeQueue: nil)
+        }
+        let fix: (PullRequestWatchEvent) -> PullRequestWatchReaction = { ThreadPullRequestPreferences.defaults.reaction(to: $0) }
+        var cursor = PullRequestWatchCursor(try snapshot(["IN_PROGRESS", "IN_PROGRESS"], head: "head-0"), now: start)
+        for attempt in 1...PullRequestWatchCursor.repairLimit {
+            // A second failure on the same head belongs to the same fix.
+            let first = cursor.advance(try snapshot(["FAILURE", "IN_PROGRESS"], head: "head-\(attempt)"),
+                                       reference: reference, now: start, reactions: fix)
+            XCTAssertEqual(first.wake?.fixes, [.failedChecks], "Fix \(attempt)")
+            let second = first.cursor.advance(try snapshot(["FAILURE", "FAILURE"], head: "head-\(attempt)"),
+                                              reference: reference, now: start, reactions: fix)
+            XCTAssertEqual(second.wake?.fixes, [.failedChecks], "Fix \(attempt)")
+            cursor = try JSONDecoder().decode(PullRequestWatchCursor.self, from: JSONEncoder().encode(second.cursor))
+        }
+        let stopped = cursor.advance(try snapshot(["FAILURE", "IN_PROGRESS"], head: "last"), reference: reference, now: start,
+                                     reactions: fix)
+        XCTAssertNil(stopped.wake?.fixes)
+        XCTAssertEqual(stopped.wake?.changes, ["New failing checks: 1.",
+                                               "Automatic fixes stopped: the checks still fail after 3 fixes."])
+        let again = stopped.cursor.advance(try snapshot(["FAILURE", "FAILURE"], head: "last"), reference: reference, now: start,
+                                           reactions: fix)
+        XCTAssertEqual(again.wake?.changes, ["New failing checks: 1."])
+        XCTAssertNil(again.wake?.fixes)
+
+        // Passing checks start the count again.
+        let green = again.cursor.advance(try snapshot(["SUCCESS", "SUCCESS"], head: "green"), reference: reference, now: start,
+                                         reactions: fix)
+        XCTAssertNil(green.wake)
+        let later = green.cursor.advance(try snapshot(["FAILURE", "SUCCESS"], head: "later"), reference: reference, now: start,
+                                         reactions: fix)
+        XCTAssertEqual(later.wake?.fixes, [.failedChecks])
+    }
+
+    func testWatchReactionsStoreOnlyChoicesThatDifferFromTheDefaults() throws {
+        var preferences = ThreadPullRequestPreferences()
+        XCTAssertEqual(PullRequestWatchEvent.allCases.map(preferences.reaction),
+                       [.act, .act, .ignore, .ignore, .ignore])
+        preferences.setReaction(.report, to: .feedback)
+        preferences.setReaction(.ignore, to: .conflicts)
+        // Passing checks and a finished pull request leave nothing to fix.
+        preferences.setReaction(.act, to: .closed)
+        XCTAssertEqual(preferences.reaction(to: .closed), .ignore)
+        let restored = try JSONDecoder().decode(ThreadPullRequestPreferences.self, from: JSONEncoder().encode(preferences))
+        XCTAssertEqual(restored, preferences)
+        XCTAssertEqual(restored.reaction(to: .feedback), .report)
+        XCTAssertEqual(restored.reaction(to: .conflicts), .ignore)
+        XCTAssertEqual(restored.reaction(to: .failedChecks), .act)
+        preferences.setReaction(.ignore, to: .feedback)
+        preferences.setReaction(.act, to: .conflicts)
+        XCTAssertEqual(preferences, .defaults)
+
+        let stray = Data(#"{"proactivePanels":false,"settleOnMerge":true,"keepPullRequests":false,"watchReactions":{"closed":"act"}}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(ThreadPullRequestPreferences.self, from: stray).reaction(to: .closed), .ignore)
+        let wake = Data(#"{"id":"\#(UUID().uuidString)","reference":\#(String(decoding: try JSONEncoder().encode(XCTUnwrap(GitHubPullRequestReference(url: "https://github.com/fixture/repo/pull/7"))), as: UTF8.self)),"changes":["The pull request was merged."]}"#.utf8)
+        let legacy = try JSONDecoder().decode(PullRequestWatchWake.self, from: wake)
+        XCTAssertNil(legacy.fixes)
+        XCTAssertTrue(legacy.prompt.hasSuffix("A watch notification alone does not authorize a merge or other write."))
+    }
 }

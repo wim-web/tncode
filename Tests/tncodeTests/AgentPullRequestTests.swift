@@ -360,7 +360,8 @@ final class AgentPullRequestTests: XCTestCase {
         let turn = try worker.start(in: model)
         let scope = try XCTUnwrap(model.gitHubScope)
         let reference = try XCTUnwrap(GitHubPullRequestReference(url: fixture.url))
-        try model.updateThreadPullRequestPreferences(.init(watchNewLinksEnabled: true))
+        try model.updateThreadPullRequestPreferences(.init(watchNewLinksEnabled: true,
+                                                           watchReactions: [PullRequestWatchEvent.passedChecks.rawValue: .report]))
 
         try fixture.blockWatchRegistration()
         let result = try worker.invoke(.link, arguments: ["number": 42], thread: fixture.owner, prompt: turn)
@@ -387,6 +388,35 @@ final class AgentPullRequestTests: XCTestCase {
         XCTAssertEqual(worker.prompts.count, 1)
         await model.pollPullRequestWatches()
         XCTAssertEqual(model.conversation?.pullRequestWakes, wakes)
+    }
+
+    func testWatchLeavesChangesTheSettingsIgnoreAndEndsQuietlyOnMerge() async throws {
+        let fixture = try PullRequestAgentFixture()
+        defer { fixture.close() }
+        let model = fixture.open()
+        let worker = try XCTUnwrap(fixture.workers.last)
+        _ = try worker.start(in: model)
+        let scope = try XCTUnwrap(model.gitHubScope)
+        let reference = try XCTUnwrap(GitHubPullRequestReference(url: fixture.url))
+        try model.updateThreadPullRequestPreferences(.init(watchNewLinksEnabled: true))
+        try await model.linkPullRequest(fixture.url, in: scope, repository: nil)
+        try await until { model.conversation?.pullRequestWatches?.first?.reference == reference }
+        XCTAssertEqual(model.conversation?.pullRequestWatches?.first?.automatic, true)
+
+        // By default the conflict is the agent's to fix, and the new comment and passing checks are left alone.
+        try fixture.phase("changed")
+        await model.pollPullRequestWatches()
+        let wake = try XCTUnwrap(model.conversation?.pullRequestWakes?.first)
+        XCTAssertEqual(wake.changes, ["The pull request has merge conflicts."])
+        XCTAssertEqual(wake.fixes, [.conflicts])
+        XCTAssertEqual(model.conversation?.pullRequestWatches?.first?.cursor.checks, .passed)
+
+        try fixture.phase("merged")
+        await model.pollPullRequestWatches()
+        XCTAssertFalse(model.isWatchingPullRequest(reference, in: scope))
+        XCTAssertNil(model.conversation?.pullRequestWatches)
+        XCTAssertEqual(model.conversation?.pullRequestWakes, [wake])
+        XCTAssertEqual(worker.prompts.count, 1)
     }
 
     func testAutomaticWatchCanBeUnlinkedBeforeRegistrationAndDoesNotStartAnUntouchedDraft() async throws {

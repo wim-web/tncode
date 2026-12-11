@@ -172,6 +172,7 @@ final class AppearanceSettingsTests: XCTestCase {
             ("threadTitleModel", { $0.threadTitles = .init(model: .chatGPT) }),
             ("confirmThreadArchive", { $0.confirmThreadArchive = true }),
             ("watchNewLinks", { $0.threadPullRequestPreferences = .init(watchNewLinksEnabled: true) }),
+            ("watchReactions", { $0.threadPullRequestPreferences = .init(watchReactions: ["feedback": .report]) }),
             ("proactivePanels", { $0.threadPullRequestPreferences = .init(proactivePanels: true) }),
             ("settleOnMerge", { $0.threadPullRequestPreferences = .init(settleOnMerge: false) }),
             ("inactivityDays", { $0.threadPullRequestPreferences = .init(inactivityDays: 7) }),

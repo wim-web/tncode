@@ -222,7 +222,9 @@ Use the controls beside **Labels** and **Assignees** to add or remove a label or
 
 To resume a thread when GitHub reports changes, turn on **Automatically watch linked pull requests** in **Settings → Threads**. This applies to open PRs linked after you turn it on. For an individual PR, choose **Watch for changes** or **Stop watching** in its **Linked items** menu. You can also ask the agent to watch a PR.
 
-A workflow awaiting maintainer approval wakes the thread once for that commit. If an unmerged PR leaves the merge queue, the thread receives GitHub's reason when one is available. Watches run while tncode is open and resume after relaunch.
+**Watched pull request changes** in **Settings → Threads** sets what a watch does with each change: **Do nothing**, **Report**, or **Fix automatically**. **Report** starts a turn in which the agent reads the change and replies without changing anything. **Fix automatically** also lets it commit and push to the PR's branch, as long as the thread's checkout is on that branch. Merge conflicts and failing checks start as **Fix automatically**. New comments and reviews, passing checks, and a merge or close start as **Do nothing**. The agent resolves conflicts by merging the base branch, without a rebase or force push. After 3 fixes that leave checks failing, the watch reports the failures instead. A watch you ask the agent to start reports every change and still fixes what the settings allow.
+
+A workflow awaiting maintainer approval always wakes the thread, once for that commit. If an unmerged PR leaves the merge queue, the thread receives GitHub's reason when one is available. Watches run while tncode is open and resume after relaunch.
 
 For a failed GitHub Actions check, choose **View log** to read up to the last 200 lines and 96 KiB of the selected job. **Retry** fetches it again after access is restored.
 

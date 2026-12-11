@@ -7741,6 +7741,11 @@ extension WorkspaceModel {
         let reference: GitHubPullRequestReference
     }
 
+    /// Who started a watch: the automatic watch setting, the user from Linked items, or an agent's tool call.
+    private enum PullRequestWatchOrigin {
+        case automatic, manual, agent
+    }
+
     func canStartPullRequestWatch(in scope: ThreadGitHubScope) -> Bool {
         let key = ThreadKey(projectID: scope.projectID, threadID: scope.threadID)
         guard scope == gitHubScope, let state = pullRequestThread(key) else { return false }
@@ -7790,7 +7795,7 @@ extension WorkspaceModel {
               startingPullRequestWatches[.init(thread: key, reference: reference)] == nil else { return }
         let scope = ThreadGitHubScope(project: state.project, thread: state.thread)
         _ = try? await startPullRequestWatch(reference, in: key, reader: linkedGitHubReader(in: scope),
-                                            source: link.source, until: nil, automatic: true) {
+                                            source: link.source, until: nil, origin: .automatic) {
             try Task.checkCancellation()
             guard let current = self.pullRequestThread(key),
                   scope == ThreadGitHubScope(project: current.project, thread: current.thread),
@@ -7819,7 +7824,7 @@ extension WorkspaceModel {
         let checkout = pullRequestDiscoveryCheckout(in: scope)
         let inferred = conversation?.pullRequestLinks.contains { $0.reference == reference } != true
         let result = try await startPullRequestWatch(
-            reference, in: key, reader: gitHubReader(in: scope), source: link.source, until: nil
+            reference, in: key, reader: gitHubReader(in: scope), source: link.source, until: nil, origin: .manual
         ) {
             _ = try self.linkedItemsThread(in: scope, revision: selection)
             guard self.canStartPullRequestWatch(in: scope),
@@ -7835,13 +7840,20 @@ extension WorkspaceModel {
 
     private func startPullRequestWatch(
         _ reference: GitHubPullRequestReference, in key: ThreadKey, reader: GitHubReader,
-        source: ThreadPullRequestLink.Source?, until: PullRequestWatchUntil?, automatic: Bool = false,
+        source: ThreadPullRequestLink.Source?, until: PullRequestWatchUntil?, origin: PullRequestWatchOrigin,
         validate: GitHubAgentPullRequests.BeforeWrite
     ) async throws -> (watch: ThreadPullRequestWatch?, details: GitHubPullRequestDetails?) {
         try validate()
+        let automatic = origin == .automatic
         if var watch = pullRequestThread(key)?.thread.pullRequestWatches?.first(where: { $0.reference == reference }) {
-            if let until, until != watch.until {
-                watch.until = until
+            let original = watch
+            if let until { watch.until = until }
+            // The agent asked to hear of every change, whoever started the watch.
+            if origin == .agent {
+                watch.automatic = nil
+                watch.manual = nil
+            }
+            if watch != original {
                 try savePullRequestThread(key) { thread in
                     guard let index = thread.pullRequestWatches?.firstIndex(where: { $0.id == watch.id }) else { return }
                     thread.pullRequestWatches?[index] = watch
@@ -7873,7 +7885,7 @@ extension WorkspaceModel {
         let watch = snapshot.details.pullRequest.state.uppercased() == "OPEN"
             ? ThreadPullRequestWatch(id: registration, reference: reference, until: until ?? .checks,
                                      cursor: .init(snapshot, now: startedAt, linkBaseline: baseline),
-                                     automatic: automatic ? true : nil)
+                                     automatic: automatic ? true : nil, manual: origin == .manual ? true : nil)
             : nil
         if watch != nil || originalLink?.pendingAutomaticWatch != nil {
             try savePullRequestThread(key) { thread in
@@ -8133,7 +8145,7 @@ extension WorkspaceModel {
             return ["url": reference.url.absoluteString, "watching": false]
         case .watch:
             let result = try await startPullRequestWatch(reference, in: key, reader: reader, source: .agent,
-                                                        until: args.until, validate: validateTurn)
+                                                        until: args.until, origin: .agent, validate: validateTurn)
             var value = result.details.map(service.representation) ?? ["url": reference.url.absoluteString]
             value["watching"] = result.watch != nil
             if let watch = result.watch { value["waiting"] = watch.waiting }
@@ -8836,11 +8848,15 @@ extension WorkspaceModel {
               scope == ThreadGitHubScope(project: current.project, thread: current.thread),
               current.thread.pullRequestLinks.contains(where: { $0.reference == reference }),
               current.thread.pullRequestWatches?.contains(watch) == true else { return }
-        let next = watch.cursor.advance(snapshot, reference: reference, now: now())
-        guard next.cursor != watch.cursor || next.wake != nil else { return }
+        let preferences = workspace.threadPullRequests
+        let next = watch.cursor.advance(snapshot, reference: reference, now: now()) {
+            watch.reaction(to: $0, preferences: preferences)
+        }
+        guard next.cursor != watch.cursor || next.wake != nil || next.ended else { return }
         try? savePullRequestThread(key) { thread in
             if next.ended {
                 thread.pullRequestWatches?.removeAll { $0.id == watch.id }
+                if thread.pullRequestWatches?.isEmpty == true { thread.pullRequestWatches = nil }
             } else if let index = thread.pullRequestWatches?.firstIndex(where: { $0.id == watch.id }) {
                 thread.pullRequestWatches?[index].cursor = next.cursor
             }

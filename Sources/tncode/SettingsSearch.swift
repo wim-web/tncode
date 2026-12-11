@@ -96,6 +96,7 @@ enum SettingsAnchor: String {
     case threadTitleInterval = "thread-title-interval"
     case threadTitleModel = "thread-title-model"
     case watchNewPullRequestLinks = "watch-new-pull-request-links"
+    case pullRequestWatchReactions = "pull-request-watch-reactions"
     case proactivePullRequestPanels = "proactive-pull-request-panels"
     case autoSettleOnMerge = "auto-settle-merged-threads"
     case autoSettleInactivity = "auto-settle-inactive-threads"
@@ -452,6 +453,8 @@ struct SettingsSearch {
               keywords: "default workspace mode draft local worktree current checkout"),
         .init(page: .threads, anchor: .watchNewPullRequestLinks, title: "Automatically watch linked pull requests",
               keywords: "automatic watch monitoring PR link"),
+        .init(page: .threads, anchor: .pullRequestWatchReactions, title: "Watched pull request changes",
+              keywords: "watch PR reaction conflict checks CI failure fix automatically comments reviews merged closed report"),
         .init(page: .threads, anchor: .proactivePullRequestPanels, title: "Proactive pull request panels",
               keywords: "automatically open right panel PR linked items"),
         .init(page: .threads, anchor: .autoSettleOnMerge, title: "Auto-settle merged threads",
