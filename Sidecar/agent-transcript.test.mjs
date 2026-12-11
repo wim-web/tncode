@@ -207,7 +207,7 @@ test("the agent cuts its session where the source's history now puts the fork's 
   assert.deepEqual(boundary([], fork, unmarked), { session: "s1", cursor: undefined, latest: true });
   assert.deepEqual(boundary([], { ...fork, session: "s0" }), { session: "s0", cursor: undefined, latest: true });
 
-  // A source that cannot be read may have gone on.
+  // Without a source boundary, an existing native session may hold turns the source has rewound.
   rmSync(folder(source), { recursive: true });
   assert.deepEqual(forkBoundary(child, fork, copied), { session: "s1", cursor: "c1", latest: false });
   save(source, [user("u9"), reply("r9", { session: "s1", cursor: "c9" })]);

@@ -23,6 +23,7 @@ test("Pi's saved session reads as the records an agent's history keeps", async (
   const task = randomUUID();
   const file = randomUUID();
   const image = randomUUID();
+  const submissionID = randomUUID();
   // An older message names no account: the model that answered stands for it.
   const first = manager.appendMessage({
     ...text("user", "expanded"), workspaceInput: { text: "/skill:review" }, workspaceAutomationTaskID: task,
@@ -48,7 +49,7 @@ test("Pi's saved session reads as the records an agent's history keeps", async (
     workspaceInput: { text: "Look", attachments: [
       { id: file, name: "notes.txt", mimeType: "text/plain", textData: "aGk=" }, { id: image, name: "shot.png", mimeType: "image/png" },
     ] },
-    workspaceModel: { provider: "pi-key:openrouter", model: "kimi" },
+    workspaceModel: { provider: "pi-key:openrouter", model: "kimi" }, workspaceSubmissionID: submissionID,
     workspaceHandoff: { fromModel: "gpt-test", fromProvider: "codex" },
   });
   const cut = manager.appendMessage(text("assistant", "Half", { stopReason: "aborted" }));
@@ -65,7 +66,7 @@ test("Pi's saved session reads as the records an agent's history keeps", async (
     { id: shown, source: "pi", kind: "visualization", turn: first, widget: widget.toUpperCase(), title: "Chart" },
     { id: done, source: "pi", role: "assistant", text: "Done", provider: "pi:anthropic" },
     ...held,
-    { id: second, source: "pi", role: "user", text: "Look", provider: "pi-key:openrouter", model: "kimi",
+    { id: second, source: "pi", role: "user", text: "Look", provider: "pi-key:openrouter", model: "kimi", submissionID,
       attachments: [{ id: file, name: "notes.txt", mimeType: "text/plain", textData: "aGk=" },
         { id: image, name: "shot.png", mimeType: "image/png", imageData: png }],
       freshContext: true },

@@ -1270,3 +1270,41 @@ test("a fork needs a whole reply and an empty folder of its own", async (t) => {
   child.send(openCommand(home, taken, { forkMessageID: stopped.messages.at(-1).id }));
   assert.equal((await child.next((event) => event.type === "fatal")).error, "The fork history is missing.");
 });
+
+test("rewind preparation rejects running turns, steered prompts, and prompts after interruption", { timeout: 10_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const threadID = randomUUID().toUpperCase();
+  const open = openCommand(home, threadID);
+  const worker = startWorker(t, home);
+  const rewind = async (messageID) => {
+    const requestID = randomUUID().toUpperCase();
+    worker.send({ type: "prepareRewind", requestID, threadID, messageID });
+    const event = await worker.next((event) => event.type === "rewindPrepared");
+    assert.equal(event.requestID, requestID);
+    assert.equal(existsSync(join(open.sessionDir, ".rewind-" + requestID)), false);
+    return event.error;
+  };
+  assert.match(await rewind("missing"), /conversation to be ready/);
+  worker.send(open);
+  await worker.next((event) => event.type === "ready");
+  const turnID = randomUUID().toUpperCase();
+  worker.send({ type: "prompt", turnID, text: "steer this turn" });
+  const started = await worker.next((event) => event.type === "history");
+  assert.match(await rewind(started.messages[0].id), /conversation to be ready/);
+  const queuedID = randomUUID().toUpperCase();
+  worker.send({ type: "steer", turnID, queuedID, text: "steered input" });
+  const steered = await worker.next((event) => event.type === "finished");
+  assert.match(await rewind(steered.messages.find((message) => message.queuedID === queuedID).id), /start of a turn/);
+
+  const interrupted = randomUUID().toUpperCase();
+  worker.send({ type: "prompt", turnID: interrupted, text: "wait" });
+  await worker.next((event) => event.type === "partial" && event.text === "partial reply");
+  worker.send({ type: "cancel", turnID: interrupted });
+  await worker.next((event) => event.type === "finished");
+  worker.send({ type: "prompt", turnID: randomUUID().toUpperCase(), text: "after interruption" });
+  const later = await worker.next((event) => event.type === "finished");
+  assert.equal(later.messages.at(-3).incompleteReply, "interrupted");
+  assert.match(await rewind(later.messages.at(-2).id), /start of a turn/);
+  worker.close();
+});

@@ -182,6 +182,7 @@ enum PiEvent: Decodable {
     /// The user chose Don't ask again at Claude Code's resume prompt.
     case resumeCompactionDismissed
     case forked(threadID: UUID, error: String?)
+    case rewindPrepared(requestID: UUID, error: String?)
     /// `handled` is a message Pi took without recording it: /compact or an extension's command.
     case finished(turnID: UUID, [ChatMessage], error: String?, handled: Bool = false)
     case commitMessage(String)
@@ -202,7 +203,7 @@ enum PiEvent: Decodable {
     private enum Kind: String, Decodable {
         case credential, modelCatalog, ready, history, sentImage, sentFile, partial, activity, toolApproval, finished, fatal
         case agentQuestion, agentQuestionEnded, agentQuestionRejected, commitMessage, reviewGuide, pullRequestContent, threadTitle
-        case inputMode, queueRejected, compactionSkipped, resumeCompactionDismissed, forked
+        case inputMode, queueRejected, compactionSkipped, resumeCompactionDismissed, forked, rewindPrepared
         case toolApprovalEnded, notice, extensionStatus, contextUsage, contextCompaction, contextWindow
         case pullRequestTool, pullRequestToolCancelled
         case delegationTool, delegationToolCancelled
@@ -288,6 +289,9 @@ enum PiEvent: Decodable {
                                  error: try fields.decodeIfPresent(String.self, forKey: .error))
                 : .compactionSkipped(turnID: turnID, queuedID: queuedID)
         case .resumeCompactionDismissed: self = .resumeCompactionDismissed
+        case .rewindPrepared:
+            self = .rewindPrepared(requestID: try fields.decode(UUID.self, forKey: .requestID),
+                                   error: try fields.decodeIfPresent(String.self, forKey: .error))
         case .forked:
             self = .forked(threadID: try fields.decode(UUID.self, forKey: .threadID),
                            error: try fields.decodeIfPresent(String.self, forKey: .error))
@@ -343,6 +347,13 @@ struct OpenConversation: Encodable, Equatable {
 
 struct ForkConversation: Encodable {
     let type = "fork"
+    let threadID: UUID
+    let messageID: String
+}
+
+struct PrepareRewind: Encodable {
+    let type = "prepareRewind"
+    let requestID: UUID
     let threadID: UUID
     let messageID: String
 }
@@ -534,6 +545,11 @@ protocol PiConnection: AnyObject {
     var onClose: (() -> Void)? { get set }
     func send(_ command: any Encodable) throws
     func close()
+    func closeForRewind() async
+}
+
+extension PiConnection {
+    func closeForRewind() async { close() }
 }
 
 typealias PiProcess = PiJSONProcess<PiEvent>
@@ -641,6 +657,18 @@ final class PiJSONProcess<Event: Decodable> {
         var data = try JSONEncoder().encode(command)
         data.append(10)
         try input.fileHandleForWriting.write(contentsOf: data)
+    }
+
+    func closeForRewind() async {
+        close()
+        let process = child
+        // The old worker may still be closing its session after stdin closes.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                process.waitUntilExit()
+                continuation.resume()
+            }
+        }
     }
 
     func close() {

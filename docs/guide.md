@@ -76,6 +76,8 @@ With the composer focused, press ⌘S to stash its text and attachments. Select 
 
 For a submitted conversation, right-click its sidebar row and choose **Copy → Thread**. **Edit → Open Thread Link from Clipboard** and macOS can open this link in the same local workspace. If you move the workspace itself, copy a new link.
 
+Hover over a message you sent. **Copy prompt link** copies a link that opens its text as a new draft. To change the conversation in the current thread, wait for the turn to finish and stash any draft. Choose **Edit from here** to put the original text and attachments back in the composer, or **Run again** to resend them. Confirming either action removes the selected message and everything after it from the chat history. Rewinding keeps the current contents of your working files.
+
 A shared prompt link such as `tncode://new/v1?prompt=Review+the+tests&repo=owner%2Frepo` opens a review sheet. Confirm the project or choose **Use without project** to open an unsent draft. Select **Send** when the draft is ready.
 
 For a PR link such as `tncode://new/v1?pr=owner%2Frepo%2F42&prompt=Review+this+change`, review the folder and commit before selecting **Check out**. If you clone the repository first, open the link again. When a linked conversation already exists, **Open Thread** keeps its draft. **Replace Draft and Open** applies the linked prompt to it.

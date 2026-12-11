@@ -29,6 +29,7 @@ export async function withModelRoutingFixture(node, worker, runTests) {
   const moved = [["route-foreign", "picked-account-marker", "picked-first-marker"]];
   const markers = new Set([...expected, ...inherited, ...promptLink, ...picked].map(([, marker]) => marker));
   const routes = [];
+  const rewindRequests = [];
   const foreignRoutes = [];
   const sideQuestion = "You are in a side chat beside the main thread. Answer the user's question without continuing the main thread's task.\n\ninherited-side-marker";
   let sideHistory;
@@ -61,6 +62,10 @@ export async function withModelRoutingFixture(node, worker, runTests) {
     const body = await new Response(request).json();
     const users = userTexts(body);
     const latest = users.at(-1);
+    if (latest?.startsWith("rewind-")) {
+      rewindRequests.push(users);
+      return reply(response, body, { prompt_tokens: 100, completion_tokens: 5 });
+    }
     const marker = latest === sideQuestion ? "inherited-side-marker" : latest?.split("\n")[0];
     if (latest === sideQuestion) sideHistory = users;
     if (body.model === "route-a" && JSON.stringify(body.messages).includes("skip-selected-marker")) selectedMarkerOnA++;
@@ -95,8 +100,15 @@ export async function withModelRoutingFixture(node, worker, runTests) {
       assert.deepEqual(routes.filter(([, marker]) => sequence.some(([, text]) => text === marker)), sequence);
     }
     assert.deepEqual(foreignRoutes, moved);
-    console.log("Verified thirteen requests across queue delivery, settings reset, relaunch, side chat, prompt links " +
-      "and a picked account. Zero other foreign requests.");
+    assert.deepEqual(rewindRequests, [
+      ["rewind-first"],
+      ["rewind-first", "rewind-second"],
+      ["rewind-first", "rewind-second", "rewind-third"],
+      ["rewind-first", "rewind-second"],
+      ["rewind-rewritten"],
+    ]);
+    console.log("Verified queue delivery, settings reset, relaunch, side chat, prompt links, a picked account, " +
+      "and the messages sent to the provider after a rewind.");
   } finally {
     for (const server of [owner, foreign]) {
       server.closeAllConnections();
