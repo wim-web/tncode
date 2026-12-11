@@ -10,27 +10,29 @@ struct SideChatPane: View {
     let parentTitle: String
     let pasteboard: NSPasteboard
     let focus: FocusState<UUID?>.Binding
+    let previewFocus: FocusState<ChatAttachment.Opener?>.Binding
+    let openPreview: (ChatAttachment.Opener) -> Void
+    let openFilePreview: (ChatAttachment.Opener) -> Void
     let delete: () -> Void
     let close: () -> Void
+    @AppStorage(ComposerSendShortcut.key) private var sendShortcut = ComposerSendShortcut.initial
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
+    @State private var commandMenu = ComposerCommandMenu()
+    @State private var modelPickerProviders: [ComposerModelProvider]?
+    @State private var targetingDrop = false
 
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
     private var scope: SideChatScope { session.scope }
 
-    /// The side chat's `@`, `/`, `$` and `#` menus: its parent's files, threads and pull requests, and Pi's commands
-    /// and skills for the folder. Model changes, side chats and `/clear` belong to the main composer.
     private var commandMenuContext: ComposerCommandMenu.Context {
         guard let project = model.project, let thread = model.conversation else { return .init() }
         return .init(location: WorkspaceFilesLocation(thread: thread, project: project),
+                     canChooseModel: model.canChooseSideChatModel(scope), openModelPicker: openModelPicker,
                      piCommands: model.piCommands(in: model.workingDirectory),
                      threads: model.composerThreadCandidates(excluding: thread.id),
                      mentionThread: { [model] in model.composerThreadMention($0) },
                      pullRequests: model.composerPullRequestSource)
-    }
-    private var canSend: Bool {
-        guard session.phase == .ready, let child = model.sideChat(scope), child.submissionID == nil else { return false }
-        return !child.prompt.isEmpty || !(child.attachments ?? []).isEmpty
     }
 
     var body: some View {
@@ -100,31 +102,89 @@ struct SideChatPane: View {
         .padding(.bottom, 12)
     }
 
+    @ViewBuilder
     private var composerCard: some View {
-        PanelComposerCard(target: .init(threadID: child.id),
-                          text: Binding(get: { model.sideChat(scope)?.draft ?? "" },
-                                        set: { model.editSideChat($0, in: scope) }),
-                          pasteboard: pasteboard, focus: focus, focusID: scope.id, identifier: "side-chat",
-                          commandMenuContext: commandMenuContext, editable: child.submissionID == nil,
-                          running: session.phase.isRunning, canStop: session.phase.canStop, canSend: canSend,
-                          send: { model.sendSideChat(scope) }, stop: { model.stopSideChat(scope) }) {
-            ForEach(child.attachments ?? []) { attachment in
-                HStack(spacing: 6) {
-                    Label(attachment.name, systemImage: "paperclip").lineLimit(1)
-                    Spacer(minLength: 0)
-                    Button { model.removeSideChatFile(attachment.id, in: scope) } label: {
-                        Image(systemName: "xmark").t3Font(size: 10, weight: .semibold)
-                    }
-                    .buttonStyle(T3IconButtonStyle(size: 20))
-                    .help(String(localized: "Remove \(attachment.name)"))
-                    .accessibilityLabel(String(localized: "Remove \(attachment.name)"))
-                    .accessibilityIdentifier("remove-side-file-\(attachment.id)")
-                    .disabled(child.submissionID != nil)
-                }
-                .t3Font(size: 12)
-                .foregroundStyle(palette.mutedForeground)
+        if let target = model.sideChatAttachmentTarget(scope) {
+            let drop = AttachmentDropDestination(model: model, target: target, isTargeted: { targetingDrop = $0 })
+            let draft = Binding(get: { model.sideChat(scope)?.draft ?? "" }, set: {
+                guard model.isCurrentAttachmentTarget(target) else { return }
+                model.editSideChat($0, in: scope)
+            })
+            let send = {
+                guard model.isCurrentAttachmentTarget(target), !model.showingSettings,
+                      !model.showingCommandPalette, !model.showingWelcome else { return }
+                model.sendSideChat(scope)
             }
+            ComposerAttachmentsView(model: model, target: target, previewFocus: previewFocus,
+                                    openPreview: openPreview, openFilePreview: openFilePreview) {
+                ComposerTextField(target: target, placeholder: String(localized: "Ask anything..."), text: draft,
+                                  pasteboard: pasteboard, drop: drop, fileMentionRevision: nil,
+                                  identifier: "side-chat-composer", sendShortcut: sendShortcut, submit: { _ in send() },
+                                  commandMenu: commandMenu, commandMenuContext: commandMenuContext,
+                                  foldPastedText: { model.foldPastedText($0, inlineLength: $1, in: target) })
+                    .focused(focus, equals: scope.id)
+                    .focusedValue(\.editingComposer, true)
+                    .accessibilityIdentifier("side-chat-composer")
+                    .disabled(!model.canReceiveAttachments(in: target))
+            } controls: {
+                HStack(spacing: 6) {
+                    modelButton
+                    PanelComposerActions(identifier: "side-chat", running: session.phase.isRunning,
+                                         canStop: session.phase.canStop, canSend: model.canSendSideChat(scope),
+                                         send: send, stop: { model.stopSideChat(scope) })
+                        .fixedSize()
+                }
+            }
+            .composerCardChrome(palette, targetingDrop: targetingDrop)
+            .overlay(alignment: .top) { PanelComposerMenu(menu: commandMenu) }
+            .background { drop.accessibilityHidden(true) }
+            .zIndex(1)
         }
+    }
+
+    private var modelButton: some View {
+        ComposerModelButton(model: model, settings: child.model, active: modelPickerProviders != nil,
+                            canChoose: model.canChooseSideChatModel(scope), identifier: "side-chat-active-model") {
+            if modelPickerProviders == nil { openModelPicker() } else { closeModelPicker() }
+        }
+        .t3Popup(item: Binding(get: { modelPickerProviders }, set: {
+            if $0 == nil { closeModelPicker() }
+        }), placement: .init(side: .top, align: .end)) { providers in
+            let current = (try? child.model.validated()) ?? child.model
+            ComposerModelPicker(
+                providers: providers, favorites: model.favoriteModels, current: current,
+                currentName: model.modelName(current), effort: model.effort(for: current),
+                options: model.modelOptions(for: current), disabled: !model.canChooseSideChatModel(scope),
+                choose: { option in
+                    if model.chooseSideChatModel(option, in: scope) { refreshModelPicker() }
+                }, chooseLevel: { level in
+                    if model.chooseSideChatThinkingLevel(level, in: scope) { refreshModelPicker() }
+                }, chooseOption: { id, value in
+                    if model.chooseSideChatModelOption(id, value, in: scope) { refreshModelPicker() }
+                }, toggleFavorite: { model.toggleFavoriteModel($0) },
+                openSetup: { provider in
+                    modelPickerProviders = nil
+                    model.openSettings(.model, provider: provider)
+                }, close: closeModelPicker)
+            .frame(height: ComposerModelPicker.height)
+        }
+        .onChange(of: model.showingSettings) { _, showing in
+            if showing { modelPickerProviders = nil }
+        }
+    }
+
+    private func openModelPicker() {
+        guard model.canChooseSideChatModel(scope) else { return }
+        refreshModelPicker()
+    }
+
+    private func refreshModelPicker() {
+        modelPickerProviders = model.sideChatModelProviders(scope)
+    }
+
+    private func closeModelPicker() {
+        modelPickerProviders = nil
+        focus.wrappedValue = scope.id
     }
 }
 
@@ -310,10 +370,7 @@ private struct PanelMessageBody: View {
     }
 }
 
-/// The main composer's card in the right panel and its round 32pt Send / Stop button, with the `@`, `/`, `$` and `#`
-/// menu over it. `identifier` names the field (`{identifier}-composer`) and its buttons (`send-{identifier}`,
-/// `stop-{identifier}`); `attachments` lists files above the field.
-struct PanelComposerCard<Attachments: View>: View {
+struct PanelComposerCard: View {
     let target: ComposerAttachmentTarget
     @Binding var text: String
     let pasteboard: NSPasteboard
@@ -321,50 +378,22 @@ struct PanelComposerCard<Attachments: View>: View {
     let focusID: UUID
     let identifier: String
     let commandMenuContext: ComposerCommandMenu.Context
-    var sendShortcut = ComposerSendShortcut.initial
-    /// Return sends when set; without it the window's ⌘Return does.
-    var submit: ((ComposerTextField.Submission) -> Void)? = nil
+    let sendShortcut: ComposerSendShortcut
+    let submit: (ComposerTextField.Submission) -> Void
     let editable: Bool
     let running: Bool
     let canStop: Bool
     let canSend: Bool
     let send: () -> Void
     let stop: () -> Void
-    let attachments: Attachments
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @State private var commandMenu = ComposerCommandMenu()
 
-    init(target: ComposerAttachmentTarget, text: Binding<String>, pasteboard: NSPasteboard,
-         focus: FocusState<UUID?>.Binding, focusID: UUID, identifier: String,
-         commandMenuContext: ComposerCommandMenu.Context, sendShortcut: ComposerSendShortcut = .initial,
-         submit: ((ComposerTextField.Submission) -> Void)? = nil, editable: Bool, running: Bool, canStop: Bool,
-         canSend: Bool, send: @escaping () -> Void, stop: @escaping () -> Void,
-         @ViewBuilder attachments: () -> Attachments = { EmptyView() }) {
-        self.target = target
-        _text = text
-        self.pasteboard = pasteboard
-        self.focus = focus
-        self.focusID = focusID
-        self.identifier = identifier
-        self.commandMenuContext = commandMenuContext
-        self.sendShortcut = sendShortcut
-        self.submit = submit
-        self.editable = editable
-        self.running = running
-        self.canStop = canStop
-        self.canSend = canSend
-        self.send = send
-        self.stop = stop
-        self.attachments = attachments()
-    }
-
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
-        let shape = RoundedRectangle(cornerRadius: 16)
         return VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 6) {
-                attachments
                 ComposerTextField(target: target, placeholder: String(localized: "Ask anything..."), text: $text,
                                   pasteboard: pasteboard,
                                   drop: .init(canDrop: false, perform: { _ in false }, isTargeted: { _ in }),
@@ -381,42 +410,56 @@ struct PanelComposerCard<Attachments: View>: View {
             .padding(.top, WorkspaceLayout.editorInset)
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
-                if running {
-                    Button(action: stop) {
-                        RoundedRectangle(cornerRadius: 1.5).frame(width: 8, height: 8)
-                    }
-                    .buttonStyle(T3StopButtonStyle())
-                    .help("Stop")
-                    .accessibilityLabel("Stop")
-                    .accessibilityIdentifier("stop-\(identifier)")
-                    .disabled(!canStop)
-                } else {
-                    Button(action: send) {
-                        T3SendGlyph()
-                    }
-                    .buttonStyle(T3SendButtonStyle())
-                    .accessibilityLabel("Send")
-                    .accessibilityIdentifier("send-\(identifier)")
-                    .disabled(!canSend)
-                }
+                PanelComposerActions(identifier: identifier, running: running, canStop: canStop, canSend: canSend,
+                                     send: send, stop: stop)
             }
             .frame(minHeight: 32)
             .padding(.horizontal, 9)
             .padding(.bottom, 9)
         }
-        .background {
-            shape
-                .fill(palette.composerFill)
-                .background(.ultraThinMaterial, in: shape)
-                .shadow(color: .black.opacity(palette.isDark ? 0 : 0.05), radius: 1, y: 1)
-        }
-        .overlay { shape.strokeBorder(palette.composerBorder).allowsHitTesting(false) }
-        .overlay(alignment: .top) {
-            ComposerTopMenu(menu: commandMenu, maxHeight: 240) { EmptyView() }
-                .padding(.horizontal, ComposerShoulder.inset)
-                .alignmentGuide(.top) { $0[.bottom] - ComposerShoulder.overlap }
-        }
+        .composerCardChrome(palette)
+        .overlay(alignment: .top) { PanelComposerMenu(menu: commandMenu) }
         .zIndex(1)
+    }
+}
+
+private struct PanelComposerActions: View {
+    let identifier: String
+    let running: Bool
+    let canStop: Bool
+    let canSend: Bool
+    let send: () -> Void
+    let stop: () -> Void
+
+    var body: some View {
+        if running {
+            Button(action: stop) {
+                RoundedRectangle(cornerRadius: 1.5).frame(width: 8, height: 8)
+            }
+            .buttonStyle(T3StopButtonStyle())
+            .help("Stop")
+            .accessibilityLabel("Stop")
+            .accessibilityIdentifier("stop-\(identifier)")
+            .disabled(!canStop)
+        } else {
+            Button(action: send) {
+                T3SendGlyph()
+            }
+            .buttonStyle(T3SendButtonStyle())
+            .accessibilityLabel("Send")
+            .accessibilityIdentifier("send-\(identifier)")
+            .disabled(!canSend)
+        }
+    }
+}
+
+private struct PanelComposerMenu: View {
+    let menu: ComposerCommandMenu
+
+    var body: some View {
+        ComposerTopMenu(menu: menu, maxHeight: 240) { EmptyView() }
+            .padding(.horizontal, ComposerShoulder.inset)
+            .alignmentGuide(.top) { $0[.bottom] - ComposerShoulder.overlap }
     }
 }
 

@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import XCTest
 @testable import tncode
 
@@ -414,6 +415,131 @@ final class AgentProviderTests: XCTestCase {
         current.emit(.ready([]))
         XCTAssertEqual(current.commands.compactMap { $0 as? SendPrompt }.map(\.text), ["Child question"])
         XCTAssertEqual(fixture.keyReads, 0)
+    }
+
+    func testSideChatSendsMultilineDraftWithItsOwnFiles() async throws {
+        let fixture = try AgentFixture(model: #"{"provider":"codex","model":"gpt-6.2-sol"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.terminate() }
+        model.connect()
+        let parent = fixture.worker
+        parent.emit(.ready([ChatMessage(id: "parent", role: .user, text: "Parent question")]))
+        let parentID = try XCTUnwrap(model.conversation?.id)
+        let parentTarget = model.attachmentTarget(for: parentID)
+        model.editDraft("Parent draft", in: parentID)
+        XCTAssertTrue(model.attach([.pastedText("Parent attachment")], to: parentTarget))
+        let parentAttachments = model.composerAttachments
+
+        model.startSideChat(in: parentID)
+        let scope = try XCTUnwrap(model.sideChatToOpen?.scope)
+        let worker = fixture.worker
+        worker.emit(.ready([], supportsImages: true))
+        model.error = "Parent status"
+        let target = try XCTUnwrap(model.sideChatAttachmentTarget(scope))
+        let draft = "First line\n\n日本語 on the second line"
+        model.editSideChat(draft, in: scope)
+        XCTAssertFalse(model.attach([.image(Data([1, 2, 3]), .png)], to: target))
+        XCTAssertNotNil(model.sideChatSession(scope)?.error)
+        XCTAssertEqual(model.error, "Parent status")
+
+        let image = try makeAttachmentImage(width: 12, height: 8, type: .png)
+        XCTAssertTrue(model.attach([.image(image, .png)], to: target))
+        let file = fixture.root.appending(path: "child.txt")
+        try Data("Child attachment".utf8).write(to: file)
+        let provider = NSItemProvider()
+        let fileData = file.dataRepresentation
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier, visibility: .all) { loaded in
+            loaded(fileData, nil)
+            return nil
+        }
+        model.pasteAttachments([provider], to: target)
+        XCTAssertFalse(model.canSendSideChat(scope))
+        model.sendSideChat(scope)
+        XCTAssertTrue(worker.commands.compactMap { $0 as? SendPrompt }.isEmpty)
+        let deadline = Date.now.addingTimeInterval(5)
+        while !model.canSendSideChat(scope), Date.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        model.sendSideChat(scope)
+
+        let sent = try XCTUnwrap(worker.commands.compactMap { $0 as? SendPrompt }.first)
+        XCTAssertEqual(sent.text, draft)
+        XCTAssertEqual(sent.attachments?.map(\.name), ["Pasted Image.png", "child.txt"])
+        XCTAssertEqual(sent.attachments?.first?.payload?.data, image)
+        XCTAssertEqual(sent.attachments?.last?.payload?.text, "Child attachment")
+        XCTAssertTrue(parent.commands.compactMap { $0 as? SendPrompt }.isEmpty)
+        XCTAssertEqual(model.draft, "Parent draft")
+        XCTAssertEqual(model.composerAttachments, parentAttachments)
+        XCTAssertEqual(model.error, "Parent status")
+
+        let history = [ChatMessage(id: "child", role: .user, text: draft, submissionID: sent.submissionID)]
+        worker.emit(.finished(turnID: sent.turnID, history, error: nil))
+        XCTAssertFalse(model.attach([.pastedText("Late file")], to: target))
+        XCTAssertEqual(model.sideChat(scope)?.prompt, "")
+        XCTAssertNil(model.sideChat(scope)?.attachments)
+    }
+
+    func testSideChatModelAndOptionsReopenOnlyTheChildWithItsHistory() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"codex","model":"gpt-6.2-sol"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.terminate() }
+        model.checkAgents()
+        let catalog = #"""
+        {"provider":"codex","installed":true,"auth":"authenticated","models":[
+          {"id":"gpt-6.2-sol","name":"GPT-6.2 Sol"},
+          {"id":"gpt-6.2-astra","name":"GPT-6.2 Astra","efforts":["low","high"],"defaultEffort":"low",
+           "options":[{"id":"fastMode","label":"Fast Mode","type":"boolean"}]}]}
+        """#
+        fixture.worker.emit(.agentStatus(try JSONDecoder().decode(AgentStatus.self, from: Data(catalog.utf8))))
+        fixture.worker.emit(.statusDone)
+        model.connect()
+        let parent = fixture.worker
+        parent.emit(.ready([ChatMessage(id: "parent", role: .user, text: "Parent question")]))
+        let parentID = try XCTUnwrap(model.conversation?.id)
+        let parentModel = model.effectiveModel
+        let lastPickedModel = model.workspace.lastPickedModel
+        model.startSideChat(in: parentID)
+        let scope = try XCTUnwrap(model.sideChatToOpen?.scope)
+        let firstChild = fixture.worker
+        let firstOpen = try XCTUnwrap(firstChild.commands.first as? OpenConversation)
+        firstChild.emit(.ready([]))
+        model.editSideChat("Child question", in: scope)
+        model.sendSideChat(scope)
+        let sent = try XCTUnwrap(firstChild.commands.compactMap { $0 as? SendPrompt }.first)
+        let option = try XCTUnwrap(model.sideChatModelProviders(scope).flatMap(\.options)
+            .first { $0.settings.model == "gpt-6.2-astra" })
+        XCTAssertFalse(model.chooseSideChatModel(option, in: scope))
+        let history = [ChatMessage(id: "child", role: .user, text: sent.text, submissionID: sent.submissionID)]
+        firstChild.emit(.finished(turnID: sent.turnID, history, error: nil))
+        model.editSideChat("Child follow-up", in: scope)
+
+        XCTAssertTrue(model.chooseSideChatModel(option, in: scope))
+        XCTAssertTrue(firstChild.closed)
+        let newModel = fixture.worker
+        newModel.emit(.ready(history))
+        XCTAssertTrue(model.chooseSideChatThinkingLevel(.high, in: scope))
+        fixture.worker.emit(.ready(history))
+        XCTAssertTrue(model.chooseSideChatModelOption("fastMode", .flag(true), in: scope))
+        let finalChild = fixture.worker
+        let reopened = try XCTUnwrap(finalChild.commands.first as? OpenConversation)
+        XCTAssertEqual(reopened.config?.model, "gpt-6.2-astra")
+        XCTAssertEqual(reopened.config?.thinkingLevel, .high)
+        XCTAssertEqual(reopened.config?.options, ["fastMode": .flag(true)])
+        XCTAssertEqual(reopened.sessionDir, firstOpen.sessionDir)
+        XCTAssertEqual(reopened.sideChatSource, firstOpen.sideChatSource)
+        XCTAssertEqual(reopened.toolPermission, firstOpen.toolPermission)
+        XCTAssertTrue(reopened.requireHistory)
+        finalChild.emit(.ready(history))
+        XCTAssertEqual(model.sideChatSession(scope)?.messages, history)
+        XCTAssertEqual(model.sideChat(scope)?.draft, "Child follow-up")
+
+        model.closeSideChat(scope)
+        model.openSideChat(scope)
+        XCTAssertEqual(fixture.worker.commands.first as? OpenConversation, reopened)
+        XCTAssertFalse(parent.closed)
+        XCTAssertEqual(model.effectiveModel, parentModel)
+        XCTAssertEqual(model.workspace.lastPickedModel, lastPickedModel)
+        XCTAssertNil(model.conversation?.modelSelection)
     }
 
     func testSideChatCannotExceedItsRunningParentsPermission() throws {

@@ -593,15 +593,6 @@ struct WorkspaceView: View {
                 }
                 if handleNewThreadKey(command, in: window) { return true }
                 if handleRightPanelKey(event, command: command, modifiers: modifiers, in: window) { return true }
-                if modifiers == .command, event.keyCode == kVK_Return, acceptsWorkspaceKeys(in: window),
-                   let editor = window.firstResponder as? ComposerTextField.Editor,
-                   let id = editor.owner?.composerTarget?.threadID, let parent = model.conversation?.id,
-                   rightPanels[parent]?.visibleTab == .sideChat(id), let project = model.project {
-                    if !editor.hasMarkedText() {
-                        model.sendSideChat(.init(projectID: project.id, parentID: parent, id: id))
-                    }
-                    return true
-                }
                 switch command {
                 case .navigationBack?: return navigate(.back, in: window)
                 case .navigationForward?: return navigate(.forward, in: window)
@@ -2401,7 +2392,9 @@ struct WorkspaceView: View {
             Group {
                 if let session = model.sideChatSession(scope) {
                     SideChatPane(model: model, session: session, child: child, parentTitle: parent.displayTitle,
-                                 pasteboard: workspacePasteboard, focus: $focusedComposer, delete: {
+                                 pasteboard: workspacePasteboard, focus: $focusedComposer,
+                                 previewFocus: $focusedAttachmentOpener, openPreview: openImagePreview,
+                                 openFilePreview: openFilePreview, delete: {
                         deletingSideChat = SideChatDeletion(scope: scope, title: child.displayTitle)
                     }, close: {
                         closeRightPanelTabs([.sideChat(scope.id)], in: scope.parentID)
@@ -4780,15 +4773,16 @@ struct WorkspaceView: View {
     }
 
     private func previewImages(for owner: ChatAttachment.Owner) -> [ChatImagePreview.ImageItem] {
-        guard model.conversation?.id == owner.threadID, !model.showingWelcome else { return [] }
+        guard !model.showingWelcome else { return [] }
         switch owner {
         case .composer(let target):
-            guard target == model.attachmentTarget(for: target.threadID) else { return [] }
-            return model.composerAttachments.compactMap(ChatImagePreview.ImageItem.init)
+            return model.attachments(in: target).compactMap(ChatImagePreview.ImageItem.init)
         case .queued(_, let message):
+            guard model.conversation?.id == owner.threadID else { return [] }
             let attachments = model.queuedMessages.first { $0.id == message }?.attachments ?? []
             return attachments.compactMap(ChatImagePreview.ImageItem.init)
         case .sent(_, let message):
+            guard model.conversation?.id == owner.threadID else { return [] }
             let attachments = model.messages.first { $0.id == message }?.attachments ?? []
             return attachments.compactMap(ChatImagePreview.ImageItem.init)
         }
@@ -4822,16 +4816,17 @@ struct WorkspaceView: View {
     }
 
     private func filePreviewContent(for opener: ChatAttachment.Opener) -> FilePreviewContent? {
-        guard model.conversation?.id == opener.owner.threadID, !model.showingWelcome else { return nil }
+        guard !model.showingWelcome else { return nil }
         let attachment: ComposerAttachment?
         switch opener.owner {
         case .composer(let target):
-            guard model.attachmentTarget(for: target.threadID) == target else { return nil }
-            attachment = model.composerAttachments.first { $0.id == opener.attachmentID }
+            attachment = model.attachments(in: target).first { $0.id == opener.attachmentID }
         case .queued(_, let messageID):
+            guard model.conversation?.id == opener.owner.threadID else { return nil }
             attachment = model.queuedMessages.first { $0.id == messageID }?
                 .attachments?.first { $0.id == opener.attachmentID }
         case .sent(let threadID, let messageID):
+            guard model.conversation?.id == threadID else { return nil }
             return model.sentTextFile(threadID: threadID, messageID: messageID, attachmentID: opener.attachmentID)
                 .map { FilePreviewContent(name: $0.name) }
         }
@@ -4865,7 +4860,7 @@ struct WorkspaceView: View {
         switch opener.owner {
         case .composer(let target):
             origin = target.queueEditID == nil ? String(localized: "Draft") : String(localized: "Queue Edit")
-            if model.canEditAttachments {
+            if model.canReceiveAttachments(in: target) {
                 remove = {
                     guard filePreview == opener, revision == model.threadSelectionRevision,
                           filePreviewContent(for: opener) == content else { return }
@@ -4873,8 +4868,7 @@ struct WorkspaceView: View {
                     guard filePreviewContent(for: opener) == nil else { return }
                     filePreview = nil
                     Task { @MainActor in
-                        guard revision == model.threadSelectionRevision, model.conversation?.id == target.threadID,
-                              model.attachmentTarget(for: target.threadID) == target else { return }
+                        guard revision == model.threadSelectionRevision, model.isCurrentAttachmentTarget(target) else { return }
                         focusedComposer = target.threadID
                     }
                 }
@@ -5757,12 +5751,9 @@ struct WorkspaceView: View {
     private func inputCard(threadID: UUID, width: CGFloat) -> some View {
         let target = model.attachmentTarget(for: threadID)
         func ownsComposer() -> Bool {
-            model.conversation?.id == threadID && model.attachmentTarget(for: threadID) == target
+            model.isCurrentAttachmentTarget(target)
         }
-        let drop = AttachmentDropDestination(canDrop: model.canEditAttachments, perform: { items in
-            let attachments = ComposerAttachmentInput.readAttachments(from: items)
-            return !attachments.isEmpty && ownsComposer() && model.canEditAttachments && model.attach(attachments, to: target)
-        }, isTargeted: { targetingComposerDrop = $0 && model.canEditAttachments },
+        let drop = AttachmentDropDestination(model: model, target: target, isTargeted: { targetingComposerDrop = $0 },
             fileMentionDrop: .init(accepts: { id in
                 rightPanels[threadID]?.visibleTab == .files && model.canDropFileMention(id, in: target)
             }, receive: { id in
@@ -5770,7 +5761,7 @@ struct WorkspaceView: View {
                 focusComposerAfterFileMention(in: threadID)
                 return true
             }))
-        return ComposerAttachmentsView(model: model, threadID: threadID, previewFocus: $focusedAttachmentOpener,
+        return ComposerAttachmentsView(model: model, target: target, previewFocus: $focusedAttachmentOpener,
                                        openPreview: openImagePreview, openFilePreview: openFilePreview) {
             ComposerTextField(target: target, placeholder: model.conversation?.worktreeLaunch != nil && !model.phase.isRunning
                                   ? String(localized: "You can type once setup finishes")
@@ -5796,11 +5787,7 @@ struct WorkspaceView: View {
                     model.send()
                 }
             }, commandMenu: composerMenu, commandMenuContext: composerMenuContext()) { text, inlineLength in
-                model.foldPastedText(text, inlineLength: inlineLength, in: target) { attachment in
-                    let size = ByteCountFormatter.string(fromByteCount: Int64(text.utf8.count), countStyle: .binary)
-                    model.toasts.add(.info, title: String(localized: "Large paste attached as \(attachment.name)"),
-                                     description: String(localized: "\(size) · Use \("⌘⇧V") to keep a large paste inline."))
-                }
+                model.foldPastedText(text, inlineLength: inlineLength, in: target)
             }
                 .id(target)
                 .focused($focusedComposer, equals: threadID)
@@ -5825,17 +5812,7 @@ struct WorkspaceView: View {
             }
         }
         .id(target)
-        .background {
-            RoundedRectangle(cornerRadius: 16)
-                .fill(palette.composerFill)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-                .shadow(color: .black.opacity(palette.isDark ? 0 : 0.05), radius: 1, y: 1)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(targetingComposerDrop ? accent : palette.composerBorder)
-                .allowsHitTesting(false)
-        }
+        .composerCardChrome(palette, targetingDrop: targetingComposerDrop)
         .overlay(alignment: .top) {
             if palette.isDark {
                 // inset 0 1px rgba(255,255,255,.03)
@@ -5848,9 +5825,6 @@ struct WorkspaceView: View {
             }
         }
         .background { drop.accessibilityHidden(true) }
-        .onPasteCommand(of: ComposerAttachmentInput.contentTypes) { providers in
-            model.pasteAttachments(providers, to: target)
-        }
     }
 
     private func openComposerModelPicker() {
@@ -5880,60 +5854,11 @@ struct WorkspaceView: View {
     }
 
     private var composerModelButton: some View {
-        let settings = model.effectiveModel
-        let provider = settings.provider
-        let accountName = model.providerTitle(provider)
-        let fullName = model.modelName(settings)
-        let shortName = ComposerModelName.short(fullName, provider: provider)
-        let current = (try? settings.validated()) ?? settings
-        // As T3 Code's trigger: the level it runs at (or Thinking on or off), a lightning bolt for a faster speed,
-        // Ultracode's icon while it is on, and the context window.
-        let effort = model.effort(for: current)
-        let options = model.modelOptions(for: current)
-        let level = effort.isChoosable ? effort.selected.label : options.thinking.map { thinking in
-            thinking.isOn ? String(localized: "\(thinking.label) On") : String(localized: "\(thinking.label) Off")
-        }
-        let mark = options.speed?.selected.mark
-        let speedNote = mark.map { $0 == .ultrafast ? String(localized: "Ultrafast mode on") : String(localized: "Fast mode on") }
-        let ultracode = options.ultracode?.isOn == true
-        let contextWindow = options.all.first { $0.id == "contextWindow" }?.valueLabel
-        let title = ([accountName, fullName, level, speedNote, ultracode ? String(localized: "Ultracode") : nil, contextWindow] as [String?])
-            .compactMap { $0 }.joined(separator: " ")
-        return Button {
+        ComposerModelButton(model: model, settings: model.effectiveModel, active: composerModelPicker != nil,
+                            canChoose: model.canChooseComposerModel) {
             if composerModelPicker != nil { return closeComposerModelPicker() }
             openComposerModelPicker()
-        } label: {
-            HStack(spacing: 6) {
-                ProviderLogoMark(provider: settings.provider)
-                    .frame(width: 14, height: 14)
-                    .frame(width: 16, height: 16)
-                    .accessibilityHidden(true)
-                HStack(spacing: 4) {
-                    Text(verbatim: accountName)
-                        .t3Font(size: 12)
-                        .frame(maxWidth: 80, alignment: .leading)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Text(verbatim: shortName)
-                        .foregroundStyle(palette.foreground.opacity(0.8))
-                        .layoutPriority(1)
-                    if let level {
-                        Text(verbatim: level)
-                    }
-                    if let mark { SpeedMark(mark: mark) }
-                    if ultracode { LucideIcon(.workflow, size: 12) }
-                    if let contextWindow {
-                        Text(verbatim: contextWindow).t3Font(size: 12, weight: .medium)
-                    }
-                }
-                .lineLimit(1)
-                .truncationMode(.tail)
-            }
-            .t3Font(size: 14, weight: .medium)
         }
-        .accessibilityLabel("Choose model, \(title)")
-        .accessibilityIdentifier("active-model")
-        .buttonStyle(T3ChipButtonStyle(active: composerModelPicker != nil))
-        .disabled(!model.canChooseComposerModel)
         .anchorPreference(key: ComposerModelAnchor.self, value: .bounds) { $0 }
     }
 

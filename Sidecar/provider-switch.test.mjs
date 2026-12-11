@@ -272,6 +272,43 @@ test("a thread that started on Pi moves to an agent, and forks carry both parts"
   await chat.close();
 });
 
+test("a side chat keeps only its own turns visible when switching from Pi to an agent and back", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-side-switch-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, "pi"));
+  const { requests, endpoint } = await startModel(t);
+  const parent = thread(t, home, endpoint);
+  await parent.open("pi");
+  const parentMessages = await parent.send("parent-only context");
+  await parent.close();
+
+  const chat = thread(t, home, endpoint);
+  const sideChatSource = { threadID: parent.threadID, sessionDir: parent.sessionDir, cutoff: parentMessages.at(-1).id };
+  assert.deepEqual(await chat.open("pi", { sideChatSource }), []);
+  const onPi = await chat.send("child on Pi");
+  assert.deepEqual(texts(onPi), [["user", "child on Pi"], ["assistant", "pi: child on Pi"]]);
+  assert.deepEqual(requests.at(-1), [
+    ["user", "parent-only context"], ["assistant", "pi: parent-only context"], ["user", "child on Pi"],
+  ]);
+
+  const reopened = { sideChatSource, requireHistory: true };
+  await assert.rejects(chat.open("codex", { ...reopened, sideChatSource: { ...sideChatSource, cutoff: "missing" } }),
+    /The side chat’s starting history is incomplete/);
+  assert.deepEqual(await chat.open("codex", reopened), onPi);
+  const onAgent = await chat.send("child on Codex");
+  assert.deepEqual(texts(onAgent), [...texts(onPi), ["user", "child on Codex"], ["assistant", "child on Codex"]]);
+  assert.match(onAgent.at(-1).text, /Context handoff \(full_thread_summary\)/);
+  assert.match(onAgent.at(-1).text, /pi: child on Pi/);
+
+  assert.deepEqual((await chat.open("pi", reopened)).map(({ id }) => id), onAgent.map(({ id }) => id));
+  const backOnPi = await chat.send("child back on Pi");
+  assert.deepEqual(texts(backOnPi), [...texts(onAgent), ["user", "child back on Pi"], ["assistant", "pi: child back on Pi"]]);
+  const prompt = requests.at(-1).at(-1)[1];
+  assert.match(prompt, /Context handoff \(delta_since_target_last_seen\)/);
+  assert.match(prompt, /child on Codex/);
+  await chat.close();
+});
+
 
 test("native rewind keeps the retained receipts and starts fresh, including a pending native fork", { timeout: 20_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "tncode-rewind-"));

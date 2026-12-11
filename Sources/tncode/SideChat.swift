@@ -15,7 +15,7 @@ struct SideChatOpenRequest: Equatable {
 struct SideChat: Codable, Identifiable {
     let id: UUID
     let cutoff: String?
-    let model: ModelSettings
+    var model: ModelSettings
     var title = "Side chat"
     /// The stored default title is English; show it in the interface language.
     var displayTitle: String { title == "Side chat" ? String(localized: "Side chat") : title }
@@ -68,6 +68,7 @@ struct SideChat: Codable, Identifiable {
 @MainActor
 final class SideChatSession: ObservableObject {
     let scope: SideChatScope
+    var draftGeneration = UUID()
     @Published var phase: WorkspaceModel.Phase = .closed
     @Published var messages: [ChatMessage] = [] {
         didSet { messagesRevision &+= 1 }

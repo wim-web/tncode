@@ -2,6 +2,71 @@ import AppKit
 import Carbon
 import SwiftUI
 
+struct ComposerModelButton: View {
+    @ObservedObject var model: WorkspaceModel
+    let settings: ModelSettings
+    let active: Bool
+    let canChoose: Bool
+    var identifier = "active-model"
+    let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.t3Themes) private var t3Themes
+
+    var body: some View {
+        let palette = T3Palette(colorScheme, t3Themes)
+        let provider = settings.provider
+        let accountName = model.providerTitle(provider)
+        let fullName = model.modelName(settings)
+        let shortName = ComposerModelName.short(fullName, provider: provider)
+        let current = (try? settings.validated()) ?? settings
+        // As T3 Code's trigger: the level it runs at (or Thinking on or off), a lightning bolt for a faster speed,
+        // Ultracode's icon while it is on, and the context window.
+        let effort = model.effort(for: current)
+        let options = model.modelOptions(for: current)
+        let level = effort.isChoosable ? effort.selected.label : options.thinking.map { thinking in
+            thinking.isOn ? String(localized: "\(thinking.label) On") : String(localized: "\(thinking.label) Off")
+        }
+        let mark = options.speed?.selected.mark
+        let speedNote = mark.map { $0 == .ultrafast ? String(localized: "Ultrafast mode on") : String(localized: "Fast mode on") }
+        let ultracode = options.ultracode?.isOn == true
+        let contextWindow = options.all.first { $0.id == "contextWindow" }?.valueLabel
+        let title = ([accountName, fullName, level, speedNote, ultracode ? String(localized: "Ultracode") : nil, contextWindow] as [String?])
+            .compactMap { $0 }.joined(separator: " ")
+        return Button(action: action) {
+            HStack(spacing: 6) {
+                ProviderLogoMark(provider: settings.provider)
+                    .frame(width: 14, height: 14)
+                    .frame(width: 16, height: 16)
+                    .accessibilityHidden(true)
+                HStack(spacing: 4) {
+                    Text(verbatim: accountName)
+                        .t3Font(size: 12)
+                        .frame(maxWidth: 80, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(verbatim: shortName)
+                        .foregroundStyle(palette.foreground.opacity(0.8))
+                        .layoutPriority(1)
+                    if let level {
+                        Text(verbatim: level)
+                    }
+                    if let mark { SpeedMark(mark: mark) }
+                    if ultracode { LucideIcon(.workflow, size: 12) }
+                    if let contextWindow {
+                        Text(verbatim: contextWindow).t3Font(size: 12, weight: .medium)
+                    }
+                }
+                .lineLimit(1)
+                .truncationMode(.tail)
+            }
+            .t3Font(size: 14, weight: .medium)
+        }
+        .accessibilityLabel("Choose model, \(title)")
+        .accessibilityIdentifier(identifier)
+        .buttonStyle(T3ChipButtonStyle(active: active))
+        .disabled(!canChoose)
+    }
+}
+
 /// The composer's model picker, laid out as T3 Code's docked picker (ProviderModelPicker with an effort
 /// column): a provider rail, the searchable model list, the current model's effort levels and other options, and a
 /// footer with its speeds, Ultracode and the permission mode.

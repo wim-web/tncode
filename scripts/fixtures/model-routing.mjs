@@ -22,6 +22,7 @@ export async function withModelRoutingFixture(node, worker, runTests) {
     ["route-b", "inherited-model-marker", "inherited-first-marker"],
     ["route-b", "inherited-resumed-marker", "inherited-first-marker"],
     ["route-b", "inherited-side-marker", "inherited-first-marker"],
+    ["route-a", "switched-side-marker", "inherited-first-marker"],
   ];
   const promptLink = [["route-b", "prompt-link-marker", "prompt-link-marker"]];
   // A started thread moves to the other account only for a model picked in it, and takes its history along.
@@ -67,7 +68,7 @@ export async function withModelRoutingFixture(node, worker, runTests) {
       return reply(response, body, { prompt_tokens: 100, completion_tokens: 5 });
     }
     const marker = latest === sideQuestion ? "inherited-side-marker" : latest?.split("\n")[0];
-    if (latest === sideQuestion) sideHistory = users;
+    if (marker === "switched-side-marker") sideHistory = users;
     if (body.model === "route-a" && JSON.stringify(body.messages).includes("skip-selected-marker")) selectedMarkerOnA++;
     if (!markers.has(marker)) {
       // Pi waits for this summary until the test selects the row and aborts compaction.
@@ -95,7 +96,10 @@ export async function withModelRoutingFixture(node, worker, runTests) {
     });
     assert.equal(foreignRequests, 0);
     assert.equal(selectedMarkerOnA, 0);
-    assert.deepEqual(sideHistory, ["inherited-first-marker", "inherited-model-marker", "inherited-resumed-marker", sideQuestion]);
+    assert.deepEqual(sideHistory, [
+      "inherited-first-marker", "inherited-model-marker", "inherited-resumed-marker", sideQuestion,
+      'switched-side-marker\nsecond line\n\nAttached text file "pasted-text.txt":\nSide notes',
+    ]);
     for (const sequence of [expected, inherited, promptLink, picked]) {
       assert.deepEqual(routes.filter(([, marker]) => sequence.some(([, text]) => text === marker)), sequence);
     }

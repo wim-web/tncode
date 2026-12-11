@@ -1,9 +1,25 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension View {
+    func composerCardChrome(_ palette: T3Palette, targetingDrop: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16)
+        return self
+            .background {
+                shape.fill(palette.composerFill)
+                    .background(.ultraThinMaterial, in: shape)
+                    .shadow(color: .black.opacity(palette.isDark ? 0 : 0.05), radius: 1, y: 1)
+            }
+            .overlay {
+                shape.strokeBorder(targetingDrop ? palette.primary : palette.composerBorder)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
 struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
     @ObservedObject var model: WorkspaceModel
-    let threadID: UUID
+    let target: ComposerAttachmentTarget
     @State private var choosingFiles = false
     @State private var picker: FilePicker?
     let previewFocus: FocusState<ChatAttachment.Opener?>.Binding
@@ -20,10 +36,12 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
         let replacementID: UUID?
     }
 
-    private var target: ComposerAttachmentTarget {
-        model.attachmentTarget(for: threadID)
+    private var isSideChat: Bool {
+        if case .sideChat = target.destination { return true }
+        return false
     }
 
+    private var canReceive: Bool { model.canReceiveAttachments(in: target) }
     private var palette: T3Palette { T3Palette(colorScheme, t3Themes) }
 
     var body: some View {
@@ -31,14 +49,15 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
         VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 6) {
                 // A message waiting on its worktree shows its files with it in the transcript.
-                if !model.composerAttachments.isEmpty && model.conversation?.worktreeLaunch == nil {
-                    attachments
+                let files = model.attachments(in: target)
+                if !files.isEmpty && (isSideChat || model.conversation?.worktreeLaunch == nil) {
+                    attachments(files)
                 }
-                if let error = model.attachmentSendError {
+                if let error = model.attachmentSendError(in: target) {
                     Text(error)
                         .t3Font(.callout)
                         .foregroundStyle(.red)
-                        .accessibilityIdentifier("attachment-send-error")
+                        .accessibilityIdentifier(isSideChat ? "side-chat-attachment-send-error" : "attachment-send-error")
                 }
                 prompt()
             }
@@ -55,8 +74,8 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
                 }
                 .buttonStyle(T3IconButtonStyle())
                 .help("Attach files")
-                .accessibilityIdentifier("attach-files")
-                .disabled(!model.canEditAttachments)
+                .accessibilityIdentifier(isSideChat ? "attach-side-files" : "attach-files")
+                .disabled(!canReceive)
                 .padding(.trailing, 8)
                 Spacer(minLength: 0)
                 controls()
@@ -68,25 +87,31 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
         }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item],
                       allowsMultipleSelection: picker?.replacementID == nil) { result in
-            guard let picker, picker.target == target, model.conversation?.id == threadID,
+            guard let picker, picker.target == target, model.canReceiveAttachments(in: picker.target),
                   picker.threadRevision == model.threadSelectionRevision else { return }
             self.picker = nil
             switch result {
             case .success(let urls):
                 model.attach(urls.map(ComposerAttachmentInput.file), to: picker.target, replacing: picker.replacementID)
             case .failure(let error):
-                if (error as? CocoaError)?.code != .userCancelled { model.error = error.localizedDescription }
+                if (error as? CocoaError)?.code != .userCancelled {
+                    model.reportAttachmentError(error.localizedDescription, in: picker.target)
+                }
             }
         }
         .fileDialogDefaultDirectory(model.workingDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) })
         .onChange(of: target) { _, _ in closePicker() }
         .onChange(of: model.threadSelectionRevision) { _, _ in closePicker() }
+        .onDisappear { closePicker() }
+        .onPasteCommand(of: ComposerAttachmentInput.contentTypes) { providers in
+            model.pasteAttachments(providers, to: target)
+        }
     }
 
     /// T3 Code's media row (64pt tiles that wrap) above its file list, each block 12pt above the next.
-    private var attachments: some View {
-        let images = model.composerAttachments.filter { $0.payload?.isImage == true }
-        let files = model.composerAttachments.filter { $0.payload?.isImage != true }
+    private func attachments(_ attachments: [ComposerAttachment]) -> some View {
+        let images = attachments.filter { $0.payload?.isImage == true }
+        let files = attachments.filter { $0.payload?.isImage != true }
         return VStack(alignment: .leading, spacing: 12) {
             if !images.isEmpty {
                 WrappingRow(spacing: 8) {
@@ -138,10 +163,10 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
                 LucideIcon(.x, size: 14)
             }
             .buttonStyle(MediaCloseButtonStyle())
-            .disabled(!model.canEditAttachments)
+            .disabled(!canReceive)
             .padding(4)
             .accessibilityLabel("Remove \(attachment.name)")
-            .accessibilityIdentifier("remove-attachment-\(attachment.id)")
+            .accessibilityIdentifier(removeID(attachment))
         }
         .frame(width: 64, height: 64)
         .background(palette.canvas)
@@ -180,7 +205,7 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
                     .buttonStyle(T3TextLinkStyle(color: palette.secondaryLabel, underline: true))
                     .t3Font(size: 12)
                     .fixedSize()
-                    .disabled(!model.canEditAttachments)
+                    .disabled(!canReceive)
                     .accessibilityLabel("Attach \(attachment.name) again")
                     .accessibilityIdentifier("reattach-attachment-\(attachment.id)")
             }
@@ -190,15 +215,19 @@ struct ComposerAttachmentsView<Prompt: View, Controls: View>: View {
                 LucideIcon(.x, size: 14)
             }
             .buttonStyle(T3IconButtonStyle(size: 24, foreground: palette.mutedForeground))
-            .disabled(!model.canEditAttachments)
+            .disabled(!canReceive)
             .accessibilityLabel("Remove \(attachment.name)")
-            .accessibilityIdentifier("remove-attachment-\(attachment.id)")
+            .accessibilityIdentifier(removeID(attachment))
         }
         .t3Font(size: 14)
         .foregroundStyle(palette.foreground)
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-attachment-\(attachment.id)")
+    }
+
+    private func removeID(_ attachment: ComposerAttachment) -> String {
+        isSideChat ? "remove-side-file-\(attachment.id)" : "remove-attachment-\(attachment.id)"
     }
 
     /// formatAttachmentSize: whole KB (at least 1), or MB with one decimal from 1024 KB.

@@ -107,6 +107,7 @@ async function verify() {
     "TypingLayoutTests/testScrollingUpKeepsVisibleRowStableAndNonLiveScrollDetachesFromTail", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testSendingWhileReadingHistoryFollowsTheTurnUntilTheNextUserScroll", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testSideChatEnablesSendAndUpdatesTheSelectableReply", // TNCODE_DESIGN_SNAPSHOTS
+    "TypingLayoutTests/testSideChatModelCommandOpensPickerWithoutSending", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testTheComposerGrowsAndShrinksWithItsLines", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testScrollingALongDraftRevealsBothEndsWithoutMovingTheCaretOrHistory", // TNCODE_DESIGN_SNAPSHOTS
     "TypingLayoutTests/testALongDraftScrollsAndKeepsItsPlaceWithoutTheKeyboard", // TNCODE_DESIGN_SNAPSHOTS

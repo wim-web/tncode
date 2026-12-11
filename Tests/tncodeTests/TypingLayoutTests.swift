@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import SwiftUI
 import XCTest
 @testable import tncode
@@ -250,9 +251,28 @@ final class TypingLayoutTests: XCTestCase {
         try workspace.assertVisible("Another line arrived")
     }
 
+    func testSideChatModelCommandOpensPickerWithoutSending() throws {
+        let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
+        defer { workspace.close() }
+        workspace.model.startSideChat(in: workspace.thread.id)
+        let scope = try XCTUnwrap(workspace.model.sideChatToOpen?.scope)
+        workspace.connection.emit(.ready([]))
+        workspace.settle()
+        let field = try XCTUnwrap(workspace.composerField("side-chat-composer"))
+        XCTAssertTrue(workspace.window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.insertText("/model", replacementRange: editor.selectedRange())
+        workspace.settle()
+        try workspace.pressReturn(in: editor)
+        XCTAssertEqual(workspace.model.sideChat(scope)?.draft, "")
+        XCTAssertTrue(workspace.connection.prompts.isEmpty)
+        XCTAssertEqual(T3PopupStack.depth(in: workspace.window), 1)
+    }
+
     func testSideChatEnablesSendAndUpdatesTheSelectableReply() throws {
         let workspace = try OffscreenWorkspace(session: DesignSnapshotSession.open())
         defer { workspace.close() }
+        workspace.defaults.set(ComposerSendShortcut.commandForMultiline.rawValue, forKey: ComposerSendShortcut.key)
         workspace.model.startSideChat(in: workspace.thread.id)
         let scope = try XCTUnwrap(workspace.model.sideChatToOpen?.scope)
         workspace.connection.emit(.ready([]))
@@ -280,9 +300,27 @@ final class TypingLayoutTests: XCTestCase {
         editor.insertText("", replacementRange: editor.selectedRange())
         workspace.settle()
         XCTAssertEqual(try sendButtonPixels(), disabled, "Send should turn off.")
-        editor.insertText("Check this", replacementRange: NSRange(location: NSNotFound, length: 0))
-        workspace.model.sendSideChat(scope)
-        XCTAssertEqual(workspace.connection.prompts.last?.text, "Check this")
+        editor.insertText("Check this", replacementRange: editor.selectedRange())
+        try workspace.pressReturn(in: editor, modifiers: .shift)
+        editor.insertText("and this", replacementRange: editor.selectedRange())
+        try workspace.pressReturn(in: editor)
+        editor.insertText("together", replacementRange: editor.selectedRange())
+        XCTAssertEqual(workspace.model.sideChat(scope)?.draft, "Check this\nand this\ntogether")
+        XCTAssertTrue(workspace.connection.prompts.isEmpty)
+
+        let file = workspace.model.root.appending(path: "notes.txt")
+        try Data("From the side chat".utf8).write(to: file)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.setString(file.absoluteString, forType: .fileURL))
+        XCTAssertTrue(editor.readSelection(from: board, type: .fileURL))
+        workspace.settle()
+        XCTAssertTrue(workspace.model.composerAttachments.isEmpty)
+        try workspace.pressReturn(in: editor, modifiers: .command)
+        XCTAssertEqual(workspace.connection.prompts.count, 1)
+        let prompt = try XCTUnwrap(workspace.connection.prompts.first)
+        XCTAssertEqual(prompt.text, "Check this\nand this\ntogether")
+        XCTAssertEqual(prompt.attachments?.first?.payload?.text, "From the side chat")
         for reply in ["First chunk", "First chunk and another"] {
             workspace.connection.emit(.partial(reply))
             workspace.settle()
@@ -587,7 +625,7 @@ final class TypingLayoutTests: XCTestCase {
     let thread: Conversation
     let secondThread: Conversation
     private let root: URL
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let suite: String
     private var connections: [Connection] = []
 
@@ -707,6 +745,15 @@ final class TypingLayoutTests: XCTestCase {
 
     var composerField: NSTextField? {
         composerField("composer")
+    }
+
+    func pressReturn(in editor: NSTextView, modifiers: NSEvent.ModifierFlags = []) throws {
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: UInt16(kVK_Return)))
+        editor.keyDown(with: event)
+        settle()
     }
 
     func composerField(_ identifier: String) -> NSTextField? {
