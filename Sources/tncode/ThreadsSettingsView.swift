@@ -48,6 +48,7 @@ struct ThreadsSettingsView: View {
                     .id(project.id)
             } else {
                 ThreadPullRequestSettingsView(model: model, settingsFocus: settingsFocus)
+                PullRequestWatchSettingsView(model: model, settingsFocus: settingsFocus)
                 ToolApprovalSettingsView(model: model, settingsFocus: settingsFocus)
                 SnoozeOptionsSettingsView(model: model, settingsFocus: settingsFocus)
             }
@@ -141,6 +142,97 @@ private struct ThreadPullRequestSettingsView: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+/// "Watched pull request changes": what a watch does with each change it finds. tncode's addition.
+private struct PullRequestWatchSettingsView: View {
+    @ObservedObject var model: WorkspaceModel
+    let settingsFocus: FocusState<SettingsFocus?>.Binding
+    @State private var error: String?
+
+    private var preferences: ThreadPullRequestPreferences { model.workspace.threadPullRequests }
+
+    var body: some View {
+        SettingsSection("Watched pull request changes", plain: true) {
+            SettingsSection {
+                ForEach(PullRequestWatchEvent.allCases) { event in
+                    if event != PullRequestWatchEvent.allCases.first { SettingsDivider() }
+                    row(event)
+                }
+            }
+            SettingsMessage(String(localized: "Report starts a turn in which the agent reads the change and replies without changing anything. Fix automatically also lets it commit and push to the pull request's branch. A watch an agent starts reports every change. Checks awaiting approval, merge queue removals and checks that never start are always reported."),
+                            isError: false)
+                .padding(.horizontal, 16)
+            if let error { SettingsMessage(error).padding(.horizontal, 16) }
+        }
+    }
+
+    private func row(_ event: PullRequestWatchEvent) -> some View {
+        let value = preferences.reaction(to: event)
+        let identifier = "pull-request-watch-\(event.rawValue)"
+        let select = T3Select(event.title, selection: Binding(get: { value }, set: { set($0, for: event) }),
+                              options: event.reactions.map { ($0, $0.title) }, width: nil, minWidth: 144, verbatim: true,
+                              optionIdentifier: { "\(identifier)-\($0.rawValue)" })
+        return SettingsRow(event.title, description: event.summary,
+                           reset: value == event.defaultReaction ? nil :
+                            SettingsResetButton("Reset to default", id: "reset-\(identifier)") {
+                                set(event.defaultReaction, for: event)
+                            }) {
+            if event == PullRequestWatchEvent.allCases.first {
+                select.settingsTarget(.pullRequestWatchReactions, focus: settingsFocus, identifier: identifier)
+            } else {
+                select.accessibilityIdentifier(identifier)
+            }
+        }
+    }
+
+    private func set(_ reaction: PullRequestWatchReaction, for event: PullRequestWatchEvent) {
+        var updated = preferences
+        updated.setReaction(reaction, to: event)
+        do {
+            try model.updateThreadPullRequestPreferences(updated)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+extension PullRequestWatchEvent {
+    var title: String {
+        switch self {
+        case .conflicts: String(localized: "Merge conflicts appear")
+        case .failedChecks: String(localized: "Checks fail")
+        case .feedback: String(localized: "New comments or reviews arrive")
+        case .passedChecks: String(localized: "All checks pass")
+        case .closed: String(localized: "Merged or closed")
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .conflicts:
+            String(localized: "Fix automatically merges the base branch and pushes the resolution, without a rebase or force push.")
+        case .failedChecks:
+            String(localized: "Fix automatically reads the failure and pushes a fix. After 3 fixes that leave checks failing, it reports instead.")
+        case .feedback:
+            String(localized: "Comments, line comments and reviews from other accounts, bots included.")
+        case .passedChecks:
+            String(localized: "Every check on the latest commit has finished without a failure.")
+        case .closed:
+            String(localized: "The watch ends either way.")
+        }
+    }
+}
+
+extension PullRequestWatchReaction {
+    var title: String {
+        switch self {
+        case .ignore: String(localized: "Do nothing")
+        case .report: String(localized: "Report")
+        case .act: String(localized: "Fix automatically")
         }
     }
 }

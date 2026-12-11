@@ -83,9 +83,25 @@ struct ThreadPullRequestPreferences: Codable, Equatable {
     var keepPullRequests = false
     var watchNewLinksEnabled: Bool?
 
+    /// Reactions that differ from each change's default, by `PullRequestWatchEvent` raw value.
+    var watchReactions: [String: PullRequestWatchReaction]?
+
     var watchNewLinks: Bool {
         get { watchNewLinksEnabled == true }
         set { watchNewLinksEnabled = newValue ? true : nil }
+    }
+
+    func reaction(to event: PullRequestWatchEvent) -> PullRequestWatchReaction {
+        guard let stored = watchReactions?[event.rawValue], event.reactions.contains(stored) else {
+            return event.defaultReaction
+        }
+        return stored
+    }
+
+    mutating func setReaction(_ reaction: PullRequestWatchReaction, to event: PullRequestWatchEvent) {
+        var stored = watchReactions ?? [:]
+        stored[event.rawValue] = reaction == event.defaultReaction || !event.reactions.contains(reaction) ? nil : reaction
+        watchReactions = stored.isEmpty ? nil : stored
     }
 
     var automaticSettlement: Bool { settleOnMerge || inactivityDays != nil }
