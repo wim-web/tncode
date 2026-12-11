@@ -244,7 +244,7 @@ async function loadAdapter(provider) {
 }
 
 async function open(command) {
-  const { cwd, config, toolPermission, runtime } = command;
+  const { cwd, config, toolPermission, runtime, sideChatSource } = command;
   threadID = command.threadID;
   sessionDir = command.sessionDir;
   if (!validID(threadID)) throw new Error("This conversation has an invalid ID.");
@@ -257,9 +257,14 @@ async function open(command) {
   if (typeof sessionDir !== "string" || !sessionDir) throw new Error("The thread’s history folder is missing.");
   mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
   agentConfig = { provider: config.provider.toLowerCase(), model: config.model.trim() };
-  transcript = openAgentTranscript(sessionDir, {
-    agent: agentConfig.provider, foreign: await piSessionRecords(sessionDir, loadPi),
-  });
+  let foreign = await piSessionRecords(sessionDir, loadPi);
+  const inheritedCutoff = sideChatSource?.cutoff;
+  if (inheritedCutoff && foreign.length) {
+    const cutoffIndex = foreign.findIndex(({ id }) => id === inheritedCutoff);
+    if (cutoffIndex < 0) throw new Error("The side chat’s starting history is incomplete.");
+    foreign = foreign.slice(cutoffIndex + 1);
+  }
+  transcript = openAgentTranscript(sessionDir, { agent: agentConfig.provider, foreign });
   if (command.requireHistory && !transcript.records().length) throw new Error("The linked thread’s history is missing.");
   if (typeof command.forkMessageID === "string" && !transcript.records().some(({ id }) => id === command.forkMessageID)) {
     throw new Error("The fork history is missing.");
