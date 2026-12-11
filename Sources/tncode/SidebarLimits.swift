@@ -80,7 +80,7 @@ extension ProviderLimits {
     /// "Claude: 5h 72% · Week 41%", for the row's tooltip.
     var ringSummary: String {
         let parts = windows.map { "\($0.shortTitle) \($0.remainingPercent)%" }
-        return accountName + ": " + (failure?.message(for: provider) ?? parts.joined(separator: " · "))
+        return accountName + ": " + (failureMessage ?? parts.joined(separator: " · "))
     }
 }
 
@@ -170,8 +170,8 @@ struct SidebarLimitsDetails: View {
                             Text(verbatim: reading.title)
                                 .fontWeight(.semibold)
                         }
-                        if let failure = reading.failure {
-                            Text(failure.message(for: reading.provider))
+                        if let message = reading.failureMessage {
+                            Text(message)
                                 .foregroundStyle(palette.mutedForeground)
                                 .fixedSize(horizontal: false, vertical: true)
                         }

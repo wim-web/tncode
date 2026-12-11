@@ -35,8 +35,8 @@ struct ProviderLimitsSection: View {
                     .accessibilityAddTraits(.isHeader)
             }
             if let reading {
-                if let failure = reading.failure {
-                    Text(failure.message(for: provider))
+                if let message = reading.failureMessage {
+                    Text(message)
                         .t3Font(size: 13)
                         .foregroundStyle(palette.mutedForeground)
                         .accessibilityIdentifier("usage-limits-failure-\(provider.rawValue)")
@@ -318,7 +318,7 @@ struct ComposerLimitsPanel: View {
     }
 
     private func message(_ reading: ProviderLimits?) -> String {
-        if let failure = reading?.failure { return failure.message(for: provider) }
+        if let message = reading?.failureMessage { return message }
         if reading != nil { return String(localized: "This account reports no limits.") }
         if store.refreshing || store.checkedAt == nil { return String(localized: "Reading limits…") }
         return ProviderLimits.Failure.signedOut.message(for: provider)
@@ -342,10 +342,10 @@ struct DetailsUsageLimits: View {
         if let reading = store.limits[provider], reading.failure != nil || !reading.windows.isEmpty {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 VStack(spacing: 0) {
-                    if let failure = reading.failure {
+                    if let message = reading.failureMessage {
                         DetailsMeterRow(label: String(localized: "Limits"), fill: nil,
                                         value: String(localized: "Unavailable"),
-                                        tooltip: [failure.message(for: provider)], labelWidth: labelWidth,
+                                        tooltip: [message], labelWidth: labelWidth,
                                         action: openUsage)
                     } else {
                         ForEach(reading.windows) { window in

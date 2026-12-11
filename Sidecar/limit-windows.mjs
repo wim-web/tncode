@@ -19,9 +19,9 @@ function window(id, kind, usedPercent, { resetsAt, windowMinutes, model } = {}) 
 }
 
 /**
- * Claude reports 0–100 utilization for its 5-hour and weekly windows, plus weekly allowances for some models.
- * Opus and Sonnet have their own keys. Claude Code's /usage reply lists the other models' allowances, such as
- * Fable's, in `model_scoped` under the name the server gives them.
+ * Claude's /usage endpoint reports 0–100 utilization for its 5-hour and weekly windows, plus weekly allowances for
+ * some models. Opus and Sonnet have their own keys. The other models' allowances, such as Fable's, are `weekly_scoped`
+ * rows of `limits` under the name the server gives the model.
  */
 export function claudeWindows(data) {
   const windows = [];
@@ -38,9 +38,10 @@ export function claudeWindows(data) {
       windows.push(window(key, "weekly", used, { resetsAt: isoDate(data[key].resets_at), windowMinutes: WEEK_MINUTES, model }));
     }
   }
-  for (const row of Array.isArray(data?.model_scoped) ? data.model_scoped : []) {
-    const model = typeof row?.display_name === "string" ? row.display_name.trim() : "";
-    const used = percent(row?.utilization);
+  for (const row of Array.isArray(data?.limits) ? data.limits : []) {
+    const name = row?.kind === "weekly_scoped" && !row.scope?.surface ? row.scope?.model?.display_name : undefined;
+    const model = typeof name === "string" ? name.trim() : "";
+    const used = percent(row?.percent);
     if (!model || used === undefined || models.has(model.toLowerCase())) continue;
     models.add(model.toLowerCase());
     windows.push(window(`seven_day_model:${model}`, "weekly", used,

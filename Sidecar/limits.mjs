@@ -7,21 +7,13 @@ import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { claudeWindows, codexWindows, copilotWindows } from "./limit-windows.mjs";
-
-const REQUEST_TIMEOUT = 15_000;
+import { getJSON, LimitsError, limitsFailure } from "./limits-request.mjs";
 
 const endpoints = {
   anthropic: "https://api.anthropic.com/api/oauth/usage",
   codex: "https://chatgpt.com/backend-api/wham/usage",
   copilot: (domain) => `https://api.${domain}/copilot_internal/user`,
 };
-
-class LimitsError extends Error {
-  constructor(code) {
-    super(code);
-    this.code = code;
-  }
-}
 
 const providers = new Map([
   ["anthropic", {
@@ -38,22 +30,6 @@ const providers = new Map([
 
 function plan(value) {
   return typeof value === "string" && /^[\w .+-]{1,40}$/.test(value) ? value : undefined;
-}
-
-async function getJSON(url, headers, signal) {
-  let response;
-  try {
-    response = await fetch(url, {
-      headers: { accept: "application/json", ...headers },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT)]),
-    });
-  } catch {
-    throw new LimitsError("unavailable");
-  }
-  if (response.status === 401 || response.status === 403) throw new LimitsError("sign_in_again");
-  if (!response.ok) throw new LimitsError("unavailable");
-  try { return await response.json(); }
-  catch { throw new LimitsError("unavailable"); }
 }
 
 async function readClaude(credential, signal) {
@@ -122,7 +98,7 @@ async function savedCredential(id, entry, store, signal) {
 }
 
 function failure(provider, error) {
-  return { provider, error: error instanceof LimitsError ? error.code : "unavailable" };
+  return { provider, ...limitsFailure(error) };
 }
 
 async function readAll(requested, store, signal) {

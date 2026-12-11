@@ -47,24 +47,29 @@ final class ProviderLimitsTests: XCTestCase {
         let lines = [
             #"{"type":"limits","provider":"openai-codex","plan":"pro","windows":[{"id":"primary","kind":"weekly","usedPercent":138,"resetsAt":"2026-12-05T01:36:24.000Z","windowMinutes":10080},{"id":"secondary","kind":"future","usedPercent":3,"resetsAt":"2026-12-01T05:00:00Z"}]}"#,
             #"{"type":"limits","provider":"anthropic","error":"sign_in_again"}"#,
-            #"{"type":"limits","provider":"github-copilot","error":"rate_limited"}"#,
+            #"{"type":"limits","provider":"github-copilot","error":"quota_exceeded"}"#,
+            #"{"type":"limits","provider":"anthropic","error":"rate_limited","retryAfter":3479}"#,
             #"{"type":"done"}"#,
         ]
         let events = try lines.map { try JSONDecoder().decode(ProviderLimitsEvent.self, from: Data($0.utf8)) }
-        guard case let .limits(source, plan, windows, failure) = events[0] else { return XCTFail("Expected limits") }
+        guard case let .limits(source, plan, windows, failure, retryAfter) = events[0] else { return XCTFail("Expected limits") }
         XCTAssertEqual(source, "openai-codex")
         XCTAssertEqual(plan, "pro")
         XCTAssertNil(failure)
+        XCTAssertNil(retryAfter)
         XCTAssertEqual(windows.map(\.kind), [.weekly, .other])
         XCTAssertEqual(windows[0].usedPercent, 100, "Readings are clamped to 0–100")
         XCTAssertEqual(windows[0].resetsAt, Date(timeIntervalSince1970: 1_796_434_584))
         XCTAssertEqual(windows[1].resetsAt, ISO8601DateFormatter().date(from: "2026-12-01T05:00:00Z"))
-        guard case let .limits(_, _, _, rejected) = events[1], case let .limits(_, _, _, unknown) = events[2] else {
+        guard case let .limits(_, _, _, rejected, _) = events[1], case let .limits(_, _, _, unknown, _) = events[2],
+              case let .limits(_, _, _, limited, wait) = events[3] else {
             return XCTFail("Expected failures")
         }
         XCTAssertEqual(rejected, .signInAgain)
         XCTAssertEqual(unknown, .unavailable)
-        guard case .done = events[3] else { return XCTFail("Expected done") }
+        XCTAssertEqual(limited, .rateLimited)
+        XCTAssertEqual(wait, 3479)
+        guard case .done = events[4] else { return XCTFail("Expected done") }
     }
 
     func testStoreReadsSavedSignInsThroughTheHelperAndSkipsRecentAutomaticChecks() async throws {
@@ -131,6 +136,34 @@ final class ProviderLimitsTests: XCTestCase {
         XCTAssertEqual(store.limits[.piAnthropic]?.windows.map(\.remainingPercent), [90], "The last windows stay, marked unreadable")
         XCTAssertEqual(store.limits[.piCopilot]?.failure, .unavailable)
         XCTAssertEqual(store.limits[.piCopilot]?.windows, [])
+    }
+
+    func testStoreKeepsTheLastWindowsWhileTheProviderAsksToWait() async throws {
+        var run = 0
+        let store = ProviderLimitsStore(loginDirectory: FileManager.default.temporaryDirectory, now: { self.now }, makeHelper: { directory in
+            run += 1
+            let reply = run == 1
+                ? #"{"type":"limits","provider":"anthropic","plan":"max","windows":[{"id":"five_hour","kind":"session","usedPercent":10}]}"#
+                : #"{"type":"limits","provider":"anthropic","error":"rate_limited","retryAfter":3479}"#
+            return try Self.helper(replying: reply + "\n" + #"{"type":"done"}"#, in: directory)
+        })
+        store.refresh([.piAnthropic], automatic: false)
+        try await until("the reading") { !store.refreshing }
+        store.refresh([.piAnthropic], automatic: false)
+        try await until("the rate-limited reading") { !store.refreshing }
+        let reading = try XCTUnwrap(store.limits[.piAnthropic])
+        XCTAssertEqual(reading.failure, .rateLimited)
+        XCTAssertEqual(reading.plan, "max")
+        XCTAssertEqual(reading.windows.map(\.remainingPercent), [90], "The last windows stay, dimmed")
+        let retryAt = now.addingTimeInterval(3479)
+        XCTAssertEqual(reading.retryAt, retryAt)
+        let time = retryAt.formatted(date: .omitted, time: .shortened)
+        XCTAssertEqual(reading.failureMessage,
+                       "The provider is limiting how often limits are read. They’ll be read again after \(time).")
+        XCTAssertEqual(ProviderLimits.Failure.rateLimited.message(for: .codex),
+                       "The provider is limiting how often limits are read. Refresh later to try again.",
+                       "A wait is no reason to sign in to the CLI again")
+        XCTAssertEqual(ProviderLimits.Failure.signInAgain.message(for: .codex), Provider.codex.missingCredentialMessage)
     }
 
     func testPollIntervalFollowsTheClaudeAppMenuBar() {
@@ -308,6 +341,9 @@ final class ProviderLimitsTests: XCTestCase {
         XCTAssertEqual(String(localized: "\(3)d \(5)h", bundle: bundle, locale: ja), "3日5時間")
         XCTAssertEqual(String(localized: "limits.session", defaultValue: "Session", bundle: bundle, locale: ja), "5時間")
         XCTAssertEqual(String(localized: "Usage limits", bundle: bundle, locale: ja), "使用上限")
+        XCTAssertEqual(String(localized: "The provider is limiting how often limits are read. They’ll be read again after \("20:10").",
+                              bundle: bundle, locale: ja),
+                       "プロバイダーが上限の読み取りを制限しています。20:10 以降にもう一度読み取ります。")
     }
 
     /// Renders the limits views without a window. Set TNCODE_LIMITS_SNAPSHOTS to a directory to keep the PNGs.
@@ -413,7 +449,7 @@ final class ProviderLimitsTests: XCTestCase {
 
     /// A helper that prints `reply` once it has read the request, as limits.mjs does.
     /// One that exits without reading can close the pipe before the store writes the request, and the reply is lost.
-    private static func helper(replying reply: String, in directory: URL) throws -> ProviderLimitsStore.Helper {
+    static func helper(replying reply: String, in directory: URL) throws -> ProviderLimitsStore.Helper {
         try ProviderLimitsStore.Helper(config: directory, cwd: directory.path, executable: URL(filePath: "/bin/sh"),
                                        arguments: ["-c", #"read -r request; printf '%s\n' "$1""#, "limits-helper", reply],
                                        loginDirectory: directory)

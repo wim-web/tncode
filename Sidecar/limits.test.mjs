@@ -108,6 +108,20 @@ test("asks to sign in again when a provider rejects the saved login, without tou
   assert.deepEqual(limits.requests(), ["claude-refresh", "codex"]);
 });
 
+test("keeps away from an endpoint that answered 429 until its Retry-After has passed", async (t) => {
+  const limits = fixture(t);
+  limits.auth({ anthropic: credentials.claudeLimited, "openai-codex": credentials.codex });
+  const providers = ["anthropic", "openai-codex"];
+  const first = byProvider(await limits.run({ type: "limits", providers }));
+  assert.deepEqual(first.anthropic, { error: "rate_limited", retryAfter: 120 });
+  assert.equal(first["openai-codex"].plan, "pro");
+  const second = byProvider(await limits.run({ type: "limits", providers }));
+  assert.equal(second.anthropic.error, "rate_limited");
+  assert(second.anthropic.retryAfter > 100 && second.anthropic.retryAfter <= 120, "The wait counts down");
+  assert.equal(second["openai-codex"].plan, "pro");
+  assert.deepEqual(limits.requests(), ["claude", "codex", "codex"]);
+});
+
 test("reports every provider as signed out without a saved login file, and rejects other requests", async (t) => {
   const limits = fixture(t);
   assert.deepEqual(await limits.run({ type: "limits", providers: ["anthropic", "openai-codex"] }), [

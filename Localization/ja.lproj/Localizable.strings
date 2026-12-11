@@ -2566,6 +2566,8 @@
 "Sign in to this account in Settings › Providers to see its limits." = "上限を見るには、設定 › プロバイダーでこのアカウントにサインインしてください。";
 "The saved sign-in was rejected. Sign in again in Settings › Providers." = "保存済みのサインインが拒否されました。設定 › プロバイダーでもう一度サインインしてください。";
 "Couldn’t read limits. Refresh to try again." = "上限を読み取れませんでした。更新してもう一度お試しください。";
+"The provider is limiting how often limits are read. Refresh later to try again." = "プロバイダーが上限の読み取りを制限しています。しばらくしてから更新してください。";
+"The provider is limiting how often limits are read. They’ll be read again after %@." = "プロバイダーが上限の読み取りを制限しています。%@ 以降にもう一度読み取ります。";
 "No signed-in account reports subscription limits. Sign in with your agent’s CLI or connect a Pi account in Settings › Providers." = "使用上限を取得できるアカウントがありません。エージェントの CLI でサインインするか、設定 › プロバイダーで Pi のアカウントを接続してください。";
 "This account reports no limits." = "このアカウントは上限を報告していません。";
 "Reading limits…" = "上限を読み取っています…";

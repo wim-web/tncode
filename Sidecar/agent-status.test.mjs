@@ -1,30 +1,42 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 
 const fakeClaude = `#!${process.execPath}
-const { readFileSync } = require("node:fs");
+const { appendFileSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
-const { version, plan, usedPercent } = JSON.parse(readFileSync(join(process.env.CLAUDE_CONFIG_DIR, "account.json"), "utf8"));
+const { version, plan } = JSON.parse(readFileSync(join(process.env.CLAUDE_CONFIG_DIR, "account.json"), "utf8"));
 const usingShellAccount = process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN ||
   process.env.ANTHROPIC_AUTH_TOKEN || process.env.CLAUDE_CODE_USE_BEDROCK;
 if (process.argv.includes("--version")) {
   process.stdout.write(version + "\\n");
 } else {
+  appendFileSync(join(process.env.HOME, "starts"), process.env.CLAUDE_CONFIG_DIR + "\\n");
   createInterface({ input: process.stdin }).on("line", (line) => {
     const { request_id, request } = JSON.parse(line);
-    const response = request?.subtype === "initialize"
-      ? { account: usingShellAccount ? { tokenSource: "none", apiKeySource: "ANTHROPIC_API_KEY" }
-        : { tokenSource: "claude.ai", subscriptionType: plan }, models: [] }
-      : { subscription_type: plan, rate_limits_available: true, rate_limits: { five_hour: { utilization: usedPercent } } };
+    if (request?.subtype !== "initialize") return;
+    const response = { account: usingShellAccount ? { tokenSource: "none", apiKeySource: "ANTHROPIC_API_KEY" }
+      : { tokenSource: "claude.ai", subscriptionType: plan }, models: [] };
     process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id, response } }) + "\\n");
   });
 }
+`;
+
+// Claude's /usage endpoint for the accounts' saved sign-ins, loaded into agent-status.mjs.
+const usageEndpoint = `
+const used = { "Bearer work-token": 30, "Bearer personal-token": 75 };
+globalThis.fetch = async (url, init) => {
+  const usedPercent = used[init.headers.authorization];
+  if (String(url) !== "https://api.anthropic.com/api/oauth/usage" || usedPercent === undefined) {
+    return new Response("", { status: 401 });
+  }
+  return Response.json({ five_hour: { utilization: usedPercent } });
+};
 `;
 
 test("Claude status and usage remain separate for simultaneous account checks", (t) => {
@@ -47,14 +59,23 @@ test("Claude status and usage remain separate for simultaneous account checks", 
     ANTHROPIC_BASE_URL: "https://shell-gateway.example", CLAUDE_CODE_USE_BEDROCK: "1",
   };
   for (const [folder, details] of [
-    ["work", { version: "2.1.310", plan: "pro", usedPercent: 30 }],
-    ["personal", { version: "2.1.332", plan: "max", usedPercent: 75 }],
+    ["work", { version: "2.1.310", plan: "pro" }],
+    ["personal", { version: "2.1.332", plan: "max" }],
   ]) {
     mkdirSync(join(home, folder));
     writeFileSync(join(home, folder, "account.json"), JSON.stringify(details));
+    // Where Claude Code keeps a sign-in outside the keychain.
+    writeFileSync(join(home, folder, ".credentials.json"), JSON.stringify({ claudeAiOauth: {
+      accessToken: `${folder}-token`, expiresAt: Date.now() + 3_600_000, scopes: ["user:inference", "user:profile"],
+      subscriptionType: details.plan,
+    } }));
   }
+  const preload = join(home, "usage-endpoint.mjs");
+  writeFileSync(preload, usageEndpoint);
+  const starts = join(home, "starts");
   const request = (type) => {
-    const output = execFileSync(process.execPath, [join(import.meta.dirname, "agent-status.mjs")], {
+    rmSync(starts, { force: true });
+    const output = execFileSync(process.execPath, ["--import", preload, join(import.meta.dirname, "agent-status.mjs")], {
       env: { HOME: home, PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter),
         CLAUDE_CONFIG_DIR: join(home, "ignored"), ...shellEnv },
       input: JSON.stringify({ type, agents: [
@@ -92,15 +113,18 @@ test("Claude status and usage remain separate for simultaneous account checks", 
   assert.equal(builtin.version, "2.1.332");
   assert.equal(builtin.executablePath, launcher);
   assert.equal(builtin.authLabel, "Custom API endpoint");
+  // The app reads limits only for accounts whose status supports them.
+  assert.ok(!builtin.supportsLimits);
   assert.equal(builtin.signInUnsetEnv, undefined);
 
   const usage = request("limits");
+  assert.ok(!existsSync(starts), "Reading limits with a saved sign-in started Claude Code");
   for (const [provider, plan, usedPercent] of [[work, "pro", 30], [personal, "max", 75]]) {
     assert.deepEqual(usage.get(provider), {
       type: "limits", provider, plan, windows: [{ id: "five_hour", kind: "session", usedPercent, windowMinutes: 300 }],
     });
   }
-  for (const provider of [incomplete, wrapper, "claude"]) {
+  for (const provider of [incomplete, wrapper]) {
     assert.deepEqual(usage.get(provider), { type: "limits", provider, error: "unavailable" });
   }
 });

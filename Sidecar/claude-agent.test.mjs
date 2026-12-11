@@ -1196,89 +1196,177 @@ test("status reads the account and models from a Claude Code that is never given
   assert.equal(failing.queries[0].closed, true);
 });
 
-test("limits read the subscription windows from the configured CLI without a prompt or transcript scan", async (t) => {
+// Stands in for Claude's /usage endpoint: answers each bearer token from `answers` and records what it was asked.
+function usageEndpoint(t, answers) {
+  const asked = [];
+  const fetch = async (url, init) => {
+    const headers = new Headers(init.headers);
+    asked.push({ url, authorization: headers.get("authorization"), beta: headers.get("anthropic-beta") });
+    const answer = answers[headers.get("authorization")?.replace(/^Bearer /, "")];
+    return answer ? answer() : Response.json({ error: { type: "authentication_error" } }, { status: 401 });
+  };
+  return { asked, limitsRequest: { fetch, directory: folder(t) } };
+}
+
+const signIn = (access, more = {}) => ({ access, ...more });
+
+test("limits read the subscription windows with Claude Code's saved sign-in, without starting it", async (t) => {
   const home = folder(t);
   const runtime = { namedClaude: true, binaryPath: program.path, home: "~/other",
-    env: { HOME: home, ANTHROPIC_BASE_URL: "https://shell-gateway.example", ANTHROPIC_API_KEY: "shell-key" },
-    launchArgs: `--settings '{"env":{"ACCOUNT":"other"},"disableAllHooks":false}' --mcp-config unused.json` };
-  const sdk = fakeClaudeSdk({
-    init: { account: { apiProvider: "firstParty", tokenSource: "claude.ai", subscriptionType: "max" } },
-    usage: {
-      subscription_type: "max", rate_limits_available: true, rate_limits: {
-        five_hour: { utilization: 0, resets_at: "2026-11-30T17:00:00Z" },
-        seven_day: { utilization: 60, resets_at: null },
-        seven_day_sonnet: { utilization: 12.5, resets_at: null },
-        model_scoped: [
-          { display_name: "Fable", utilization: 41, resets_at: "2026-12-04T09:00:00Z" },
-          { display_name: "sonnet", utilization: 99, resets_at: null },
-          { display_name: " ", utilization: 5, resets_at: null },
-          { display_name: "Haiku", utilization: null, resets_at: null },
-        ],
-      },
+    env: { HOME: home, ANTHROPIC_BASE_URL: "https://shell-gateway.example", CLAUDE_CODE_OAUTH_TOKEN: "shell-token" },
+    launchArgs: `--settings '{"env":{"ACCOUNT":"other"}}' --mcp-config unused.json` };
+  const sdk = fakeClaudeSdk();
+  const endpoint = usageEndpoint(t, { saved: () => Response.json({
+    five_hour: { utilization: 0, resets_at: "2026-11-30T17:00:00Z" },
+    seven_day: { utilization: 60, resets_at: null },
+    seven_day_sonnet: { utilization: 12.5, resets_at: null },
+    limits: [
+      { kind: "session", group: "session", percent: 0, resets_at: "2026-11-30T17:00:00Z", scope: null },
+      { kind: "weekly_all", group: "weekly", percent: 60, resets_at: null, scope: null },
+      { kind: "weekly_scoped", group: "weekly", percent: 41, resets_at: "2026-12-04T09:00:00Z",
+        scope: { model: { id: null, display_name: "Fable" }, surface: null } },
+      { kind: "weekly_scoped", percent: 99, scope: { model: { display_name: "sonnet" }, surface: null } },
+      { kind: "weekly_scoped", percent: 5, scope: { model: { display_name: " " }, surface: null } },
+      { kind: "weekly_scoped", percent: null, scope: { model: { display_name: "Haiku" }, surface: null } },
+      { kind: "weekly_scoped", percent: 7, scope: { model: { display_name: "Mythos" }, surface: "cowork" } },
+    ],
+  }) });
+  const folders = [];
+  const limits = await readLimits({ runtime, cwd: home }, {
+    query: sdk.query,
+    findAgent(name, options) {
+      assert.equal(name, "claude");
+      assert.equal(options.binaryPath, program.path);
+      assert.equal(options.namedClaude, true);
+      return program;
     },
+    readCredential: async (env) => {
+      folders.push(env.CLAUDE_CONFIG_DIR);
+      return signIn("saved", { plan: "team", scopes: ["user:inference", "user:profile"] });
+    },
+    limitsRequest: endpoint.limitsRequest,
   });
-  const limits = await readLimits({ runtime, cwd: home }, { query: sdk.query, findAgent(name, options) {
-    assert.equal(name, "claude");
-    assert.equal(options.binaryPath, program.path);
-    assert.equal(options.namedClaude, true);
-    return program;
-  } });
-  assert.deepEqual(limits, { plan: "max", windows: [
+  assert.deepEqual(limits, { plan: "team", windows: [
     { id: "five_hour", kind: "session", usedPercent: 0, resetsAt: "2026-11-30T17:00:00.000Z", windowMinutes: 300 },
     { id: "seven_day", kind: "weekly", usedPercent: 60, windowMinutes: 10080 },
     { id: "seven_day_sonnet", kind: "weekly", usedPercent: 12.5, windowMinutes: 10080, model: "Sonnet" },
     { id: "seven_day_model:Fable", kind: "weekly", usedPercent: 41, resetsAt: "2026-12-04T09:00:00.000Z",
       windowMinutes: 10080, model: "Fable" },
   ] });
-  const [probe] = sdk.queries;
-  assert.deepEqual(probe.usageOptions, { skipBehaviors: true });
-  assert.deepEqual(probe.prompts, []);
-  assert.equal(probe.closed, true);
-  assert.equal(probe.options.persistSession, false);
-  assert.equal(probe.options.pathToClaudeCodeExecutable, program.path);
-  assert.equal(probe.options.env.CLAUDE_CONFIG_DIR, join(home, "other"));
-  assert.equal(probe.options.env.ANTHROPIC_BASE_URL, undefined);
-  assert.equal(probe.options.env.ANTHROPIC_API_KEY, undefined);
-  assert.deepEqual(probe.options.settings, { env: { ACCOUNT: "other" }, disableAllHooks: true });
-  assert.deepEqual(probe.options.mcpServers, {});
-  assert.equal(probe.options.extraArgs, undefined);
+  // A named account's own sign-in, not the shell's token or endpoint.
+  assert.deepEqual(folders, [join(home, "other")]);
+  assert.deepEqual(endpoint.asked, [
+    { url: "https://api.anthropic.com/api/oauth/usage", authorization: "Bearer saved", beta: "oauth-2025-04-20" },
+  ]);
+  assert.equal(sdk.queries.length, 0);
 });
 
-test("status and limits agree on accounts without subscription limits", async (t) => {
+// The app reads limits only for accounts whose status supports them, so readLimits does not check again.
+test("status reports no subscription limits for signed-out, API key, cloud provider and gateway accounts", async (t) => {
   const home = folder(t);
   const subscriber = { tokenSource: "claude.ai", subscriptionType: "max" };
-  for (const [account, args, error] of [
-    [{ tokenSource: "none" }, "", "signed_out"],
-    [{ ...subscriber, apiKeySource: "ANTHROPIC_API_KEY" }, "", "unavailable"],
-    [{ ...subscriber, tokenSource: "ANTHROPIC_AUTH_TOKEN" }, "", "unavailable"],
-    [{ ...subscriber, apiProvider: "bedrock" }, "", "unavailable"],
-    [{ ...subscriber, apiProvider: "gateway" }, "", "unavailable"],
-    [{}, "", "unavailable"],
-    [subscriber, `--settings '{"env":{"ANTHROPIC_BASE_URL":"https://example.org"}}'`, "unavailable"],
+  for (const [account, args] of [
+    [{ tokenSource: "none" }, ""],
+    [{ ...subscriber, apiKeySource: "ANTHROPIC_API_KEY" }, ""],
+    [{ ...subscriber, tokenSource: "ANTHROPIC_AUTH_TOKEN" }, ""],
+    [{ ...subscriber, apiProvider: "bedrock" }, ""],
+    [{ ...subscriber, apiProvider: "gateway" }, ""],
+    [{}, ""],
+    [subscriber, `--settings '{"env":{"ANTHROPIC_BASE_URL":"https://example.org"}}'`],
   ]) {
-    const runtime = { env: { HOME: home }, launchArgs: args };
     const sdk = fakeClaudeSdk({ init: { account } });
-    const seams = { query: sdk.query, findAgent: () => program, programVersion: () => "2.1.332" };
-    assert.ok(!(await status({ runtime }, seams)).supportsLimits);
-    assert.deepEqual(await readLimits({ runtime }, seams), { error });
-    assert.ok(sdk.queries.every((probe) => probe.closed && !probe.usageOptions && !probe.prompts.length));
+    const info = await status({ runtime: { env: { HOME: home }, launchArgs: args } },
+      { query: sdk.query, findAgent: () => program, programVersion: () => "2.1.332" });
+    assert.ok(!info.supportsLimits);
   }
 });
 
-test("an unsupported usage request or missing limits closes the query and reports unavailable", async (t) => {
+test("Claude Code starts only to renew a missing or rejected sign-in, and once per read", async (t) => {
   const runtime = { env: { HOME: folder(t) } };
-  for (const usage of [
-    () => { throw new Error("unknown control request"); },
-    { rate_limits_available: false, rate_limits: null },
-    { rate_limits_available: true, rate_limits: null },
-  ]) {
-    const sdk = fakeClaudeSdk({ init: { account: { tokenSource: "claude.ai" } }, usage });
-    assert.deepEqual(await readLimits({ runtime }, { query: sdk.query, findAgent: () => program }), { error: "unavailable" });
-    const [probe] = sdk.queries;
-    assert.equal(probe.closed, true);
-    assert.deepEqual(probe.prompts, []);
-    assert.deepEqual(probe.usageOptions, { skipBehaviors: true });
-  }
+  const windows = [{ id: "five_hour", kind: "session", usedPercent: 10, windowMinutes: 300 }];
+  const usage = () => Response.json({ five_hour: { utilization: 10 } });
+  const subscriber = { account: { tokenSource: "claude.ai", subscriptionType: "max" } };
+  const read = async (saved, renewed, answers, init = subscriber) => {
+    let credential = saved;
+    const sdk = fakeClaudeSdk({ init: () => {
+      credential = renewed;
+      return init;
+    } });
+    const endpoint = usageEndpoint(t, answers);
+    const limits = await readLimits({ runtime }, { query: sdk.query, findAgent: () => program,
+      readCredential: async () => credential, limitsRequest: endpoint.limitsRequest });
+    assert.ok(sdk.queries.every((probe) => probe.closed && !probe.prompts.length));
+    return { limits, starts: sdk.queries.length, asked: endpoint.asked.map(({ authorization }) => authorization) };
+  };
+
+  // An expired sign-in is asked as it is; the endpoint's 401 starts Claude Code.
+  assert.deepEqual(await read(signIn("expired"), signIn("new"), { new: usage }),
+    { limits: { windows }, starts: 1, asked: ["Bearer expired", "Bearer new"] });
+  assert.deepEqual(await read(signIn("saved"), signIn("new"), { saved: usage }),
+    { limits: { windows }, starts: 0, asked: ["Bearer saved"] });
+  assert.deepEqual(await read(undefined, signIn("new"), { new: usage }),
+    { limits: { windows }, starts: 1, asked: ["Bearer new"] });
+  assert.deepEqual(await read(signIn("stale"), signIn("stale"), {}),
+    { limits: { error: "sign_in_again" }, starts: 1, asked: ["Bearer stale"] });
+  assert.deepEqual(await read(signIn("stale"), signIn("new"), {}),
+    { limits: { error: "sign_in_again" }, starts: 1, asked: ["Bearer stale", "Bearer new"] });
+  assert.deepEqual(await read(undefined, signIn("new"), {}),
+    { limits: { error: "sign_in_again" }, starts: 1, asked: ["Bearer new"] });
+  assert.deepEqual(await read(undefined, undefined, {}), { limits: { error: "unavailable" }, starts: 1, asked: [] });
+  assert.deepEqual(await read(signIn("stale"), undefined, {}, { account: { tokenSource: "none" } }),
+    { limits: { error: "signed_out" }, starts: 1, asked: ["Bearer stale"] });
+});
+
+test("a 429 from the usage endpoint holds the account's reads back without starting Claude Code", async (t) => {
+  const runtime = { env: { HOME: folder(t) } };
+  const sdk = fakeClaudeSdk({ init: { account: { tokenSource: "claude.ai" } } });
+  let clock = Date.parse("2026-12-11T08:50:00Z");
+  let limited = true;
+  const endpoint = usageEndpoint(t, { saved: () => limited
+    ? Response.json({ error: { type: "rate_limit_error", message: "Rate limited. Please try again later." } },
+      { status: 429, headers: { "retry-after": "3479" } })
+    : Response.json({ five_hour: { utilization: 3 } }) });
+  const seams = { query: sdk.query, findAgent: () => program, readCredential: async () => signIn("saved"),
+    limitsRequest: { ...endpoint.limitsRequest, now: () => clock } };
+
+  assert.deepEqual(await readLimits({ runtime }, seams), { error: "rate_limited", retryAfter: 3479 });
+  clock += 79_000;
+  limited = false;
+  assert.deepEqual(await readLimits({ runtime }, seams), { error: "rate_limited", retryAfter: 3400 });
+  assert.equal(endpoint.asked.length, 1);
+  clock += 3_400_000;
+  assert.deepEqual(await readLimits({ runtime }, seams),
+    { windows: [{ id: "five_hour", kind: "session", usedPercent: 3, windowMinutes: 300 }] });
+  assert.equal(endpoint.asked.length, 2);
+  assert.equal(sdk.queries.length, 0);
+});
+
+test("limits follow the token Claude Code would use, and skip sign-ins that cannot read them", async (t) => {
+  const home = folder(t);
+  const sdk = fakeClaudeSdk({ init: { account: { tokenSource: "claude.ai" } } });
+  const read = async (runtime, saved, answers = {}) => {
+    const endpoint = usageEndpoint(t, answers);
+    const limits = await readLimits({ runtime, cwd: home }, { query: sdk.query, findAgent: () => program,
+      readCredential: async () => saved, limitsRequest: endpoint.limitsRequest });
+    return { limits, asked: endpoint.asked.map(({ authorization }) => authorization) };
+  };
+  const usage = () => Response.json({ five_hour: { utilization: 1 } });
+  const windows = [{ id: "five_hour", kind: "session", usedPercent: 1, windowMinutes: 300 }];
+
+  assert.deepEqual(await read({ env: { HOME: home, CLAUDE_CODE_OAUTH_TOKEN: "shell" } }, signIn("saved"), { shell: usage }),
+    { limits: { windows }, asked: ["Bearer shell"] });
+  assert.deepEqual(await read({ env: { HOME: home }, launchArgs: `--settings '{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"flag"}}'` },
+    signIn("saved"), { flag: usage }), { limits: { windows }, asked: ["Bearer flag"] });
+  // Claude Code cannot renew a token it was handed.
+  assert.deepEqual(await read({ env: { HOME: home, CLAUDE_CODE_OAUTH_TOKEN: "shell" } }, signIn("saved")),
+    { limits: { error: "sign_in_again" }, asked: ["Bearer shell"] });
+  assert.deepEqual(await read({ env: { HOME: home, CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "3" } }, signIn("saved")),
+    { limits: { error: "unavailable" }, asked: [] });
+  assert.deepEqual(await read({ env: { HOME: home } }, signIn("saved", { scopes: ["user:inference"] })),
+    { limits: { error: "unavailable" }, asked: [] });
+  assert.deepEqual(await read({ env: { HOME: home } }, signIn("saved"), { saved: () => Response.json({}) }),
+    { limits: { error: "unavailable" }, asked: ["Bearer saved"] });
+  assert.equal(sdk.queries.length, 0);
 });
 
 test("result errors, activity labels and models read like T3 Code's", () => {
