@@ -14,6 +14,16 @@ extension View {
     }
 }
 
+extension AttachmentDropDestination {
+    init(model: WorkspaceModel, target: ComposerAttachmentTarget, isTargeted: @escaping (Bool) -> Void,
+         fileMentionDrop: FileMentionDrop? = nil) {
+        self.init(canDrop: model.canReceiveAttachments(in: target),
+                  perform: { model.receiveAttachments($0, in: target) },
+                  isTargeted: { isTargeted($0 && model.canReceiveAttachments(in: target)) },
+                  fileMentionDrop: fileMentionDrop)
+    }
+}
+
 /// AppKit routes drags by registered pasteboard type, independently of mouse hit testing.
 struct AttachmentDropDestination: NSViewRepresentable {
     struct FileMentionDrop {

@@ -232,8 +232,21 @@ final class ModelRoutingWireTests: XCTestCase {
         defer { observation.cancel() }
         model.editSideChat("inherited-side-marker", in: scope)
         model.sendSideChat(scope)
-        try await wait(model) { model.sideChatSession(scope)?.messages.last?.role == .assistant }
-        XCTAssertEqual(submittedThreads, [scope.id])
+        let session = try XCTUnwrap(model.sideChatSession(scope))
+        try await wait(model) { session.phase == .ready && session.messages.last?.role == .assistant }
+
+        model.editSideChat("switched-side-marker\nsecond line", in: scope)
+        let target = try XCTUnwrap(model.sideChatAttachmentTarget(scope))
+        XCTAssertTrue(model.attach([.pastedText("Side notes")], to: target))
+        XCTAssertTrue(model.chooseSideChatModel(.init(settings: first, name: first.model, unavailableReason: nil), in: scope))
+        try await wait(model) { session.phase == .ready }
+        model.sendSideChat(scope)
+        try await wait(model) { session.phase == .ready && session.messages.count == 4 }
+        XCTAssertEqual(session.messages.filter { $0.role == .user }.map(\.text),
+                       ["inherited-side-marker", "switched-side-marker\nsecond line"])
+        XCTAssertEqual(submittedThreads, [scope.id, scope.id])
+        XCTAssertEqual(model.effectiveModel, second)
+        XCTAssertTrue(model.composerAttachments.isEmpty)
         XCTAssertEqual(model.messages.filter { $0.role == .user }.count, 3)
     }
 

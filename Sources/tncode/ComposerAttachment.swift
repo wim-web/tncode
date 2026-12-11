@@ -5,9 +5,35 @@ import ImageIO
 import UniformTypeIdentifiers
 
 struct ComposerAttachmentTarget: Hashable {
-    let threadID: UUID
-    var queueEditID: UUID?
-    var draftGeneration: UUID?
+    enum Destination: Hashable {
+        case thread(UUID, queueEditID: UUID?)
+        case sideChat(SideChatScope)
+    }
+
+    let destination: Destination
+    let draftGeneration: UUID?
+
+    init(threadID: UUID, queueEditID: UUID? = nil, draftGeneration: UUID? = nil) {
+        destination = .thread(threadID, queueEditID: queueEditID)
+        self.draftGeneration = draftGeneration
+    }
+
+    init(sideChat: SideChatScope, draftGeneration: UUID) {
+        destination = .sideChat(sideChat)
+        self.draftGeneration = draftGeneration
+    }
+
+    var threadID: UUID {
+        switch destination {
+        case .thread(let id, _): id
+        case .sideChat(let scope): scope.id
+        }
+    }
+
+    var queueEditID: UUID? {
+        if case .thread(_, let id) = destination { return id }
+        return nil
+    }
 }
 
 enum ComposerAttachmentInput: Transferable {

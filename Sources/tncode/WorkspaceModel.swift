@@ -301,7 +301,7 @@ final class WorkspaceModel: ObservableObject {
     private var composerSave: Task<Void, Never>?
     private var composerCredential: (account: String, key: String?)?
     private var composerDraftGenerations: [UUID: UUID] = [:]
-    private var pendingAttachmentImports: [ComposerAttachmentTarget: Int] = [:]
+    @Published private var pendingAttachmentImports: [ComposerAttachmentTarget: Int] = [:]
     private(set) var threadSelectionRevision = 0
     private var selectedDraftListing: OpenDraftListing?
     lazy var gitHubIssueSessions = GitHubIssueSessions { [weak self] in
@@ -486,6 +486,56 @@ final class WorkspaceModel: ObservableObject {
         .init(threadID: threadID, queueEditID: conversation?.id == threadID ? queueEdit?.sessionID : nil,
               draftGeneration: composerDraftGenerations[threadID])
     }
+
+    func isCurrentAttachmentTarget(_ target: ComposerAttachmentTarget) -> Bool {
+        switch target.destination {
+        case .thread(let id, _):
+            return conversation?.id == id && target == attachmentTarget(for: id)
+        case .sideChat(let scope):
+            return target == sideChatAttachmentTarget(scope)
+        }
+    }
+
+    func canReceiveAttachments(in target: ComposerAttachmentTarget) -> Bool {
+        guard isCurrentAttachmentTarget(target) else { return false }
+        switch target.destination {
+        case .thread: return canEditAttachments
+        case .sideChat(let scope): return sideChat(scope)?.submissionID == nil
+        }
+    }
+
+    func attachments(in target: ComposerAttachmentTarget) -> [ComposerAttachment] {
+        guard isCurrentAttachmentTarget(target) else { return [] }
+        switch target.destination {
+        case .thread: return composerAttachments
+        case .sideChat(let scope): return sideChat(scope)?.attachments ?? []
+        }
+    }
+
+    func attachmentSendError(in target: ComposerAttachmentTarget) -> String? {
+        switch target.destination {
+        case .thread: return attachmentSendError(for: attachments(in: target))
+        case .sideChat(let scope):
+            guard let session = activeSideChatSession(scope) else { return nil }
+            return attachmentSendError(for: attachments(in: target),
+                                       supportsImages: !(session.phase == .ready || session.phase.isRunning) || session.supportsImages)
+        }
+    }
+
+    @discardableResult
+    func receiveAttachments(_ items: [NSPasteboardItem], in target: ComposerAttachmentTarget) -> Bool {
+        guard canReceiveAttachments(in: target) else { return false }
+        let inputs = ComposerAttachmentInput.readAttachments(from: items)
+        return !inputs.isEmpty && attach(inputs, to: target)
+    }
+
+    func reportAttachmentError(_ message: String, in target: ComposerAttachmentTarget) {
+        switch target.destination {
+        case .thread: error = message
+        case .sideChat(let scope): sideChatSessions[scope]?.error = message
+        }
+    }
+
     var composerAttachments: [ComposerAttachment] {
         if let queueEdit { return queueEdit.attachments ?? [] }
         return conversation?.composerAttachments ?? []
@@ -674,22 +724,22 @@ final class WorkspaceModel: ObservableObject {
     }
 
     // Return false to let the field editor replace its selection using AppKit.
-    func foldPastedText(_ text: String, inlineLength: Int, in target: ComposerAttachmentTarget,
-                        didAttach: ((ComposerAttachment) -> Void)? = nil) -> Bool {
-        guard conversation?.id == target.threadID, attachmentTarget(for: target.threadID) == target,
-              canEditAttachments else { return true }
+    func foldPastedText(_ text: String, inlineLength: Int, in target: ComposerAttachmentTarget) -> Bool {
+        guard canReceiveAttachments(in: target) else { return true }
         guard !text.isEmpty else { return false }
         if inlineLength <= ComposerAttachmentInput.inlinePasteUTF16Limit {
             let bytes = text.utf8.count
-            let attachments = composerAttachments
+            let attachments = attachments(in: target)
             guard bytes >= ComposerAttachmentInput.pastedTextThreshold, bytes <= ComposerAttachment.maxTextBytes,
                   attachments.count < ComposerAttachment.maxCount, !text.utf8.contains(0),
                   attachments.reduce(bytes, { $0 + ($1.payload?.data.count ?? 0) }) <= ComposerAttachment.maxTotalBytes else {
                 return false
             }
         }
-        if attach([.pastedText(text)], to: target), let attachment = composerAttachments.last {
-            didAttach?(attachment)
+        if attach([.pastedText(text)], to: target), let attachment = attachments(in: target).last {
+            let size = ByteCountFormatter.string(fromByteCount: Int64(text.utf8.count), countStyle: .binary)
+            toasts.add(.info, title: String(localized: "Large paste attached as \(attachment.name)"),
+                       description: String(localized: "\(size) · Use \("⌘⇧V") to keep a large paste inline."))
         }
         return true
     }
@@ -713,7 +763,7 @@ final class WorkspaceModel: ObservableObject {
                 do {
                     payload = try input.load()
                 } catch {
-                    self.error = "\(name): \(error.localizedDescription)"
+                    reportAttachmentError("\(name): \(error.localizedDescription)", in: target)
                     guard replacement == nil, input.keepsUnavailableFile(after: error) else { continue }
                     payload = nil
                 }
@@ -733,8 +783,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func pasteAttachments(_ providers: [NSItemProvider], to target: ComposerAttachmentTarget) {
-        guard canEditAttachments, conversation?.id == target.threadID,
-              attachmentTarget(for: target.threadID) == target, !providers.isEmpty else { return }
+        guard canReceiveAttachments(in: target), !providers.isEmpty else { return }
         pendingAttachmentImports[target, default: 0] += 1
         let inputs = Array(providers.prefix(ComposerAttachment.maxCount + 1))
         Task {
@@ -751,12 +800,18 @@ final class WorkspaceModel: ObservableObject {
                 }
                 if case .success(let item) = loaded { items.append(item) }
             }
+            if case .sideChat = target.destination, !canReceiveAttachments(in: target) { return }
             let attached = !items.isEmpty && attach(items, to: target)
-            guard conversation?.id == target.threadID, error == nil else { return }
+            switch target.destination {
+            case .thread:
+                guard conversation?.id == target.threadID, error == nil else { return }
+            case .sideChat(let scope):
+                guard activeSideChatSession(scope)?.error == nil else { return }
+            }
             if items.count < inputs.count {
-                error = String(localized: "Some pasted files or images could not be read.")
+                reportAttachmentError(String(localized: "Some pasted files or images could not be read."), in: target)
             } else if !attached && !items.isEmpty {
-                error = String(localized: "The attachment target is no longer editable.")
+                reportAttachmentError(String(localized: "The attachment target is no longer editable."), in: target)
             }
         }
     }
@@ -777,6 +832,23 @@ final class WorkspaceModel: ObservableObject {
 
     private func editAttachments(in target: ComposerAttachmentTarget,
                                  _ edit: (inout [ComposerAttachment], ModelSettings) throws -> Void) -> Bool {
+        if case .sideChat(let scope) = target.destination {
+            guard canReceiveAttachments(in: target), let child = sideChat(scope),
+                  let session = activeSideChatSession(scope) else { return false }
+            let original = child.attachments ?? []
+            var attachments = original
+            if session.phase != .closed { session.error = nil }
+            do { try edit(&attachments, child.model) }
+            catch { session.error = error.localizedDescription }
+            guard attachments != original else { return false }
+            do {
+                try saveSideChat(scope) { $0.attachments = attachments.isEmpty ? nil : attachments }
+                return true
+            } catch {
+                session.error = error.localizedDescription
+                return false
+            }
+        }
         guard let p = workspace.projects.firstIndex(where: {
             $0.detached != true && $0.conversations.contains { $0.id == target.threadID }
         }), let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == target.threadID }) else { return false }
@@ -7582,6 +7654,75 @@ extension WorkspaceModel {
         sideChatSessions[scope]
     }
 
+    private func activeSideChatSession(_ scope: SideChatScope) -> SideChatSession? {
+        guard rewindRequest == nil, project?.id == scope.projectID,
+              conversation?.id == scope.parentID, conversation?.archived == false,
+              let session = sideChatSessions[scope], !session.releaseWhenIdle, !session.discardWhenIdle else { return nil }
+        return session
+    }
+
+    func sideChatAttachmentTarget(_ scope: SideChatScope) -> ComposerAttachmentTarget? {
+        guard let session = activeSideChatSession(scope), sideChat(scope) != nil else { return nil }
+        return .init(sideChat: scope, draftGeneration: session.draftGeneration)
+    }
+
+    func canChooseSideChatModel(_ scope: SideChatScope) -> Bool {
+        guard let session = activeSideChatSession(scope), let child = sideChat(scope), child.submissionID == nil else {
+            return false
+        }
+        return session.phase == .ready || session.phase == .closed
+    }
+
+    func sideChatModelProviders(_ scope: SideChatScope) -> [ComposerModelProvider] {
+        guard let project, project.id == scope.projectID, let parent = conversation, parent.id == scope.parentID,
+              let child = sideChat(scope) else { return [] }
+        return modelPickerProviders(modelPickerOptions(current: child.model, inherited: modelSettings(for: parent, in: project)))
+    }
+
+    @discardableResult
+    func chooseSideChatModel(_ option: ComposerModelOption, in scope: SideChatScope) -> Bool {
+        guard canChooseSideChatModel(scope), option.unavailableReason == nil, let child = sideChat(scope),
+              let session = activeSideChatSession(scope) else { return false }
+        if child.model.identity == option.id { return true }
+        guard hasCredential(for: option.settings) else {
+            session.error = option.settings.provider.missingCredentialMessage
+            return false
+        }
+        return selectSideChatModel(option.settings, in: session)
+    }
+
+    @discardableResult
+    func chooseSideChatThinkingLevel(_ level: ModelSettings.ThinkingLevel, in scope: SideChatScope) -> Bool {
+        guard canChooseSideChatModel(scope), let child = sideChat(scope), let session = activeSideChatSession(scope),
+              var settings = try? child.model.validated(), settings.provider != .local else { return false }
+        let effort = effort(for: settings)
+        guard effort.levels.contains(level) else { return false }
+        if effort.selected == level { return true }
+        settings.thinkingLevel = level
+        return selectSideChatModel(settings, in: session)
+    }
+
+    @discardableResult
+    func chooseSideChatModelOption(_ id: String, _ value: ModelOptionValue, in scope: SideChatScope) -> Bool {
+        guard canChooseSideChatModel(scope), let child = sideChat(scope), let session = activeSideChatSession(scope),
+              let settings = try? child.model.validated(),
+              let next = choosingModelOption(id, value, in: settings) else { return false }
+        return selectSideChatModel(next, in: session)
+    }
+
+    private func selectSideChatModel(_ settings: ModelSettings, in session: SideChatSession) -> Bool {
+        do {
+            let validated = try settings.validated()
+            try saveSideChat(session.scope) { $0.model = validated }
+            session.disconnect()
+            connectSideChat(session)
+            return true
+        } catch {
+            session.error = error.localizedDescription
+            return false
+        }
+    }
+
     func startSideChat(in parentID: UUID, question: String? = nil) {
         guard canStartSideChat, let project, let parent = conversation, parent.id == parentID, let store else { return }
         do {
@@ -7711,9 +7852,8 @@ extension WorkspaceModel {
     }
 
     func editSideChat(_ text: String, in scope: SideChatScope) {
-        guard project?.id == scope.projectID, conversation?.id == scope.parentID,
-              conversation?.archived == false, let child = sideChat(scope),
-              child.submissionID == nil, child.draft != text, let session = sideChatSessions[scope] else { return }
+        guard let session = activeSideChatSession(scope), let child = sideChat(scope),
+              child.submissionID == nil, child.draft != text else { return }
         do {
             if let key = try credentialSecret(child.model.account), !key.isEmpty, text.contains(key) {
                 throw WorkspaceError("Enter your API key in Settings › Providers.")
@@ -7729,15 +7869,13 @@ extension WorkspaceModel {
         }
     }
 
-    func removeSideChatFile(_ id: UUID, in scope: SideChatScope) {
-        guard project?.id == scope.projectID, conversation?.id == scope.parentID,
-              conversation?.archived == false, let child = sideChat(scope),
-              child.submissionID == nil, let session = sideChatSessions[scope] else { return }
-        do {
-            try saveSideChat(scope) { child in child.attachments?.removeAll { $0.id == id } }
-        } catch {
-            session.error = error.localizedDescription
-        }
+    func canSendSideChat(_ scope: SideChatScope) -> Bool {
+        guard let child = sideChat(scope), child.submissionID == nil, let session = activeSideChatSession(scope),
+              session.phase == .ready, session.process != nil else { return false }
+        let target = ComposerAttachmentTarget(sideChat: scope, draftGeneration: session.draftGeneration)
+        let attachments = child.attachments ?? []
+        return (!child.prompt.isEmpty || !attachments.isEmpty) && pendingAttachmentImports[target] == nil &&
+            attachmentSendError(for: attachments, supportsImages: session.supportsImages) == nil
     }
 
     func sendSideChat(_ scope: SideChatScope) {
@@ -7745,8 +7883,17 @@ extension WorkspaceModel {
               let parent = conversation, parent.id == scope.parentID, !parent.archived,
               let child = sideChat(scope), child.submissionID == nil, let session = sideChatSessions[scope], session.phase == .ready,
               let worker = session.process else { return }
+        let target = ComposerAttachmentTarget(sideChat: scope, draftGeneration: session.draftGeneration)
         let attachments = child.attachments ?? []
         guard !child.prompt.isEmpty || !attachments.isEmpty else { return }
+        if pendingAttachmentImports[target] != nil {
+            session.error = String(localized: "Wait for attachments to finish pasting, then try again.")
+            return
+        }
+        if let reason = attachmentSendError(for: attachments, supportsImages: session.supportsImages) {
+            session.error = reason
+            return
+        }
         if session.toolPermission != sideChatPermission(in: project, parent: parent, provider: child.model.provider) {
             session.disconnect()
             session.sendWhenReady = true
@@ -7767,13 +7914,7 @@ extension WorkspaceModel {
                 throw WorkspaceError("Enter your API key in Settings › Providers.")
             }
             for attachment in attachments {
-                guard let payload = attachment.payload else {
-                    throw WorkspaceError("Remove unavailable attachments before sending.")
-                }
-                guard !payload.isImage || session.supportsImages else {
-                    throw WorkspaceError("This model does not support image input.")
-                }
-                try Self.validateAttachment(payload, key: key, alongside: [])
+                try Self.validateAttachment(attachment.payload, key: key, alongside: [])
                 if let key, !key.isEmpty, attachment.name.contains(key) {
                     throw WorkspaceError("Remove the attachment that contains your API key.")
                 }
@@ -8001,6 +8142,7 @@ extension WorkspaceModel {
         updated.projects[project].conversations[thread].sideChats?[index] = saved
         do {
             try persist(updated)
+            if recorded != nil { session.draftGeneration = UUID() }
             session.emptySlash = nil
         } catch {
             session.error = error.localizedDescription
