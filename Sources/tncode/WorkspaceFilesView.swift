@@ -797,21 +797,6 @@ private struct FileSurfaceNotice<Trailing: View>: View {
     }
 }
 
-/// Proposes at most `maximum` points so a one-line label truncates (`max-w-40 truncate`).
-private struct CappedWidth: Layout {
-    let maximum: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let subview = subviews.first else { return .zero }
-        let width = min(subview.sizeThatFits(.unspecified).width, maximum, proposal.width ?? .infinity)
-        return subview.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
-    }
-}
-
 private struct FileCrumbActions {
     let copyPath: () -> Void
     let mention: FileMentionMenuItems
