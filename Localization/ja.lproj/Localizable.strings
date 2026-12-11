@@ -313,6 +313,7 @@
 "Model picker is disabled" = "モデルの選択は無効になっています";
 "Effort" = "Effort";
 "No effort levels" = "No effort levels";
+"Codex can work for hours on one request and may use more tokens." = "Codex が1件の依頼に数時間取り組むことがあり、トークンの消費量が増える場合があります。";
 "Speed" = "Speed";
 "Standard" = "標準";
 "Fast" = "高速";

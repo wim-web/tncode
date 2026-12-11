@@ -466,6 +466,9 @@ struct ComposerModelPicker: View {
                         ForEach(effort.levels) { level in
                             columnRow(level.label, selected: effort.selected == level, isDefault: effort.defaultLevel == level,
                                       identifier: "composer-model-effort-\(level.rawValue)") { chooseLevel(level) }
+                            .help(level == .persistent
+                                  ? Text("Codex can work for hours on one request and may use more tokens.")
+                                  : Text(verbatim: ""))
                         }
                     } else if let thinking = options.thinking {
                         // A model whose effort is Thinking on or off, as T3 Code lists it.

@@ -240,6 +240,36 @@ final class AgentProviderTests: XCTestCase {
         XCTAssertNotNil(model.agentUnavailableReason(.claude))
     }
 
+    func testCodexOffersAndSendsPersistentWhenTheModelListsIt() throws {
+        let fixture = try AgentFixture(model: #"{"provider":"codex","model":"gpt-6.3-astra"}"#, providers: "{}")
+        defer { fixture.cleanUp() }
+        let model = fixture.open()
+        defer { model.shutdown() }
+        model.checkAgents()
+        fixture.worker.emit(.agentStatus(AgentStatus(
+            provider: .codex, installed: true, auth: .authenticated,
+            models: [.init(id: "gpt-6.3-astra", name: "GPT-6.3 Astra", efforts: ["high", "ultra", "persistent"],
+                           defaultEffort: "high"),
+                     .init(id: "gpt-6.2-sol", name: "GPT-6.2 Sol", efforts: ["high", "ultra"], defaultEffort: "high")])))
+        fixture.worker.emit(.statusDone)
+
+        XCTAssertEqual(model.effort(for: model.effectiveModel).levels.map(\.label), ["High", "Ultra", "Persistent"])
+        XCTAssertEqual(model.effort(for: model.effectiveModel).selected, .high)
+        let stale = ModelSettings(provider: .codex, model: "gpt-6.2-sol", thinkingLevel: .persistent)
+        XCTAssertEqual(model.effort(for: stale).levels, [.high, .ultra])
+        XCTAssertEqual(model.effort(for: stale).selected, .high)
+        XCTAssertEqual(ModelSettings.ThinkingLevel.max.clamped(to: [.high, .persistent]), .high)
+        model.connect()
+        fixture.worker.emit(.ready([]))
+        let scope = try XCTUnwrap(model.draftProjectScope)
+        XCTAssertTrue(model.chooseComposerThinkingLevel(.persistent, in: scope))
+        XCTAssertEqual(model.conversation?.modelSelection?.thinkingLevel, .persistent)
+        XCTAssertEqual(model.effort(for: model.effectiveModel).selected, .persistent)
+        let reopened = try XCTUnwrap(fixture.worker.commands.compactMap { $0 as? OpenConversation }.last)
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reopened.config)) as? [String: Any]
+        XCTAssertEqual(sent?["thinkingLevel"] as? String, "persistent")
+    }
+
     func testSavedAutomaticReviewOpensOpenCodeAsSupervised() throws {
         let fixture = try AgentFixture(model: #"{"provider":"opencode","model":"opencode/big-pickle"}"#,
                                        providers: #"{"opencode":{"enabled":true}}"#)

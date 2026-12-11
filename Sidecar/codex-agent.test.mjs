@@ -603,7 +603,7 @@ test("status reports the version, account and models without starting a turn", a
     authLabel: "ChatGPT Pro 200 Subscription",
     supportsLimits: true,
     models: [
-      { id: "gpt-test", name: "GPT-Test-Codex", efforts: ["off", "low", "medium", "high", "xhigh", "max", "ultra"],
+      { id: "gpt-test", name: "GPT-Test-Codex", efforts: ["off", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
         defaultEffort: "medium", isDefault: true, options: [
           { id: "serviceTier", label: "Service Tier", type: "select", currentValue: "default", options: [
             { id: "default", label: "Standard" },
@@ -727,6 +727,29 @@ test("the chosen speed and cyber access program go with every turn when the mode
     [undefined, undefined, "ultra"], [undefined, undefined, "ultra"],
     [undefined, undefined, "ultra"], [undefined, undefined, "ultra"],
   ]);
+});
+
+test("Persistent is sent for a model that advertises it in normal and Plan turns", async (t) => {
+  const f = fixture(t);
+  for (const [model, interactionMode] of [
+    ["gpt-test", undefined], ["gpt-test", "plan"], ["text-only", "plan"],
+  ]) {
+    const { agent } = await session(t, f, { model, interactionMode, effort: "persistent" });
+    await agent.turn({ text: "ping" });
+    await agent.close();
+  }
+  assert.deepEqual(f.requests("turn/start").map(({ params }) => [params.effort, params.collaborationMode]), [
+    ["persistent", undefined],
+    ["persistent", { mode: "plan", settings: { model: "gpt-test", reasoning_effort: "persistent" } }],
+    [undefined, { mode: "plan", settings: { model: "text-only" } }],
+  ]);
+});
+
+test("Persistent is omitted when the Codex model catalog is unavailable", async (t) => {
+  const f = fixture(t, { CODEX_FIXTURE_MODELS: "fail" });
+  const { agent } = await session(t, f, { effort: "persistent" });
+  await agent.turn({ text: "ping" });
+  assert.equal(f.requests("turn/start")[0].params.effort, undefined);
 });
 
 test("status says how to sign in when Codex needs an OpenAI login", async (t) => {

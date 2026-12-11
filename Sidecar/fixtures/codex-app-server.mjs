@@ -31,7 +31,7 @@ const models = [
   {
     id: "gpt-test", model: "gpt-test", displayName: "gpt-test-codex", hidden: false, isDefault: true,
     defaultReasoningEffort: "medium", inputModalities: ["text", "image"],
-    supportedReasoningEfforts: ["none", "low", "medium", "high", "xhigh", "max", "ultra"]
+    supportedReasoningEfforts: ["none", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
       .map((reasoningEffort) => ({ reasoningEffort, description: reasoningEffort })),
     additionalSpeedTiers: ["fast", "ultrafast"], defaultServiceTier: null,
     serviceTiers: [

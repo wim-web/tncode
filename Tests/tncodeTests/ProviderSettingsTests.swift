@@ -165,10 +165,9 @@ final class ProviderSettingsTests: XCTestCase {
     }
 
     func testEffortListsTheLevelsPiReportsForTheModel() throws {
-        // The catalog as the sidecar sends it. A level Pi adds later is left out until tncode knows it.
         let catalog = try JSONDecoder().decode(PiEvent.self, from: Data(#"""
             {"type":"modelCatalog","models":{"anthropic":{"claude-sonnet-4-6":"Claude Sonnet 4.6"}},
-             "thinkingLevels":{"anthropic":{"claude-sonnet-4-6":["minimal","low","medium","high","ultra"]}}}
+             "thinkingLevels":{"anthropic":{"claude-sonnet-4-6":["minimal","low","medium","high","ultra","persistent"]}}}
             """#.utf8))
         let root = FileManager.default.temporaryDirectory.appending(path: "provider-settings-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -189,7 +188,8 @@ final class ProviderSettingsTests: XCTestCase {
         XCTAssertNil(model.startupFailure)
         // Every level until Pi reports the model's own, at Pi's default.
         XCTAssertEqual(model.effort(for: sonnet),
-                       ModelEffort(levels: ModelSettings.ThinkingLevel.piLevels, selected: .medium, defaultLevel: .medium))
+                       ModelEffort(levels: [.off, .minimal, .low, .medium, .high, .xhigh, .max],
+                                   selected: .medium, defaultLevel: .medium))
         model.connect()
 
         XCTAssertEqual(model.effort(for: sonnet),
@@ -200,6 +200,9 @@ final class ProviderSettingsTests: XCTestCase {
         XCTAssertEqual(model.effort(for: chosen).selected, .minimal)
         chosen.thinkingLevel = .max
         XCTAssertEqual(model.effort(for: chosen).selected, .high)
+        chosen.thinkingLevel = .persistent
+        XCTAssertEqual(model.effort(for: chosen).selected, .medium)
+        XCTAssertNil(try chosen.validated().thinkingLevel)
         XCTAssertEqual(model.effort(for: sonnet, defaultLevel: .commitMessageDefault).selected, .low)
         XCTAssertFalse(model.effort(for: ModelSettings(provider: .local, model: "llama")).isChoosable)
         // Off is a choice of its own now, no longer the same as choosing nothing.
