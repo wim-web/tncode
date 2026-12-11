@@ -164,7 +164,9 @@ final class TranscriptTableTextTests: XCTestCase {
         scroll.documentView = host
         host.layoutSubtreeIfNeeded()
         let run = try XCTUnwrap(textRuns(in: host).first)
-        XCTAssertTrue(run.enclosingScrollView !== scroll)
+        let lane = try XCTUnwrap(run.enclosingScrollView)
+        XCTAssertEqual(lane.frame.width, 300)
+        XCTAssertGreaterThan(run.frame.width, lane.frame.width)
 
         let vertical = try wheel(vertical: -20, horizontal: 2)
         run.scrollWheel(with: vertical)
@@ -182,6 +184,22 @@ final class TranscriptTableTextTests: XCTestCase {
         ]
         for event in sideways { run.scrollWheel(with: event) }
         XCTAssertEqual(scroll.events, [vertical] + gesture)
+    }
+
+    func testHorizontalScrollAreaStopsAtTheTableEdge() throws {
+        _ = NSApplication.shared
+        for cell in ["1", "![図](https://example.org/a.png)"] {
+            let text = "| A | B |\n| --- | --- |\n| \(cell) | 2 |"
+            let host = self.host(ChatMarkdownView(text: text), width: 500)
+            let runs = textRuns(in: host)
+            let lane = try XCTUnwrap(runs.first?.enclosingScrollView)
+            let viewport = lane.convert(lane.bounds, to: host)
+            let rightEdge = try XCTUnwrap(runs.map { $0.convert($0.bounds, to: host).maxX }.max())
+            XCTAssertGreaterThanOrEqual(viewport.maxX, rightEdge)
+            let beside = NSPoint(x: rightEdge + 10, y: viewport.midY)
+            XCTAssertLessThan(beside.x, host.bounds.maxX)
+            XCTAssertNil(lane.hitTest(host.convert(beside, to: lane.superview)), cell)
+        }
     }
 
     func testVerticalWheelOverAGridTableCellForwardsToTheTranscript() throws {

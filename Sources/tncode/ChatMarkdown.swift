@@ -546,11 +546,13 @@ private struct ChatMarkdownTable: View {
     let emphasis: Double
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            if TranscriptTable.merges(header: header, rows: rows) {
-                TranscriptTableText(header: header, rows: rows, emphasis: emphasis)
-            } else {
-                ChatMarkdownTableGrid(header: header, rows: rows, palette: palette, emphasis: emphasis)
+        CappedWidth {
+            ScrollView(.horizontal, showsIndicators: false) {
+                if TranscriptTable.merges(header: header, rows: rows) {
+                    TranscriptTableText(header: header, rows: rows, emphasis: emphasis)
+                } else {
+                    ChatMarkdownTableGrid(header: header, rows: rows, palette: palette, emphasis: emphasis)
+                }
             }
         }
     }
