@@ -4,3 +4,5 @@ __pycache__/
 /.build/
 /dist/
 /Sidecar/node_modules/
+/Remote/node_modules/
+/Remote/dist/

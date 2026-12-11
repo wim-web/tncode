@@ -158,6 +158,38 @@ Choose **New GitHub issue** or **New GitHub pull request** to start a thread whe
 
 Ask a thread to delegate to a configured agent, for example “Have Claude implement this change in a separate worktree and Codex review the resulting commit.” Expand the subagent card to see which model is working, open the child thread, or stop it. Children can share a checkout or start from the parent checkout’s committed revision in their own worktree. A finished child returns its result to the parent thread. For execution on another machine, see [Delegate to a linked T3 environment](linked-delegation.md).
 
+## Use threads from your phone
+
+Remote access opens your threads in a browser on a phone or another computer in your [Tailscale](https://tailscale.com) tailnet. You can read a thread as the agent writes, start a new thread, send messages with images and text files, stop a turn and answer a tool approval. Nothing is opened to the internet.
+
+Before the first use, install Tailscale on the Mac and the phone and sign in to the same tailnet on both. Then turn on **HTTPS Certificates** on the **DNS** page of the Tailscale admin console.
+
+1. Open **Settings → Remote access** and turn on **Remote access**. tncode sets up Tailscale Serve and shows the address, for example `https://your-mac.your-tailnet.ts.net`.
+2. Select **Pair a device**. A QR code and an eight-digit pairing code appear. The code works once, for five minutes.
+3. Scan the QR code with the phone’s camera, or open the address in its browser. On an iPhone or iPad, tap **Share**, then **Add to Home Screen**, and open tncode from the Home Screen. The Home Screen app keeps its own sign-in, so pair there and not in Safari.
+4. Enter the pairing code on the phone. The thread list opens, laid out as the Mac’s sidebar is in **Settings → Appearance**: pinned threads first, then each project’s threads (or every thread as a card, without **Group sidebar by project**), then **Snoozed** and **Settled**. With **Two-line folder rows** on, a row’s second line shows the Mac’s name, running terminals and subagents, linked pull requests and issues, and the provider. Tap a project to close or open it.
+5. Tap a thread to open it. Type under the conversation and tap the arrow to send. While a turn runs, the button stops it; a message you send meanwhile waits in the thread’s queue and goes out after the turn, as a queued message does on the Mac.
+
+To attach files, tap the paperclip in the composer and choose photos or files. A message takes up to 10 files. As in the Mac’s composer, they are PNG or JPEG images and text files up to 64 KB. Tap the **×** on an attachment to take it back before you send.
+
+To start a thread, tap the pencil at the top of the list. Tap the project name to choose another project, or tap **or start without a project**. The thread starts on the Mac in the background, and the Mac keeps showing the thread it had open.
+
+Under the composer of a new thread, the left button names where the thread will run: **Current checkout** or **New worktree**, as the project’s Workspace setting says. Tap it to choose the other, or **Previous worktree** when another thread in the project used one. For a new worktree, tncode makes the worktree before the agent starts. A project without a Git repository has no choice here.
+
+The right button names the mode the thread’s tools run in and where it is set, for example **Automatic review · Project settings**. Tap it to pick another mode. The pick changes that setting on the Mac: the project’s permission for the provider, which **Provider default** hands back to the provider, or the provider’s base permission for a thread without a project. It then applies to every thread that follows the setting. A thread you already opened has the same button under its composer. A delegated thread changes only its own mode.
+
+To change the model, tap the model’s name in the composer. The picker lists what the Mac’s picker lists: your starred models, then each provider’s models, and below them the effort, the other options, the speed and Ultracode of the model in use. A pick in a thread is saved on the Mac and applies from the thread’s next message. A pick in a new thread applies when the thread starts. A star you set here shows in the Mac’s picker too. An account that still needs a sign-in says so; set it up in **Settings → Providers** on the Mac.
+
+To clear a thread from the list, swipe its row to the left and tap **Settle**, or **Snooze** to pick one of the Mac’s snooze times. A snoozed row offers **Wake**, and a settled one **Un-settle**. Press a row for a moment for its menu, which also pins and unpins the thread and dismisses a Woke mark.
+
+The filter button beside the pencil limits the list to the projects or the project group you choose. The choice is kept on the device and does not change the Mac’s sidebar. The rings at the bottom show what is left of each account’s usage limits, for the accounts the Mac’s sidebar shows; tap them for each window and its reset time.
+
+When the agent asks to run a tool, **Decline** and **Approve** appear above the composer. A question from the agent is shown, and answered on the Mac. The Mac must be awake and tncode running.
+
+**Devices** lists each paired device with the Tailscale account it paired from. A device keeps working only while it is signed in to that account. Select **Remove** to sign a device out, or tap the gear on the phone’s thread list and choose **Disconnect this device**.
+
+Turning remote access off, or quitting tncode, removes the Tailscale Serve entry. tncode uses HTTPS port 443, 8443 or 10000, whichever is free, and never replaces a Serve configuration it did not make.
+
 ## Work in a Git checkout
 
 1. In a draft, click **Current checkout** below the composer or press ⌘⇧X to open the **Workspace** menu. Choose **New worktree** to prepare a separate checkout. If another thread in this project used a worktree, choose **Previous worktree** to reuse it. To name the new branch or select another existing worktree, right-click the workspace control and choose **Thread workspace**.
