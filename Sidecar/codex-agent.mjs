@@ -26,6 +26,7 @@ const limitWindowKinds = new Map([[5 * 60, "session"], [7 * 24 * 60, "weekly"], 
 // tncode's effort names and Codex's. Codex calls "off" none; efforts tncode has no name for are left out.
 const toCodexEffort = {
   off: "none", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max", ultra: "ultra",
+  persistent: "persistent",
 };
 const fromCodexEffort = Object.fromEntries(Object.entries(toCodexEffort).map(([ours, theirs]) => [theirs, ours]));
 
@@ -645,7 +646,7 @@ export function codexBackgroundTerminals({ read, report, clock = Date.now, inter
 export async function open(options) {
   const { cwd, model, effort, modelOptions, permission, interactionMode, mcp, runtime, host } = options;
   const policy = turnPermissions(permission);
-  const codexEffort = effort === undefined ? undefined : toCodexEffort[effort];
+  let codexEffort = toCodexEffort[effort];
   // The chosen speed and cyber access program, sent with every turn once the catalog shows the model offers them.
   const chosenOptions = {};
   const fullAccess = permission === "fullAccess";
@@ -907,6 +908,10 @@ export async function open(options) {
     // Catalogues can default summaries to "none", and turn/start overrides the user's config, so pass theirs through.
     if (text(userConfig?.model_reasoning_summary)) summary = userConfig.model_reasoning_summary;
     const listed = models.find((entry) => modelID(entry) === model || entry.id === model);
+    if (codexEffort === "persistent" &&
+        !list(listed?.supportedReasoningEfforts).some((option) => option?.reasoningEffort === codexEffort)) {
+      codexEffort = undefined;
+    }
     if (Array.isArray(listed?.inputModalities) && !listed.inputModalities.includes("image")) supportsImages = false;
     const offered = codexModelOptions(listed, { config: userConfig });
     for (const id of ["serviceTier", "cyberAccessProgram"]) {

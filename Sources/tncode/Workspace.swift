@@ -170,6 +170,7 @@ struct ModelSettings: Codable, Equatable {
         case off, minimal, low, medium, high, xhigh, max
         /// Codex's level above Max.
         case ultra
+        case persistent
 
         var id: Self { self }
         var label: String {
@@ -181,6 +182,7 @@ struct ModelSettings: Codable, Equatable {
             case .high: "High"
             case .xhigh, .max: rawValue
             case .ultra: "Ultra"
+            case .persistent: "Persistent"
             }
         }
     }
@@ -221,6 +223,7 @@ struct ModelSettings: Codable, Equatable {
         var settings = self
         settings.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if provider.piProviderID == nil { settings.piLoginProfile = nil }
+        if !provider.isCodex, settings.thinkingLevel == .persistent { settings.thinkingLevel = nil }
         if provider == .copilot { settings.options?.removeValue(forKey: "allow_all") }
         // Only agents list model options.
         if !provider.isAgent || settings.options?.isEmpty == true { settings.options = nil }
@@ -251,14 +254,14 @@ extension ModelSettings.ThinkingLevel {
     static let conversationDefault: Self = .medium
     /// T3 Code's `DEFAULT_TEXT_GENERATION_REASONING_EFFORT`, for commit messages without a chosen effort.
     static let commitMessageDefault: Self = .low
-    /// Pi's `PI_THINKING_LEVELS`, listed until a model's own levels are known. Ultra is Codex's alone.
-    static let piLevels = allCases.filter { $0 != .ultra }
+    static let piLevels: [Self] = [.off, .minimal, .low, .medium, .high, .xhigh, .max]
 
-    /// Pi's `clampThinkingLevel`: the nearest level the model offers, looking up before down.
+    /// Pi's `clampThinkingLevel`, looking up before down. Persistent is outside that scale.
     func clamped(to levels: [Self]) -> Self {
         guard !levels.isEmpty, !levels.contains(self), let index = Self.allCases.firstIndex(of: self) else { return self }
-        return Self.allCases[index...].first(where: levels.contains)
-            ?? Self.allCases[..<index].last(where: levels.contains) ?? levels[0]
+        let candidates = levels.filter { $0 != .persistent }
+        return Self.allCases[index...].first(where: candidates.contains)
+            ?? Self.allCases[..<index].last(where: candidates.contains) ?? self
     }
 }
 

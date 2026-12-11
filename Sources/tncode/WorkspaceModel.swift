@@ -4207,7 +4207,9 @@ final class WorkspaceModel: ObservableObject {
         let levels = settings.provider == .local ? [.off]
             : modelThinkingLevels[settings.provider]?[settings.model] ?? ModelSettings.ThinkingLevel.piLevels
         let fallback = defaultLevel ?? agentDefaultEffort(settings) ?? .conversationDefault
-        return ModelEffort(levels: levels, selected: (settings.thinkingLevel ?? fallback).clamped(to: levels),
+        let chosen = settings.thinkingLevel ?? fallback
+        let selected = chosen == .persistent && !levels.contains(.persistent) ? fallback : chosen
+        return ModelEffort(levels: levels, selected: selected.clamped(to: levels),
                            defaultLevel: fallback.clamped(to: levels))
     }
 
