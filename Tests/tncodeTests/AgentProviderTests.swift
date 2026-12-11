@@ -444,6 +444,45 @@ final class AgentProviderTests: XCTestCase {
         _ = model.terminate()
     }
 
+    func testARateLimitedAccountWaitsWithoutStartingItsCLIForAStatusCheck() async throws {
+        let fixture = try AgentFixture(model: #"{"provider":"codex","model":"gpt-6.2-sol"}"#, providers: #"""
+        {"pi:openai-codex":{"enabled":false},"pi:anthropic":{"enabled":false},"pi:github-copilot":{"enabled":false},
+         "claude":{"enabled":false},"copilot":{"enabled":false},"opencode":{"enabled":false}}
+        """#)
+        defer { fixture.cleanUp() }
+        var clock = Date()
+        var reply = #"{"type":"limits","provider":"codex","error":"rate_limited","retryAfter":3479}"#
+        let limits = ProviderLimitsStore(loginDirectory: fixture.root.appending(path: "pi"), now: { clock }, makeAgentHelper: {
+            try ProviderLimitsTests.helper(replying: reply + "\n" + #"{"type":"done"}"#, in: fixture.root)
+        })
+        let model = fixture.open(now: { clock }, providerLimits: limits)
+        defer { _ = model.terminate() }
+        func read() async throws {
+            model.refreshProviderLimits(automatic: true)
+            let deadline = Date.now.addingTimeInterval(10)
+            while limits.refreshing, Date.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertFalse(limits.refreshing)
+        }
+        model.checkAgents()
+        let status = #"{"type":"agentStatus","provider":"codex","installed":true,"auth":"authenticated","supportsLimits":true,"models":[]}"#
+        fixture.worker.emit(try JSONDecoder().decode(PiEvent.self, from: Data(status.utf8)))
+        fixture.worker.emit(.statusDone)
+        try await read()
+        XCTAssertEqual(limits.limits[.codex]?.failure, .rateLimited)
+        XCTAssertEqual(fixture.started.count, 1)
+
+        // Starting the CLI would ask the limits endpoint again, and the account is signed in.
+        clock = clock.addingTimeInterval(ProviderLimitsStore.agentRecheckInterval)
+        reply = #"{"type":"limits","provider":"codex","error":"unavailable"}"#
+        try await read()
+        XCTAssertEqual(fixture.started.count, 1)
+        XCTAssertEqual(limits.limits[.codex]?.failure, .unavailable)
+
+        clock = clock.addingTimeInterval(ProviderLimitsStore.agentRecheckInterval)
+        try await read()
+        XCTAssertEqual(fixture.started.count, 2, "An unreadable account's CLI is checked again")
+    }
+
     func testAgentModelOptionsComeFromTheStatusCheckAndAChosenOneReopensTheThread() throws {
         let fixture = try AgentFixture(model: #"{"provider": "codex", "model": "gpt-6.2-sol"}"#, providers: "{}")
         defer { fixture.cleanUp() }
@@ -973,7 +1012,7 @@ private final class AgentFixture {
         try? FileManager.default.removeItem(at: root)
     }
 
-    func open(now: @escaping () -> Date = Date.init) -> WorkspaceModel {
+    func open(now: @escaping () -> Date = Date.init, providerLimits: ProviderLimitsStore? = nil) -> WorkspaceModel {
         WorkspaceModel(root: root, keychainService: "dev.tncode.agent.fixture", now: now,
                        piAgentDirectory: root.appending(path: "pi"),
                        credentialExists: { self.secrets[$0] != nil },
@@ -990,7 +1029,7 @@ private final class AgentFixture {
             self.worker = AgentWorker()
             self.workers.append(self.worker)
             return self.worker
-        })
+        }, providerLimits: providerLimits)
     }
 }
 

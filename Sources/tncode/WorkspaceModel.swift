@@ -4583,7 +4583,9 @@ final class WorkspaceModel: ObservableObject {
         guard agentStatusCheck == nil else { return }
         let configured = enabledAgentProbes
         let probes = onlyMissingLimits ? configured.filter {
-            !hasAgentLimits($0.provider) || providerLimits.limits[$0.provider]?.failure != nil
+            let failure = providerLimits.limits[$0.provider]?.failure
+            // A rate-limited account is signed in, and starting its CLI would ask the limits endpoint again.
+            return !hasAgentLimits($0.provider) || (failure != nil && failure != .rateLimited)
         } : configured
         lastAgentCheckAt = now()
         guard !probes.isEmpty else { return }

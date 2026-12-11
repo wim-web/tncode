@@ -6,6 +6,7 @@ export const credentials = {
   claudeExpired: { type: "oauth", access: "claude-access-expired", refresh: "claude-refresh-ok", expires: Date.now() - 60_000 },
   claudeRevoked: { type: "oauth", access: "claude-access-expired", refresh: "claude-refresh-revoked", expires: Date.now() - 60_000 },
   claudeRotated: { access: "claude-access-rotated", refresh: "claude-refresh-rotated" },
+  claudeLimited: { type: "oauth", access: "claude-access-limited", refresh: "claude-refresh-limited", expires: Date.now() + 3_600_000 },
   codex: { type: "oauth", access: "codex-access", refresh: "codex-refresh", expires: Date.now() + 3_600_000, accountId: "codex-account" },
   codexRejected: { type: "oauth", access: "codex-access-rejected", refresh: "codex-refresh", expires: Date.now() + 3_600_000, accountId: "codex-account" },
   copilot: { type: "oauth", access: "copilot-session", refresh: "github-token", expires: Date.now() - 60_000 },
@@ -35,6 +36,10 @@ function install() {
     }
     if (url.href === "https://api.anthropic.com/api/oauth/usage") {
       record("claude");
+      if (headers.get("authorization") === "Bearer " + credentials.claudeLimited.access) {
+        return Response.json({ error: { type: "rate_limit_error", message: "Rate limited. Please try again later." } },
+          { status: 429, headers: { "retry-after": "120" } });
+      }
       if (headers.get("authorization") !== "Bearer " + credentials.claudeRotated.access ||
           headers.get("anthropic-beta") !== "oauth-2025-04-20") {
         return Response.json({ error: { message: "bad auth " + headers.get("authorization") } }, { status: 401 });

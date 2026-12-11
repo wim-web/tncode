@@ -125,13 +125,16 @@ struct ProviderLimits: Equatable {
     enum Failure: String, Decodable {
         case signedOut = "signed_out"
         case signInAgain = "sign_in_again"
+        /// The provider answered 429. The helper keeps away from it until the wait it asked for has passed.
+        case rateLimited = "rate_limited"
         case unavailable
 
         func message(for provider: Provider) -> String {
-            if provider.isAgent, self != .unavailable { return provider.missingCredentialMessage }
+            if provider.isAgent, self == .signedOut || self == .signInAgain { return provider.missingCredentialMessage }
             return switch self {
             case .signedOut: String(localized: "Sign in to this account in Settings › Providers to see its limits.")
             case .signInAgain: String(localized: "The saved sign-in was rejected. Sign in again in Settings › Providers.")
+            case .rateLimited: String(localized: "The provider is limiting how often limits are read. Refresh later to try again.")
             case .unavailable: String(localized: "Couldn’t read limits. Refresh to try again.")
             }
         }
@@ -143,8 +146,19 @@ struct ProviderLimits: Equatable {
     var failure: Failure?
     var checkedAt: Date
     var displayName: String? = nil
+    /// When a rate-limited provider is asked again.
+    var retryAt: Date? = nil
 
     var accountName: String { provider.instanceTitle(displayName: displayName) }
+
+    var failureMessage: String? {
+        guard let failure else { return nil }
+        if failure == .rateLimited, let retryAt {
+            let time = retryAt.formatted(date: .omitted, time: .shortened)
+            return String(localized: "The provider is limiting how often limits are read. They’ll be read again after \(time).")
+        }
+        return failure.message(for: provider)
+    }
 
     /// "ChatGPT · Pro". Plans come from the provider in lower case.
     var title: String {
@@ -160,10 +174,11 @@ struct ProviderLimits: Equatable {
 }
 
 enum ProviderLimitsEvent: Decodable {
-    case limits(provider: String, plan: String?, windows: [ProviderLimitWindow], failure: ProviderLimits.Failure?)
+    case limits(provider: String, plan: String?, windows: [ProviderLimitWindow], failure: ProviderLimits.Failure?,
+                retryAfter: TimeInterval?)
     case done
 
-    private enum Field: String, CodingKey { case type, provider, plan, windows, error }
+    private enum Field: String, CodingKey { case type, provider, plan, windows, error, retryAfter }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: Field.self)
@@ -173,7 +188,8 @@ enum ProviderLimitsEvent: Decodable {
             self = .limits(provider: try fields.decode(String.self, forKey: .provider),
                            plan: try? fields.decodeIfPresent(String.self, forKey: .plan),
                            windows: (try? fields.decodeIfPresent([ProviderLimitWindow].self, forKey: .windows)) ?? [],
-                           failure: failure.map { ProviderLimits.Failure(rawValue: $0) ?? .unavailable })
+                           failure: failure.map { ProviderLimits.Failure(rawValue: $0) ?? .unavailable },
+                           retryAfter: (try? fields.decodeIfPresent(TimeInterval.self, forKey: .retryAfter)).flatMap { $0 })
         case "done": self = .done
         default: throw DecodingError.dataCorruptedError(forKey: .type, in: fields, debugDescription: "Unknown limits event")
         }
@@ -298,12 +314,21 @@ final class ProviderLimitsStore: ObservableObject {
             helper.onEvent = { [weak self, weak helper] event in
                 guard let self, let helper, helpers[source] === helper else { return }
                 switch event {
-                case let .limits(id, plan, windows, failure):
+                case let .limits(id, plan, windows, failure, retryAfter):
                     guard requested[source] == accounts,
                           let provider = providers.first(where: { $0.limitsSource == id }) else { return }
                     pending.remove(provider)
-                    limits[provider] = ProviderLimits(provider: provider, plan: plan, windows: windows, failure: failure,
-                                                      checkedAt: now(), displayName: accounts.displayName)
+                    let time = now()
+                    var reading = ProviderLimits(provider: provider, plan: plan, windows: windows, failure: failure,
+                                                 checkedAt: time, displayName: accounts.displayName)
+                    if failure == .rateLimited {
+                        // The last windows stand, dimmed, until the provider answers again.
+                        let last = limits[provider]
+                        reading.plan = plan ?? last?.plan
+                        if windows.isEmpty { reading.windows = last?.windows ?? [] }
+                        reading.retryAt = retryAfter.map { time.addingTimeInterval($0) }
+                    }
+                    limits[provider] = reading
                 case .done:
                     finish(accounts, from: source, missing: pending)
                 }

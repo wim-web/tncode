@@ -8,10 +8,12 @@ import { stripVTControlCharacters } from "node:util";
 import { query as sdkQuery, resolveSettings as sdkResolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import { AgentError, claudeEnvironment, findAgent, launchArguments, programVersion } from "./agent-exec.mjs";
 import { withChatInstructions } from "./chat-instructions.mjs";
+import { readClaudeCredential } from "./claude-credentials.mjs";
 import { claudeCatalogContextWindow, claudeModelID, compileClaudeSelection, modelList } from "./claude-models.mjs";
 import { discoverClaudeSkills, planClaudeSkillDispatch, userInvocableSkills } from "./claude-skills.mjs";
 import { tokenCount } from "./context-usage.mjs";
 import { claudeWindows } from "./limit-windows.mjs";
+import { getJSON, LimitsError, limitsFailure } from "./limits-request.mjs";
 import { createClaudeSubagents } from "./provider-subagents.mjs";
 
 export { modelList };
@@ -36,7 +38,7 @@ const interruptTimeout = 10_000;
 const closeTimeout = 5_000;
 const statusBudget = 28_000;
 const probeTimeout = 25_000;
-// request_secret waits up to an hour for the user; Claude's own MCP tool timeout is 60 s.
+const claudeUsageEndpoint = "https://api.anthropic.com/api/oauth/usage";// request_secret waits up to an hour for the user; Claude's own MCP tool timeout is 60 s.
 const mcpToolTimeout = 65 * 60_000;
 // T3 Code's CLAUDE_AUTO_COMPACT_RESERVE_TOKENS: Claude Code compacts this far short of its auto-compact window.
 const autoCompactReserve = 33_000;
@@ -1115,44 +1117,82 @@ export async function status({ runtime = {}, cwd } = {}, overrides = {}) {
   };
 }
 
-/** Reads the configured Claude Code account's /usage windows without submitting a turn. */
+/**
+ * Reads the configured Claude Code account's windows from the endpoint Claude Code's /usage reads, with the sign-in
+ * Claude Code saved. Asking the endpoint here keeps its answer: a 429's Retry-After holds every later read back (see
+ * limits-request.mjs), where Claude Code would forget it with the process. The app reads only accounts whose status
+ * supports limits, so API key and cloud provider accounts never get here. Claude Code starts only when the sign-in is
+ * missing or the endpoint rejects it, to renew it.
+ */
 export async function readLimits({ runtime = {}, cwd } = {}, overrides = {}) {
+  const readCredential = overrides.readCredential ?? readClaudeCredential;
   try {
     const program = locate(runtime, cwd, overrides);
     const env = claudeEnvironment(runtime, program.folders);
-    return await probe({ query: overrides.query ?? sdkQuery }, { path: program.path, runtime, env, cwd }, probeTimeout,
-      async (query, { init, customEndpoint }) => {
-        const account = init.account ?? {};
-        if (!customEndpoint && authStatus(account) === "unauthenticated") return { error: "signed_out" };
-        if (!supportsLimits(account, customEndpoint)) return { error: "unavailable" };
-        const usage = await query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
-        if (!usage?.rate_limits_available) return { error: "unavailable" };
-        const windows = claudeWindows(usage.rate_limits);
-        if (!windows.length) return { error: "unavailable" };
-        const plan = usage.subscription_type;
-        return { ...(typeof plan === "string" && /^[\w .+-]{1,40}$/.test(plan) && { plan }), windows };
-      });
-  } catch {
-    return { error: "unavailable" };
+    const { settingEnv } = launchSettings(runtime, env, cwd);
+    // Claude Code takes a token from its environment over the saved sign-in.
+    const token = settingEnv("CLAUDE_CODE_OAUTH_TOKEN");
+    if (!token && settingEnv("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR")) return { error: "unavailable" };
+    const signIn = async () => (token ? { access: token } : readCredential(env));
+    // Claude Code renews its saved sign-in as it starts.
+    const renew = async () => {
+      const { init } = await probe({ query: overrides.query ?? sdkQuery }, { path: program.path, runtime, env, cwd },
+        probeTimeout);
+      if (authStatus(init.account ?? {}) === "unauthenticated") throw new LimitsError("signed_out");
+      return signIn();
+    };
+    let credential = await signIn();
+    const renewed = !credential;
+    if (renewed) credential = await renew();
+    // Claude Code reads plan limits only with the profile scope; `claude setup-token` leaves it out.
+    if (!credential || (credential.scopes && !credential.scopes.includes("user:profile"))) return { error: "unavailable" };
+    const read = () => getJSON(claudeUsageEndpoint, {
+      authorization: `Bearer ${credential.access}`, "anthropic-beta": "oauth-2025-04-20",
+    }, undefined, overrides.limitsRequest);
+    let data;
+    try {
+      data = await read();
+    } catch (error) {
+      // An expired sign-in, or one another Claude Code has since renewed. A token Claude Code was handed stays as it is.
+      if (error?.code !== "sign_in_again" || renewed || token) throw error;
+      const rejected = credential.access;
+      credential = await renew();
+      if (!credential || credential.access === rejected) throw error;
+      data = await read();
+    }
+    const windows = claudeWindows(data);
+    if (!windows.length) return { error: "unavailable" };
+    const plan = credential.plan;
+    return { ...(plan && /^[\w .+-]{1,40}$/.test(plan) && { plan }), windows };
+  } catch (error) {
+    return limitsFailure(error);
   }
 }
 
-// Starts Claude Code with a prompt that never comes, reads its account or usage and closes it again.
-async function probe(sdk, { path, runtime, env, cwd }, timeout, read = (_query, info) => info) {
+/**
+ * The instance's settings as a prompt-free start reads them: account selection follows them. Thread-only flags such
+ * as --resume or --mcp-config would change the lifecycle of that query. `settingEnv` is a variable as Claude Code
+ * sees it, from the --settings env, the shell, then the local, project and user settings.
+ */
+function launchSettings(runtime, env, cwd) {
   const userHome = env.HOME || homedir();
   const directory = cwd && isDirectory(cwd) ? cwd : userHome;
   const { flags } = parseLaunchArguments(runtime.launchArgs);
-  // Account selection follows the instance's settings. Thread-only flags such as --resume or --mcp-config
-  // would change the lifecycle of this prompt-free query.
   const settings = readLaunchSettings(flags.settings, { cwd: directory, userHome });
   const settingSources = typeof flags["setting-sources"] === "string"
     ? flags["setting-sources"].split(",").map((source) => source.trim()).filter(Boolean) : ["user", "project", "local"];
   const configHome = claudeHome(env, userHome);
-  const baseURL = settings?.env?.ANTHROPIC_BASE_URL ?? env.ANTHROPIC_BASE_URL ??
-    (settingSources.includes("local") ? settingsEnv(join(directory, ".claude/settings.local.json")).ANTHROPIC_BASE_URL : undefined) ??
-    (settingSources.includes("project") ? settingsEnv(join(directory, ".claude/settings.json")).ANTHROPIC_BASE_URL : undefined) ??
-    (settingSources.includes("user") ? settingsEnv(join(configHome, "settings.json")).ANTHROPIC_BASE_URL : undefined);
-  const customEndpoint = customEndpointHost(baseURL) !== undefined;
+  const settingEnv = (name) => settings?.env?.[name] ?? env[name] ??
+    (settingSources.includes("local") ? settingsEnv(join(directory, ".claude/settings.local.json"))[name] : undefined) ??
+    (settingSources.includes("project") ? settingsEnv(join(directory, ".claude/settings.json"))[name] : undefined) ??
+    (settingSources.includes("user") ? settingsEnv(join(configHome, "settings.json"))[name] : undefined);
+  return { directory, flags, settings, settingSources, settingEnv };
+}
+
+// Starts Claude Code with a prompt that never comes, reads its account and closes it again.
+async function probe(sdk, { path, runtime, env, cwd }, timeout) {
+  const { directory, flags, settings, settingSources, settingEnv } = launchSettings(runtime, env, cwd);
+  const customEndpoint = customEndpointHost(settingEnv("ANTHROPIC_BASE_URL")) !== undefined;
   const abort = new AbortController();
   let exited = Promise.resolve();
   const q = withoutShadowedWarning(() => sdk.query({
@@ -1187,7 +1227,7 @@ async function probe(sdk, { path, runtime, env, cwd }, timeout, read = (_query, 
     },
   }));
   try {
-    return await within(q.initializationResult().then((init) => read(q, { init, customEndpoint })), timeout);
+    return await within(q.initializationResult().then((init) => ({ init, customEndpoint })), timeout);
   } finally {
     abort.abort();
     try { q.close(); } catch { /* already closed */ }
