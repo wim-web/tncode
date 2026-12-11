@@ -152,6 +152,70 @@ final class TranscriptTableTextTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(column - first.maxX, TranscriptTable.cellPadding * 2)
     }
 
+    /// A table sits in a horizontal lane that takes a vertical wheel and can scroll nowhere with it, so the
+    /// transcript behind it could not be scrolled from over the table. The run under the pointer hands a
+    /// vertical wheel to that transcript; a horizontal wheel, a Shift-held wheel and a gesture that starts
+    /// sideways stay with the lane.
+    func testVerticalWheelOverATableForwardsToTheTranscript() throws {
+        _ = NSApplication.shared
+        let scroll = WheelRecordingScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 2000))
+        let host = NSHostingView(rootView: ChatMarkdownView(text: Self.table).frame(width: 300))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 2000)
+        scroll.documentView = host
+        host.layoutSubtreeIfNeeded()
+        let run = try XCTUnwrap(textRuns(in: host).first)
+        XCTAssertTrue(run.enclosingScrollView !== scroll)
+
+        let vertical = try wheel(vertical: -20, horizontal: 2)
+        run.scrollWheel(with: vertical)
+        run.scrollWheel(with: try wheel(vertical: 2, horizontal: 14))
+        run.scrollWheel(with: try wheel(vertical: -14, flags: .maskShift))
+        let gesture = try [
+            wheel(vertical: -10, phase: .began), wheel(vertical: -2, horizontal: 3, phase: .changed),
+            wheel(phase: .ended), wheel(vertical: -1, horizontal: 2, momentum: .begin),
+            wheel(momentum: .end)
+        ]
+        for event in gesture { run.scrollWheel(with: event) }
+        let sideways = try [
+            wheel(vertical: -2, horizontal: 10, phase: .began), wheel(vertical: -20, phase: .changed),
+            wheel(phase: .ended)
+        ]
+        for event in sideways { run.scrollWheel(with: event) }
+        XCTAssertEqual(scroll.events, [vertical] + gesture)
+    }
+
+    func testVerticalWheelOverAGridTableCellForwardsToTheTranscript() throws {
+        _ = NSApplication.shared
+        let text = "| 図 | 説明 |\n| --- | --- |\n| ![図](https://example.org/a.png) | 本文 |"
+        let scroll = WheelRecordingScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 2000))
+        let host = NSHostingView(rootView: ChatMarkdownView(text: text).frame(width: 300))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 2000)
+        scroll.documentView = host
+        host.layoutSubtreeIfNeeded()
+        let run = try XCTUnwrap(textRuns(in: host).first)
+        let vertical = try wheel(vertical: -20)
+        run.scrollWheel(with: vertical)
+        XCTAssertEqual(scroll.events, [vertical])
+    }
+
+    /// Prose sits in the transcript scroll view itself, which can scroll up and down: its wheel goes there as
+    /// it always did, not to a scroll view beyond it.
+    func testVerticalWheelOverProseStaysWithItsOwnScrollView() throws {
+        _ = NSApplication.shared
+        let beyond = WheelRecordingScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 2000))
+        let scroll = WheelRecordingScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 200))
+        let host = NSHostingView(rootView: ChatMarkdownView(text: "表ではない返信の文面です。").frame(width: 300))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 2000)
+        scroll.documentView = host
+        beyond.documentView = scroll
+        host.layoutSubtreeIfNeeded()
+        let run = try XCTUnwrap(textRuns(in: host).first)
+        let vertical = try wheel(vertical: -20)
+        run.scrollWheel(with: vertical)
+        XCTAssertEqual(scroll.events, [vertical])
+        XCTAssertTrue(beyond.events.isEmpty)
+    }
+
     func testAppearanceChangesRestyleTheTable() throws {
         _ = NSApplication.shared
         func reply(_ scheme: ColorScheme) -> AnyView {
@@ -182,5 +246,23 @@ final class TranscriptTableTextTests: XCTestCase {
     private func textRuns(in view: NSView) -> [TranscriptRunView] {
         if let run = view as? TranscriptRunView { return [run] }
         return view.subviews.flatMap(textRuns)
+    }
+
+    private func wheel(vertical: Int32 = 0, horizontal: Int32 = 0, flags: CGEventFlags = [],
+                       phase: CGScrollPhase? = nil, momentum: CGMomentumScrollPhase = .none) throws -> NSEvent {
+        let cgEvent = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                            wheel1: vertical, wheel2: horizontal, wheel3: 0))
+        cgEvent.flags = flags
+        if let phase { cgEvent.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue)) }
+        cgEvent.setIntegerValueField(.scrollWheelEventMomentumPhase, value: Int64(momentum.rawValue))
+        return try XCTUnwrap(NSEvent(cgEvent: cgEvent))
+    }
+}
+
+private final class WheelRecordingScrollView: NSScrollView {
+    var events: [NSEvent] = []
+
+    override func scrollWheel(with event: NSEvent) {
+        events.append(event)
     }
 }
