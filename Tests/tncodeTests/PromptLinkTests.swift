@@ -3,6 +3,35 @@ import XCTest
 @testable import tncode
 
 final class PromptLinkTests: XCTestCase {
+    func testShareablePromptRoundTripsTextThroughTheActiveScheme() throws {
+        let text = "日本語 🧑‍💻\n\t1 + 2 = 3 & repo=bad#fragment?literal=%26"
+        let prompt = try XCTUnwrap(PromptLink.ShareablePrompt(text))
+        let url = try XCTUnwrap(prompt.url)
+
+        XCTAssertEqual(url.scheme, ThreadLink.scheme)
+        XCTAssertTrue(PromptLink.handles(url))
+        let link = try PromptLink(url: XCTUnwrap(URL(string: url.absoluteString)))
+        XCTAssertEqual(link.prompt, text)
+        XCTAssertEqual(link.destination, .new(repository: nil, modelHint: nil))
+        XCTAssertFalse(link.removedHiddenCharacters)
+    }
+
+    func testOnlyShareablePromptsWithinTheImportLimitProduceLinks() throws {
+        for text in ["", " \t\r\n", "\u{200B}\u{202E}\u{200D}", String(repeating: "🌱", count: 4_001)] {
+            XCTAssertNil(PromptLink.ShareablePrompt(text))
+        }
+        let limit = String(repeating: "🌱", count: 4_000)
+        let prompt = try XCTUnwrap(PromptLink.ShareablePrompt(limit))
+        XCTAssertEqual(try PromptLink(url: XCTUnwrap(prompt.url)).prompt, limit)
+    }
+
+    func testSharedPromptStillUsesTheImportReviewSanitization() throws {
+        let prompt = try XCTUnwrap(PromptLink.ShareablePrompt(" \u{202E}hello\r\nagain "))
+        let link = try PromptLink(url: XCTUnwrap(prompt.url))
+        XCTAssertEqual(link.prompt, "hello\nagain")
+        XCTAssertTrue(link.removedHiddenCharacters)
+    }
+
     func testParsesFormEncodedTextAndRepositoryContext() throws {
         let link = try parse("prompt=123+%2B+%25%0A%F0%9F%8C%B1&repo=https%3A%2F%2Fwww.github.com%2FOwner%2FRepo.Git%2F&provider=OpenAI&model=gpt-5-mini")
         XCTAssertEqual(link.prompt, "123 + %\n🌱")
@@ -61,7 +90,8 @@ final class PromptLinkTests: XCTestCase {
         try WorkspaceStore(root: root).save(workspace)
         let index = root.appendingPathComponent("workspace.json")
         let before = try Data(contentsOf: index)
-        let link = try XCTUnwrap(URL(string: "tncode://new/v1?prompt=Link+draft"))
+        let prompt = try XCTUnwrap(PromptLink.ShareablePrompt("Link draft"))
+        let link = try XCTUnwrap(prompt.url)
 
         let draftID: UUID
         do {

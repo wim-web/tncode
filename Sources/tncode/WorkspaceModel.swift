@@ -93,6 +93,15 @@ final class WorkspaceModel: ObservableObject {
         let child: Conversation
     }
 
+    private struct RewindOpening {
+        let scope: DraftProjectScope
+        let historyIDs: [String]
+        let composerRevision: Int
+        let attachments: [ComposerAttachment]
+        let model: ModelSettings
+        let resend: Bool
+    }
+
     struct PendingAgentQuestion {
         let request: AgentQuestionRequest
         var submitting = false
@@ -321,6 +330,10 @@ final class WorkspaceModel: ObservableObject {
     }
     @Published private var queueDelivery = QueueDelivery()
     @Published private var forkRequest: ForkRequest?
+    @Published private var rewindRequest: UUID?
+    private var rewindPreparation: CheckedContinuation<Void, Error>?
+    private var sendsRewindPreparation = false
+    private var rewindOpening: RewindOpening?
 
     var draft: String {
         get { queueEdit?.text ?? conversation?.composerText ?? "" }
@@ -505,10 +518,18 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func readSentAttachment(_ kind: ReadSentAttachment.Kind, threadID: UUID,
-                                    messageID: String, attachmentID: UUID) async -> ComposerAttachment.Payload? {
+                                    messageID: String, attachmentID: UUID,
+                                    timeout: Duration? = nil) async -> ComposerAttachment.Payload? {
         guard let process, conversation?.id == threadID, !Task.isCancelled else { return nil }
         let request = ReadSentAttachment(type: kind, requestID: UUID(), messageID: messageID, attachmentID: attachmentID)
         let revision = threadSelectionRevision
+        let timeoutTask = timeout.map { duration in
+            Task { [weak self] in
+                do { try await Task.sleep(for: duration) } catch { return }
+                self?.sentAttachmentRequests.removeValue(forKey: request.requestID)?.resume(returning: nil)
+            }
+        }
+        defer { timeoutTask?.cancel() }
         let payload: ComposerAttachment.Payload? = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 sentAttachmentRequests[request.requestID] = continuation
@@ -790,7 +811,7 @@ final class WorkspaceModel: ObservableObject {
         }
     }
     var queuePaused: Bool { queueDelivery.paused }
-    var canEditQueue: Bool { canUseQueue && phase != .connecting && forkRequest == nil }
+    var canEditQueue: Bool { canUseQueue && phase != .connecting && !hasPendingHistoryChange }
     var canStartEditingQueuedMessage: Bool { canEditQueue && queueEdit == nil && pendingAgentQuestion == nil }
     var canSteer: Bool { phase == .running && queueDelivery.mode == .steer && pendingAgentQuestion == nil }
     var canSkipCompaction: Bool { phase == .running && queueDelivery.mode == .compacting }
@@ -1131,10 +1152,11 @@ final class WorkspaceModel: ObservableObject {
         guard let project, let conversation else { return nil }
         return ThreadGitHubScope(project: project, thread: conversation)
     }
-    var operationsInProgress: Bool { phase.isRunning || gitMutationInProgress || preparingWorktree || forkRequest != nil }
+    private var hasPendingHistoryChange: Bool { forkRequest != nil || rewindRequest != nil }
+    var operationsInProgress: Bool { phase.isRunning || blocksLeavingThread }
     /// What keeps the open thread from being left. A running turn does not: it carries on in the background,
     /// as T3 Code lets you switch threads while one works.
-    var blocksLeavingThread: Bool { gitMutationInProgress || preparingWorktree || forkRequest != nil }
+    var blocksLeavingThread: Bool { gitMutationInProgress || preparingWorktree || hasPendingHistoryChange }
 
     /// The sidebar status of a thread whose turn is running, open or in the background.
     func turnStatus(of threadID: UUID, automationApproval: Bool = false) -> BackgroundTurnStatus? {
@@ -1510,6 +1532,15 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func shutdown(keepingQueue: Bool = false) {
+        shutdown(keepingQueue: keepingQueue, keepingRewind: false)
+    }
+
+    private func shutdown(keepingQueue: Bool = false, keepingRewind: Bool) {
+        if !keepingRewind {
+            rewindRequest = nil
+            rewindOpening = nil
+        }
+        completeRewindPreparation(throwing: CancellationError())
         if let thread = connectedThread?.threadID, process != nil {
             settleProviderSubagents(of: thread)
             setBackgroundTasks([], of: thread)
@@ -3337,6 +3368,238 @@ final class WorkspaceModel: ObservableObject {
         message.canFork == true && canForkResponses
     }
 
+    var sentMessageRewindBlockedByDraft: Bool {
+        !draft.isEmpty || !composerAttachments.isEmpty
+    }
+
+    var canEditSentMessages: Bool {
+        canForkResponses && hasLiveAgentSession && rewindOpening == nil && sentMessageRewindIsIdle
+    }
+
+    var editableSentMessageIDs: Set<String> {
+        guard conversation?.importedPiSessionID == nil else { return [] }
+        return Set(messages.indices.lazy.filter { self.isRewindPoint($0) }.map { self.messages[$0].id })
+    }
+
+    private var sentMessageRewindIsIdle: Bool {
+        guard phase == .ready, let thread = conversation, pendingThreadLink == nil,
+              pendingToolApproval == nil, pendingAgentQuestion == nil, !isImportingComposerAttachments,
+              !sentMessageRewindBlockedByDraft, thread.providerSubagent == nil, thread.automationRun == nil,
+              !isPendingDelegationThread(thread.id), !hasBackgroundWork(thread.id), parkedTurns[thread.id] == nil,
+              lingeringAgents[thread.id] == nil, queueDelivery.inFlight.isEmpty,
+              !gitMutationInProgress, !preparingWorktree, queueEdit == nil, agentSessionDisconnect == nil,
+              workspace.delegatedTasks?.contains(where: {
+                  $0.parentThreadID == thread.id && (!$0.status.isTerminal || $0.needsDelivery)
+              }) != true else { return false }
+        return !sideChatSessions.values.contains {
+            $0.scope.parentID == thread.id && ($0.phase == .connecting || $0.phase.isRunning)
+        }
+    }
+
+    private func isRewindPoint(_ index: Int) -> Bool {
+        let message = messages[index]
+        guard message.role == .user, message.idleCompaction == nil, message.automationTaskID == nil else { return false }
+        if index == messages.startIndex { return true }
+        let previous = messages[index - 1]
+        return previous.isReply && previous.canFork == true && previous.incompleteReply == nil
+    }
+
+    @discardableResult
+    func rewindSentMessage(_ messageID: String, in threadID: UUID, resend: Bool) async -> Bool {
+        guard canEditSentMessages, let scope = draftProjectScope, scope.threadID == threadID,
+              let worker = process, let store, let location = conversation?.workingLocation,
+              let index = messages.firstIndex(where: { $0.id == messageID }), isRewindPoint(index) else { return false }
+
+        let request = PrepareRewind(requestID: UUID(), threadID: threadID, messageID: messageID)
+        let originalMessages = messagesRevision
+        let originalComposer = composerRevision
+        let model = effectiveModel
+        let message = messages[index]
+        let retained = Array(messages.prefix(index))
+        let discardedIDs = Set(messages[index...].map { $0.id })
+        let recordedQueueIDs = Set(messages.compactMap { $0.queuedID })
+        func inputStillMatches() -> Bool {
+            !Task.isCancelled && rewindRequest == request.requestID && draftProjectScope == scope &&
+                messagesRevision == originalMessages && composerRevision == originalComposer &&
+                effectiveModel == model && conversation?.workingLocation == location && canUseQueue &&
+                sentMessageRewindIsIdle
+        }
+
+        error = nil
+        rewindRequest = request.requestID
+        defer {
+            if rewindRequest == request.requestID {
+                rewindRequest = nil
+                continueAfterFork(reopening: true)
+            }
+        }
+
+        let attachments: [ComposerAttachment]
+        do {
+            guard let restored = try await rewindAttachments(of: message, threadID: threadID, model: model,
+                                                              whileCurrent: inputStillMatches),
+                  process === worker, inputStillMatches() else { return false }
+            attachments = restored
+        } catch {
+            if inputStillMatches() { self.error = error.localizedDescription }
+            return false
+        }
+
+        var failure: Error?
+        do {
+            try await prepareRewind(request, using: worker)
+        } catch {
+            failure = error
+        }
+
+        // Stop routing events before closing stdin. An idle worker can still finish writing its session on exit.
+        if process === worker {
+            process = nil
+            worker.onEvent = nil
+            worker.onClose = nil
+        }
+        await worker.closeForRewind()
+        defer { store.discardStagedRewind(project: scope.projectID, thread: threadID, request: request.requestID) }
+        guard rewindRequest == request.requestID else { return false }
+        let canInstall = inputStillMatches()
+        shutdown(keepingRewind: true)
+
+        var opening: RewindOpening?
+        if canInstall && failure == nil {
+            do {
+                try installRewind(request, for: scope, message: message, attachments: attachments, retained: retained,
+                                  discardedIDs: discardedIDs, recordedQueueIDs: recordedQueueIDs, store: store)
+                opening = RewindOpening(scope: scope, historyIDs: retained.map { $0.id }, composerRevision: composerRevision,
+                                        attachments: attachments, model: model, resend: resend)
+            } catch {
+                failure = error
+            }
+        }
+        rewindRequest = nil
+        if draftProjectScope == scope { connect(keepingThread: true, rewind: opening) }
+        else { connect() }
+        if let failure, error == nil, !(failure is CancellationError), draftProjectScope == scope {
+            error = failure.localizedDescription
+        }
+        return opening != nil
+    }
+
+    private func rewindAttachments(of message: ChatMessage, threadID: UUID,
+                                   model: ModelSettings, whileCurrent isCurrent: () -> Bool) async throws -> [ComposerAttachment]? {
+        let sent = message.attachments ?? []
+        let key = try credentialSecret(((try? model.validated()) ?? model).account)
+        if let key, !key.isEmpty, message.text.contains(key) || sent.contains(where: { $0.name.contains(key) }) {
+            throw WorkspaceError("Enter your API key in Settings › Providers.")
+        }
+        guard sent.count <= ComposerAttachment.maxCount else {
+            throw WorkspaceError("Could not restore this message’s attachments.")
+        }
+        var restored: [ComposerAttachment] = []
+        for attachment in sent {
+            let kind: ReadSentAttachment.Kind = attachment.mimeType.hasPrefix("image/") ? .readSentImage : .readSentFile
+            let payload = await readSentAttachment(kind, threadID: threadID, messageID: message.id,
+                                                   attachmentID: attachment.id, timeout: .seconds(10))
+            guard isCurrent() else { return nil }
+            guard let payload, payload.mimeType == attachment.mimeType else {
+                throw WorkspaceError("Could not restore this message’s attachments.")
+            }
+            try Self.validateAttachment(payload, key: key, alongside: restored)
+            restored.append(.init(id: attachment.id, name: attachment.name, payload: payload))
+        }
+        return restored
+    }
+
+    private func prepareRewind(_ request: PrepareRewind, using worker: any PiConnection) async throws {
+        sendsRewindPreparation = true
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard let self, self.rewindRequest == request.requestID else { return }
+            self.completeRewindPreparation(throwing: WorkspaceError("The agent did not prepare the rewound history."))
+        }
+        defer {
+            sendsRewindPreparation = false
+            timeout.cancel()
+        }
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { continuation in
+                rewindPreparation = continuation
+                do {
+                    try worker.send(request)
+                } catch {
+                    completeRewindPreparation(throwing: error)
+                }
+            }
+        } onCancel: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.rewindRequest == request.requestID else { return }
+                self.completeRewindPreparation(throwing: CancellationError())
+            }
+        }
+    }
+
+    private func completeRewindPreparation(throwing error: Error?) {
+        let continuation = rewindPreparation
+        rewindPreparation = nil
+        if let error { continuation?.resume(throwing: error) }
+        else { continuation?.resume() }
+    }
+
+    private func installRewind(_ request: PrepareRewind, for scope: DraftProjectScope, message: ChatMessage,
+                               attachments: [ComposerAttachment], retained: [ChatMessage], discardedIDs: Set<String>,
+                               recordedQueueIDs: Set<UUID>, store: WorkspaceStore) throws {
+        guard let p = selectedProjectIndex,
+              let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == scope.threadID }) else {
+            throw CancellationError()
+        }
+        var updated = workspace
+        var thread = updated.projects[p].conversations[t]
+        thread.lastRewindID = request.requestID
+        thread.composerText = message.text.isEmpty ? nil : message.text
+        thread.composerAttachments = attachments.isEmpty ? nil : attachments
+        thread.unseenTurnEnd = nil
+        let retainedIDs = Set(retained.map { $0.id })
+        if let origin = thread.forkOrigin, !retainedIDs.contains(origin.messageID) { thread.forkOrigin = nil }
+        thread.queuedMessages?.removeAll { recordedQueueIDs.contains($0.id) }
+        thread.pullRequestWakes?.removeAll { recordedQueueIDs.contains($0.id) }
+        if case var .automatic(tracking) = thread.titleHistory {
+            tracking.recentMessageIDs.removeAll { discardedIDs.contains($0) }
+            tracking.messageCount = min(tracking.messageCount, retained.filter { $0.role == .user }.count)
+            thread.titleHistory = .automatic(tracking)
+        }
+        updated.projects[p].conversations[t] = thread
+
+        func wasDiscarded(_ point: ContextTransfer.Point) -> Bool {
+            point.threadID == scope.threadID && discardedIDs.contains(point.messageID)
+        }
+        for i in updated.projects[p].conversations.indices {
+            updated.projects[p].conversations[i].contextTransfers?.removeAll {
+                wasDiscarded($0.basePoint) || wasDiscarded($0.sourcePoint)
+            }
+        }
+
+        try store.installRewind(project: scope.projectID, thread: scope.threadID, request: request.requestID) {
+            try persist(updated, navigation: .replace)
+        }
+
+        let threadID = scope.threadID
+        let key = ThreadKey(projectID: scope.projectID, threadID: threadID)
+        threadTitleRequests.removeValue(forKey: key)?.task.cancel()
+        cancelIdleCompaction(threadID)
+        freshSessionThreads.remove(threadID)
+        keepFullHistoryThreads.remove(threadID)
+        setContextRecord(nil, for: threadID)
+        threadNotices[threadID]?.removeAll { $0.afterMessageID.map(discardedIDs.contains) == true }
+        composerDraftGenerations[threadID] = UUID()
+        fileMentionDrag = nil
+        composerRevision += 1
+        messages = retained
+        setPartial("")
+        stream.setActivity("")
+        saveTranscriptSnapshot(retained, of: key)
+        syncThreadPanel(threadID, history: retained)
+    }
+
     func forkResponse(_ messageID: String) {
         guard let message = messages.first(where: { $0.id == messageID }), canForkResponse(message),
               let project, let source = conversation, let store, let process else { return }
@@ -4537,7 +4800,7 @@ final class WorkspaceModel: ObservableObject {
     var canChooseComposerModel: Bool {
         canUseQueue && queueEdit == nil && pendingAgentQuestion == nil &&
             ([.closed, .ready, .running].contains(phase) || isReopeningForSettings) &&
-            !gitMutationInProgress && !preparingWorktree && forkRequest == nil && pendingThreadLink == nil
+            !blocksLeavingThread && pendingThreadLink == nil
     }
 
     private var inheritedModel: ModelSettings { project?.modelOverride ?? workspace.model }
@@ -5386,6 +5649,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func send() {
+        guard rewindRequest == nil else { return }
         if let question = sideChatCommand, canSend, let parentID = conversation?.id {
             startSideChat(in: parentID, question: question)
             return
@@ -5446,6 +5710,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func queueDraft(steering: Bool = false) {
+        guard rewindRequest == nil else { return }
         if armFreshSessionFromDraft() { return }
         guard canQueueDraft, !steering || canSteer else { return }
         do {
@@ -6110,7 +6375,7 @@ final class WorkspaceModel: ObservableObject {
     /// holds it only while a disconnect is under way (here also while the new process opens). tncode also waits for
     /// what uses the open process itself: a fork, a thread link, and a new worktree handing over its first message.
     var canDisconnectAgentSession: Bool {
-        hasLiveAgentSession && phase != .connecting && agentSessionDisconnect == nil && forkRequest == nil &&
+        hasLiveAgentSession && phase != .connecting && agentSessionDisconnect == nil && !hasPendingHistoryChange &&
             pendingThreadLink == nil && !preparingWorktree && worktreeTask == nil
     }
 
@@ -6198,14 +6463,16 @@ final class WorkspaceModel: ObservableObject {
     }
 
     /// `reopeningForSettings` restarts Pi for a model, effort or permission change without a loading state.
-    private func connect(keepingThread: Bool, reopeningForSettings reopening: Bool = false) {
-        guard worktreeTask == nil, forkRequest == nil else { return }
+    private func connect(keepingThread: Bool, reopeningForSettings reopening: Bool = false,
+                         rewind: RewindOpening? = nil) {
+        guard worktreeTask == nil, !hasPendingHistoryChange else { return }
         if !keepingThread {
             parkRunningTurn()
             lingerIdleAgent()
         }
         let sendsAfter = reopening && sendsAfterReopening
-        resetConnection(keepingThread: keepingThread, keepingRepository: reopening)
+        resetConnection(keepingThread: keepingThread, keepingRepository: reopening || rewind != nil)
+        rewindOpening = rewind
         guard let store, let project, let conversation, let directory = workingDirectory else { return }
         if !keepingThread {
             error = parkedErrors.removeValue(forKey: conversation.id)
@@ -6261,6 +6528,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func openCommand(project: Project, thread: Conversation, store: WorkspaceStore) throws -> OpenConversation {
+        try store.recoverRewind()
         let imported = thread.importedPiSessionID != nil
         let config = imported ? nil : try modelSettings(for: thread, in: project).validated()
         let permission = resolvedPermission(in: project, thread: thread, provider: config?.provider)
@@ -6349,7 +6617,12 @@ final class WorkspaceModel: ObservableObject {
         }
         worker.onClose = { [weak self, weak worker] in
             guard let self, let worker, self.process === worker else { return }
-            self.connectionFailed(self.error ?? String(localized: "The agent disconnected. Reconnect to this conversation."))
+            let message = self.error ?? String(localized: "The agent disconnected. Reconnect to this conversation.")
+            if self.sendsRewindPreparation {
+                self.completeRewindPreparation(throwing: WorkspaceError(message))
+            } else {
+                self.connectionFailed(message)
+            }
         }
     }
 
@@ -6509,7 +6782,7 @@ final class WorkspaceModel: ObservableObject {
         // Turn events need a turn, and the agent has none until something takes it over.
         case .ready, .partial, .activity, .toolApproval, .toolApprovalEnded, .agentQuestion, .agentQuestionEnded,
              .agentQuestionRejected, .inputMode, .queueRejected, .finished, .sentAttachment, .compactionSkipped, .forked,
-             .commitMessage, .reviewGuide, .pullRequestContent, .threadTitle, .extensionStatus, .agentStatus, .statusDone:
+             .rewindPrepared, .commitMessage, .reviewGuide, .pullRequestContent, .threadTitle, .extensionStatus, .agentStatus, .statusDone:
             break
         }
         if lingeringAgents[id] === agent, !hasBackgroundWork(id) { closeLingeringAgent(id) }
@@ -6745,7 +7018,7 @@ final class WorkspaceModel: ObservableObject {
             endParkedTurn(id, error: error)
         case .resumeCompactionDismissed:
             dismissResumeCompaction(for: turn.model?.provider)
-        case .sentAttachment, .forked, .commitMessage, .reviewGuide, .pullRequestContent, .threadTitle,
+        case .sentAttachment, .forked, .rewindPrepared, .commitMessage, .reviewGuide, .pullRequestContent, .threadTitle,
              .extensionStatus, .agentStatus, .statusDone:
             break
         }
@@ -7010,6 +7283,11 @@ final class WorkspaceModel: ObservableObject {
             applyPiCatalog(catalog, levels)
         case let .ready(history, supportsImages, commands):
             guard phase == .connecting else { return }
+            let rewind = rewindOpening
+            if let rewind, history.map(\.id) != rewind.historyIDs {
+                connectionFailed(String(localized: "The reopened conversation does not match the rewound history."))
+                return
+            }
             if let thread = connectedThread { delegationBackgroundStarts.remove(thread.threadID) }
             reconcileDelegationDelivery(history, thread: connectedThread)
             if let directory = workingDirectory { piCommandsByDirectory[directory] = commands }
@@ -7041,7 +7319,16 @@ final class WorkspaceModel: ObservableObject {
             if connectedModel != (try? effectiveModel.validated()) || canRefreshIdlePermission {
                 // The settings changed again while Pi was opening.
                 sendsAfterReopening = sendsAfter
-                connect(keepingThread: true, reopeningForSettings: true)
+                connect(keepingThread: true, reopeningForSettings: true, rewind: rewind)
+                return
+            }
+            if let rewind {
+                rewindOpening = nil
+                if rewind.resend, draftProjectScope == rewind.scope,
+                   composerRevision == rewind.composerRevision, composerAttachments == rewind.attachments,
+                   effectiveModel == rewind.model {
+                    send()
+                }
                 return
             }
             if !confirmWorktreePrompt(in: history), preparingWorktree {
@@ -7054,6 +7341,8 @@ final class WorkspaceModel: ObservableObject {
             drainDelegationDelivery(connectedThread)
             drainPullRequestWakes(connectedThread)
         case let .history(history):
+            // The reopening worker confirms that it can load the installed prefix with its ready event.
+            guard rewindOpening == nil else { return }
             reconcileDelegationDelivery(history, thread: connectedThread)
             messages = history
             setPartial("")
@@ -7150,6 +7439,9 @@ final class WorkspaceModel: ObservableObject {
             break
         case let .forked(threadID, error):
             finishFork(threadID, failure: error)
+        case let .rewindPrepared(requestID, failure):
+            guard rewindRequest == requestID else { return }
+            completeRewindPreparation(throwing: failure.map { WorkspaceError($0) })
         case let .finished(turnID, history, reportedError, handled):
             guard activeTurnID == turnID else { return }
             // The turn a Disconnect agent session ended: interrupted, or failed as T3 Code fails it.
@@ -7227,7 +7519,11 @@ final class WorkspaceModel: ObservableObject {
                 if error == nil { drainPullRequestWakes(connectedThread) }
             }
         case let .fatal(error):
-            connectionFailed(error)
+            if sendsRewindPreparation {
+                completeRewindPreparation(throwing: WorkspaceError(error))
+            } else {
+                connectionFailed(error)
+            }
         }
     }
 }
@@ -7236,7 +7532,8 @@ extension WorkspaceModel {
     var sideChatCommand: String? { SideChat.command(in: draft) }
 
     var canStartSideChat: Bool {
-        guard !gitMutationInProgress, !preparingWorktree, let parent = conversation, !parent.archived,
+        guard !gitMutationInProgress, !preparingWorktree, rewindRequest == nil,
+              let parent = conversation, !parent.archived,
               parent.importedPiSessionID == nil,
               // A provider's own subagent has no agent history of its own to start one from.
               parent.providerSubagent?.nativeID == nil,
@@ -7313,7 +7610,8 @@ extension WorkspaceModel {
     }
 
     func loadSideChat(_ scope: SideChatScope) {
-        guard project?.id == scope.projectID, conversation?.id == scope.parentID, sideChat(scope) != nil else { return }
+        guard rewindRequest == nil, project?.id == scope.projectID,
+              conversation?.id == scope.parentID, sideChat(scope) != nil else { return }
         let session = sideChatSessions[scope] ?? SideChatSession(scope: scope)
         let isNew = sideChatSessions[scope] == nil
         sideChatSessions[scope] = session
@@ -7336,7 +7634,8 @@ extension WorkspaceModel {
 
     private func connectSideChat(_ session: SideChatSession) {
         let scope = session.scope
-        guard let project, project.id == scope.projectID, let parent = conversation, parent.id == scope.parentID,
+        guard rewindRequest == nil, let project, project.id == scope.projectID,
+              let parent = conversation, parent.id == scope.parentID,
               let child = sideChat(scope), let store else { return }
         do {
             let directory = try store.sideChatHistory(scope)
@@ -7412,9 +7711,9 @@ extension WorkspaceModel {
     }
 
     func sendSideChat(_ scope: SideChatScope) {
-        guard let project, project.id == scope.projectID, let parent = conversation, parent.id == scope.parentID,
-              !parent.archived, let child = sideChat(scope),
-              child.submissionID == nil, let session = sideChatSessions[scope], session.phase == .ready,
+        guard rewindRequest == nil, let project, project.id == scope.projectID,
+              let parent = conversation, parent.id == scope.parentID, !parent.archived,
+              let child = sideChat(scope), child.submissionID == nil, let session = sideChatSessions[scope], session.phase == .ready,
               let worker = session.process else { return }
         let attachments = child.attachments ?? []
         guard !child.prompt.isEmpty || !attachments.isEmpty else { return }

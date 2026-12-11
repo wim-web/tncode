@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { agentProviderKind } from "./agent-provider.mjs";
+import { rewindBoundary, rewoundRecord } from "./conversation-rewind.mjs";
 import { isProvider } from "./thread-history.mjs";
 import { copyWidgets } from "./visualize-tools.mjs";
 
@@ -205,6 +206,7 @@ export function openAgentTranscript(sessionDir, { agent, foreign = [] }) {
   let catchUp = saved?.catchUp;
   const others = { ...saved?.others };
   let records = readAgentRecords(sessionDir);
+  const isRewindFork = () => fork && records.some(({ id, rewound }) => id === fork.message && rewound);
   const writeThread = () => writeFileSync(join(sessionDir, agentThreadFile), JSON.stringify({
     version: 1, agent, session: session ?? null, ...(fork && { fork }),
     ...(catchUp && { catchUp: { after: catchUp.after ?? null, ...(catchUp.from && { from: catchUp.from }) } }),
@@ -232,6 +234,12 @@ export function openAgentTranscript(sessionDir, { agent, foreign = [] }) {
   const added = foreign.filter((record) => typeof record?.id === "string" && !known.has(record.id) &&
     (isMessage(record) || isCompaction(record) || isHandoff(record) || isWidget(record)));
   if (added.some(isMessage)) {
+    if (isRewindFork()) {
+      // The exact native copy would miss turns added on Pi while this rewind was pending.
+      fork = undefined;
+      session = undefined;
+      catchUp = { after: undefined };
+    }
     const last = records.findLast(isMessage)?.id;
     // An agent's own record that reaches this folder through Pi's session came with a fork of another thread, whose
     // session this thread cannot continue.
@@ -255,8 +263,9 @@ export function openAgentTranscript(sessionDir, { agent, foreign = [] }) {
     },
     /** The reply this fork ends with, until its first turn made the fork's own session. */
     get fork() { return fork; },
-    settleFork() {
+    settleFork({ copied = false } = {}) {
       if (!fork) return;
+      if (copied && isRewindFork()) catchUp = undefined;
       fork = undefined;
       if (claimed) writeThread();
     },
@@ -315,6 +324,7 @@ export function forkPoint({
   const owner = validID(reply.thread) ? reply.thread : thread;
   const point = (held) => ({ thread: owner, message: messageID, ...(filled(held) && { session: held }) });
   const ranHere = filled(reply.provider) ? reply.provider === agent : !moved;
+  if (reply.rewound) return point(ranHere && filled(reply.cursor) ? reply.session : undefined);
   if (filled(reply.session)) return point(ranHere ? reply.session : undefined);
   if (pending?.message === messageID) return { ...pending };
   const own = !running && !validID(reply.thread) && !pending && messages.at(-1) === reply;
@@ -339,6 +349,34 @@ export function writeFork({ records, point, thread, source, destination, agent }
   writeFileSync(join(destination, agentMessagesFile), lines.join(""), { flag: "wx", mode: 0o600, flush: true });
 }
 
+/** An in-place rewind keeps message IDs and receipts and starts its next turn in a fresh native session. */
+export function prepareAgentRewind({ transcript, sessionDir, agent, messageID }) {
+  const history = transcript.history();
+  const boundary = rewindBoundary(history, messageID);
+  if (boundary === undefined) return;
+  const records = transcript.records();
+  const index = records.findIndex(({ id, role }) => role === "user" && id === messageID);
+  const message = records[index];
+  if (!message || message.steered || (message.queuedID && !message.model && !message.submissionID)) return;
+  // A sidecar must still own the history it opened before the app can replace it.
+  const saved = readAgentRecords(sessionDir);
+  if (JSON.stringify(saved) !== JSON.stringify(records)) throw new Error("Conversation history changed.");
+  if (boundary === 0) return () => {};
+  const prefix = saved.slice(0, index);
+  const reply = prefix.find(({ id }) => id === history[boundary - 1].id);
+  const exact = ["codex", "claude"].includes(agentProviderKind(agent)) && reply?.provider === agent &&
+    filled(reply.session) && filled(reply.cursor);
+  const fork = exact ? { thread: basename(sessionDir), message: reply.id, session: reply.session } : undefined;
+  const lines = prefix.map((record) =>
+    JSON.stringify(exact && record === reply ? { ...record, rewound: true } : rewoundRecord(record)) + "\n");
+  return (destination) => {
+    const options = { flag: "wx", mode: 0o600, flush: true };
+    writeFileSync(join(destination, agentMessagesFile), lines.join(""), options);
+    writeFileSync(join(destination, agentThreadFile),
+      JSON.stringify({ version: 1, agent, session: null, fork, catchUp: { after: null } }) + "\n", options);
+  };
+}
+
 /**
  * Where the agent cuts its session for the fork `fork` of the thread folder `sessionDir` (T3 Code's fork boundary):
  * the session to copy, the mark of the turn the fork ends with (`cursor`), whether that turn is still the session's
@@ -350,16 +388,19 @@ export function forkBoundary(sessionDir, fork, records) {
   if (!fork?.session) return;
   const reply = records.find((record) => isMessage(record) && record.id === fork.message);
   const cursor = reply?.session === fork.session ? filled(reply.cursor) : undefined;
-  let later;
+  // A rewind can remove the reply or sever it from a session that still holds the discarded turns.
+  // A saved exact cursor still names the boundary, but the latest turn is unknown.
+  const exact = cursor ? { session: fork.session, cursor, latest: false } : undefined;
+  if (reply?.rewound) return exact;
+  let source;
   try {
-    const source = readAgentRecords(join(dirname(sessionDir), fork.thread));
-    const at = source.findIndex((record) => isMessage(record) && record.id === fork.message);
-    if (at >= 0) later = laterTurns(source.slice(at + 1), fork.session);
+    source = readAgentRecords(join(dirname(sessionDir), fork.thread));
   } catch {
-    later = undefined;
+    return exact;
   }
-  // A source that cannot be read may have gone on.
-  if (!later) return { session: fork.session, cursor, latest: false };
+  const at = source.findIndex((record) => isMessage(record) && record.id === fork.message);
+  if (at < 0 || source[at].rewound) return exact;
+  const later = laterTurns(source.slice(at + 1), fork.session);
   const next = later.findIndex(isReply);
   const starts = later.slice(0, Math.max(next, 0)).filter((record) => record.role === "user" && typeof record.model === "string");
   return {

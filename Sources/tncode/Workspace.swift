@@ -613,6 +613,7 @@ struct Conversation: Codable, Identifiable {
     /// Merge-backs from this thread's forks, oldest first (T3 Code's context transfers into the thread).
     var contextTransfers: [ContextTransfer]?
     var titleHistory: TitleHistory?
+    var lastRewindID: UUID?
 
     private var hasUntitledTitle: Bool { ["New thread", "New conversation"].contains(title) }
 
@@ -1297,6 +1298,7 @@ final class WorkspaceStore {
     private var index: URL { root.appendingPathComponent(Self.indexName) }
     private var previousIndex: URL { root.appendingPathComponent(Self.previousIndexName) }
     private var pendingHistory: URL { root.appendingPathComponent(".pending-fork.json") }
+    private var pendingRewind: URL { root.appendingPathComponent(".pending-rewind.json") }
     var config: URL { root.appendingPathComponent("pi-config", isDirectory: true) }
 
     private func pullRequestGuideFile(for reference: GitHubPullRequestReference) -> URL {
@@ -1326,7 +1328,10 @@ final class WorkspaceStore {
 
     func load(restoringPrevious: Bool = false, initialModel: @autoclosure () -> ModelSettings = ModelSettings()) throws -> Workspace {
         let current = try read(index)
-        if let current, let workspace = decodeIndex(current) { return workspace }
+        if let current, let workspace = decodeIndex(current) {
+            try recoverRewind(in: workspace, indexData: current)
+            return workspace
+        }
 
         let previous: Data?
         let previousReadError: Error?
@@ -1337,7 +1342,9 @@ final class WorkspaceStore {
             previous = nil
             previousReadError = error
         }
-        if current == nil && previous == nil && !restoringPrevious { return Workspace(model: initialModel()) }
+        if current == nil && previous == nil && !restoringPrevious, try read(pendingRewind) == nil {
+            return Workspace(model: initialModel())
+        }
         let workspace = previous.flatMap(decodeIndex)
         guard restoringPrevious, let previous, let workspace else {
             throw WorkspaceStoreError.invalidIndex(missing: current == nil, canRestore: workspace != nil,
@@ -1346,6 +1353,7 @@ final class WorkspaceStore {
 
         if let current { try ensureCorruptIndexArchived(current) }
         try write(previous, to: index)
+        try recoverRewind(in: workspace, indexData: previous)
         return workspace
     }
 
@@ -1503,6 +1511,100 @@ final class WorkspaceStore {
             return false
         } catch {
             return true
+        }
+    }
+
+    func installRewind(project: UUID, thread: UUID, request: UUID, persist: () throws -> Void) throws {
+        let workspace = try load()
+        guard let conversation = workspace.projects.first(where: { $0.id == project })?
+            .conversations.first(where: { $0.id == thread }), conversation.lastRewindID != request else {
+            throw WorkspaceStoreError.access(pendingRewind, POSIXError(.EINVAL))
+        }
+        let target = WorkspaceRewind.Target(project: project, thread: thread, request: request)
+        try target.withHistory(in: root) { history in
+            let rewind = try WorkspaceRewind(target: target, history: history)
+            try rewind.writeJournal(in: history) { try write(JSONEncoder().encode(rewind), to: pendingRewind) }
+            do {
+                try rewind.install(in: history)
+                try persist()
+            } catch {
+                if try finishInstallingRewind(rewind) { return }
+                throw error
+            }
+            guard try finishInstallingRewind(rewind) else {
+                throw WorkspaceStoreError.access(pendingRewind, POSIXError(.EINVAL))
+            }
+        }
+    }
+
+    func discardStagedRewind(project: UUID, thread: UUID, request: UUID) {
+        let target = WorkspaceRewind.Target(project: project, thread: thread, request: request)
+        do {
+            if try readRewind()?.target.request == request { return }
+            try target.withHistory(in: root) { try target.discardStage(in: $0) }
+        } catch { }
+    }
+
+    func recoverRewind() throws {
+        guard let rewind = try readRewind() else { return }
+        let (workspace, data) = try rewindWorkspace()
+        try recoverRewind(rewind, committed: WorkspaceStore.rewindWasCommitted(rewind, in: workspace), indexData: data)
+    }
+
+    private func readRewind() throws -> WorkspaceRewind? {
+        guard let data = try read(pendingRewind) else { return nil }
+        do {
+            return try JSONDecoder().decode(WorkspaceRewind.self, from: data)
+        } catch {
+            throw WorkspaceStoreError.access(pendingRewind, error)
+        }
+    }
+
+    private func rewindWorkspace() throws -> (Workspace, Data) {
+        guard let data = try read(index), let workspace = decodeIndex(data) else {
+            throw WorkspaceError("The workspace index is damaged. Reopen the workspace to recover it.")
+        }
+        return (workspace, data)
+    }
+
+    private func finishInstallingRewind(_ rewind: WorkspaceRewind) throws -> Bool {
+        let (workspace, data) = try rewindWorkspace()
+        let committed = Self.rewindWasCommitted(rewind, in: workspace)
+        if committed {
+            // Cleanup can be retried on reconnect or startup once the index and history agree.
+            try? recoverRewind(rewind, committed: true, indexData: data)
+        } else {
+            try recoverRewind(rewind, committed: false, indexData: data)
+        }
+        return committed
+    }
+
+    private func recoverRewind(in workspace: Workspace, indexData: Data) throws {
+        if let rewind = try readRewind() {
+            try recoverRewind(rewind, committed: Self.rewindWasCommitted(rewind, in: workspace), indexData: indexData)
+        }
+    }
+
+    private static func rewindWasCommitted(_ rewind: WorkspaceRewind, in workspace: Workspace) -> Bool {
+        workspace.projects.first(where: { $0.id == rewind.target.project })?.conversations
+            .first(where: { $0.id == rewind.target.thread })?.lastRewindID == rewind.target.request
+    }
+
+    private func recoverRewind(_ rewind: WorkspaceRewind, committed: Bool, indexData: Data) throws {
+        if committed {
+            // Both indexes must describe the replacement before the original history is removed.
+            if try read(previousIndex) != indexData { try write(indexData, to: previousIndex) }
+            if let data = try? read(contextUsageFile),
+               var records = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               records.removeValue(forKey: rewind.target.thread.uuidString) != nil {
+                try write(JSONSerialization.data(withJSONObject: records, options: .sortedKeys), to: contextUsageFile)
+            }
+        }
+        do {
+            try rewind.recover(in: root, committed: committed)
+            try FileManager.default.removeItem(at: pendingRewind)
+        } catch {
+            throw WorkspaceStoreError.access(pendingRewind, error)
         }
     }
 

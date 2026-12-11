@@ -3,6 +3,167 @@ import XCTest
 
 final class ConversationForkTests: XCTestCase {
     @MainActor
+    func testRewindKeepsTheThreadAndRestoresThePromptWithoutSending() async throws {
+        let fixture = try ForkFixture(draft: nil)
+        defer { fixture.cleanUp() }
+        let workspace = fixture.open()
+        defer { workspace.shutdown() }
+        let oldWorker = fixture.worker
+        let oldEvent = oldWorker.onEvent
+        let message = fixture.history[4]
+        let prefix = Array(fixture.history.prefix(4))
+        oldWorker.onPrepareRewind = { request in
+            XCTAssertEqual(request.threadID, fixture.parentID)
+            XCTAssertEqual(request.messageID, message.id)
+            try fixture.stageRewind(request)
+        }
+        oldWorker.onCloseForRewind = {
+            XCTAssertEqual(workspace.messages, fixture.history)
+            XCTAssertNil(try fixture.savedWorkspace().activeProject?.conversations.first?.lastRewindID)
+        }
+        oldWorker.onEvent?(.contextUsage(.init(usedTokens: 10_000, maxTokens: 20_000)))
+
+        let rewound = await workspace.rewindSentMessage(message.id, in: fixture.parentID, resend: false)
+        XCTAssertTrue(rewound)
+        XCTAssertTrue(oldWorker.closed)
+        XCTAssertEqual(workspace.messages, prefix)
+        XCTAssertEqual(workspace.draft, message.text)
+        XCTAssertEqual(workspace.conversation?.id, fixture.parentID)
+        XCTAssertEqual(workspace.conversation?.title, "Parent")
+        XCTAssertEqual(fixture.worker.openCommand?.cwd, fixture.checkout.path)
+        XCTAssertEqual(fixture.worker.openCommand?.threadID, fixture.parentID.uuidString)
+        XCTAssertTrue(oldWorker.forks.isEmpty)
+        let request = try XCTUnwrap(oldWorker.rewinds.first)
+        let conversations = try XCTUnwrap(fixture.savedWorkspace().activeProject?.conversations)
+        XCTAssertEqual(conversations.count, 1)
+        let saved = try XCTUnwrap(conversations.first)
+        XCTAssertEqual(saved.lastRewindID, request.requestID)
+        XCTAssertEqual(saved.composerText, message.text)
+        XCTAssertNil(workspace.threadContextRecords[fixture.parentID])
+
+        oldEvent?(.history(fixture.history))
+        XCTAssertEqual(workspace.messages, prefix)
+        fixture.worker.onEvent?(.ready(prefix))
+        XCTAssertEqual(workspace.messages, prefix)
+        XCTAssertEqual(workspace.queuedMessages, [fixture.queued])
+        XCTAssertTrue(workspace.queuePaused)
+        XCTAssertTrue(fixture.worker.prompts.isEmpty)
+    }
+
+    @MainActor
+    func testRerunOfFirstPromptRestoresItsAttachmentAndSendsOnceOnReady() async throws {
+        let fixture = try ForkFixture(draft: nil)
+        defer { fixture.cleanUp() }
+        let workspace = fixture.open()
+        defer { workspace.shutdown() }
+        let worker = fixture.worker
+        let payload = ComposerAttachment.Payload(mimeType: "text/plain", data: Data("Original contents".utf8))
+        let file = SentAttachment(id: UUID(), name: "notes.txt", mimeType: payload.mimeType, hasImage: false, hasText: true)
+        var history = fixture.history
+        history[0] = ChatMessage(id: history[0].id, role: .user, text: "", attachments: [file])
+        worker.sentAttachments[file.id] = payload
+        worker.onEvent?(.history(history))
+        worker.onPrepareRewind = { try fixture.stageRewind($0, empty: true) }
+
+        let rewound = await workspace.rewindSentMessage(history[0].id, in: fixture.parentID, resend: true)
+        XCTAssertTrue(rewound)
+        let replacement = fixture.worker
+        XCTAssertTrue(workspace.messages.isEmpty)
+        XCTAssertTrue(worker.prompts.isEmpty)
+        XCTAssertTrue(replacement.prompts.isEmpty)
+        let restored = ComposerAttachment(id: file.id, name: file.name, payload: payload)
+        XCTAssertEqual(workspace.composerAttachments, [restored])
+        replacement.onEvent?(.ready([]))
+        replacement.onEvent?(.ready([]))
+        XCTAssertEqual(replacement.prompts.count, 1)
+        XCTAssertEqual(replacement.prompts.first?.text, "")
+        XCTAssertEqual(replacement.prompts.first?.attachments, [restored])
+        XCTAssertEqual(workspace.phase, .running)
+    }
+
+    @MainActor
+    func testRerunLeavesAnEditedDraftUnsent() async throws {
+        let fixture = try ForkFixture(draft: nil)
+        defer { fixture.cleanUp() }
+        let workspace = fixture.open()
+        defer { workspace.shutdown() }
+        fixture.worker.onPrepareRewind = { try fixture.stageRewind($0) }
+
+        let rewound = await workspace.rewindSentMessage(fixture.history[2].id, in: fixture.parentID, resend: true)
+        XCTAssertTrue(rewound)
+        workspace.draft = "Replacement draft"
+        fixture.worker.onEvent?(.ready(Array(fixture.history.prefix(2))))
+        XCTAssertTrue(fixture.worker.prompts.isEmpty)
+        XCTAssertEqual(workspace.draft, "Replacement draft")
+    }
+
+    @MainActor
+    func testExistingDraftAndSteeringAreNotEligibleForRewind() async throws {
+        let fixture = try ForkFixture()
+        defer { fixture.cleanUp() }
+        let workspace = fixture.open()
+        defer { workspace.shutdown() }
+        let worker = fixture.worker
+        XCTAssertTrue(workspace.sentMessageRewindBlockedByDraft)
+        XCTAssertFalse(workspace.canEditSentMessages)
+        let overwrote = await workspace.rewindSentMessage(fixture.history[0].id, in: fixture.parentID, resend: false)
+        XCTAssertFalse(overwrote)
+        XCTAssertEqual(workspace.draft, "Parent draft")
+
+        workspace.draft = ""
+        var history = fixture.history
+        let steering = ChatMessage(id: UUID().uuidString, role: .user, text: "Steer the current turn")
+        history.insert(steering, at: 3)
+        worker.onEvent?(.history(history))
+        XCTAssertFalse(workspace.editableSentMessageIDs.contains(steering.id))
+        let rewoundSteer = await workspace.rewindSentMessage(steering.id, in: fixture.parentID, resend: false)
+        XCTAssertFalse(rewoundSteer)
+        XCTAssertTrue(worker.rewinds.isEmpty)
+    }
+
+    @MainActor
+    func testMissingAttachmentLeavesTheOldWorkerAndHistoryOpen() async throws {
+        let fixture = try ForkFixture(draft: nil)
+        defer { fixture.cleanUp() }
+        let workspace = fixture.open()
+        defer { workspace.shutdown() }
+        let worker = fixture.worker
+        var history = fixture.history
+        history[2].attachments = [.init(id: UUID(), name: "missing.txt", mimeType: "text/plain",
+                                        hasImage: false, hasText: true)]
+        worker.onEvent?(.history(history))
+
+        let rewound = await workspace.rewindSentMessage(history[2].id, in: fixture.parentID, resend: false)
+        XCTAssertFalse(rewound)
+        XCTAssertNotNil(workspace.error)
+        XCTAssertTrue(fixture.worker === worker)
+        XCTAssertTrue(worker.rewinds.isEmpty)
+        XCTAssertEqual(workspace.messages, history)
+    }
+
+    @MainActor
+    func testChangingTheDraftWhileTheWorkerClosesAbandonsTheStagedRewind() async throws {
+        let fixture = try ForkFixture(draft: nil)
+        defer { fixture.cleanUp() }
+        let workspace = fixture.open()
+        defer { workspace.shutdown() }
+        let worker = fixture.worker
+        worker.onPrepareRewind = { try fixture.stageRewind($0) }
+        worker.onCloseForRewind = { workspace.draft = "New draft during rewind" }
+
+        let rewound = await workspace.rewindSentMessage(fixture.history[2].id, in: fixture.parentID, resend: true)
+        XCTAssertFalse(rewound)
+        let request = try XCTUnwrap(worker.rewinds.first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.rewindStage(request).path))
+        XCTAssertEqual(try String(contentsOf: fixture.historyFile(fixture.parentID), encoding: .utf8), "Fixture history")
+        XCTAssertNil(try fixture.savedWorkspace().activeProject?.conversations.first?.lastRewindID)
+        XCTAssertEqual(workspace.draft, "New draft during rewind")
+        fixture.worker.onEvent?(.ready(fixture.history))
+        XCTAssertEqual(workspace.messages, fixture.history)
+        XCTAssertTrue(fixture.worker.prompts.isEmpty)
+    }
+
+    @MainActor
     func testForkOpensChildAndPersistsBothDirectionsWithoutSending() async throws {
         let fixture = try ForkFixture()
         defer { fixture.cleanUp() }
@@ -349,11 +510,11 @@ private final class ForkFixture {
     var index: URL { root.appendingPathComponent("workspace.json") }
 
     /// `model` puts the parent on that model, as a thread that has run on it; an agent's keeps tncode's own history.
-    init(model: ModelSettings? = nil) throws {
+    init(model: ModelSettings? = nil, draft: String? = "Parent draft") throws {
         onAgent = model?.provider.isAgent == true
         try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
         let parent = Conversation(id: parentID, title: "Parent", location: .worktree(path: checkout.path, base: "main"),
-                                  isDraft: false, composerText: "Parent draft", queuedMessages: [queued],
+                                  isDraft: false, composerText: draft, queuedMessages: [queued],
                                   modelSelection: model, historyModel: model)
         let project = Project(id: projectID, path: root.path, title: "Project",
                               conversations: [parent], selectedConversation: parentID, createdAt: Date())
@@ -406,6 +567,18 @@ private final class ForkFixture {
 
     func historyFolder(_ id: UUID) -> URL { historyFile(id).deletingLastPathComponent() }
 
+    func rewindStage(_ request: PrepareRewind) -> URL {
+        historyFolder(parentID).appendingPathComponent(".rewind-" + request.requestID.uuidString, isDirectory: true)
+    }
+
+    func stageRewind(_ request: PrepareRewind, empty: Bool = false) throws {
+        let directory = rewindStage(request)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        if !empty {
+            try Data("Fixture prefix".utf8).write(to: directory.appendingPathComponent(historyFile(parentID).lastPathComponent))
+        }
+    }
+
     func writeHistory(_ id: UUID) throws {
         try Data("Fixture history".utf8).write(to: historyFile(id))
     }
@@ -444,14 +617,33 @@ private final class ForkFixtureWorker: PiConnection {
     private(set) var openCommand: OpenConversation?
     private(set) var forks: [ForkConversation] = []
     private(set) var prompts: [SendPrompt] = []
+    private(set) var rewinds: [PrepareRewind] = []
+    private(set) var closed = false
+    var sentAttachments: [UUID: ComposerAttachment.Payload] = [:]
+    var onPrepareRewind: ((PrepareRewind) throws -> Void)?
+    var onCloseForRewind: (() throws -> Void)?
 
     func send(_ command: any Encodable) throws {
         if let command = command as? OpenConversation { openCommand = command }
         if let command = command as? ForkConversation { forks.append(command) }
         if let command = command as? SendPrompt { prompts.append(command) }
+        if let command = command as? ReadSentAttachment {
+            onEvent?(.sentAttachment(requestID: command.requestID, sentAttachments[command.attachmentID]))
+        }
+        if let command = command as? PrepareRewind {
+            rewinds.append(command)
+            try onPrepareRewind?(command)
+            onEvent?(.rewindPrepared(requestID: command.requestID, error: nil))
+        }
+    }
+
+    func closeForRewind() async {
+        XCTAssertNoThrow(try onCloseForRewind?())
+        close()
     }
 
     func close() {
+        closed = true
         onEvent = nil
         onClose = nil
     }

@@ -164,10 +164,13 @@ export function piRecords(entries) {
       const attachments = sentAttachments(entry.message);
       const text = shownText(entry.message);
       if (!text && !attachments) return;
-      const { workspaceAutomationTaskID: automationTaskID, workspaceHandoff: handoff } = entry.message;
+      const { workspaceAutomationTaskID: automationTaskID, workspaceHandoff: handoff,
+        workspaceQueuedID: queuedID, workspaceSubmissionID: submissionID, workspaceModel } = entry.message;
+      const steered = typeof queuedID === "string" && !workspaceModel && typeof submissionID !== "string";
       ran = turnModel(entries, index);
       records.push({
         ...base, role, text, ...ran, ...(typeof automationTaskID === "string" && { automationTaskID }),
+        ...(typeof submissionID === "string" && { submissionID }), ...(steered && { steered }),
         ...(attachments && { attachments }), ...(fresh && { freshContext: true }),
       });
       turn = entry.id;

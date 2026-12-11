@@ -8,6 +8,7 @@ import { chatInstructions } from "./chat-instructions.mjs";
 import { hasOtherAgentProjectSkills, withOtherAgentSkills } from "./agent-skills.mjs";
 import { commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { isSlashCommand, recoveryContext } from "./context-handoff.mjs";
+import { prepareRewind, rewindBoundary, rewoundRecord } from "./conversation-rewind.mjs";
 import { createContextUsageReporter, piCompaction, piContextUsage, piLiveContextUsage } from "./context-usage.mjs";
 import { reviewGuidePrompt, reviewGuideReply } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt } from "./pull-request-content.mjs";
@@ -22,7 +23,8 @@ import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
 import {
-  agentHistoryRecords, agentHistoryType, freshContextType, isPiRoute, isProvider, piMessageText as messageText, piRecords,
+  agentHistoryRecords, agentHistoryType, freshContextPrevious, freshContextType, isPiRoute, isProvider,
+  piMessageText as messageText, piRecords,
   piReplyStatus as forkReplyStatus, piSentImages as sentImageBlocks, visibleSessionEntries,
 } from "./thread-history.mjs";
 import { createThreadReader, promptHandoff, threadContextNote, withInlineContext } from "./thread-reader.mjs";
@@ -91,6 +93,7 @@ let manager;
 // The Pi account and model the thread is open on, which each message it sends keeps.
 let route;
 let inheritedCutoff;
+let ready = false;
 let initializing = false;
 let connected = true;
 let active;
@@ -372,6 +375,43 @@ function forkConversation({ threadID, messageID }) {
   } catch {
     finish("Could not save the fork history. Try again.");
   }
+}
+
+/** Save the retained entries exactly as Pi saw them, including the earlier roots linked by /clear. */
+function preparePiRewind(messageID) {
+  // The visible history of a side chat omits its inherited context.
+  if (inheritedCutoff) return;
+  const boundary = rewindBoundary(history(), messageID);
+  if (boundary === undefined) return;
+  const visible = visibleBranch();
+  const index = visible.findIndex(({ id }) => id === messageID);
+  const message = visible[index]?.message;
+  if (message?.workspaceQueuedID && !message.workspaceModel && !message.workspaceSubmissionID) return;
+  if (boundary === 0 && index < 0) return () => {};
+  if (message?.role !== "user") return;
+
+  const [header, ...saved] = parseSessionEntries(readFileSync(manager.getSessionFile(), "utf8"));
+  if (header?.type !== "session" || header.id !== manager.getSessionId()) throw new Error("Invalid session header.");
+  const byID = new Map(saved.map((entry) => [entry.id, entry]));
+  if (byID.size !== saved.length) throw new Error("Duplicate session entry IDs.");
+  let previous = null;
+  const visited = new Set();
+  for (const entry of visible.slice(0, index + 1)) {
+    if (visited.has(entry.id) || JSON.stringify(entry) !== JSON.stringify(byID.get(entry.id)) ||
+        (entry.parentId !== previous && !(entry.parentId === null && freshContextPrevious(entry) === previous))) {
+      throw new Error("Conversation branch changed.");
+    }
+    visited.add(entry.id);
+    previous = entry.id;
+  }
+  if (boundary === 0) return () => {};
+  const prefix = visible.slice(0, index).map((entry) => {
+    const records = agentHistoryRecords(entry);
+    return records ? { ...entry, data: { ...entry.data, records: records.map(rewoundRecord) } } : entry;
+  });
+  const lines = [header, ...prefix].map((entry) => JSON.stringify(entry) + "\n").join("");
+  return (destination) => writeFileSync(join(destination, header.id + ".jsonl"), lines,
+    { flag: "wx", mode: 0o600, flush: true });
 }
 
 function supportsImages() {
@@ -884,6 +924,7 @@ async function open(command) {
     }
     if (event.type === "tool_execution_start") emit({ type: "activity", text: event.toolName });
   });
+  ready = true;
   emit({ type: "ready", messages: history(), supportsImages: supportsImages(), commands: sessionCommands(session) });
   // The session as it opens, such as a fork's copy of its parent up to the fork point. An empty one has no reading.
   const opened = piContextUsage(session, { minimum: 1 });
@@ -1221,6 +1262,12 @@ input.on("line", (line) => {
     void prompt(command);
   } else if (command.type === "fork") {
     forkConversation(command);
+  } else if (command.type === "prepareRewind") {
+    prepareRewind(command, {
+      emit, threadID: manager?.getSessionId(), sessionDir: manager?.getSessionDir(),
+      idle: ready && !active && !session.isCompacting && !session.agent.state.isStreaming,
+      prepare: preparePiRewind,
+    });
   } else if (command.type === "readSentImage" || command.type === "readSentFile") {
     readSentAttachment(command);
   } else if (command.type === "steer" || command.type === "skipCompaction") {

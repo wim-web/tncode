@@ -8,7 +8,8 @@ import { isSlashCommand, recoveryContext } from "./context-handoff.mjs";
 import { createContextUsageReporter } from "./context-usage.mjs";
 import { generateText } from "./agent-text.mjs";
 import { agentProviderKind, isNamedClaude, requireAccountHome } from "./agent-provider.mjs";
-import { forkBoundary, forkPoint, openAgentTranscript, writeFork } from "./agent-transcript.mjs";
+import { forkBoundary, forkPoint, openAgentTranscript, prepareAgentRewind, writeFork } from "./agent-transcript.mjs";
+import { prepareRewind } from "./conversation-rewind.mjs";
 import { commitMessageSchema, commitPrompt, formatCommitMessage } from "./commit-message.mjs";
 import { reviewGuidePrompt, reviewGuideReply, reviewGuideSchema } from "./review-guide.mjs";
 import { formatPullRequestContent, pullRequestContentPrompt, pullRequestContentSchema } from "./pull-request-content.mjs";
@@ -586,7 +587,7 @@ async function takeFork() {
       try { copied = await agent.fork(boundary) === true; } catch { copied = false; }
     }
     if (copied) {
-      transcript.settleFork();
+      transcript.settleFork({ copied: true });
       return false;
     }
   }
@@ -861,6 +862,12 @@ input.on("line", (line) => {
       return;
     case "fork":
       forkConversation(command);
+      return;
+    case "prepareRewind":
+      prepareRewind(command, {
+        emit, threadID, sessionDir, idle: Boolean(agent) && !active,
+        prepare: (messageID) => prepareAgentRewind({ transcript, sessionDir, agent: agentConfig.provider, messageID }),
+      });
       return;
     case "readSentImage":
     case "readSentFile":

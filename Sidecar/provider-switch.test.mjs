@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -118,6 +118,30 @@ function thread(t, home, endpoint, threadID = randomUUID().toUpperCase()) {
       worker.send({ type: "fork", threadID: forkID, messageID });
       assert.equal((await worker.next("forked")).error, undefined);
       return forkID;
+    },
+    async prepareRewind(messageID, fields = {}) {
+      const requestID = randomUUID().toUpperCase();
+      worker.send({ type: "prepareRewind", requestID, threadID, messageID, ...fields });
+      const prepared = await worker.next("rewindPrepared");
+      assert.equal(prepared.type, "rewindPrepared", prepared.error);
+      assert.equal(prepared.requestID, fields.requestID ?? requestID);
+      return { ...prepared, staged: join(sessionDir, ".rewind-" + prepared.requestID) };
+    },
+    async sentFile(messageID, attachmentID) {
+      const requestID = randomUUID().toUpperCase();
+      worker.send({ type: "readSentFile", requestID, messageID, attachmentID });
+      const result = await worker.next("sentFile");
+      assert.equal(result.requestID, requestID);
+      return result.file;
+    },
+    async installRewind(staged) {
+      await worker.close();
+      worker = undefined;
+      const historyFiles = readdirSync(sessionDir).filter((name) =>
+        name === agentMessagesFile || name === agentThreadFile || name.endsWith(".jsonl"));
+      for (const name of historyFiles) rmSync(join(sessionDir, name));
+      for (const name of readdirSync(staged)) renameSync(join(staged, name), join(sessionDir, name));
+      rmSync(staged, { recursive: true });
     },
     close: () => worker?.close(),
   };
@@ -246,4 +270,159 @@ test("a thread that started on Pi moves to an agent, and forks carry both parts"
   assert.ok(told.at(-1).text.includes("; item=6; status=completed]\npi: delta\n\n"), told.at(-1).text);
   await piFork.close();
   await chat.close();
+});
+
+
+test("native rewind keeps the retained receipts and starts fresh, including a pending native fork", { timeout: 20_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-rewind-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, "pi"));
+  const { endpoint } = await startModel(t);
+  const chat = thread(t, home, endpoint);
+  const originalConfig = { config: { provider: "codex", model: "gpt-forks" } };
+  await chat.open("codex", originalConfig);
+  const file = { mimeType: "text/plain", data: Buffer.from("example").toString("base64") };
+  const attachment = { id: randomUUID().toUpperCase(), name: "example.txt", payload: file };
+  const submissionID = randomUUID().toUpperCase();
+  const kept = await chat.send("keep-native", { submissionID, attachments: [attachment] });
+  const childID = await chat.fork(kept[1].id);
+  await chat.open("pi");
+  const onPi = await chat.send("discard-pi", { attachments: [attachment] });
+  await chat.open("codex", originalConfig);
+  const last = await chat.send("discard-native");
+  const target = onPi[2].id;
+  assert.deepEqual(await chat.sentFile(target, attachment.id), file);
+  const live = readdirSync(chat.sessionDir).map((name) => [name, readFileSync(join(chat.sessionDir, name), "utf8")]);
+  assert.ok(live.some(([name]) => name.endsWith(".jsonl")));
+  assert.match((await chat.prepareRewind(target, { threadID: randomUUID() })).error, /no longer open/);
+  assert.match((await chat.prepareRewind(last.at(-1).id)).error, /start of a turn/);
+  const { requestID, staged, error } = await chat.prepareRewind(target);
+  assert.equal(error, undefined);
+  assert.deepEqual(readdirSync(staged).sort(), [agentThreadFile, agentMessagesFile]);
+  for (const [name, data] of live) assert.equal(readFileSync(join(chat.sessionDir, name), "utf8"), data);
+  const recordLines = readFileSync(join(staged, agentMessagesFile), "utf8");
+  assert.match((await chat.prepareRewind(target, { requestID })).error, /Could not prepare/);
+  assert.equal(readFileSync(join(staged, agentMessagesFile), "utf8"), recordLines);
+  assert.deepEqual(recordLines.trim().split("\n").map(JSON.parse).map(({ id, session, cursor }) => [id, session, cursor]),
+    [[kept[0].id, undefined, undefined], [kept[1].id, "fake-session-1", "mark-1"]]);
+
+  await chat.installRewind(staged);
+  const child = thread(t, home, endpoint, childID);
+  assert.deepEqual((await child.open("codex", { ...originalConfig, forkMessageID: kept[1].id })).map(({ id }) => id),
+    kept.map(({ id }) => id));
+  const forked = await child.send("which-session");
+  assert.equal(forked.at(-1).text,
+    'fork of {"session":"fake-session-1","cursor":"mark-1","latest":false}');
+  await child.close();
+
+  const reopened = await chat.open("claude");
+  assert.deepEqual(reopened, kept);
+  assert.equal(reopened[0].submissionID, submissionID);
+  assert.deepEqual(await chat.sentFile(kept[0].id, attachment.id), file);
+  const continued = await chat.send("edited-native");
+  assert.match(continued.at(-1).text, / \| new \| .*Context handoff \(full_thread_summary\)/);
+  assert.match(continued.at(-1).text, /keep-native/);
+  assert.doesNotMatch(continued.at(-1).text, /discard-pi|discard-native/);
+  await chat.open("codex", originalConfig);
+  const again = await chat.send("back to Codex");
+  assert.match(again.at(-1).text, / \| new \| .*Context handoff \(full_thread_summary\)/);
+  assert.doesNotMatch(again.at(-1).text, /discard-pi|discard-native/);
+  await chat.close();
+});
+
+test("Pi rewind preserves its session ID, foreign turns and the earlier roots before a fresh context", { timeout: 20_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-rewind-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, "pi"));
+  const { endpoint, requests } = await startModel(t);
+  const chat = thread(t, home, endpoint);
+  await chat.open("claude");
+  await chat.send("widget");
+  const widgets = join(chat.sessionDir, "visualizations");
+  const widgetFiles = readdirSync(widgets);
+  assert.equal(widgetFiles.length, 1);
+
+  await chat.open("pi");
+  await chat.send("keep-old-root");
+  const submissionID = randomUUID().toUpperCase();
+  const kept = await chat.send("keep-fresh-root", { freshContext: true, submissionID });
+  const removed = await chat.send("discard-pi-tail");
+  await chat.open("claude");
+  await chat.send("discard-native-tail");
+  await chat.open("pi");
+  const originalFile = readdirSync(chat.sessionDir).find((name) => name.endsWith(".jsonl"));
+  const original = readFileSync(join(chat.sessionDir, originalFile), "utf8");
+  const { staged, error } = await chat.prepareRewind(removed.at(-2).id);
+  assert.equal(error, undefined);
+  assert.deepEqual(readdirSync(staged), [chat.threadID + ".jsonl"]);
+  assert.equal(readFileSync(join(chat.sessionDir, originalFile), "utf8"), original);
+  const prefix = readFileSync(join(staged, chat.threadID + ".jsonl"), "utf8");
+  assert.equal(parseSessionEntries(prefix)[0].id, chat.threadID);
+  assert.doesNotMatch(prefix, /discard-pi-tail|discard-native-tail/);
+  await chat.installRewind(staged);
+  assert.deepEqual(readdirSync(widgets), widgetFiles);
+  const reopened = await chat.open("pi");
+  assert.deepEqual(reopened, kept);
+  assert.equal(reopened.at(-2).submissionID, submissionID);
+  const continued = await chat.send("edited-pi");
+  assert.deepEqual(requests.at(-1), [["user", "keep-fresh-root"], ["assistant", "pi: keep-fresh-root"], ["user", "edited-pi"]]);
+  assert.deepEqual(continued.slice(0, kept.length), kept);
+
+  const imported = await chat.open("claude");
+  assert.equal(imported.find(({ id }) => id === kept.at(-2).id).submissionID, submissionID);
+  const onAgent = await chat.send("next-agent");
+  assert.match(onAgent.at(-1).text, / \| new \| .*Context handoff \(full_thread_summary\)/);
+  assert.match(onAgent.at(-1).text, /keep-fresh-root/);
+  assert.doesNotMatch(onAgent.at(-1).text, /keep-old-root|discard-pi-tail|discard-native-tail/);
+  await chat.close();
+});
+
+test("rewinding the first visible prompt stages an empty conversation on the same thread", { timeout: 20_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-rewind-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, "pi"));
+  const { requests, endpoint } = await startModel(t);
+  const chat = thread(t, home, endpoint);
+  await chat.open("codex");
+  const first = await chat.send("discard-first");
+  // Pi sees this as a held agent turn, even before Pi has ever persisted a session file of its own.
+  await chat.open("pi");
+  const { staged, error } = await chat.prepareRewind(first[0].id);
+  assert.equal(error, undefined);
+  assert.deepEqual(readdirSync(staged), []);
+  await chat.installRewind(staged);
+  assert.deepEqual(await chat.open("pi"), []);
+  const sent = await chat.send("edited-first");
+  assert.deepEqual(texts(sent), [["user", "edited-first"], ["assistant", "pi: edited-first"]]);
+  assert.deepEqual(requests.at(-1), [["user", "edited-first"]]);
+  await chat.close();
+});
+
+
+test("native rewind copies only the exact cursor and falls back to retained context when refused", { timeout: 15_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tncode-rewind-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  for (const model of ["gpt-forks", "gpt-forks-refused"]) {
+    const chat = thread(t, home);
+    const route = { config: { provider: "codex", model } };
+    await chat.open("codex", route);
+    const kept = await chat.send("retained-context");
+    const sent = await chat.send("discarded-context");
+    const { staged, error } = await chat.prepareRewind(sent.at(-2).id);
+    assert.equal(error, undefined);
+    await chat.installRewind(staged);
+    assert.deepEqual(await chat.open("codex", route), kept);
+    if (model === "gpt-forks") {
+      const copied = await chat.send("which-session");
+      assert.equal(copied.at(-1).text,
+        'fork of {"session":"fake-session-1","cursor":"mark-1","latest":false}');
+      assert.equal(copied.at(-2).handoffs, undefined);
+    } else {
+      const fallback = await chat.send("edited-context");
+      assert.match(fallback.at(-1).text, / \| new \| .*Context handoff \(full_thread_summary\)/);
+      assert.match(fallback.at(-1).text, /retained-context/);
+      assert.doesNotMatch(fallback.at(-1).text, /discarded-context/);
+    }
+    await chat.close();
+  }
 });

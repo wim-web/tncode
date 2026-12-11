@@ -3,6 +3,71 @@ import XCTest
 
 @MainActor
 final class ModelRoutingWireTests: XCTestCase {
+    func testRewindResendsOnlyTheRetainedConversationAndReopensTheEditedDraft() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let endpoint = env["PI_ROUTING_OWNER"], let node = env["PI_ROUTING_NODE"],
+              let worker = env["PI_ROUTING_WORKER"] else {
+            throw XCTSkip("Run scripts/verify-model-routing.mjs for the loopback integration.")
+        }
+        let checkout = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = checkout.appendingPathComponent("store")
+        defer { try? FileManager.default.removeItem(at: checkout) }
+        let route = ModelSettings(provider: .local, model: "route-a", endpoint: endpoint)
+        let thread = Conversation(id: UUID(), title: "Rewind fixture", isDraft: true, modelSelection: route)
+        let project = Project(id: UUID(), path: checkout.path, title: "Project", conversations: [thread],
+                              selectedConversation: thread.id)
+        try WorkspaceStore(root: root).save(.init(projects: [project], selectedProject: project.id,
+                                                   model: route, welcomeCompleted: true))
+        let file = checkout.appendingPathComponent("working-file")
+        try Data("keep my edits".utf8).write(to: file)
+        func open() -> WorkspaceModel {
+            let model = WorkspaceModel(root: root, keychainService: "unused", credentialExists: { _ in true },
+                                       readCredential: { _ in "routing-fixture-key" }, makeProcess: { config, cwd in
+                try PiProcess(config: config, cwd: cwd, executable: URL(fileURLWithPath: node), arguments: [worker])
+            })
+            model.connect()
+            return model
+        }
+        func wait(_ model: WorkspaceModel, until done: () -> Bool) async throws {
+            for _ in 0..<500 {
+                if let error = model.error { throw WorkspaceError(error) }
+                if model.phase == .ready && done() { return }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            throw WorkspaceError("Timed out waiting for the rewound conversation.")
+        }
+        do {
+            let model = open()
+            defer { _ = model.terminate() }
+            try await wait(model) { true }
+            for prompt in ["rewind-first", "rewind-second", "rewind-third"] {
+                model.draft = prompt
+                let before = model.messages.count
+                model.send()
+                try await wait(model) { model.messages.count == before + 2 }
+            }
+            let second = model.messages[2]
+            await model.rewindSentMessage(second.id, in: thread.id, resend: true)
+            try await wait(model) { model.messages.count == 4 && model.messages[2].id != second.id }
+            XCTAssertEqual(model.messages.filter { $0.role == .user }.map(\.text), ["rewind-first", "rewind-second"])
+            let first = model.messages[0]
+            await model.rewindSentMessage(first.id, in: thread.id, resend: false)
+            try await wait(model) { model.messages.isEmpty && model.draft == first.text }
+            XCTAssertEqual(model.conversation?.id, thread.id)
+            XCTAssertEqual(model.project?.conversations.count, 1)
+        }
+        let reopened = open()
+        defer { _ = reopened.terminate() }
+        try await wait(reopened) { true }
+        XCTAssertEqual(reopened.conversation?.id, thread.id)
+        XCTAssertEqual(reopened.draft, "rewind-first")
+        XCTAssertTrue(reopened.messages.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: file), Data("keep my edits".utf8))
+        reopened.draft = "rewind-rewritten"
+        reopened.send()
+        try await wait(reopened) { reopened.messages.count == 2 }
+    }
+
     func testPromptLinksUseTheDestinationCatalogAndSendOnlyFromTheComposer() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let endpoint = env["PI_ROUTING_OWNER"], let foreign = env["PI_ROUTING_OTHER"],

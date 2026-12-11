@@ -98,12 +98,13 @@ struct WorkspaceView: View {
     @FocusState private var inlineRenameFocused: Bool
     @State private var title = ""
     @State private var archiveConfirmation: ArchiveRequest?
+    @State private var sentMessageRewind: SentMessageRewindRequest?
     @State private var checkoutBranches: [String: String] = [:]
     @State private var copyTask: Task<Void, Never>?
     @State private var composerOverlayHeight: CGFloat = 0
     @State private var transcriptSelection = TranscriptSelectionController()
     @State private var transcriptHeightCache = TranscriptHeightCache()
-    @State private var transcriptForkAvailability = TranscriptForkAvailability()
+    @State private var transcriptActionAvailability = TranscriptActionAvailability()
     @FocusState private var focusedComposer: UUID?
     @FocusState private var focusedDraftProject: UUID?
     @State private var focusScratchHeadline: DraftProjectScope?
@@ -232,6 +233,26 @@ struct WorkspaceView: View {
         let projectID: UUID
         let threadID: UUID
         let title: String
+    }
+
+    private struct SentMessageRewindRequest {
+        let scope: DraftProjectScope
+        let messageID: String
+        let messagesRevision: UInt64
+        let resend: Bool
+
+        var title: String {
+            resend ? String(localized: "Run again?") : String(localized: "Edit from here?")
+        }
+
+        var message: String {
+            if resend {
+                return String(localized: "This message and the conversation after it will be removed from this thread. Your worktree files will be kept. The original prompt and its attachments will be sent again immediately.")
+            }
+            return String(localized: "This message and the conversation after it will be removed from this thread. Your worktree files will be kept. The original prompt and its attachments will be restored to the composer.")
+        }
+
+        var identifier: String { resend ? "run-sent-message" : "edit-sent-message" }
     }
 
     private struct DetailsChanges: Equatable {
@@ -642,6 +663,7 @@ struct WorkspaceView: View {
             if focusScratchHeadline != scope { focusScratchHeadline = nil }
             if let draftProjectPicker, draftProjectPicker.scope != scope { self.draftProjectPicker = nil }
             if composerModelPicker?.scope != scope { composerModelPicker = nil }
+            if sentMessageRewind?.scope != scope { sentMessageRewind = nil }
             composerWorkspace = nil
             choosingWorkspace = false
             terminalWorkspaceChange = nil
@@ -803,6 +825,20 @@ struct WorkspaceView: View {
                          title: { String(localized: "Archive thread \"\($0.title)\"?") },
                          identifier: { _ in "archive-thread" }) { request in
             archive(request)
+        }
+        .t3ConfirmDialog(item: $sentMessageRewind, title: { $0.title }, message: { $0.message },
+                         confirmTitle: sentMessageRewind?.resend == true ? "Run again" : "Edit from here",
+                         destructive: true, identifier: { $0.identifier }) { request in
+            Task {
+                guard model.draftProjectScope == request.scope, model.messagesRevision == request.messagesRevision,
+                      model.canEditSentMessages else { return }
+                let threadID = request.scope.threadID
+                let rewound = await model.rewindSentMessage(request.messageID, in: threadID, resend: request.resend)
+                if rewound, !request.resend, model.draftProjectScope == request.scope {
+                    showingComposerStash = false
+                    focusedComposer = threadID
+                }
+            }
         }
         // Menus, selects and popovers of the workspace and of its dialogs float over all of it.
         .t3PopupHost()
@@ -4388,10 +4424,13 @@ struct WorkspaceView: View {
         }
         let noticesByMessage = notices.isEmpty ? [:] : Dictionary(grouping: notices, by: \.afterMessageID)
         let messageIDs = (tasks.isEmpty && nativeSubagents.isEmpty && notices.isEmpty) ? Set<String>() : Set(messages.map(\.id))
-        let unanchoredTasks = tasks.isEmpty ? [] : tasks.filter { task in !(task.parentMessageID.map(messageIDs.contains) ?? false) }
-        let unanchoredNatives = nativeSubagents.isEmpty ? [] : nativeSubagents.filter { child in
-            !(child.providerSubagent?.parentMessageID.map(messageIDs.contains) ?? false)
+        // A subagent still has its own thread after a rewind, even when the turn that started it was removed.
+        func showsUnanchoredSubagent(_ anchor: String?) -> Bool {
+            guard let anchor else { return true }
+            return thread.lastRewindID == nil && !messageIDs.contains(anchor)
         }
+        let unanchoredTasks = tasks.filter { showsUnanchoredSubagent($0.parentMessageID) }
+        let unanchoredNatives = nativeSubagents.filter { showsUnanchoredSubagent($0.providerSubagent?.parentMessageID) }
         let unanchoredNotices = notices.isEmpty ? [] : notices.filter { notice in
             !(notice.afterMessageID.map(messageIDs.contains) ?? false)
         }
@@ -4602,7 +4641,19 @@ struct WorkspaceView: View {
         // Not set while the body runs: the fork buttons sit in the rows' own hosting cells, and a change there while
         // this graph updates makes AttributeGraph abort (forking set `forkRequest` and crashed the app).
         .onChange(of: model.canForkResponses, initial: true) { _, enabled in
-            transcriptForkAvailability.setEnabled(enabled)
+            transcriptActionAvailability.setEnabled(enabled)
+        }
+        .onChange(of: model.canEditSentMessages, initial: true) { _, enabled in
+            transcriptActionAvailability.setRewindEnabled(enabled)
+        }
+        .onChange(of: model.sentMessageRewindBlockedByDraft, initial: true) { _, blocked in
+            transcriptActionAvailability.setRewindBlockedByDraft(blocked)
+        }
+        .onChange(of: model.messagesRevision, initial: true) { _, revision in
+            transcriptActionAvailability.setRewindableMessages(model.editableSentMessageIDs)
+            if let sentMessageRewind, sentMessageRewind.messagesRevision != revision {
+                self.sentMessageRewind = nil
+            }
         }
     }
 
@@ -5015,7 +5066,8 @@ struct WorkspaceView: View {
     private func messageRow(_ source: String, role: ChatMessage.Role, attachments: [SentAttachment] = [],
                             attachmentOwner: ChatAttachment.Owner? = nil,
                             selection: ThreadFindSession.Selection? = nil,
-                            automationTaskID: UUID? = nil, meta: MessageMeta? = nil) -> some View {
+                            automationTaskID: UUID? = nil, allowsSentMessageRewind: Bool = false,
+                            meta: MessageMeta? = nil) -> some View {
         let text = TranscriptText.displaySource(source, role: role, format: .markdownBlocks)
         let images = role == .user ? attachments.filter { $0.hasImage == true } : []
         let files = attachments.filter { role != .user || $0.hasImage != true }
@@ -5093,7 +5145,21 @@ struct WorkspaceView: View {
                                 .accessibilityIdentifier("open-automation-\(automationTaskID)")
                         }
                         HStack(spacing: 2) {
-                            CopyMessageButton(text: text, pasteboard: workspacePasteboard)
+                            if allowsSentMessageRewind, case let .sent(threadID, messageID) = attachmentOwner {
+                                SentMessageRewindButtons(availability: transcriptActionAvailability, messageID: messageID) { resend in
+                                    guard sentMessageRewind == nil, model.canEditSentMessages,
+                                          let scope = model.draftProjectScope, scope.threadID == threadID else { return }
+                                    sentMessageRewind = .init(scope: scope, messageID: messageID,
+                                                               messagesRevision: model.messagesRevision, resend: resend)
+                                }
+                            }
+                            CopyMessageButton(pasteboard: workspacePasteboard) { text }
+                            if case .sent(_, let messageID) = attachmentOwner, let prompt = PromptLink.ShareablePrompt(text) {
+                                CopyMessageButton(pasteboard: workspacePasteboard, title: "Copy prompt link", symbol: "link") {
+                                    prompt.url?.absoluteString
+                                }
+                                .accessibilityIdentifier("copy-prompt-link-\(messageID)")
+                            }
                         }
                     }
                     .padding(.trailing, 4)
@@ -5135,9 +5201,9 @@ struct WorkspaceView: View {
                           ? Text("Pi skips this interrupted reply in future model requests.")
                           : Text("This reply reached a token limit. Pi may skip it when continuing."))
             }
-            CopyMessageButton(text: text, pasteboard: workspacePasteboard)
+            CopyMessageButton(pasteboard: workspacePasteboard) { text }
             if message.canFork == true && !meta.threadArchived {
-                ForkResponseButton(availability: transcriptForkAvailability, messageID: message.id) {
+                ForkResponseButton(availability: transcriptActionAvailability, messageID: message.id) {
                     model.forkResponse(message.id)
                 }
             }
@@ -5290,6 +5356,7 @@ struct WorkspaceView: View {
                            attachmentOwner: .sent(thread: row.threadID, message: message.id),
                            selection: row.selection,
                            automationTaskID: message.role == .user ? message.automationTaskID : nil,
+                           allowsSentMessageRewind: !row.threadArchived,
                            meta: message.role == .assistant && row.endsTurn
                                ? .init(message: message, threadArchived: row.threadArchived,
                                        agentProvider: row.agentProvider)
@@ -6150,7 +6217,8 @@ struct WorkspaceView: View {
             window.attachedSheet == nil && NSApp.modalWindow == nil &&
             (allowsTerminalFocus || !ThreadTerminal.hasFocus(in: window)) &&
             !choosingWorkspace && choosingBranch == nil && terminalWorkspaceChange == nil &&
-            inlineRename == nil && archiveConfirmation == nil && closingTerminals == nil && customSnooze == nil
+            inlineRename == nil && archiveConfirmation == nil && sentMessageRewind == nil &&
+            closingTerminals == nil && customSnooze == nil
     }
 
     private func navigateSidebar(_ shortcut: SidebarThreadShortcut, shelves: SidebarShelves, in window: NSWindow) -> Bool {
@@ -6606,20 +6674,34 @@ private struct SidebarFolderActionGlyph: View {
     }
 }
 
-/// Observed only by `ForkResponseButton`, so a thread finishing `.connecting -> .ready` enables the fork button
-/// without invalidating or rebuilding any transcript row. Set it only outside a view update (`onChange`), never from a
-/// body: the buttons live in other hosting cells, and invalidating them mid-update aborts the app.
+/// The action buttons observe availability directly, so a connection change does not rebuild transcript rows.
+/// Set it from `onChange` because invalidating the buttons in other hosting cells during a view update aborts the app.
 @MainActor @Observable
-private final class TranscriptForkAvailability {
+private final class TranscriptActionAvailability {
     private(set) var enabled = false
+    private(set) var rewindEnabled = false
+    private(set) var rewindBlockedByDraft = false
+    private(set) var rewindableMessages: Set<String> = []
 
     func setEnabled(_ value: Bool) {
         if enabled != value { enabled = value }
     }
+
+    func setRewindEnabled(_ value: Bool) {
+        if rewindEnabled != value { rewindEnabled = value }
+    }
+
+    func setRewindBlockedByDraft(_ value: Bool) {
+        if rewindBlockedByDraft != value { rewindBlockedByDraft = value }
+    }
+
+    func setRewindableMessages(_ ids: Set<String>) {
+        if rewindableMessages != ids { rewindableMessages = ids }
+    }
 }
 
 private struct ForkResponseButton: View {
-    let availability: TranscriptForkAvailability
+    let availability: TranscriptActionAvailability
     let messageID: String
     let action: () -> Void
 
@@ -6632,6 +6714,34 @@ private struct ForkResponseButton: View {
         .accessibilityLabel("Fork from this response")
         .accessibilityIdentifier("fork-from-response-\(messageID)")
         .disabled(!availability.enabled)
+    }
+}
+
+private struct SentMessageRewindButtons: View {
+    let availability: TranscriptActionAvailability
+    let messageID: String
+    let action: (Bool) -> Void
+
+    var body: some View {
+        if availability.rewindableMessages.contains(messageID) {
+            button(Text("Edit from here"), symbol: "square.and.pencil", identifier: "edit-sent-message", resend: false)
+            button(Text("Run again"), symbol: "arrow.clockwise", identifier: "run-sent-message", resend: true)
+        }
+    }
+
+    private func button(_ title: Text, symbol: String, identifier: String, resend: Bool) -> some View {
+        let draftHelp = Text("Stash or clear the current draft to rewind this message.")
+        return Button {
+            action(resend)
+        } label: {
+            Image(systemName: symbol).t3Font(size: 11)
+        }
+        .buttonStyle(T3IconButtonStyle(size: 24))
+        .disabled(!availability.rewindEnabled)
+        .help(availability.rewindBlockedByDraft ? draftHelp : title)
+        .accessibilityLabel(title)
+        .accessibilityHint(availability.rewindBlockedByDraft ? draftHelp : Text(verbatim: ""))
+        .accessibilityIdentifier("\(identifier)-\(messageID)")
     }
 }
 
@@ -6713,8 +6823,10 @@ private struct HoverChevron: ViewModifier {
 
 /// MessageCopyButton: copies, then shows a primary check for a second.
 private struct CopyMessageButton: View {
-    let text: String
     let pasteboard: NSPasteboard
+    var title: LocalizedStringKey = "Copy message"
+    var symbol = "doc.on.doc"
+    let text: () -> String?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.t3Themes) private var t3Themes
     @State private var copied = false
@@ -6722,21 +6834,21 @@ private struct CopyMessageButton: View {
     var body: some View {
         let palette = T3Palette(colorScheme, t3Themes)
         Button {
-            guard !copied else { return }
+            guard !copied, let text = text() else { return }
             pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            guard pasteboard.setString(text, forType: .string) else { return }
             copied = true
             Task {
                 try? await Task.sleep(for: .seconds(1))
                 copied = false
             }
         } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+            Image(systemName: copied ? "checkmark" : symbol)
                 .t3Font(size: 11, weight: copied ? .semibold : .regular)
         }
         .buttonStyle(T3IconButtonStyle(size: 24, foreground: copied ? palette.primary : nil))
-        .help(copied ? Text("Copied") : Text("Copy message"))
-        .accessibilityLabel("Copy message")
+        .help(copied ? Text("Copied") : Text(title))
+        .accessibilityLabel(Text(title))
     }
 }
 

@@ -1,6 +1,46 @@
 import Foundation
 
 struct PromptLink: Equatable {
+    private static let host = "new"
+    private static let path = "/v1"
+    private static let maximumPromptLength = 8_000
+
+    struct ShareablePrompt {
+        private static let unreserved = CharacterSet(
+            charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+        )
+
+        private let text: String
+
+        init?(_ text: String) {
+            let limit = PromptLink.maximumPromptLength
+            guard text.utf16.prefix(limit + 1).count <= limit,
+                  Self.containsVisibleText(text) else { return nil }
+            self.text = text
+        }
+
+        private static func containsVisibleText(_ text: String) -> Bool {
+            // Printable ASCII, kana and common kanji survive both sanitization and whitespace trimming.
+            let hasVisibleScalar = text.unicodeScalars.contains { scalar in
+                switch scalar.value {
+                case 0x21...0x7E, 0x3040...0x30FF, 0x3400...0x9FFF: true
+                default: false
+                }
+            }
+            return hasVisibleScalar || !PromptLink.sanitize(text).0.isEmpty
+        }
+
+        var url: URL? {
+            guard let encoded = text.addingPercentEncoding(withAllowedCharacters: Self.unreserved) else { return nil }
+            var components = URLComponents()
+            components.scheme = ThreadLink.scheme
+            components.host = PromptLink.host
+            components.path = PromptLink.path
+            components.percentEncodedQuery = "prompt=\(encoded)"
+            return components.url
+        }
+    }
+
     struct ModelHint: Equatable {
         let provider: String
         let model: String?
@@ -33,14 +73,14 @@ struct PromptLink: Equatable {
     }
 
     static func handles(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == ThreadLink.scheme && url.host?.lowercased() == "new"
+        url.scheme?.lowercased() == ThreadLink.scheme && url.host?.lowercased() == Self.host
     }
 
     init(url: URL) throws {
         let malformed = WorkspaceError("This prompt link is invalid.")
         guard Self.handles(url), let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.user == nil, components.password == nil, components.port == nil,
-              components.fragment == nil, components.percentEncodedPath == "/v1" else { throw malformed }
+              components.fragment == nil, components.percentEncodedPath == Self.path else { throw malformed }
 
         var fields: [String: String] = [:]
         for part in (components.percentEncodedQuery ?? "").split(separator: "&") {
@@ -49,7 +89,9 @@ struct PromptLink: Equatable {
                   fields.updateValue(value, forKey: key) == nil else { throw malformed }
         }
         let raw = fields["prompt"] ?? ""
-        guard raw.utf16.count <= 8_000 else { throw WorkspaceError("This prompt exceeds the 8,000 character limit.") }
+        guard raw.utf16.count <= Self.maximumPromptLength else {
+            throw WorkspaceError("This prompt exceeds the 8,000 character limit.")
+        }
         let (prompt, removedHiddenCharacters) = Self.sanitize(raw)
         if prompt.isEmpty && removedHiddenCharacters {
             throw WorkspaceError("This prompt contains only hidden characters.")
