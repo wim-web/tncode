@@ -441,6 +441,8 @@ class TranscriptRunView: PullRequestLinkTextView {
     var segments: [TranscriptRunSegment]?
     override var pullRequestActions: PullRequestLinkActions? { owner?.surface?.pullRequestActions }
     private var dragHighlight: [NSRange] = []
+    /// Whether the scroll gesture in progress goes to the scroll view out from this run's own.
+    private var forwardsScrollGesture: Bool?
     /// The current text's sizes by proposed width. SwiftUI proposes the same width many times over while it lays
     /// a transcript out, and each measurement lays out the whole text.
     private var measuredSizes: [CGFloat: CGSize] = [:]
@@ -485,6 +487,54 @@ class TranscriptRunView: PullRequestLinkTextView {
     override func draw(_ dirtyRect: NSRect) {
         TranscriptInlineCode.draw(in: self, dirtyRect: dirtyRect)
         super.draw(dirtyRect)
+    }
+
+    /// A table (and an unwrapped code block) sits in a horizontal lane as tall as itself, so the lane's scroll
+    /// view cannot scroll up or down. It still takes a vertical wheel over the table and lets it go nowhere, so
+    /// the conversation cannot be scrolled while the pointer is on the table. A vertical wheel in that lane goes
+    /// to the next scroll view out instead; a horizontal wheel, and a vertical one with Shift held (a mouse
+    /// wheel's sideways scroll), stays with the lane. The movement that starts a gesture decides it, through
+    /// its momentum, as a diagonal gesture does not reverse halfway.
+    override func scrollWheel(with event: NSEvent) {
+        let discrete = event.phase.isEmpty && event.momentumPhase.isEmpty
+        if discrete || event.phase == .mayBegin || event.phase == .began {
+            forwardsScrollGesture = nil
+        }
+        let forward = forwardsScrollGesture ?? forwardsToOuterScrollView(with: event)
+        if event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
+            forwardsScrollGesture = forward
+        }
+        if forward, let scroll = outerScrollView() {
+            scroll.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+
+    private func forwardsToOuterScrollView(with event: NSEvent) -> Bool {
+        guard let enclosing = enclosingScrollView, outerScrollView() != nil,
+              !Self.scrollsVertically(enclosing) else { return false }
+        return event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+            && abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
+    }
+
+    /// The scroll view one out from the one this run sits in: the transcript around a table's lane.
+    private func outerScrollView() -> NSScrollView? {
+        var skippedEnclosing = false
+        var view = superview
+        while let current = view {
+            if let scroll = current as? NSScrollView {
+                if skippedEnclosing { return scroll }
+                skippedEnclosing = true
+            }
+            view = current.superview
+        }
+        return nil
+    }
+
+    private static func scrollsVertically(_ scroll: NSScrollView) -> Bool {
+        guard let document = scroll.documentView else { return false }
+        return document.frame.height > scroll.contentView.bounds.height + 1
     }
 
     /// Replaces the text. Every change to it comes through here or `textChanged`, so no size measured for the old
@@ -547,6 +597,7 @@ class TranscriptRunView: PullRequestLinkTextView {
         start = TranscriptTextPosition(row: 0)
         segments = nil
         findHighlight = nil
+        forwardsScrollGesture = nil
         showDragHighlight([])
         setSelectedRange(NSRange(location: 0, length: 0))
         dismissPullRequestPreview()
