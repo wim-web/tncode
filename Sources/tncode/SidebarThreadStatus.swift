@@ -8,7 +8,7 @@ struct SidebarRowState: Equatable {
     }
 
     /// What the status slot says: an icon, a word and its color.
-    enum Badge: Equatable {
+    enum Badge: String, Equatable {
         case preparing, working, waiting, approval, input, failed, woke, done
 
         /// The English key; ja.lproj has T3 Code's Japanese.

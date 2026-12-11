@@ -369,6 +369,8 @@ struct SettingsView: View {
             }
         case .browser:
             BrowserSettingsView(defaults: browserDefaults, draft: $browserDraft, settingsFocus: $focus)
+        case .remote:
+            RemoteAccessSettingsView(access: model.remoteAccess, pasteboard: pasteboard)
         case .archived:
             ArchivedThreadsSettingsView(model: model, projectID: request.projectID, checkout: $archiveCheckout,
                                         settingsFocus: $focus)
@@ -428,6 +430,8 @@ struct SettingsView: View {
             .init(name: String(localized: "Search engine"),
                   isChanged: BrowserSearchSettings.load(from: browserDefaults) != defaultBrowserSearch,
                   reset: { defaultBrowserSearch.save(to: browserDefaults) }),
+            .init(name: String(localized: "Remote access"),
+                  isChanged: model.remoteAccess.isEnabled, reset: { model.remoteAccess.setEnabled(false) }),
         ]
     }
 

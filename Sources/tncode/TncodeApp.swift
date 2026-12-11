@@ -79,6 +79,7 @@ struct TncodeApp: App {
         let model = WorkspaceModel(root: root, keychainService: keychainService,
                                    appBuild: override == nil ? AppBuild.current() : nil)
         model.remoteDelegationClient = LinkedDelegationClient(root: root)
+        if override != nil { model.findRemoteTailscale = { nil } }
         _model = StateObject(wrappedValue: model)
         let appearanceDefaults = override == nil ? .standard : UserDefaults(suiteName: "dev.tncode.appearance.\(scope)")
         _appearance = StateObject(wrappedValue: AppearanceSettings(defaults: appearanceDefaults))
@@ -93,6 +94,8 @@ struct TncodeApp: App {
                         await LoginShellEnvironment.load()
                         guard !Task.isCancelled else { return }
                         model.checkAgents()
+                        // After the login shell's PATH is known: `tailscale` is found on it.
+                        model.remoteAccess.start()
                         environmentReady = true
                     }
                 } else if let failure = model.startupFailure {

@@ -259,6 +259,8 @@ final class WorkspaceModel: ObservableObject {
     @Published private var sideChatSessions: [SideChatScope: SideChatSession] = [:]
     /// Threads open in a right panel tab beside the main view, by thread.
     @Published private var threadPanelSessions: [UUID: ThreadPanelSession] = [:]
+    /// Threads a paired device shows (RemoteAccess), by thread: kept current the way the panel's sessions are.
+    private var remoteThreadSessions: [UUID: ThreadPanelSession] = [:]
     /// Messages sent from a panel's composer, waiting for their thread's background worker to open.
     private var threadPanelPrompts: [UUID: String] = [:]
     /// The conversations of the agents' own subagents (provider-subagents.mjs) while the app runs, by child thread;
@@ -874,6 +876,19 @@ final class WorkspaceModel: ObservableObject {
     let appUpdater: AppUpdater
     /// keybindings.json, merged with the default keybindings (Settings › Keybindings).
     let keybindings: KeybindingStore
+    /// Finds the `tailscale` command for remote access. A verification run with its own workspace is given none, so
+    /// it never changes the user's Tailscale.
+    var findRemoteTailscale: @MainActor () -> TailscaleCLI? = {
+        TailscaleCLI(searchPath: LoginShellEnvironment.available["PATH"])
+    }
+    private var loadedRemoteAccess: RemoteAccess?
+    /// Settings › Remote access. Made when first asked for, so a model that never is starts no server.
+    var remoteAccess: RemoteAccess {
+        if let loadedRemoteAccess { return loadedRemoteAccess }
+        let access = RemoteAccess(root: root, model: self, findTailscale: findRemoteTailscale)
+        loadedRemoteAccess = access
+        return access
+    }
     private var keybindingChanges: AnyCancellable?
     private let readCredential: (String) throws -> String?
     private let credentialExists: (String) throws -> Bool
@@ -1603,10 +1618,12 @@ final class WorkspaceModel: ObservableObject {
         for id in pullRequestCalls.keys { cancelPullRequestCall(id) }
         for id in automationCalls.keys { cancelAutomationCall(id) }
         for run in agentGuideRuns.values { run.cancel() }
+        loadedRemoteAccess?.terminate()
         shutdown()
         // A message still waiting for its thread's worker goes back to that thread's composer.
         for id in Array(threadPanelPrompts.keys) { restoreThreadPanelPrompt(id) }
         threadPanelSessions.removeAll()
+        remoteThreadSessions.removeAll()
         for turn in parkedTurns.values { turn.worker.close() }
         parkedTurns.removeAll()
         for agent in lingeringAgents.values { agent.worker.close() }
@@ -4808,11 +4825,16 @@ final class WorkspaceModel: ObservableObject {
     private var inheritedModel: ModelSettings { project?.modelOverride ?? workspace.model }
 
     func composerModelOptions() -> [ComposerModelOption] {
+        modelPickerOptions(current: effectiveModel, inherited: inheritedModel)
+    }
+
+    /// The picker's models for a thread that runs on `current`, in a project whose threads start on `inherited`.
+    private func modelPickerOptions(current: ModelSettings, inherited: ModelSettings) -> [ComposerModelOption] {
         // Custom models from Settings → Providers join the picker like reported ones.
         let custom = instanceOrder.flatMap { provider in
             (workspace.preferences(for: provider).customModels ?? []).compactMap { instanceModel(provider, id: $0) }
         }
-        return composerModelOptions(profiles: [effectiveModel, inheritedModel, workspace.model] + offeredAgents
+        return composerModelOptions(profiles: [current, inherited, workspace.model] + offeredAgents
                                         + offeredPiLogins + offeredPiKeys + custom)
     }
 
@@ -4877,8 +4899,12 @@ final class WorkspaceModel: ObservableObject {
 
     /// The picker's provider rail: one entry per account, in a fixed provider order.
     func composerModelProviders() -> [ComposerModelProvider] {
+        modelPickerProviders(composerModelOptions())
+    }
+
+    private func modelPickerProviders(_ options: [ComposerModelOption]) -> [ComposerModelProvider] {
         var providers: [ComposerModelProvider] = []
-        for option in composerModelOptions() {
+        for option in options {
             if let index = providers.firstIndex(where: { $0.account == option.settings.account }) {
                 providers[index].options.append(option)
             } else {
@@ -10835,10 +10861,726 @@ extension WorkspaceModel {
         threadPanelSessions[threadID] = nil
     }
 
-    /// What a panel shows for the thread: its background turn, the main view's connection when it holds the thread,
-    /// else its saved transcript (or `history`, the transcript a turn just finished with).
+    /// The thread as a paired device shows it, kept current until `unwatchRemoteThread`. Nil for a thread that is gone.
+    func watchRemoteThread(_ threadID: UUID) -> ThreadPanelSession? {
+        guard panelThread(threadID) != nil else {
+            remoteThreadSessions[threadID] = nil
+            return nil
+        }
+        if remoteThreadSessions[threadID] == nil { remoteThreadSessions[threadID] = ThreadPanelSession(threadID: threadID) }
+        syncThreadPanel(threadID, reload: true)
+        return remoteThreadSessions[threadID]
+    }
+
+    func unwatchRemoteThread(_ threadID: UUID) {
+        remoteThreadSessions[threadID] = nil
+    }
+
+    /// The thread the main view holds a connection for, when a paired device shows it. Its messages, reply and
+    /// approval change in the model's own state, which `syncRemoteOpenThread` copies to the device's session.
+    var remoteOpenThread: UUID? {
+        guard process != nil, let id = connectedThread?.threadID, remoteThreadSessions[id] != nil else { return nil }
+        return id
+    }
+
+    func syncRemoteOpenThread() {
+        if let id = remoteOpenThread { syncThreadPanel(id) }
+    }
+
+    // MARK: A paired device's requests
+
+    /// Sends a paired device's message to a thread as its next one, the way `sendTerminalReport` sends a command's
+    /// report: at once when the thread is idle, else after its turn, through its queue, where the Mac shows it
+    /// waiting. Returns why it could not, for the device to show.
+    func sendRemoteMessage(_ text: String, attachments: [ComposerAttachment] = [], to threadID: UUID) -> String? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty else { return String(localized: "Type a message first.") }
+        guard let (project, thread) = panelThread(threadID), !thread.archived else {
+            return String(localized: "This thread is no longer available.")
+        }
+        guard thread.providerSubagent == nil else { return String(localized: "Runs on its own") }
+        let item = QueuedMessage(text: text, attachments: attachments.isEmpty ? nil : attachments)
+        let unavailable = String(localized: "Open this thread on your Mac to send it a message.")
+        if conversation?.id == threadID {
+            // Idle, it goes out now; in a turn, it waits for the turn. A thread that is still opening or stopping
+            // would leave it waiting with nothing to send it, but for one that opens again for a model picked just
+            // now, which sends its queue once it is open.
+            guard canUseQueue, process != nil, phase == .ready || phase == .running || isReopeningForSettings else {
+                return unavailable
+            }
+            let first = queuedMessages.isEmpty
+            do {
+                // Checked here, where nothing is shown on the Mac for a message that cannot go out.
+                let settings = try effectiveModel.validated()
+                try checkBackgroundPrompt(text, on: settings)
+                try checkRemoteAttachments(attachments, on: settings, supportsImages: supportsImageInput)
+                try saveThread(threadID) { $0.queuedMessages = ($0.queuedMessages ?? []) + [item] }
+            } catch {
+                return error.localizedDescription
+            }
+            if first, isReopeningForSettings {
+                // As a message sent on the Mac meanwhile (`sendsAfterReopening`): it is the next to go.
+                queueDelivery.paused = false
+                queueDelivery.skipAfterTurn = item.id
+            } else if first, canStartQueuedMessage {
+                startQueuedMessage(item)
+            } else {
+                drainQueue()
+            }
+            return nil
+        }
+        let key = ThreadKey(projectID: project.id, threadID: threadID)
+        guard let state = pullRequestThread(key), state.thread.composerSubmission == nil else { return unavailable }
+        let first = (state.thread.queuedMessages ?? []).isEmpty
+        do {
+            let settings = try modelSettings(for: state.thread, in: state.project).validated()
+            try checkBackgroundPrompt(text, on: settings)
+            // Whether the model takes images is known once its worker opens, which refuses them if it does not.
+            try checkRemoteAttachments(attachments, on: settings, supportsImages: true)
+            try savePullRequestThread(key) {
+                $0.queuedMessages = ($0.queuedMessages ?? []) + [item]
+                $0.lastActiveAt = now()
+                if $0.threadShelf == .settled { $0.shelf = .active }
+            }
+        } catch {
+            return error.localizedDescription
+        }
+        drainBackgroundQueue(key, history: [], delivery: QueueDelivery(paused: !first))
+        syncThreadPanel(threadID)
+        return nil
+    }
+
+    /// What `attach` checks as files join a draft, for files that arrive with their message: the count, the size
+    /// they total, and that none holds the account's API key.
+    private func checkRemoteAttachments(_ attachments: [ComposerAttachment], on settings: ModelSettings,
+                                        supportsImages: Bool) throws {
+        guard !attachments.isEmpty else { return }
+        guard attachments.count <= ComposerAttachment.maxCount else {
+            throw WorkspaceError(String(localized: "Attach up to \(ComposerAttachment.maxCount) files per message."))
+        }
+        if let reason = attachmentSendError(for: attachments, supportsImages: supportsImages) { throw WorkspaceError(reason) }
+        let key = try credentialSecret(settings.account)
+        var checked: [ComposerAttachment] = []
+        for attachment in attachments {
+            if let key, !key.isEmpty, attachment.name.contains(key) {
+                throw WorkspaceError("Enter your API key in Settings › Providers.")
+            }
+            try Self.validateAttachment(attachment.payload, key: key, alongside: checked)
+            checked.append(attachment)
+        }
+    }
+
+    /// Starts a thread with its first message for a paired device, as New thread and a send do on the Mac: in
+    /// `projectID`, or without a project. The Mac keeps showing the thread it shows; the new one runs in the
+    /// background, as a scheduled task's does, and its message goes out through its queue. A project whose threads
+    /// start in a worktree gets its worktree first, so the agent never starts in the project's own folder instead.
+    /// `choice` is the model the device picked for it, which then is the last pick, as a pick in a draft on the Mac
+    /// is; `place` is where the device chose to start it, in place of the project's Workspace setting. Returns the
+    /// thread, or why there is none: nothing is left behind then.
+    func startRemoteThread(_ text: String, attachments: [ComposerAttachment] = [], in projectID: UUID?,
+                           model choice: RemoteModelChoice? = nil,
+                           workspace place: RemoteWorkspaceChoice? = nil) async -> Result<UUID, WorkspaceError> {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty else { return .failure(WorkspaceError("Type a message first.")) }
+        guard let store else { return .failure(WorkspaceError("Could not open the workspace.")) }
+        var scratch: Project?
+        var made: (git: GitWorkspace, checkout: GitWorkspace.PendingCheckout)?
+        var picked: ModelSettings?
+        do {
+            var thread: Conversation
+            let project: Project
+            if let projectID {
+                guard let found = workspace.projects.first(where: { $0.id == projectID && $0.detached != true && !$0.isScratch }) else {
+                    throw WorkspaceError("This project is no longer available.")
+                }
+                guard found.folderIsAvailable else { throw WorkspaceError("The project folder is no longer available.") }
+                project = found
+                thread = workspace.newThreadWorkspace(for: found).newDraft()
+                switch place {
+                case .local?:
+                    NewThreadWorkspace.local.apply(to: &thread)
+                case .worktree?:
+                    NewThreadWorkspace(mode: .worktree, startsFromRemote: workspace.startNewWorktreesFromRemote).apply(to: &thread)
+                case .previous?, nil:
+                    break
+                }
+            } else {
+                // A thread without a project has no repository: it starts in its own folder whatever was chosen.
+                thread = NewThreadWorkspace.local.newDraft()
+                let folder = try makeScratchProject(for: thread, store: store)
+                scratch = folder
+                project = folder
+            }
+            if let choice {
+                let base = modelSettings(for: thread, in: project)
+                let chosen = try remoteModelSettings(choice, base: base, inherited: project.modelOverride ?? workspace.model)
+                // The model the picker opened on is no pick, as choosing the model in use is none on the Mac.
+                if chosen != (try? base.validated()) {
+                    thread.modelSelection = chosen
+                    picked = chosen
+                }
+            }
+            let settings = try modelSettings(for: thread, in: project).validated()
+            try checkBackgroundPrompt(text, on: settings)
+            try checkRemoteAttachments(attachments, on: settings, supportsImages: true)
+            // A draft's first send fixes the model it started on (`pinNewThreadModels`). This thread is sent as it
+            // is made, so it is fixed here: the model the device was shown, and that was checked just now.
+            let started = workspace.newThreadModel(in: project)
+            if thread.modelSelection == nil, started != project.modelOverride ?? workspace.model {
+                thread.modelSelection = started
+            }
+
+            if place == .previous, projectID != nil {
+                // The Mac names the worktree: the one its own Workspace menu offers as Previous worktree.
+                guard let path = project.previousWorktreePath(for: thread),
+                      let checkout = try await GitWorkspace(path: project.path).worktrees().first(where: { $0.path == path }) else {
+                    throw WorkspaceError("This worktree is no longer registered with the repository.")
+                }
+                thread.location = .worktree(path: checkout.path, base: nil)
+                thread.worktreeStartsFromRemote = nil
+            }
+            if case let .newWorktree(branch, "") = thread.workingLocation {
+                thread.location = try await defaultWorktreeLocation(branch: branch, in: project)
+                if !thread.workingLocation.needsWorktree {
+                    // The project's own setting works locally outside a repository; a worktree asked for here does not.
+                    if place == .worktree {
+                        throw WorkspaceError("Git worktrees are available in projects with a Git repository.")
+                    }
+                    thread.worktreeStartsFromRemote = nil
+                }
+            }
+            if case let .newWorktree(branch, base) = thread.workingLocation {
+                let git = GitWorkspace(path: project.path)
+                let target = try store.worktree(project: project.id, conversation: thread.id,
+                                                directory: workspace.worktreesDirectory)
+                let checkout = try await git.pinWorktree(at: target.path, branch: branch, base: base, owner: thread.id,
+                                                         startFromRemote: thread.worktreeStartsFromRemote == true)
+                made = (git, checkout)
+                let path = try await git.createWorktreeRecordingBase(checkout)
+                thread.location = .worktree(path: path, base: base)
+                repositoryRevision += 1
+            }
+
+            thread.queuedMessages = [QueuedMessage(text: text, attachments: attachments.isEmpty ? nil : attachments)]
+            thread.recordPrompt(text)
+            // The workspace may have changed while Git worked.
+            var updated = workspace
+            if let picked { updated.lastPickedModel = picked }
+            if var folder = scratch {
+                folder.conversations = [thread]
+                updated.projects.append(folder)
+            } else {
+                guard let index = updated.projects.firstIndex(where: { $0.id == project.id && $0.detached != true }) else {
+                    throw WorkspaceError("This project is no longer available.")
+                }
+                updated.projects[index].conversations.append(thread)
+            }
+            try persist(updated, navigation: .replace)
+            scratch = nil
+            made = nil
+            // The pick is what new threads start on now: a draft the Mac shows unsent follows it.
+            reopenForNewThreadModel()
+            let key = ThreadKey(projectID: project.id, threadID: thread.id)
+            drainBackgroundQueue(key, history: [], delivery: QueueDelivery(paused: false))
+            return .success(thread.id)
+        } catch {
+            if let scratch { store.discardEmptyScratchFolder(scratch) }
+            // No thread names the worktree: it and its branch go, as a draft's do when its launch is cancelled.
+            if let made {
+                try? await made.git.discardPendingCheckout(made.checkout, attached: false)
+                repositoryRevision += 1
+            }
+            return .failure(error as? WorkspaceError ?? WorkspaceError(error.localizedDescription))
+        }
+    }
+
+    /// Stops the thread's turn for a paired device. Returns why it could not.
+    func stopRemoteThread(_ threadID: UUID) -> String? {
+        let idle = String(localized: "Nothing is running in this thread.")
+        if process != nil, connectedThread?.threadID == threadID {
+            guard phase.canStop else { return idle }
+            cancel()
+            return nil
+        }
+        let delegated = workspace.delegatedTasks?.contains {
+            $0.childThreadID == threadID && $0.remoteRequest == nil && !$0.status.isTerminal
+        } == true
+        guard delegated || parkedTurns[threadID] != nil else { return idle }
+        stopThreadPanel(threadID)
+        return nil
+    }
+
+    /// Answers the tool approval the thread's turn waits on, for a paired device. Returns why it could not.
+    func answerRemoteApproval(_ requestID: String, in threadID: UUID, decision: ToolApprovalDecision) -> String? {
+        let answered = String(localized: "This request was already answered.")
+        if process != nil, connectedThread?.threadID == threadID {
+            guard pendingToolApproval?.requestID == requestID else { return answered }
+            respond(to: requestID, with: decision)
+            return nil
+        }
+        guard let approval = parkedTurns[threadID]?.approval, approval.requestID == requestID else { return answered }
+        respondThreadPanel(approval, decision: decision)
+        return nil
+    }
+
+    /// The messages a thread holds for after its turn, as its queue shows them: not those a turn already took.
+    func remoteQueuedMessages(_ threadID: UUID) -> [QueuedMessage] {
+        if conversation?.id == threadID { return queuedMessages }
+        guard let queue = panelThread(threadID)?.thread.queuedMessages, !queue.isEmpty else { return [] }
+        let recorded = Set((parkedTurns[threadID]?.messages ?? remoteThreadSessions[threadID]?.messages ?? []).compactMap(\.queuedID))
+        let inFlight = parkedTurns[threadID]?.queueDelivery.inFlight ?? []
+        return queue.filter { !recorded.contains($0.id) && !inFlight.contains($0.id) }
+    }
+
+    /// The model a thread runs on, as the composer's model button names it.
+    func remoteModel(for thread: Conversation, in project: Project) -> RemoteThreadUpdate.Model {
+        var settings = modelSettings(for: thread, in: project)
+        if let reported = thread.providerSubagent?.model, !reported.isEmpty { settings.model = reported }
+        return remoteModel((try? settings.validated()) ?? settings, effortLabel: thread.providerSubagent?.effortLabel)
+    }
+
+    /// The composer's model button for `current` (`composerModelButton`): the short name, the level it runs at or
+    /// Thinking on or off, the mark of a faster speed, Ultracode while it is on, and the context window.
+    private func remoteModel(_ current: ModelSettings, effortLabel: String? = nil) -> RemoteThreadUpdate.Model {
+        let effort = effort(for: current)
+        let options = modelOptions(for: current)
+        let level = effortLabel ?? (effort.isChoosable ? effort.selected.label : options.thinking.map { thinking in
+            thinking.isOn ? String(localized: "\(thinking.label) On") : String(localized: "\(thinking.label) Off")
+        })
+        return .init(provider: current.provider.rawValue,
+                     name: ComposerModelName.short(modelName(current), provider: current.provider), effort: level,
+                     logo: current.provider.logo?.remoteName, speed: options.speed?.selected.mark?.remoteName,
+                     ultracode: options.ultracode?.isOn == true ? true : nil,
+                     context: options.all.first { $0.id == "contextWindow" }?.valueLabel)
+    }
+
+    // MARK: A paired device's model picker
+
+    /// The model picker of a thread for a paired device, after `change` if it makes one: a pick is saved as the
+    /// Mac's own picker saves it, and the thread runs on it from its next turn. Fails with why there is no picker,
+    /// or why the change was not made.
+    func remoteModelPicker(for threadID: UUID, applying change: RemoteModelChange? = nil) -> Result<RemoteModelPicker, WorkspaceError> {
+        let gone = WorkspaceError("This thread is no longer available.")
+        guard let (project, thread) = panelThread(threadID), !thread.archived else { return .failure(gone) }
+        guard thread.providerSubagent == nil else { return .failure(WorkspaceError("Runs on its own")) }
+        let inherited = project.modelOverride ?? workspace.model
+        let disabled = remoteModelLock(thread)
+        if let change {
+            if let disabled { return .failure(WorkspaceError(disabled)) }
+            do {
+                let current = modelSettings(for: thread, in: project)
+                if case let .favorite(account, model) = change {
+                    try toggleRemoteFavorite(.init(account: account, model: model), current: current, inherited: inherited)
+                } else if let next = try remotePick(change, from: current, inherited: inherited) {
+                    try saveRemoteModel(next, for: ThreadKey(projectID: project.id, threadID: threadID))
+                }
+            } catch {
+                return .failure(error as? WorkspaceError ?? WorkspaceError(error.localizedDescription))
+            }
+        }
+        guard let (project, thread) = panelThread(threadID) else { return .failure(gone) }
+        return .success(remoteModelPicker(current: modelSettings(for: thread, in: project), inherited: inherited,
+                                          disabled: disabled))
+    }
+
+    /// The model picker of a thread a paired device is about to start, in `projectID` or without a project, for
+    /// `choice` (the model New thread would start on, when there is none) after `change`. Nothing but a star is
+    /// saved: the device hands the picker's choice back when it starts the thread.
+    func remoteDraftModelPicker(in projectID: UUID?, choice: RemoteModelChoice?,
+                                applying change: RemoteModelChange? = nil) -> Result<RemoteModelPicker, WorkspaceError> {
+        do {
+            let draft = try remoteDraft(in: projectID)
+            let inherited = draft.project.modelOverride ?? workspace.model
+            let base = modelSettings(for: draft.thread, in: draft.project)
+            var current = try choice.map { try remoteModelSettings($0, base: base, inherited: inherited) } ?? base
+            if case let .favorite(account, model)? = change {
+                try toggleRemoteFavorite(.init(account: account, model: model), current: current, inherited: inherited)
+            } else if let change, let next = try remotePick(change, from: current, inherited: inherited) {
+                current = next
+            }
+            return .success(remoteModelPicker(current: current, inherited: inherited, disabled: nil))
+        } catch {
+            return .failure(error as? WorkspaceError ?? WorkspaceError(error.localizedDescription))
+        }
+    }
+
+    /// The project a paired device's new thread starts in, and the draft New thread would open there. Without a
+    /// project, a folder that stands in for the one the thread gets when it starts.
+    private func remoteDraft(in projectID: UUID?) throws -> (project: Project, thread: Conversation) {
+        guard let projectID else {
+            return (Project(id: UUID(), path: "", title: "No project", kind: .scratch), NewThreadWorkspace.local.newDraft())
+        }
+        guard let found = workspace.projects.first(where: { $0.id == projectID && $0.detached != true && !$0.isScratch }) else {
+            throw WorkspaceError("This project is no longer available.")
+        }
+        return (found, workspace.newThreadWorkspace(for: found).newDraft())
+    }
+
+    /// Why a thread's model cannot be changed now, in the words of the Mac's own picker while it is disabled
+    /// (`canChooseComposerModel`). A turn that runs does not stand in the way: the pick is for the next one.
+    private func remoteModelLock(_ thread: Conversation) -> String? {
+        let locked = String(localized: "Model picker is disabled")
+        if conversation?.id == thread.id { return canChooseComposerModel ? nil : locked }
+        guard thread.importedPiSessionID == nil, thread.worktreeLaunch == nil, thread.composerSubmission == nil else {
+            return locked
+        }
+        // A worker opening for the thread's next message was opened for the model it had.
+        if let turn = parkedTurns[thread.id], ![.closed, .ready, .running].contains(turn.phase) { return locked }
+        return nil
+    }
+
+    /// The settings a pick in the picker leads to, decided as the Mac's picker decides it (`chooseComposerModel`,
+    /// `chooseComposerThinkingLevel`, `chooseComposerModelOption`); nil when the model already runs that way.
+    private func remotePick(_ change: RemoteModelChange, from current: ModelSettings,
+                            inherited: ModelSettings) throws -> ModelSettings? {
+        let notOffered = WorkspaceError("This model does not offer that choice.")
+        switch change {
+        case let .model(account, model):
+            let option = try remoteModelOption(.init(account: account, model: model), current: current, inherited: inherited)
+            return current.identity == option.id ? nil : option.settings
+        case let .level(name):
+            guard let level = ModelSettings.ThinkingLevel(rawValue: name), var settings = try? current.validated(),
+                  settings.provider != .local else { throw notOffered }
+            let effort = effort(for: settings)
+            guard effort.levels.contains(level) else { throw notOffered }
+            if effort.selected == level { return nil }
+            settings.thinkingLevel = level
+            return settings
+        case let .option(id, value):
+            guard let settings = try? current.validated(),
+                  let option = modelOptions(for: settings).all.first(where: { $0.id == id }), option.accepts(value) else {
+                throw notOffered
+            }
+            return choosingModelOption(id, value, in: settings)
+        case .favorite:
+            return nil
+        }
+    }
+
+    /// A model the picker lists for a thread on `current`, if it can run.
+    private func remoteModelOption(_ identity: ModelSettings.Identity, current: ModelSettings,
+                                   inherited: ModelSettings) throws -> ComposerModelOption {
+        guard let option = modelPickerOptions(current: current, inherited: inherited).first(where: { $0.id == identity }) else {
+            throw WorkspaceError("This model is no longer available.")
+        }
+        if let reason = option.unavailableReason { throw WorkspaceError(reason) }
+        guard hasCredential(for: option.settings) else {
+            throw WorkspaceError(option.settings.provider.missingCredentialMessage)
+        }
+        return option
+    }
+
+    /// The settings a device's choice stands for. The model is one the picker lists, the level is one of the
+    /// app's, and an option is kept only where the account's agent lists it with that value: nothing the device
+    /// sends becomes a setting unread.
+    private func remoteModelSettings(_ choice: RemoteModelChoice, base: ModelSettings,
+                                     inherited: ModelSettings) throws -> ModelSettings {
+        let identity = ModelSettings.Identity(account: choice.account, model: choice.model)
+        var settings = try remoteModelOption(identity, current: base, inherited: inherited).settings
+        settings.thinkingLevel = nil
+        if let name = choice.level {
+            guard let level = ModelSettings.ThinkingLevel(rawValue: name), settings.provider != .local else {
+                throw WorkspaceError("This model does not offer that choice.")
+            }
+            settings.thinkingLevel = level
+        }
+        // A pick of another model keeps the options chosen before it, as the Mac's picker does: an option another
+        // model of the agent offers stays, for when a model that takes it is picked again.
+        let listed = agentStatuses[settings.provider]?.models.flatMap { $0.options ?? [] } ?? []
+        let options = (choice.options ?? [:]).filter { id, value in
+            listed.contains { $0.id == id && ModelOptions.Option(descriptor: $0, value: nil).accepts(value) }
+        }
+        settings.options = options.isEmpty ? nil : options
+        return try settings.validated()
+    }
+
+    /// Stars a model the picker lists, or takes the star from one that has it.
+    private func toggleRemoteFavorite(_ identity: ModelSettings.Identity, current: ModelSettings,
+                                      inherited: ModelSettings) throws {
+        guard favoriteModels.contains(identity)
+            || modelPickerOptions(current: current, inherited: inherited).contains(where: { $0.id == identity }) else {
+            throw WorkspaceError("This model is no longer available.")
+        }
+        toggleFavoriteModel(identity)
+    }
+
+    /// Saves a paired device's pick for a thread, as `selectComposerModel` saves the Mac's own: the thread keeps it,
+    /// and new threads start on it.
+    private func saveRemoteModel(_ settings: ModelSettings, for key: ThreadKey) throws {
+        if conversation?.id == key.threadID {
+            guard selectComposerModel(settings) else { throw WorkspaceError("Could not apply model selection") }
+            return
+        }
+        guard let p = workspace.projects.firstIndex(where: { $0.id == key.projectID }),
+              let t = workspace.projects[p].conversations.firstIndex(where: { $0.id == key.threadID }) else {
+            throw WorkspaceError("This thread is no longer available.")
+        }
+        var updated = workspace
+        updated.projects[p].conversations[t].modelSelection = settings
+        updated.lastPickedModel = settings
+        try persist(updated, navigation: .replace)
+        // The pick is what new threads start on now: a draft the Mac shows unsent follows it.
+        reopenForNewThreadModel()
+    }
+
+    private func remoteModelPicker(current: ModelSettings, inherited: ModelSettings, disabled: String?) -> RemoteModelPicker {
+        let settings = (try? current.validated()) ?? current
+        let favorites = favoriteModels
+        let providers = modelPickerProviders(modelPickerOptions(current: current, inherited: inherited)).map { entry in
+            let family = entry.provider.accountFamily
+            return RemoteModelPicker.Provider(
+                id: entry.account, title: entry.title, logo: entry.provider.logo?.remoteName,
+                initial: entry.provider.logo == nil ? entry.provider.logoInitial : nil,
+                family: family?.rawValue, familyTitle: family?.label, agent: entry.provider.isAgent ? true : nil,
+                setup: entry.setupReason,
+                models: entry.options.map {
+                    .init(id: $0.settings.model, name: $0.name, unavailable: $0.unavailableReason,
+                          favorite: favorites.contains($0.id) ? true : nil)
+                })
+        }
+        let effort = effort(for: settings)
+        let options = modelOptions(for: settings)
+        return RemoteModelPicker(
+            providers: providers, choice: RemoteModelChoice(settings), name: modelName(settings), chip: remoteModel(settings),
+            effort: effort.isChoosable ? .init(levels: effort.levels.map { .init(id: $0.rawValue, label: $0.label) },
+                                               selected: effort.selected.rawValue, defaultLevel: effort.defaultLevel.rawValue) : nil,
+            thinking: options.thinking.map(RemoteModelPicker.Option.init),
+            options: options.others.isEmpty ? nil : options.others.map(RemoteModelPicker.Option.init),
+            speed: options.speed.map(RemoteModelPicker.Speed.init),
+            ultracode: options.ultracode.map(RemoteModelPicker.Option.init), disabled: disabled)
+    }
+
+    // MARK: A paired device's workspace and permissions
+
+    /// The Workspace menu of a thread a paired device is about to start in `projectID`, as the Mac draft's menu
+    /// lists it: the project's checkout, a new worktree, and the worktree its latest thread in one runs in. A
+    /// project without a Git repository has the first alone. `selected` is where New thread starts there.
+    func remoteWorkspacePicker(in projectID: UUID) async -> Result<RemoteWorkspacePicker, WorkspaceError> {
+        do {
+            let draft = try remoteDraft(in: projectID)
+            let git = GitWorkspace(path: draft.project.path)
+            guard draft.project.folderIsAvailable, try await git.isInsideWorkTree() else {
+                return .success(.init(choices: [.init(id: .local, label: ThreadLocation.project.label)], selected: .local))
+            }
+            var choices: [RemoteWorkspacePicker.Choice] = [
+                .init(id: .local, label: String(localized: "Current checkout")),
+                .init(id: .worktree, label: String(localized: "New worktree")),
+            ]
+            if let path = draft.project.previousWorktreePath(for: draft.thread),
+               let checkout = try await git.worktrees().first(where: { $0.path == path }) {
+                choices.append(.init(id: .previous, label: String(localized: "Previous worktree"),
+                                     detail: checkout.branch ?? URL(fileURLWithPath: path).lastPathComponent))
+            }
+            return .success(.init(choices: choices, selected: draft.thread.workingLocation.needsWorktree ? .worktree : .local))
+        } catch {
+            return .failure(error as? WorkspaceError ?? WorkspaceError(error.localizedDescription))
+        }
+    }
+
+    /// The permissions button of a thread's composer for a paired device, or nil where the Mac shows none: a
+    /// thread that takes no message, and a model that runs no tools.
+    func remotePermission(for thread: Conversation, in project: Project) -> RemotePermission? {
+        let settings = modelSettings(for: thread, in: project)
+        guard thread.providerSubagent == nil, settings.supportsTools else { return nil }
+        return RemotePermission(remotePermissionResolution(of: thread, in: project, settings: settings))
+    }
+
+    /// The permissions a paired device can pick for a thread, after `change` if it makes one. A pick is saved in
+    /// the setting the thread's mode comes from, and the thread runs by it from its next turn.
+    func remotePermissionPicker(for threadID: UUID,
+                                applying change: RemotePermissionChange? = nil) -> Result<RemotePermissionPicker, WorkspaceError> {
+        let gone = WorkspaceError("This thread is no longer available.")
+        guard let (project, thread) = panelThread(threadID), !thread.archived else { return .failure(gone) }
+        guard thread.providerSubagent == nil else { return .failure(WorkspaceError("Runs on its own")) }
+        do {
+            if let change {
+                try applyRemotePermission(change, to: thread, in: project, settings: modelSettings(for: thread, in: project))
+            }
+            guard let (project, thread) = panelThread(threadID) else { return .failure(gone) }
+            return .success(try remotePermissionPicker(thread, in: project, settings: modelSettings(for: thread, in: project)))
+        } catch {
+            return .failure(error as? WorkspaceError ?? WorkspaceError(error.localizedDescription))
+        }
+    }
+
+    /// The same for a thread a paired device is about to start, in `projectID` or without a project, on `choice`
+    /// (the model New thread would start on, when there is none).
+    func remoteDraftPermissionPicker(in projectID: UUID?, choice: RemoteModelChoice?,
+                                     applying change: RemotePermissionChange? = nil) -> Result<RemotePermissionPicker, WorkspaceError> {
+        func draft() throws -> (project: Project, thread: Conversation, settings: ModelSettings) {
+            let draft = try remoteDraft(in: projectID)
+            let base = modelSettings(for: draft.thread, in: draft.project)
+            let settings = try choice.map {
+                try remoteModelSettings($0, base: base, inherited: draft.project.modelOverride ?? workspace.model)
+            } ?? base
+            return (draft.project, draft.thread, settings)
+        }
+        do {
+            if let change {
+                let before = try draft()
+                try applyRemotePermission(change, to: before.thread, in: before.project, settings: before.settings)
+            }
+            let current = try draft()
+            return .success(try remotePermissionPicker(current.thread, in: current.project, settings: current.settings))
+        } catch {
+            return .failure(error as? WorkspaceError ?? WorkspaceError(error.localizedDescription))
+        }
+    }
+
+    /// The mode the Mac's composer names for the thread: for the open thread what its button shows, which is the
+    /// running turn's own mode while one runs.
+    private func remotePermissionResolution(of thread: Conversation, in project: Project,
+                                            settings: ModelSettings) -> ToolPermissionResolution {
+        conversation?.id == thread.id ? composerPermission : threadPermission(in: project, thread: thread, provider: settings.provider)
+    }
+
+    /// The modes a delegated thread can run in: those within its project's setting and what it was granted
+    /// (`offeredThreadPermissions`).
+    private func remoteDelegatedPermissions(of thread: Conversation, in project: Project, provider: Provider) -> [ToolPermission] {
+        let policy = workspace.resolvePermission(for: provider, in: project).mode
+        let ceiling = policy.limited(by: thread.toolPermissionCeiling)
+        return ToolPermission.offered(by: provider).filter { $0.limited(by: ceiling) == $0 }
+    }
+
+    /// Why a delegated thread's mode cannot be changed now: the Mac's own button waits while the thread works.
+    private func remoteDelegatedPermissionLock(_ thread: Conversation) -> String? {
+        let busy = conversation?.id == thread.id ? operationsInProgress
+            : parkedTurns[thread.id].map { ![.closed, .ready].contains($0.phase) } == true
+        return busy ? String(localized: "Wait for the active operation to finish.") : nil
+    }
+
+    private func remotePermissionPicker(_ thread: Conversation, in project: Project,
+                                        settings: ModelSettings) throws -> RemotePermissionPicker {
+        guard settings.supportsTools else { throw WorkspaceError("This model does not offer that choice.") }
+        let provider = settings.provider
+        let resolution = remotePermissionResolution(of: thread, in: project, settings: settings)
+        func listed(_ modes: [ToolPermission]) -> [RemotePermissionPicker.Mode] {
+            modes.map { .init(id: $0.rawValue, title: $0.title, summary: $0.summary) }
+        }
+        var picker = RemotePermissionPicker(chip: RemotePermission(resolution), scope: .thread, provider: providerTitle(provider),
+                                            modes: listed([resolution.mode]), selected: resolution.mode.rawValue)
+        if thread.automationRun?.context != nil {
+            picker.disabled = String(localized: "A scheduled task sets this thread’s permissions.")
+        } else if thread.delegatedPermission != nil {
+            picker.modes = listed(remoteDelegatedPermissions(of: thread, in: project, provider: provider))
+            picker.disabled = remoteDelegatedPermissionLock(thread)
+        } else if project.isScratch {
+            picker.scope = .provider
+            picker.modes = listed(ToolPermission.offered(by: provider))
+            picker.selected = workspace.basePermission(for: provider).rawValue
+        } else {
+            picker.scope = .project
+            picker.project = project.displayTitle
+            picker.modes = listed(ToolPermission.offered(by: provider))
+            picker.selected = project.permissionOverride(for: provider)?.compatible(with: provider).rawValue
+            picker.base = workspace.basePermission(for: provider).title
+        }
+        return picker
+    }
+
+    /// Saves a paired device's pick where the Mac keeps the thread's mode: a delegated thread's own mode, the base
+    /// setting of the provider for a thread without a project, else the project's setting for the provider, which
+    /// no mode sets back to the base setting. The mode is one the Mac offers there.
+    private func applyRemotePermission(_ change: RemotePermissionChange, to thread: Conversation, in project: Project,
+                                       settings: ModelSettings) throws {
+        let notOffered = WorkspaceError("The requested provider does not offer that runtime mode.")
+        guard settings.supportsTools else { throw notOffered }
+        let provider = settings.provider
+        let mode = try change.mode.map { name -> ToolPermission in
+            guard let mode = ToolPermission(rawValue: name) else { throw notOffered }
+            return mode
+        }
+        if thread.automationRun?.context != nil {
+            throw WorkspaceError("A scheduled task sets this thread’s permissions.")
+        } else if thread.delegatedPermission != nil {
+            guard let mode, remoteDelegatedPermissions(of: thread, in: project, provider: provider).contains(mode) else {
+                throw notOffered
+            }
+            if let lock = remoteDelegatedPermissionLock(thread) { throw WorkspaceError(lock) }
+            guard mode != thread.delegatedPermission else { return }
+            if conversation?.id == thread.id {
+                try saveThread(thread.id) { $0.delegatedPermission = mode }
+                reopenForPermissionChange()
+            } else {
+                try savePullRequestThread(ThreadKey(projectID: project.id, threadID: thread.id)) { $0.delegatedPermission = mode }
+            }
+        } else if project.isScratch {
+            guard let mode else { throw notOffered }
+            try updateProviderPreferences(provider) { $0.toolPermission = mode }
+        } else {
+            try updateToolPermission(mode, for: provider, inProject: project.id)
+        }
+    }
+
+    // MARK: A paired device's row actions
+
+    /// Does to a thread's row what the sidebar's own controls do on the Mac: settles it or brings it back, pins or
+    /// unpins it, wakes a snoozed thread, or takes its Woke mark off. What already holds is done. Returns why it
+    /// could not.
+    func performRemoteRowAction(_ action: RemoteRowAction, on threadID: UUID) -> String? {
+        guard let (project, thread) = panelThread(threadID), !thread.archived, thread.isDraft != true else {
+            return String(localized: "This thread is no longer available.")
+        }
+        let target = ThreadSnoozeTarget(projectID: project.id, threadID: threadID)
+        func move(to shelf: ThreadShelf) -> String? {
+            guard thread.threadShelf != shelf else { return nil }
+            moveConversation(threadID, in: project.id, to: shelf)
+            // The sidebar's own button waits while an operation runs; a device is told so.
+            return panelThread(threadID)?.thread.threadShelf == shelf ? nil : String(localized: "Wait for the active operation to finish.")
+        }
+        switch action {
+        case .settle: return move(to: .settled)
+        case .unsettle: return thread.threadShelf == .settled ? move(to: .active) : nil
+        case .pin: return move(to: .pinned)
+        case .unpin: return thread.threadShelf == .pinned ? move(to: .active) : nil
+        case .wake:
+            if case .snoozed(let until) = thread.snoozeStatus(at: now()) { wakeThread(target, until: until) }
+        case .dismissWoke:
+            if case .woke(let at) = thread.snoozeStatus(at: now()) { dismissWoke(target, at: at) }
+        }
+        return nil
+    }
+
+    /// The Snooze menu for a paired device: the Mac's presets, each with the time the thread would wake.
+    func remoteSnoozeOptions(for threadID: UUID) -> Result<[RemoteSnoozeOption], WorkspaceError> {
+        guard let (project, _) = panelThread(threadID),
+              canSnooze(ThreadSnoozeTarget(projectID: project.id, threadID: threadID)) else {
+            return .failure(WorkspaceError("This thread can no longer be snoozed at that time."))
+        }
+        let clock = now()
+        return .success(snoozePresets.map {
+            RemoteSnoozeOption(id: $0.id, label: $0.label,
+                               detail: ThreadSnoozeSchedule.deadlineLabel($0.shownDeadline, after: clock))
+        })
+    }
+
+    /// Snoozes a thread until one of the Mac's presets for a paired device. Returns why it could not.
+    func snoozeRemoteThread(_ threadID: UUID, preset id: String) -> String? {
+        guard let (project, _) = panelThread(threadID) else { return String(localized: "This thread is no longer available.") }
+        let current = now()
+        guard let preset = snoozePresets.first(where: { $0.id == id }),
+              ThreadSnoozeSchedule.isFuture(preset.deadline(at: current), after: current) else {
+            return String(localized: "That snooze time has passed. Choose another time.")
+        }
+        do {
+            try snooze(ThreadSnoozeTarget(projectID: project.id, threadID: threadID), until: preset.deadline(at: current))
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Brings the thread's panel tab, and what a paired device shows of it, up to date.
     private func syncThreadPanel(_ threadID: UUID, reload: Bool = false, history: [ChatMessage]? = nil) {
-        guard let session = threadPanelSessions[threadID] else { return }
+        for session in [threadPanelSessions[threadID], remoteThreadSessions[threadID]] {
+            if let session { syncThreadSession(session, reload: reload, history: history) }
+        }
+    }
+
+    /// What a session shows for its thread: its background turn, the main view's connection when it holds the
+    /// thread, else its saved transcript (or `history`, the transcript a turn just finished with).
+    private func syncThreadSession(_ session: ThreadPanelSession, reload: Bool, history: [ChatMessage]?) {
+        let threadID = session.threadID
         if let (project, thread) = panelThread(threadID), thread.providerSubagent?.nativeID != nil {
             let working = workingSubagentThreads[threadID] != nil
             session.apply(.init(phase: working ? .running : .ready,
@@ -10846,18 +11588,27 @@ extension WorkspaceModel {
                                 activity: working ? subagentActivity[threadID] ?? "" : ""))
             return
         }
-        if let turn = parkedTurns[threadID] {
-            session.apply(.init(phase: turn.phase, messages: turn.messages, partial: turn.partial, activity: turn.activity,
-                                approval: turn.approval, question: turn.question, error: turn.error))
-        } else if process != nil, connectedThread?.threadID == threadID {
-            session.apply(.init(phase: phase, messages: messages, partial: partial, activity: activity,
-                                approval: pendingToolApproval, question: pendingAgentQuestion, error: error))
-        } else {
+        /// What the session shows already, with the saved transcript read first when it shows nothing or `reload`
+        /// asks for it.
+        func saved() -> [ChatMessage] {
             if history == nil, reload || session.messages.isEmpty, let store, let (project, _) = panelThread(threadID) {
                 session.loadSavedMessages(from: store.history(project: project.id, conversation: threadID))
             }
-            session.apply(.init(phase: threadPanelPrompts[threadID] == nil ? .ready : .connecting,
-                                messages: history ?? session.messages, error: parkedErrors[threadID]))
+            return history ?? session.messages
+        }
+        if let turn = parkedTurns[threadID] {
+            // An agent that is still opening has not read the thread's history yet: the saved transcript stays in view.
+            let opening = turn.phase == .connecting && turn.messages.isEmpty
+            session.apply(.init(phase: turn.phase, messages: opening ? saved() : turn.messages, partial: turn.partial,
+                                activity: turn.activity, approval: turn.approval, question: turn.question, error: turn.error))
+        } else if process != nil, connectedThread?.threadID == threadID {
+            // Opening again for a model or permission picked just now, the thread keeps its controls on the Mac
+            // and shows no loading state (`isReopeningForSettings`): it reads as ready here too.
+            session.apply(.init(phase: isReopeningForSettings ? .ready : phase, messages: messages, partial: partial,
+                                activity: activity, approval: pendingToolApproval, question: pendingAgentQuestion, error: error))
+        } else {
+            session.apply(.init(phase: threadPanelPrompts[threadID] == nil ? .ready : .connecting, messages: saved(),
+                                error: parkedErrors[threadID]))
         }
     }
 

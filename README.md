@@ -32,6 +32,7 @@ open "dist/tncode Dev.app"
 |---|---|
 | [Sources](Sources) · [Tests](Tests) | アプリのソースとテスト |
 | [Sidecar](Sidecar) | Pi を動かす補助プロセス（Node.js） |
+| [Remote](Remote) | スマートフォンから開くリモートアクセスの画面とサーバー（TypeScript・TanStack Start） |
 | [Localization](Localization) | 英語・日本語の文言 |
 | [scripts](scripts) | ビルドと検証のスクリプト |
 | [reference](reference) | 手本にした T3 Code の画面仕様 |

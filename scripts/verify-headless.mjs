@@ -10,8 +10,9 @@ import { sidecarTestFiles } from "./fixtures/sidecar-files.mjs";
 const usage = `Usage: node scripts/verify-headless.mjs
 Runs Pi worker and session fixtures on loopback HTTP, checkout Git, and every
 Swift test that does not create AppKit windows. Requires macOS, Swift 6.2+,
-Node.js 22.19+, and the pinned Sidecar dependencies. From tncode, install them with
-npm --prefix Sidecar ci --ignore-scripts --omit=optional --omit=peer.
+Node.js 22.19+, and the pinned Sidecar and Remote dependencies. From tncode, install them with
+npm --prefix Sidecar ci --ignore-scripts --omit=optional --omit=peer and
+npm --prefix Remote ci --ignore-scripts.
 
 Swift tests that create AppKit windows skip unless TNCODE_TEST_DESKTOP=dedicated.
 Run them, verify-app.mjs, verify-file-drops.mjs, and verify-native-paste.mjs in a
@@ -41,6 +42,12 @@ async function verify() {
   const locked = JSON.parse(readFileSync(join(sidecar, "package-lock.json"), "utf8")).packages[sdk].version;
   assert(existsSync(manifest) && JSON.parse(readFileSync(manifest, "utf8")).version === locked,
     "Install the pinned Pi SDK with npm --prefix Sidecar ci --ignore-scripts --omit=optional --omit=peer from tncode.");
+  const remote = join(workspace, "Remote");
+  const start = "node_modules/@tanstack/react-start";
+  const startManifest = join(remote, start, "package.json");
+  assert(existsSync(startManifest) && JSON.parse(readFileSync(startManifest, "utf8")).version ===
+    JSON.parse(readFileSync(join(remote, "package-lock.json"), "utf8")).packages[start].version,
+    "Install the pinned Remote dependencies with npm --prefix Remote ci --ignore-scripts from tncode.");
   const developer = spawnSync("/usr/bin/xcode-select", ["--print-path"], { encoding: "utf8" });
   assert(developer.status === 0 && existsSync(developer.stdout.trim()),
     "Select an installed Xcode toolchain before running the Swift checks.");
@@ -59,9 +66,9 @@ async function verify() {
     ...(process.env.DEVELOPER_DIR && { DEVELOPER_DIR: process.env.DEVELOPER_DIR }),
   };
 
-  async function run(label, executable, args, { env = environment, showStdout = true } = {}) {
+  async function run(label, executable, args, { env = environment, showStdout = true, cwd = workspace } = {}) {
     console.log(`\n${label}`);
-    const child = spawn(executable, args, { cwd: workspace, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(executable, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     const outputs = [[child.stdout, showStdout ? process.stdout : null], [child.stderr, process.stderr]];
     const logs = outputs.map(([source, destination]) => {
       let log = "";
@@ -109,6 +116,7 @@ async function verify() {
     "TranscriptRowCostTests/testMeasureRowCosts", // TNCODE_DESIGN_SNAPSHOTS
     "SettingsPixelAlignmentTests/testOpeningSettingsLeavesScrollViewsAndTheFocusedFieldOnWholePixels", // TNCODE_DESIGN_SNAPSHOTS
     "EnvironmentIdentificationTests/testRenderStageArtworkSnapshots", // TNCODE_STAGE_SNAPSHOTS
+    "RemotePageSnapshotTests/testRenderRemotePages", // TNCODE_DESIGN_SNAPSHOTS
   ]);
 
   try {
@@ -121,6 +129,15 @@ async function verify() {
     assert.match(tap, /^# pass [1-9]\d*$/m, "The Node test runner reported no passes.");
     assert.match(tap, /^# skipped 0$/m, "The Node test runner must report zero skips.");
     assert.match(tap, /^# todo 0$/m, "The Node test runner must report zero pending tests.");
+
+    // The remote access page and its server: types, then the build, then the tests, which run the built page.
+    const remoteTool = { cwd: remote, env: { ...environment, NO_COLOR: "1", PATH: `${dirname(process.execPath)}:${environment.PATH}` } };
+    await run("Remote access: TypeScript", process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit"], remoteTool);
+    await run("Remote access: build", process.execPath, ["node_modules/vite/bin/vite.js", "build"], remoteTool);
+    const [remoteTests] = await run("Remote access: tests", process.execPath,
+      ["node_modules/vitest/vitest.mjs", "run", "--reporter=verbose"], remoteTool);
+    assert.match(remoteTests, /Tests\s+[1-9]\d* passed \(\d+\)/, "The remote access tests reported no passes.");
+    assert.doesNotMatch(remoteTests, /\bskipped\b|\btodo\b/, "The remote access tests must not skip.");
 
     const selectedCommit = join(root, "verify-selected-commit");
     await run("Build the selected commit verifier", "/usr/bin/swiftc",

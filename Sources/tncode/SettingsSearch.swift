@@ -5,6 +5,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case general, threads, appearance, chat, project, model, sourceControl = "source-control"
     case diffs, keybindings, worktrees, usage, browser, archived, about
     case automation = "scheduled-tasks"
+    case remote = "remote-access"
 
     var id: String { rawValue }
 
@@ -23,6 +24,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .automation: String(localized: "Scheduled tasks")
         case .usage: String(localized: "Usage")
         case .browser: String(localized: "Browser")
+        case .remote: String(localized: "Remote access")
         case .archived: String(localized: "Archive")
         case .about: String(localized: "About")
         }
@@ -43,6 +45,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .automation: "clock"
         case .usage: "chart.bar"
         case .browser: "globe"
+        case .remote: "iphone"
         case .archived: "archivebox"
         case .about: "info.circle"
         }
@@ -65,7 +68,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     /// Navigation groups in T3 Code's order. Untitled groups are separated by space only.
     static let navigationGroups: [(title: String?, pages: [SettingsPage])] = [
         (nil, [.general, .appearance, .chat, .diffs, .keybindings]),
-        ("Agents", [.model, .threads, .automation, .browser]),
+        ("Agents", [.model, .threads, .automation, .browser, .remote]),
         ("Code", [.project, .sourceControl, .worktrees]),
         (nil, [.about, .archived])
     ]
@@ -164,7 +167,7 @@ enum SettingsDeepLink: Equatable {
         "": .general, "/": .general, "/general": .general, "/threads": .threads,
         "/appearance": .appearance, "/chat": .chat, "/model": .model, "/source-control": .sourceControl,
         "/diffs": .diffs, "/keybindings": .keybindings, "/worktrees": .worktrees, "/usage": .usage, "/browser": .browser,
-        "/archived": .archived, "/about": .about
+        "/archived": .archived, "/about": .about, "/remote-access": .remote
     ]
 
     static func handles(_ url: URL) -> Bool {
@@ -479,6 +482,8 @@ struct SettingsSearch {
         .init(page: .browser, anchor: .searchEngine, title: "Search engine",
               keywords: "address bar duckduckgo google bing brave kagi ecosia custom url"),
         .init(page: .browser, anchor: .customSearchURL, title: "Custom search URL", keywords: "browser search template %s"),
+        .init(page: .remote, title: "Remote access",
+              keywords: "phone iphone ipad mobile web tailscale serve paired devices pairing code qr remove"),
         .init(page: .project, title: "Project overview", keywords: "name icon emoji image checkout remove delete"),
         .init(page: .sourceControl, title: "Source control & issues", keywords: "git commits pull requests"),
         .init(page: .sourceControl, anchor: .commitWritingStyle, title: "Commit and pull request writing",

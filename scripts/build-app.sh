@@ -83,6 +83,16 @@ if [[ ! -f Sidecar/node_modules/@earendil-works/pi-coding-agent/package.json ]] 
   cp Sidecar/package-lock.json .build/sidecar-lock
 fi
 
+if [[ ! -f Remote/node_modules/vite/package.json ]] ||
+   [[ ! -f .build/remote-lock ]] ||
+   ! cmp -s Remote/package-lock.json .build/remote-lock; then
+  npm --prefix Remote ci --ignore-scripts --no-audit --no-fund
+  mkdir -p .build
+  cp Remote/package-lock.json .build/remote-lock
+fi
+# The page a paired device opens and the server behind it (Settings → Remote access): TypeScript, built here.
+(cd Remote && node node_modules/vite/bin/vite.js build)
+
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 swift build --disable-sandbox -c release
 binary=$(swift build --disable-sandbox -c release --show-bin-path)/tncode
@@ -105,6 +115,14 @@ done
   echo "Expected Sidecar runtime modules under Sidecar/*.mjs." >&2
   exit 1
 }
+# The remote access server and the page it serves. The build holds everything they need: no node_modules go along.
+mkdir -p "$app/Contents/Resources/Remote"
+ditto Remote/dist/server "$app/Contents/Resources/Remote/server"
+ditto Remote/dist/client "$app/Contents/Resources/Remote/client"
+[[ -f "$app/Contents/Resources/Remote/server/server.js" && -d "$app/Contents/Resources/Remote/client/assets" ]] || {
+  echo "Expected the remote access build under Remote/dist." >&2
+  exit 1
+}
 for localization in Localization/*.lproj; do
   [[ -d "$localization" ]] && ditto "$localization" "$app/Contents/Resources/$(basename "$localization")"
 done
@@ -116,6 +134,9 @@ rm -rf "$app/Contents/Resources/Sidecar/node_modules/@anthropic-ai/claude-agent-
 rm -rf "$app/Contents/Resources/Sidecar/node_modules/"{effect,@opencode/protocol,@opencode/schema,@standard-schema}
 "$app/Contents/Helpers/node" --input-type=module \
   -e 'await import(process.argv[1])' "$app/Contents/Resources/Sidecar/opencode-agent.mjs"
+# Loading the server from the bundle proves it needs nothing beside it. Loaded this way it does not listen.
+"$app/Contents/Helpers/node" --input-type=module \
+  -e 'await import(process.argv[1])' "$app/Contents/Resources/Remote/server/server.js"
 "$app/Contents/Helpers/node" scripts/bundle-notices.mjs "$app/Contents/Resources" "$node_binary"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

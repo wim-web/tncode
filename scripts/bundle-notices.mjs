@@ -34,17 +34,18 @@ function installedPackages(root, dir = root) {
       installedPackages(root, path);
       continue;
     }
-    const metadata = join(path, "package.json");
-    if (existsSync(metadata)) {
-      const { name, version, license } = json(metadata);
-      entries.push({
-        id: relative(root, path), name, version,
-        license: typeof license === "string" ? license : license?.type,
-        texts: noticeFiles(path).sort((a, b) => a.file.localeCompare(b.file)),
-      });
-    }
+    if (existsSync(join(path, "package.json"))) packageEntry(relative(root, path), path);
     installedPackages(root, join(path, "node_modules"));
   }
+}
+
+function packageEntry(id, path) {
+  const { name, version, license } = json(join(path, "package.json"));
+  entries.push({
+    id, name, version,
+    license: typeof license === "string" ? license : license?.type,
+    texts: noticeFiles(path).sort((a, b) => a.file.localeCompare(b.file)),
+  });
 }
 
 // SwiftTerm is the macOS app's linked Swift package. Other pins are for
@@ -79,5 +80,7 @@ entries.push({
 });
 
 installedPackages(join(resources, "Sidecar", "node_modules"));
+// The remote access page is built into the app; its build lists the packages that went into it.
+for (const path of json("Remote/dist/bundled-packages.json")) packageEntry(`remote/${path}`, join("Remote", path));
 entries.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 writeFileSync(join(resources, "ThirdPartyNotices.json"), JSON.stringify(entries) + "\n");
