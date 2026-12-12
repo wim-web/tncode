@@ -577,12 +577,12 @@ export function codexContextUsage(tokenUsage) {
 /**
  * Codex's background terminals: commands its unified exec left running past their call, which the app shows as its
  * background commands. T3 Code shows none for Codex; Codex lists them in its experimental
- * thread/backgroundTerminals API, which has no notification, so `read()` is called after each turn and every
- * `intervalMs` while any runs. `report` gets [{ id, kind: "command", label, startedAt, command }] whenever they change.
+ * thread/backgroundTerminals API, which has no notification. Poll while a turn or terminal runs and refresh at turn
+ * completion. `report` gets [{ id, kind: "command", label, startedAt, command }] whenever they change.
  * A Codex without the API reads as having none.
  */
-export function codexBackgroundTerminals({ read, report, clock = Date.now, intervalMs = 3000, schedule = setTimeout,
-  cancel = clearTimeout }) {
+export function codexBackgroundTerminals({ read, report, isTurnActive = () => false, clock = Date.now, intervalMs = 3000,
+  schedule = setTimeout, cancel = clearTimeout }) {
   const firstSeen = new Map();
   let reported = "[]";
   let timer;
@@ -591,6 +591,7 @@ export function codexBackgroundTerminals({ read, report, clock = Date.now, inter
   let stopped = false;
 
   function publish(terminals) {
+    if (stopped) return;
     const seen = new Map();
     const tasks = [];
     for (const terminal of terminals.slice(0, 50)) {
@@ -607,35 +608,38 @@ export function codexBackgroundTerminals({ read, report, clock = Date.now, inter
       reported = json;
       report(tasks);
     }
-    return tasks.length;
+  }
+
+  function schedulePoll() {
+    if (timer || reading || unsupported || stopped || !(isTurnActive() || firstSeen.size)) return;
+    timer = schedule(() => { timer = undefined; void refresh(); }, intervalMs);
+    timer?.unref?.();
   }
 
   async function refresh() {
+    if (reading) await reading;
     if (unsupported || stopped) return;
     reading ??= (async () => {
       if (timer) cancel(timer);
       timer = undefined;
-      let running = 0;
       try {
-        running = publish(await read() ?? []);
+        publish(await read() ?? []);
       } catch (error) {
         if (error?.rpcCode === -32601 || /method not found|unknown variant|experimental/i.test(error?.message ?? "")) {
           unsupported = true;
           publish([]);
-          return;
         }
-        running = firstSeen.size;
       }
-      if (running && !stopped) {
-        timer = schedule(() => { timer = undefined; void refresh(); }, intervalMs);
-        timer?.unref?.();
-      }
-    })().finally(() => { reading = undefined; });
+    })().finally(() => {
+      reading = undefined;
+      schedulePoll();
+    });
     return reading;
   }
 
   return {
     refresh,
+    schedulePoll,
     get unsupported() { return unsupported; },
     stop() {
       stopped = true;
@@ -674,6 +678,7 @@ export async function open(options) {
   const subagents = createCodexSubagents(host, { activityLabel: (item) => activityLabel(item, cwd) });
   // Its background terminals, which the app shows as background commands while they run.
   const terminals = codexBackgroundTerminals({
+    isTurnActive: () => active?.turnId && !active.ended && !active.waitingFor,
     read: async () => {
       if (!threadId) return [];
       const response = await rpc.call("thread/backgroundTerminals/list", { threadId, limit: 50 }, { timeoutMs: requestTimeout });
@@ -727,6 +732,7 @@ export async function open(options) {
 
   function bind(run, turnId) {
     run.turnId = turnId;
+    terminals.schedulePoll();
     run.bound();
     if (run.signal?.aborted) void interrupt(run);
   }
@@ -762,6 +768,7 @@ export async function open(options) {
 
   function endTurn(run, turn) {
     if (run.ended || run.waitingFor) return;
+    void terminals.refresh();
     for (const item of list(turn?.items)) trackItem(run, item, true);
     if (turn?.status === "failed") {
       const error = text(turn.error?.additionalDetails) ?? text(turn.error?.message);
@@ -830,7 +837,6 @@ export async function open(options) {
         return;
       case "turn/completed":
         endTurn(run, params.turn);
-        void terminals.refresh();
     }
   }
 
@@ -900,6 +906,7 @@ export async function open(options) {
   }
 
   function onClose(error) {
+    terminals.stop();
     if (active) finish(active, error?.message || "Codex app-server disconnected.");
     // The subagents end with Codex's app-server.
     subagents.settleWorking(closed ? "cancelled" : "failed");
