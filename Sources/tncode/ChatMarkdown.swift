@@ -223,8 +223,14 @@ extension ChatMarkdownBlock {
             ?? AttributedString(text)
     }
 
-    static func imageReferences(in text: String) -> [ChatMarkdownImageReference] {
-        guard text.contains("![") else { return [] }
+    static func imageReferences(in text: String, includingLocalLinks: Bool = false) -> [ChatMarkdownImageReference] {
+        guard text.contains(includingLocalLinks ? "[" : "![") else { return [] }
+        func localImage(_ url: URL) -> ChatMarkdownImageReference? {
+            let reference = ChatMarkdownImageReference(destination: url, alt: "", link: nil)
+            guard case .workspace(let path)? = reference.source,
+                  let format = WorkspaceMediaFormat(fileName: path), format != .pdf else { return nil }
+            return reference
+        }
         return parse(text).flatMap { block -> [String] in
             switch block {
             case .paragraph(let text), .heading(_, let text), .quote(let text): [text]
@@ -233,7 +239,17 @@ extension ChatMarkdownBlock {
             case .code, .rule, .visualization: []
             }
         }.flatMap { text in
-            ChatMarkdownInlinePart.parts(in: text).compactMap(\.image)
+            let parts = ChatMarkdownInlinePart.parts(in: text)
+            guard includingLocalLinks else { return parts.compactMap(\.image) }
+            return parts.flatMap { part -> [ChatMarkdownImageReference] in
+                switch part.content {
+                case .image(let image, _):
+                    guard let linked = image.link.flatMap(localImage) else { return [image] }
+                    return [image, linked]
+                case .text(let value):
+                    return value.runs.compactMap { $0.link.flatMap(localImage) }
+                }
+            }
         }
     }
 

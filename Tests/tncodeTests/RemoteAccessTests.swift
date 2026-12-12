@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import XCTest
 @testable import tncode
 
@@ -1024,6 +1025,117 @@ final class RemoteAccessTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(result("r4")).error)
         XCTAssertEqual(worker.cancels.count, 1)
         harness.access.setEnabled(false)
+    }
+
+    func testADeviceReceivesImagesReferencedByTheWatchedThread() async throws {
+        let fixture = try ThreadPanelTests.Fixture(status: .completed)
+        defer { fixture.close() }
+        let model = fixture.open()
+        let harness = Harness(root: root, model: model)
+        try await harness.turnOn()
+        defer { harness.access.setEnabled(false) }
+
+        let project = try XCTUnwrap(model.panelThread(fixture.childID)?.project)
+        let checkout = URL(fileURLWithPath: project.path)
+        let image = checkout.appendingPathComponent("a photo.png")
+        let outside = fixture.root.appendingPathComponent("outside.png")
+        let alias = checkout.appendingPathComponent("alias.png")
+        let png = try makeAttachmentImage(width: 640, height: 320, type: .png)
+        try png.write(to: image)
+        try png.write(to: outside)
+        try png.write(to: checkout.appendingPathComponent("example.png"))
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: outside)
+
+        let server = harness.server
+        let device = UUID().uuidString
+        server.emit(.paired(.init(id: device, tokenHash: "hash", login: "me@example.com", name: "Phone")))
+        let uploads = URL(fileURLWithPath: try XCTUnwrap(server.configures.last?.uploads))
+        let folder = try XCTUnwrap(model.historyDirectory(project: fixture.projectID, thread: fixture.childID))
+        let photo = SentAttachment(id: UUID(), name: "photo.png", mimeType: "image/png", hasImage: true)
+        let note = SentAttachment(id: UUID(), name: "note.txt", mimeType: "text/plain", hasImage: nil)
+        let absolute = try XCTUnwrap(image.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed))
+        let markdown = """
+        | Image |
+        | --- |
+        | [Relative](./a%20photo.png?key=value#fragment) |
+        | ![Absolute](\(absolute)) |
+        | ![File URL](\(image.absoluteString)) |
+        | ![Outside](\(outside.absoluteString)) |
+        | ![Symlink](./alias.png) |
+
+        ```md
+        ![Example](./example.png)
+        ```
+        """
+        TranscriptSnapshot.save([.init(id: "user", role: .user, text: "![Example](./example.png)",
+                                       attachments: [note, photo]),
+                                 .init(id: "answer", role: .assistant, text: markdown)],
+                                threadID: fixture.childID, in: folder)
+        let record: [String: Any] = ["id": "user", "role": "user", "text": "Photo", "attachments": [
+            ["id": photo.id.uuidString, "name": photo.name, "mimeType": photo.mimeType, "imageData": png.base64EncodedString()],
+        ]]
+        var history = try JSONSerialization.data(withJSONObject: record)
+        history.append(0x0A)
+        try history.write(to: folder.appendingPathComponent("messages.ndjson"))
+
+        func request(_ source: [String: String], messageID: String = "answer", size: String = "thumb",
+                     reserve: Bool = true) async throws -> (RemoteResult, Data?) {
+            let id = UUID().uuidString.lowercased()
+            let file = uploads.appendingPathComponent("image-\(id).png")
+            if reserve { try Data().write(to: file) }
+            let fields = ["id": id, "type": "image", "device": device, "threadID": fixture.childID.uuidString,
+                          "messageID": messageID, "size": size].merging(source) { _, value in value }
+            let bytes = try JSONSerialization.data(withJSONObject: fields)
+            server.emit(try JSONDecoder().decode(RemoteServerEvent.self, from: bytes))
+            var reply: RemoteResult?
+            try await until {
+                reply = server.commands.compactMap { $0 as? RemoteResult }.last { $0.id == id }
+                return reply != nil
+            }
+            return (try XCTUnwrap(reply), try? Data(contentsOf: file))
+        }
+
+        var (reply, bytes) = try await request(["path": "./a photo.png"])
+        XCTAssertNotNil(reply.error)
+        XCTAssertEqual(bytes, Data())
+
+        server.emit(.watch(fixture.childID))
+        let transcript = try XCTUnwrap(server.commands.compactMap { $0 as? RemoteThreadUpdate }.last)
+        XCTAssertEqual(transcript.messages.first?.attachments, [note.name, photo.name])
+        XCTAssertEqual(transcript.messages.first?.imageAttachments, [.init(index: 1, id: photo.id)])
+
+        for path in ["./a photo.png", image.path] {
+            (reply, bytes) = try await request(["path": path])
+            XCTAssertNil(reply.error, path)
+            let bitmap = try WorkspaceMediaFormat.image.imageBitmap(XCTUnwrap(bytes), maximumEdge: 4096)
+            XCTAssertEqual(bitmap.width, 480)
+            XCTAssertEqual(bitmap.height, 240)
+        }
+        (reply, bytes) = try await request(["attachmentID": photo.id.uuidString], messageID: "user", size: "full")
+        XCTAssertNil(reply.error)
+        let bitmap = try WorkspaceMediaFormat.image.imageBitmap(XCTUnwrap(bytes), maximumEdge: 4096)
+        XCTAssertEqual(bitmap.width, 640)
+        XCTAssertEqual(bitmap.height, 320)
+
+        for path in ["a photo.png", outside.path, "./alias.png", "./example.png"] {
+            (reply, bytes) = try await request(["path": path])
+            XCTAssertNotNil(reply.error, path)
+            XCTAssertEqual(bytes, Data())
+        }
+        (reply, bytes) = try await request(["path": "./example.png"], messageID: "user")
+        XCTAssertNotNil(reply.error)
+        XCTAssertEqual(bytes, Data())
+        (reply, bytes) = try await request(["attachmentID": note.id.uuidString], messageID: "user")
+        XCTAssertNotNil(reply.error)
+        XCTAssertEqual(bytes, Data())
+        (reply, bytes) = try await request(["path": image.path], reserve: false)
+        XCTAssertNotNil(reply.error)
+        XCTAssertNil(bytes)
+
+        try model.archiveConversation(fixture.childID, in: fixture.projectID, archived: true)
+        (reply, bytes) = try await request(["path": image.path])
+        XCTAssertNotNil(reply.error)
+        XCTAssertEqual(bytes, Data())
     }
 
     func testADeviceStartsAThreadWithItsFirstMessageWhileTheMacKeepsItsOwn() async throws {

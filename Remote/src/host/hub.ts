@@ -1,4 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { closeSync, createReadStream, fstatSync, openSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 import {
   threadIDPattern,
   type AccountLimits,
@@ -6,6 +9,7 @@ import {
   type AppEvent,
   type AppRequest,
   type Device,
+  type ImageRequest,
   type Message,
   type Outcome,
   type ThreadList,
@@ -42,6 +46,8 @@ export const patientRequestFactor = 40;
 /** How long the answer to a message is kept for a page that asks again, and how many are. */
 const deliveryMemoryMs = 10 * 60 * 1000;
 const maxDeliveries = 200;
+const maxImageRequests = 32;
+const maxImageBytes = 68 * 1024 * 1024;
 
 export interface HubConfig {
   appName: string;
@@ -74,6 +80,10 @@ interface Watched {
   state: { messages: Message[]; partial: string; fields: ThreadState } | null;
   timer: ReturnType<typeof setTimeout> | null;
 }
+
+type ImageOutcome =
+  | { ok: true; body: ReadableStream<Uint8Array>; length: number }
+  | { ok: false; status: 401 | 404 | 429 | 503 | 504 };
 
 export interface HubOptions {
   emit: (event: AppEvent) => void;
@@ -114,6 +124,7 @@ export function createHub({ emit, now = Date.now, unwatchDelayMs = defaultUnwatc
   const watched = new Map<string, Watched>();
   const clients = new Set<Client>();
   let reportedClients = 0;
+  let activeImages = 0;
   const requests = new Map<string, { settle: (outcome: Outcome) => void; timer: ReturnType<typeof setTimeout> }>();
   /** The messages asked for by key: still on their way, or delivered at `settledAt`. */
   const deliveries = new Map<string, { outcome: Promise<Outcome>; settledAt: number | null }>();
@@ -301,7 +312,7 @@ export function createHub({ emit, now = Date.now, unwatchDelayMs = defaultUnwatc
    * Asks the app to send, stop or answer in a thread, to start one, or for one of its pickers, and waits for how that
    * went. `patient` waits for as long as the app may take over a message (see `once`, which answers the page sooner).
    */
-  function request(device: Device, wanted: AppRequest, { patient = false } = {}): Promise<Outcome> {
+  function request(device: Device, wanted: AppRequest, { patient = false, id = randomUUID() } = {}): Promise<Outcome> {
     let asked: AppRequest;
     if (wanted.type === "create" || wanted.type === "draftModel" || wanted.type === "draftPermission") {
       if (wanted.projectID !== null && !threadIDPattern.test(wanted.projectID)) return Promise.resolve({ ok: false, error: "project" });
@@ -315,13 +326,68 @@ export function createHub({ emit, now = Date.now, unwatchDelayMs = defaultUnwatc
       if (!threadIDPattern.test(wanted.threadID)) return Promise.resolve({ ok: false, error: "thread" });
       asked = { ...wanted, threadID: wanted.threadID.toUpperCase() };
     }
-    const id = randomUUID();
     return new Promise((resolve) => {
       const timer = setTimeout(() => settle(id, { ok: false, error: "timeout" }), requestTimeoutMs * (patient ? patientRequestFactor : 1));
       timer.unref?.();
       requests.set(id, { settle: resolve, timer });
       emit({ ...asked, id, device: device.id });
     });
+  }
+
+  function imageStatus(device: Device, wanted: ImageRequest): 401 | 404 | null {
+    if (devices.get(device.tokenHash)?.id !== device.id) return 401;
+    const entry = watched.get(wanted.threadID.toUpperCase());
+    if (!entry?.state || entry.state.fields.missing
+        || ![...entry.clients].some((client) => client.device.id === device.id)
+        || !entry.state.messages.some((message) => message.id === wanted.messageID)) return 404;
+    return null;
+  }
+
+  async function requestImage(device: Device, wanted: ImageRequest): Promise<ImageOutcome> {
+    const denied = imageStatus(device, wanted);
+    if (denied) return { ok: false, status: denied };
+    const folder = config?.uploads;
+    if (!folder) return { ok: false, status: 503 };
+    if (activeImages >= maxImageRequests) return { ok: false, status: 429 };
+    activeImages += 1;
+
+    const id = randomUUID();
+    const path = join(folder, `image-${id}.png`);
+    let streaming = false;
+    let fd: number | undefined;
+    try {
+      // The Mac only opens this file if it exists. Unlinking on timeout also prevents late writes from leaving files.
+      fd = openSync(path, "wx+", 0o600);
+      const outcome = await request(device, wanted, { id });
+      const denied = imageStatus(device, wanted);
+      if (denied) return { ok: false, status: denied };
+      if (!outcome.ok) return { ok: false, status: outcome.error === "timeout" ? 504 : 404 };
+
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size <= 0 || info.size > maxImageBytes) return { ok: false, status: 404 };
+
+      // Stream from the open descriptor. The file name is removed even if the device stops reading.
+      const stream = createReadStream(path, { fd, end: info.size - 1 });
+      const deadline = setTimeout(() => stream.destroy(), maxStallMs);
+      deadline.unref?.();
+      stream.once("close", () => {
+        clearTimeout(deadline);
+        activeImages -= 1;
+      });
+      streaming = true;
+      const body = Readable.toWeb(stream, {
+        strategy: { highWaterMark: 64 * 1024, size: (chunk: Uint8Array) => chunk.byteLength },
+      }) as ReadableStream<Uint8Array>;
+      return { ok: true, body, length: info.size };
+    } catch {
+      return { ok: false, status: 503 };
+    } finally {
+      if (!streaming) {
+        activeImages -= 1;
+        if (fd !== undefined) closeSync(fd);
+      }
+      if (fd !== undefined) rmSync(path, { force: true });
+    }
   }
 
   /**
@@ -418,6 +484,7 @@ export function createHub({ emit, now = Date.now, unwatchDelayMs = defaultUnwatc
     unpair,
     openStream,
     request,
+    requestImage,
     once,
     uploads,
     get config() { return config; },
