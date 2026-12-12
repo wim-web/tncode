@@ -158,16 +158,16 @@ export async function open({ model, effort, permission, session, mcp: servers, r
         return { text: `counted window=${runtime.autoCompactWindow} known=${JSON.stringify(contextWindows)}` };
       }
       // "widget" says something, shows a widget with Claude Desktop's show_widget, then answers.
-      if (word === "widget") {
+      if (word === "widget" || word === "widget-file") {
         const { McpClient, StreamableHttpTransport } = await import("@earendil-works/pi-mcp");
         const visualize = server("tncode_visualize");
         const client = new McpClient({ name: "fake-agent", version: "1.0.0" });
         await client.connect(new StreamableHttpTransport({ url: visualize.url, headers: visualize.headers }));
         try {
           const guide = await client.callTool("read_me", { modules: ["mockup"] }, { signal });
-          const shown = await client.callTool("show_widget", {
-            title: "launch_states", widget_code: "<p>Preparing</p>", loading_messages: ["Drawing"],
-          }, { signal });
+          const source = word === "widget-file" ? { path: "preview.html" } : { widget_code: "<p>Preparing</p>" };
+          const shown = await client.callTool("show_widget", { title: "launch_states", ...source,
+            loading_messages: ["Drawing"] }, { signal });
           return {
             progress: "Drawing the mock.",
             text: `guide=${guide.content[0].text.includes("## mockup")} shown=${shown.content[0].text}`,

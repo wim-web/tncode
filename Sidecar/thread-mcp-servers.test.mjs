@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { connectMcpTools } from "./mcp-bridge.mjs";
 import { createAutomationTools } from "./automation-tools.mjs";
+import { visualizationInstructions } from "./chat-instructions.mjs";
 import { createDelegationTools } from "./delegation-tools.mjs";
 import { createPullRequestTools } from "./pull-request-tools.mjs";
 import { createSecretRequests } from "./secret-requests.mjs";
@@ -53,7 +54,7 @@ test("a thread advertises its tools once under purpose-specific MCP names with d
       seen.add(bareName);
     }
   }
-  assert.match(groups.get("tncode_visualize").instructions, /UI mockups.*inline/i);
+  assert.equal(groups.get("tncode_visualize").instructions, visualizationInstructions);
 });
 
 test("disabled groups disappear while an event-only automation still describes its one tool", async (t) => {

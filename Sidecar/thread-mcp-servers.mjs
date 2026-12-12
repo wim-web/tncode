@@ -1,3 +1,4 @@
+import { visualizationInstructions } from "./chat-instructions.mjs";
 import { startMcpServer } from "./mcp-server.mjs";
 import { visualizeServerName } from "./visualize-tools.mjs";
 
@@ -16,9 +17,7 @@ export async function startThreadMcpServers({ threadReader, secrets, pullRequest
     ["tncode_delegation", delegation.tools,
       "Delegate work to a child agent now. Discover providers, models and machines, check progress or cancel the task."],
     ["tncode_automations", automations.tools, automations.instructions],
-    [visualizeServerName, visualize.tools,
-      "Use `show_widget` to display HTML previews, before-and-after comparisons, UI mockups, design previews, " +
-      "diagrams, charts and interactive widgets inline. Avoid local HTML file links for previews."],
+    [visualizeServerName, visualize.tools, visualizationInstructions],
   ];
   const servers = [];
   try {

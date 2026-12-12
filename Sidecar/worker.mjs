@@ -833,7 +833,7 @@ async function open(command) {
       delegation = createDelegationTools({ enabled: command.delegationTools === true, threadID, currentTurn, emit, redact });
       automations = createAutomationTools({ enabled: command.automationTools === true, context: command.automationContext,
         threadID, currentTurn, emit, redact });
-      const visualize = createVisualizeTools({ sessionDir, currentTurn });
+      const visualize = createVisualizeTools({ cwd, toolPermission, sessionDir, currentTurn });
       mcpServers = await startThreadMcpServers({ threadReader, secrets, pullRequests, delegation, automations, visualize });
       if (!connected) return closeMcp();
       const connections = await Promise.allSettled(mcpServers.map(({ config }) => connectMcpTools({ server: config.name, config })));

@@ -282,7 +282,7 @@ async function open(command) {
     delegation = createDelegationTools({ enabled: command.delegationTools === true, threadID, currentTurn, emit, redact });
     automations = createAutomationTools({ enabled: command.automationTools === true, context: command.automationContext,
       threadID, currentTurn, emit, redact });
-    const visualize = createVisualizeTools({ sessionDir, currentTurn, onShown: showWidget });
+    const visualize = createVisualizeTools({ cwd, toolPermission, sessionDir, currentTurn, onShown: showWidget });
     mcpServers = await startThreadMcpServers({ threadReader, secrets, pullRequests, delegation, automations, visualize });
   } catch {
     throw new Error("tncode's tools could not start.");

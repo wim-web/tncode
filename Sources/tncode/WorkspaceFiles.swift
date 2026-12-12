@@ -582,12 +582,23 @@ struct WorkspaceFiles: Sendable {
     }
 
     func searchText(_ path: String, checkout: WorkspaceFileIdentity, budget: inout Int) throws -> SearchText {
+        try readText(path, checkout: checkout, limit: min(Self.textLimit, budget), budget: &budget)
+    }
+
+    func previewHTML(_ path: String, limit: Int = Self.textLimit) throws -> String {
+        var budget = limit
+        guard case .text(let html) = try readText(path, checkout: nil, limit: limit, budget: &budget) else {
+            throw WorkspaceFileError.unsupportedPath
+        }
+        return html
+    }
+
+    private func readText(_ path: String, checkout: WorkspaceFileIdentity?, limit: Int, budget: inout Int) throws -> SearchText {
         try withParent(of: path, checkout: checkout) { folder, name in
             let file = try openFile(in: folder, name: name)
             defer { close(file) }
             if WorkspaceMediaFormat(fileName: name) != nil { return .skipped }
             let metadata = try status(file)
-            let limit = min(Self.textLimit, budget)
             guard metadata.st_size <= limit else { return .tooLarge }
             let bytes = try read(file, limit: limit + 1, cancellable: true)
             budget -= bytes.count

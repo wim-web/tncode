@@ -1095,6 +1095,32 @@ test("a widget from show_widget shows above its turn's reply, reopens, and goes 
   assert.deepEqual((await open(sourceID)).ready.messages, messages);
 });
 
+test("native agents can capture workspace HTML with an image only in Full access", async (t) => {
+  const { home, open, folder } = forkFixture(t, "gpt-forks");
+  const htmlPath = join(home, "preview.html");
+  const imagePath = join(home, "preview.png");
+  writeFileSync(htmlPath, "<img src=preview.png>");
+  writeFileSync(imagePath, Buffer.from(png, "base64"));
+  const deniedID = randomUUID().toUpperCase();
+  const denied = await open(deniedID, { toolPermission: "auto" });
+  const { messages: rejected } = await denied.send("widget-file");
+  assert.match(rejected.at(-1).text, /require Full access/);
+  assert.equal(existsSync(join(folder(deniedID), "visualizations")), false);
+  denied.worker.close();
+  await denied.worker.exited;
+
+  const threadID = randomUUID().toUpperCase();
+  const allowed = await open(threadID, { toolPermission: "fullAccess" });
+  const { messages } = await allowed.send("widget-file");
+  const { widget } = messages.find(({ widget }) => widget);
+  rmSync(htmlPath);
+  rmSync(imagePath);
+  assert.equal(readFileSync(join(folder(threadID), "visualizations", widget.id + ".html"), "utf8"),
+    `<img src="data:image/png;base64,${png}">`);
+  allowed.worker.close();
+  await allowed.worker.exited;
+});
+
 test("a fork starts with the thread's history through a reply, and its first turn continues in a copy of the agent's session", async (t) => {
   const { open, thread, records } = forkFixture(t, "gpt-forks");
   const sourceID = randomUUID().toUpperCase();

@@ -57,6 +57,25 @@ final class ChatWidgetTests: XCTestCase {
         XCTAssertThrowsError(try large.html(in: history))
     }
 
+    func testWidgetWithEmbeddedImagesCanExceedTheSourceLimitButCannotReadThroughALinkedFolder() throws {
+        let files = FileManager.default
+        let history = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: history) }
+        let folder = history.appendingPathComponent(ChatWidget.folder)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let widget = ChatWidget(id: id, title: "compare")
+        let html = "<img src=\"data:image/png;base64," + String(repeating: "A", count: 2_000_000) + "\">"
+        let page = folder.appendingPathComponent("\(id.uuidString).html")
+        try html.write(to: page, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try widget.html(in: history).utf8.count, html.utf8.count)
+
+        try "<p>outside</p>".write(to: page, atomically: true, encoding: .utf8)
+        let other = history.appendingPathComponent("other")
+        try files.moveItem(at: folder, to: other)
+        try files.createSymbolicLink(at: folder, withDestinationURL: other)
+        XCTAssertThrowsError(try widget.html(in: history))
+    }
+
     func testThemeGivesTheWidgetEveryVariableReadMeNames() {
         for scheme in [ColorScheme.light, .dark] {
             let theme = ChatWidgetTheme(palette: T3Palette(scheme), typography: T3Typography())

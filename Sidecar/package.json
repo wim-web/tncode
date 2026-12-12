@@ -7,6 +7,7 @@
     "@earendil-works/pi-coding-agent": "1.6.1",
     "@earendil-works/pi-mcp": "1.6.1",
     "@opencode/client": "2.4.5",
+    "parse5": "8.1.0",
     "yaml": "2.9.0"
   }
 }

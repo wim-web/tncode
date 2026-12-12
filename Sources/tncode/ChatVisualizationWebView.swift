@@ -219,6 +219,7 @@ private struct VisualizationPage: NSViewRepresentable {
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <style>
             \(theme?.frameStyle ?? Self.systemFrameStyle)
+            img, svg, canvas { max-width: 100%; }
             .viz-dotted-background {
               background-image: radial-gradient(circle, color-mix(in srgb, CanvasText 14%, transparent) .8px, transparent .8px);
               background-position: center;
