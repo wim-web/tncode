@@ -200,8 +200,8 @@ a.icon-button { text-decoration: none; }
   padding: 0 max(8px, env(safe-area-inset-right)) 8px max(8px, env(safe-area-inset-left));
 }
 .folder { margin-top: 8px; }
-.folder-header { display: flex; }
-.folder-head { flex: 1; min-width: 0; }
+.folder-header { position: relative; }
+.folder-header > .icon-button { position: absolute; top: 0; right: 44px; }
 .folder-head, .shelf-head {
   display: flex;
   align-items: center;
@@ -214,6 +214,8 @@ a.icon-button { text-decoration: none; }
   background: none;
   text-align: left;
 }
+.folder-head { min-height: 44px; padding-right: 0; }
+.folder-head .chevron { width: 44px; margin-left: 44px; justify-content: center; }
 .folder-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; color: color-mix(in srgb, var(--sidebar-foreground) 90%, transparent); }
 .count { flex: none; font-size: 12px; color: var(--secondary); font-variant-numeric: tabular-nums; }
 .chevron { flex: none; display: flex; color: var(--sidebar-icon); transition: transform 0.15s; }
