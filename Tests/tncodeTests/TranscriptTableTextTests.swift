@@ -28,6 +28,36 @@ final class TranscriptTableTextTests: XCTestCase {
         """)
     }
 
+    func testTableKeepsLastRowVisibleWithAnImageOrItsMarkdownInCode() throws {
+        _ = NSApplication.shared
+        for cell in ["`![alt](path)`", "![alt](path)"] {
+            let text = """
+            | 方法 | 用途 |
+            | --- | --- |
+            | Markdown \(cell) | 画像・スクリーンショット |
+            | Codex独自の `visualize` 記法 | HTMLファイル |
+            | MCP `show_widget` | UIモック・図・HTML |
+
+            次の段落
+            """
+            let host = self.host(ChatMarkdownView(text: text).fixedSize(horizontal: false, vertical: true), width: 732)
+            let last = try XCTUnwrap(textRuns(in: host).first { $0.string.contains("show_widget") })
+            let viewport = try XCTUnwrap(last.enclosingScrollView?.contentView)
+            XCTAssertLessThanOrEqual(last.convert(last.bounds, to: viewport).maxY, viewport.bounds.maxY, cell)
+        }
+    }
+
+    func testImageExamplesStayInOneTableTextView() throws {
+        _ = NSApplication.shared
+        let text = #"""
+        | `![alt](path)` | 用途 |
+        | --- | --- |
+        | \![example] | 説明 |
+        """#
+        let host = self.host(ChatMarkdownView(text: text), width: 480)
+        XCTAssertEqual(textRuns(in: host).map(\.string), ["![alt](path)\t用途\n![example]\t説明"])
+    }
+
     func testImageTableSizesToThePreviewsBeforeTheNextParagraph() async throws {
         _ = NSApplication.shared
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
