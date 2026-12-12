@@ -226,6 +226,19 @@ test("Codex's background terminals reach the app after the turn, and Stop on bac
   assert.deepEqual(reports.at(-1), []);
 });
 
+test("Codex reports a background command and lets the app stop it in the turn that started it", async (t) => {
+  const fake = host();
+  let tasks = [];
+  fake.backgroundTasks = (value) => { tasks = value; };
+  const { agent } = await session(t, fixture(t), { host: fake });
+  const result = agent.turn({ text: "serve-and-wait" });
+  await t.waitFor(() => assert.deepEqual(tasks.map((task) => task.command), ["npm run dev"]), { timeout: 8000 });
+  assert.equal(await agent.stopBackgroundWork(), true);
+  assert.deepEqual(tasks, []);
+  assert.equal(await agent.steer({ text: "continue" }), true);
+  assert.deepEqual(await result, { text: "Continuing.", cursor: "turn-1" });
+});
+
 test("Stop on background work cleans Codex's terminals while a turn runs", async (t) => {
   const f = fixture(t);
   const fake = host();

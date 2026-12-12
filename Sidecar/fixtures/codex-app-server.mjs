@@ -113,8 +113,20 @@ async function playTurn(threadId, turnId, prompt, cwd, params) {
       } else say("waiting", "WAITING", "final_answer");
       return complete();
     }
+    case "serve-and-wait":
     case "serve":
       terminals = [{ processId: "proc-1", itemId: "item-1", command: "/bin/zsh -lc 'npm run dev'", cwd, osPid: 4242 }];
+      if (prompt === "serve-and-wait") {
+        notify("item/started", { ...at, item: {
+          type: "commandExecution", id: "item-1", command: terminals[0].command, cwd,
+        } });
+        notify("item/started", { ...at, item: {
+          type: "mcpToolCall", id: "pr", server: "tncode_pull_requests", tool: "pull_request_read",
+        } });
+        await waitFor("turn/steer");
+        say("m1", "Continuing.");
+        return complete();
+      }
       say("m1", "The dev server runs in the background.");
       return complete();
     case "phases":
