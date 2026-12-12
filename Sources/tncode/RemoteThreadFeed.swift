@@ -174,12 +174,18 @@ struct RemoteLimitsList: Encodable, Equatable {
 }
 
 struct RemoteMessage: Encodable, Equatable {
+    struct ImageAttachment: Encodable, Equatable {
+        let index: Int
+        let id: UUID
+    }
+
     let id: String
     let role: String
     let text: String
     let progress: Bool?
     let incomplete: String?
     let attachments: [String]?
+    let imageAttachments: [ImageAttachment]?
 
     /// Nil for what the transcript shows as something other than a message: a compaction the app ran on its own.
     init?(_ message: ChatMessage) {
@@ -191,6 +197,10 @@ struct RemoteMessage: Encodable, Equatable {
         progress = message.isProgress == true ? true : nil
         incomplete = message.incompleteReply?.rawValue
         attachments = names.isEmpty ? nil : names
+        let images: [ImageAttachment] = message.role == .user ? (message.attachments ?? []).enumerated().compactMap {
+            $0.element.hasImage == true ? ImageAttachment(index: $0.offset, id: $0.element.id) : nil
+        } : []
+        imageAttachments = images.isEmpty ? nil : images
     }
 }
 
@@ -483,6 +493,25 @@ final class RemoteThreadFeed {
         if let session { observeReply(of: session, threadID: threadID, watch: watch.id) }
         sendThread(threadID)
         observeStream()
+    }
+
+    func imageSource(for request: RemoteImageRequest) -> RemoteImageSource? {
+        let threadID = request.threadID
+        guard let model, let watch = watched[threadID], let (project, thread) = model.panelThread(threadID),
+              !thread.archived, watch.sentMessages.contains(where: { $0.id == request.messageID }),
+              let message = watch.session?.messages.first(where: { $0.id == request.messageID }),
+              message.idleCompaction == nil else { return nil }
+        switch request.source {
+        case .path(let path):
+            guard message.role == .assistant,
+                  let location = WorkspaceFilesLocation(thread: thread, project: project),
+                  location.directory.hasPrefix("/") else { return nil }
+            return .workspace(directory: location.directory, path: path, markdown: message.text)
+        case .attachment(let id):
+            guard message.role == .user, message.attachments?.contains(where: { $0.id == id && $0.hasImage == true }) == true
+            else { return nil }
+            return .attachment(root: model.root, projectID: project.id, threadID: threadID, messageID: message.id, attachmentID: id)
+        }
     }
 
     func unwatch(_ threadID: UUID) {

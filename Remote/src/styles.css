@@ -762,3 +762,52 @@ button.chip:active { background: var(--row-active); }
 .prose th { background: var(--code); font-weight: 600; }
 .prose .align-right { text-align: right; }
 .prose .align-center { text-align: center; }
+
+.image-preview, .image-reveal {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  background: var(--quiet-fill);
+  cursor: pointer;
+}
+.image-preview { min-width: 44px; padding: 0; overflow: hidden; }
+.image-preview img { display: block; max-width: 100%; max-height: 320px; object-fit: contain; margin: auto; }
+.image-caption { display: block; padding: 2px 8px; color: var(--link); font-size: 12px; }
+.sent .image-preview { max-width: min(80%, 320px); }
+.table:has(.image-preview) th { text-wrap: balance; }
+.table:has(.image-preview) :is(th, td) { padding-inline: 6px; }
+.table .image-preview { width: clamp(60px, 24vw, 224px); }
+.table .image-preview img { max-height: 160px; }
+.image-reveal, .image-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+}
+.image-reveal { color: var(--link); }
+.image-reveal-alt { display: block; color: var(--foreground); }
+.image-fallback { color: var(--muted); }
+
+.image-dialog {
+  width: min(calc(100% - 2 * max(12px, env(safe-area-inset-left), env(safe-area-inset-right))), 960px);
+  max-height: calc(var(--app-height, 100dvh) - 24px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--foreground);
+  overflow: hidden;
+}
+.image-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.image-dialog::backdrop { background: rgb(0 0 0 / 72%); }
+.image-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; padding: 4px 8px; }
+.image-dialog-actions a { display: flex; align-items: center; min-height: 44px; }
+.image-dialog-actions a[aria-disabled="true"] { color: var(--muted); }
+.image-dialog-actions .icon-button { background: var(--quiet-fill); }
+.image-size { padding: 0 8px; background: none; color: var(--link); }
+.image-viewport { overflow: auto; overscroll-behavior: contain; touch-action: pan-x pan-y pinch-zoom; background: var(--canvas); }
+.image-viewport img { display: block; margin: auto; }
+.image-viewport:not([data-actual-size]) img { max-width: 100%; max-height: calc(var(--app-height, 100dvh) - 84px); }

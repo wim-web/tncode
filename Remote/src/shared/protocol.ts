@@ -301,6 +301,7 @@ export interface Message {
   progress?: boolean;
   incomplete?: "interrupted" | "truncated";
   attachments?: string[];
+  imageAttachments?: { index: number; id: string }[];
 }
 
 export type Phase = "closed" | "connecting" | "ready" | "running" | "stopping" | "stopTimedOut";
@@ -345,6 +346,13 @@ export interface Device {
   name: string;
 }
 
+export type ImageRequest = {
+  type: "image";
+  threadID: string;
+  messageID: string;
+  size: "thumb" | "full";
+} & ({ path: string; attachmentID?: never } | { attachmentID: string; path?: never });
+
 /**
  * What the page asks the app to do: in a thread, or to start one (`projectID` null for one without a project).
  * `model` asks for a thread's model picker, after `change` if there is one; `draftModel` for the picker of a thread
@@ -353,6 +361,7 @@ export interface Device {
  * a thread from the list; `snoozeOptions` asks for its Snooze menu and `snooze` picks a preset in it.
  */
 export type AppRequest =
+  | ImageRequest
   | { type: "send"; threadID: string; text: string; attachments?: Upload[] }
   | { type: "stop"; threadID: string }
   | { type: "approval"; threadID: string; approvalID: string; approve: boolean }

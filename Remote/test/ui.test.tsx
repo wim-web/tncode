@@ -601,6 +601,27 @@ describe("a thread", () => {
     expect(html).toContain('placeholder="何でも聞いてください..."');
   });
 
+  test("shows image attachments beside ordinary files and uses the committed message for progress images", async () => {
+    const html = await render(<ThreadScreenView threadID={threadID} online list={null}
+      thread={thread({ phase: "running" }, {
+        messages: [
+          { id: "sent", role: "user", text: "Compare these", attachments: ["notes.txt", "Mac screenshot.png", "Phone photo.heic"],
+            imageAttachments: [{ index: 1, id: "a" }, { index: 2, id: "b" }] },
+          { id: "progress", role: "assistant", progress: true, text: "![Progress plot](progress.png)" },
+        ],
+        partial: "![Draft plot](draft.png)",
+      })} />);
+    const endpoint = `/api/image?threadID=${threadID}&amp;messageID=`;
+    expect(html).toContain('<span class="attachment">notes.txt</span>');
+    expect(html).toContain(`src="${endpoint}sent&amp;size=thumb&amp;attachmentID=a"`);
+    expect(html).toContain(`src="${endpoint}sent&amp;size=thumb&amp;attachmentID=b"`);
+    expect(html).toContain('alt="Mac screenshot.png"');
+    expect(html).toContain('alt="Phone photo.heic"');
+    expect(html).toContain(`src="${endpoint}progress&amp;size=thumb&amp;path=progress.png"`);
+    expect(html).toContain("Draft plot");
+    expect(html).not.toContain("draft.png");
+  });
+
   test("shows a running turn: the reply so far, what the agent is doing, and Stop", async () => {
     const html = await render(<ThreadScreenView threadID={threadID} online list={null}
       thread={thread({ phase: "running", activity: "bash", model: { provider: "claude", name: "Fable 5.2", effort: "High" },
@@ -851,14 +872,62 @@ describe("the model picker", () => {
 describe("an agent's text", () => {
   const html = (text: string) => renderToStaticMarkup(<Markdown text={text} />);
 
-  test("never becomes markup, a script or a remote image", () => {
-    const hostile = html('<script>alert(1)</script>\n\n<img src=x onerror="alert(1)">\n\n[x](javascript:alert(1)) ![pic](https://example.com/a.png)');
+  test("keeps HTML, scripts, and unsafe image destinations out of the rendered markup", () => {
+    const hostile = html('<script>alert(1)</script>\n\n<img src=x onerror="alert(1)">\n\n' +
+      '[x](javascript:alert(1)) ![data](data:image/svg+xml,bad) ![script](javascript:alert(1)) ' +
+      '![credentials](https://a:secret@example.com/pic.png) ![file host](file://other.example/pic.png)');
     expect(hostile).not.toContain("<script");
     expect(hostile).not.toContain("<img");
-    // What looked like markup is shown as the text it is.
     expect(hostile).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
-    expect(hostile).not.toContain("javascript:");
-    expect(hostile).toContain('<a href="https://example.com/a.png" target="_blank" rel="noreferrer noopener">pic</a>');
+    expect(hostile).not.toMatch(/(?:javascript:|data:image|secret|other\.example)/);
+  });
+
+  test("offers a host-labeled reveal button for HTTPS images and a link for HTTP images", () => {
+    const external = html("![Cloud plot](https://example.com/plot.png?q=1) ![Legacy plot](http://example.net/plot.png)");
+    expect(external).not.toMatch(/<img|https:\/\/example\.com|<link/);
+    expect(external).toMatch(/<button[^>]*>.*?Cloud plot.*?Show image from example\.com.*?<\/button>/);
+    expect(external).toContain('<a href="http://example.net/plot.png" target="_blank" rel="noreferrer noopener">Legacy plot</a>');
+  });
+
+  test("renders three local images in their table cells, decoding paths and discarding query strings and fragments", () => {
+    const table = renderToStaticMarkup(<Markdown imageMessage={{ threadID, messageID: "m1" }} text={
+      "| A | B | C |\n|---|---|---|\n| ![①](./plot%20one.png?ignored#fragment) | ![②](/tmp/plot%23two.png) | ![③](file:///tmp/plot%20three.png) |"
+    } />);
+    const images = [...table.matchAll(/<td>.*?<img([^>]+)>.*?<\/td>/g)].map((match) => match[1]);
+    expect(images).toHaveLength(3);
+    const endpoint = `src="/api/image?threadID=${threadID}&amp;messageID=m1&amp;size=thumb&amp;path=`;
+    expect(images[0]).toContain(`${endpoint}.%2Fplot+one.png"`);
+    expect(images[0]).toContain('alt="①"');
+    expect(images[1]).toContain(`${endpoint}%2Ftmp%2Fplot%23two.png"`);
+    expect(images[1]).toContain('alt="②"');
+    expect(images[2]).toContain(`${endpoint}%2Ftmp%2Fplot+three.png"`);
+    expect(images[2]).toContain('alt="③"');
+    expect(images.every((image) => image?.includes('loading="lazy"'))).toBe(true);
+    expect(table).not.toMatch(/size=full|ignored|fragment|<p>.*?<dialog/);
+  });
+
+  test("renders ordinary local image links as previews with the original link labels", () => {
+    const links = renderToStaticMarkup(<Markdown imageMessage={{ threadID, messageID: "m1" }}
+      text="[①](plot.PNG) [図](file:///tmp/drawing.svg) [PDF](draft.pdf) [Remote](https://example.com/pic.png)" />);
+    expect(links).toMatch(/<button[^>]*>.*?<img[^>]*path=plot.PNG".*?>.*?①.*?<\/button>/);
+    expect(links).toMatch(/<button[^>]*>.*?<img[^>]*path=%2Ftmp%2Fdrawing.svg".*?>.*?図.*?<\/button>/);
+    expect(links).toContain('<a href="draft.pdf" target="_blank" rel="noreferrer noopener">PDF</a>');
+    expect(links).toContain('<a href="https://example.com/pic.png" target="_blank" rel="noreferrer noopener">Remote</a>');
+    expect(links).not.toContain('href="file:');
+  });
+
+  test("keeps a linked image's destination available without wrapping its controls in a link", () => {
+    const local = renderToStaticMarkup(<Markdown imageMessage={{ threadID, messageID: "m1" }}
+      text="[![Thumbnail](thumb.png)](picture.png)" />);
+    expect(local.match(/<img\b/g)).toHaveLength(1);
+    expect(local).toContain("path=picture.png");
+    expect(local).not.toContain("thumb.png");
+    const linked = renderToStaticMarkup(<Markdown imageMessage={{ threadID, messageID: "m1" }}
+      text="[**![Plot](plot.png)**](https://example.com/) and [a text link](https://example.net/)" />);
+    expect(linked).toMatch(/<button[^>]*>.*?<img[^>]*alt="Plot".*?<\/button>/);
+    expect(linked).toContain('href="https://example.com/"');
+    expect(linked).toMatch(/<a[^>]*href="https:\/\/example\.net\/"[^>]*>a text link<\/a>/);
+    expect(linked.match(/<a\b[^>]*>.*?<\/a>/g)?.every((anchor) => !/<img|<button|<a\b.*?<a\b/.test(anchor))).toBe(true);
   });
 
   test("draws tables and task lists without inline styles", () => {

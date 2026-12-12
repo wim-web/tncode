@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, sep } from "node:path";
+import { threadIDPattern, type ImageRequest } from "../shared/protocol";
 import type { Hub } from "./hub";
 import { icon } from "./icon";
 import { runInScope } from "./scope";
@@ -52,7 +53,9 @@ export function createGate({ hub, app, clientDir }: GateOptions) {
   function clientFile(path: string) {
     if (files.has(path)) return files.get(path) ?? null;
     let found: { body: Buffer; type: string } | null = null;
-    const file = normalize(join(root, decodeURIComponentSafe(path)));
+    const decoded = decodeURIComponentSafe(path);
+    if (decoded === null) return null;
+    const file = normalize(join(root, decoded));
     const type = contentTypes[extname(file)];
     if (type && file.startsWith(root + sep) && existsSync(file) && statSync(file).isFile()) {
       found = { body: readFileSync(file), type };
@@ -118,6 +121,18 @@ export function createGate({ hub, app, clientDir }: GateOptions) {
       } }));
     }
 
+    if (path === "/api/image") {
+      if (request.method !== "GET") return json(405, { error: "method" });
+      if (!device) return json(401, { error: "unpaired" });
+      const wanted = imageRequest(url);
+      if (!wanted) return json(400, { error: "image" });
+      const image = await hub.requestImage(device, wanted);
+      if (!image.ok) return json(image.status, { error: "image" });
+      return secure(new Response(image.body, {
+        headers: { "content-type": "image/png", "content-length": String(image.length), "cache-control": "no-store" },
+      }));
+    }
+
     if (path === uploadPath) {
       if (request.method !== "POST") return json(405, { error: "method" });
       if (!device) return json(401, { error: "unpaired" });
@@ -138,6 +153,25 @@ export function createGate({ hub, app, clientDir }: GateOptions) {
     }
     return secure(response, nonce);
   };
+}
+
+function imageRequest(url: URL): ImageRequest | null {
+  const query = url.searchParams;
+  if (query.size !== 4 || decodeURIComponentSafe(url.search) === null) return null;
+  const threadID = query.get("threadID");
+  const messageID = query.get("messageID");
+  const size = query.get("size");
+  const path = query.get("path");
+  const attachmentID = query.get("attachmentID");
+  if (!threadID || !threadIDPattern.test(threadID) || !validImageParameter(messageID, 1024)
+      || (size !== "thumb" && size !== "full") || (path === null) === (attachmentID === null)) return null;
+  const common = { type: "image", threadID, messageID, size } as const;
+  if (path !== null) return validImageParameter(path, 4096) ? { ...common, path } : null;
+  return attachmentID && threadIDPattern.test(attachmentID) ? { ...common, attachmentID } : null;
+}
+
+function validImageParameter(value: string | null, limit: number): value is string {
+  return value !== null && value.length > 0 && Buffer.byteLength(value) <= limit && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
 /** What the app answers by itself, whatever the page's build holds: the Home Screen's manifest and icons. */
@@ -162,7 +196,7 @@ function decodeURIComponentSafe(path: string) {
   try {
     return decodeURIComponent(path);
   } catch {
-    return "\0";
+    return null;
   }
 }
 
@@ -190,16 +224,11 @@ function notThroughTailscale(japanese: boolean) {
   return new Response(page, { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
-/**
- * The page holds a cookie that reads every thread and sends to them, and it shows text an agent wrote. Nothing runs
- * but the app's own scripts, and the inline ones the server wrote for this response. Pictures come from the app, or
- * from the device itself: `blob:` is the picture a device chose to attach, shown before it is sent.
- */
 function secure(response: Response, nonce?: string) {
   const headers = new Headers(response.headers);
   const scripts = nonce ? `'self' 'nonce-${nonce}'` : "'self'";
   headers.set("content-security-policy", `default-src 'none'; script-src ${scripts}; style-src 'self'; ` +
-    "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; " +
+    "img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; " +
     "form-action 'none'; frame-ancestors 'none'");
   headers.set("x-content-type-options", "nosniff");
   headers.set("x-frame-options", "DENY");
