@@ -85,6 +85,7 @@ function Conversation({ view, t, now }: { view: ThreadView; t: Text; now?: numbe
       if (follows.current) element.scrollTop = element.scrollHeight;
     });
     observer.observe(content);
+    observer.observe(element);
     return () => observer.disconnect();
   }, []);
 
@@ -254,10 +255,10 @@ function ThreadComposer({ threadID, state, t, fail }: { threadID: string; state:
   const modes = usePermissionSheet(threadID, (change) => permission({ data: { threadID, change } }), t);
   return (
     <>
-      <Composer draft={threadID} model={state.model} chooseModel={sheet.show} running={runningPhases.has(state.phase)}
+      <Composer draft={threadID} running={runningPhases.has(state.phase)}
         stopping={state.phase === "stopping"} send={(text, attachments, key) => send({ data: { threadID, text, attachments, key } })}
         stop={() => stop({ data: { threadID } })} fail={fail} t={t} />
-      <ContextStrip permission={state.permission} choosePermission={modes.show} t={t} />
+      <ContextStrip model={state.model} chooseModel={sheet.show} permission={state.permission} choosePermission={modes.show} t={t} />
       {sheet.open ? (
         <ModelSheet picker={sheet.picker} failure={sheet.failure} busy={sheet.busy} change={sheet.change} close={sheet.close} t={t} />
       ) : null}

@@ -378,10 +378,10 @@ describe("a new thread", () => {
     expect(html).toContain('<span class="bar-title">新しいスレッド</span>');
     expect(html).toMatch(/<h1><button[^>]*class="project-pick"[^>]*><span class="monogram" aria-hidden="true">TN<\/span><span class="project-pick-name">tncode<\/span>.*?<\/button> で何を作りますか？<\/h1>/);
     // Where it starts and the mode its tools run in are the Mac's to say: nothing stands in for them until it has.
-    expect(html).not.toContain('class="strip"');
+    expect(html).not.toContain('class="strip-workspace"');
+    expect(html).not.toContain('class="strip-permission"');
     expect(html).toContain("またはプロジェクトなしで開始");
-    // The composer names the model a thread there starts on.
-    expect(html).toContain('<span class="chip"><b>Fable 5.2</b><span>High</span></span>');
+    expect(html).toMatch(/<\/form><div class="strip"><span[^>]*aria-label="モデル: Fable 5.2 High"[^>]*><b>Fable 5.2<\/b><span class="effort">High<\/span>/);
     expect(html).toContain('aria-label="ファイルを添付"');
     const plain = await render(<NewThreadView list={wide} online start={start} project="p2" />, false);
     expect(plain).toMatch(/<h1>What should we build in <button.*?<\/button>\?<\/h1>/);
@@ -389,11 +389,13 @@ describe("a new thread", () => {
 
   test("names where the thread starts and the mode its tools run in, under the composer, as the Mac's draft does", async () => {
     const html = await render(<NewThreadView list={wide} online start={start} project="p1" shown={{ workspace, permission }} />);
-    expect(html).toMatch(/<div class="strip"><button type="button" class="strip-chip" aria-haspopup="dialog" aria-label="スレッドのワークスペース、新しいワークツリー"><svg.*?<\/svg><span>新しいワークツリー<\/span><\/button><span class="spacer"><\/span><span class="strip-chip"><svg.*?<\/svg><span>自動レビュー · プロジェクトの設定<\/span><\/span><\/div>/);
+    expect(html).toMatch(/<button[^>]*aria-label="スレッドのワークスペース、新しいワークツリー"[^>]*aria-haspopup="dialog"/);
+    expect(html).toMatch(/<span[^>]*aria-label="権限: 自動レビュー · プロジェクトの設定"[^>]*><svg.*?<\/svg><span>自動レビュー<\/span>/);
+    expect(html).toContain('aria-label="スレッド設定"');
     // A project without a repository has one place, which is named and not offered.
     const folder = await render(<NewThreadView list={wide} online start={start} project="p1"
       shown={{ workspace: { choices: [{ id: "local", label: "ローカル" }], selected: "local" } }} />);
-    expect(folder).toMatch(/<div class="strip"><span class="strip-chip"><svg.*?<\/svg><span>ローカル<\/span><\/span>/);
+    expect(folder).toMatch(/<span[^>]*aria-label="スレッドのワークスペース、ローカル"[^>]*><svg.*?<\/svg><span>ローカル<\/span>/);
     // A thread without a project has no place to choose.
     const none = await render(<NewThreadView list={wide} online start={start} project={null} shown={{ workspace, permission }} />);
     expect(none).not.toContain("新しいワークツリー");
@@ -418,7 +420,7 @@ describe("a new thread", () => {
     expect(html).toMatch(/role="radio" aria-checked="true"><svg.*?<\/svg><span class="option-name">自動レビュー<small>.*?<\/small><\/span><span class="option-check">/);
     expect(html.match(/class="option wraps"/g)).toHaveLength(5);
     // The strip's button opens it.
-    expect(html).toMatch(/<button type="button" class="strip-chip" aria-haspopup="dialog" aria-label="権限: 自動レビュー · プロジェクトの設定">/);
+    expect(html).toMatch(/<button[^>]*aria-label="権限: 自動レビュー · プロジェクトの設定"[^>]*aria-haspopup="dialog"/);
 
     const locked = await render(<NewThreadView list={wide} online start={start} project={null}
       shown={{ permission: { ...permission, scope: "thread", project: undefined, base: undefined, disabled: "実行中の操作が完了するまでお待ちください。" }, sheet: "permission" }} />);
@@ -441,7 +443,7 @@ describe("a new thread", () => {
     const html = await render(<NewThreadView list={wide} online start={start} project={null} />);
     expect(html).toContain("<h1>何に取り組みましょうか？</h1>");
     expect(html).toContain('<span class="project-pick-name">プロジェクトを選択</span>');
-    expect(html).toContain('<span class="chip"><b>Sonnet 5.5</b></span>');
+    expect(html).toContain('aria-label="モデル: Sonnet 5.5"><b>Sonnet 5.5</b>');
     expect(html).not.toContain("またはプロジェクトなしで開始");
   });
 
@@ -643,6 +645,19 @@ describe("a thread", () => {
     expect(html).not.toContain("draft.png");
   });
 
+  test("keeps the model, effort, compact permission, and settings together below the input", async () => {
+    const html = await render(<ThreadScreenView threadID={threadID} online list={null} thread={thread({
+      model: { provider: "codex", name: "6.3 Astra", effort: "max", speed: "fast", context: "1M" },
+      permission: { mode: "auto", label: "Automatic review · Provider settings" },
+    })} />, false);
+    const [form, controls] = html.split("</form>");
+    expect(form).toMatch(/aria-label="Attach files".*?<textarea[^>]*aria-label="Message".*?aria-label="Send"/);
+    expect(form).not.toContain("6.3 Astra");
+    expect(controls).toMatch(/aria-label="Model: 6.3 Astra max Fast mode on 1M"[^>]*><b>6.3 Astra<\/b><span class="effort">max<\/span>/);
+    expect(controls).toMatch(/aria-label="Permissions: Automatic review · Provider settings"[^>]*><svg.*?<\/svg><span>Automatic review<\/span>/);
+    expect(controls).toMatch(/<button[^>]*aria-label="Thread settings"[^>]*><svg.*?<\/svg>Settings<\/button>/);
+  });
+
   test("shows a running turn: the reply so far, what the agent is doing, and Stop", async () => {
     const html = await render(<ThreadScreenView threadID={threadID} online list={null}
       thread={thread({ phase: "running", activity: "bash", model: { provider: "claude", name: "Fable 5.2", effort: "High" },
@@ -653,8 +668,7 @@ describe("a thread", () => {
     expect(html).toContain('<div class="reply"><div class="prose"><p>書いて<strong>います</strong></p></div></div>');
     expect(html).toContain('<div class="working-row" role="status"><span>作業中...</span><span class="activity">bash</span></div>');
     expect(html).toContain('<div class="queued">テストも足して</div>');
-    // The model's name opens its picker.
-    expect(html).toContain('<button type="button" class="chip" aria-haspopup="dialog" aria-label="モデル: Fable 5.2 High"><b>Fable 5.2</b><span>High</span></button>');
+    expect(html).toMatch(/<\/form><div class="strip"><button[^>]*aria-label="モデル: Fable 5.2 High"[^>]*aria-haspopup="dialog"/);
     expect(html).toMatch(/<button type="button" class="primary-round stop" aria-label="停止">/);
   });
 

@@ -349,7 +349,7 @@ a.icon-button { text-decoration: none; }
 .logo .ink { fill: currentColor; }
 .logo .inset { fill: currentColor; opacity: 0.22; }
 
-.sheet-backdrop { position: fixed; inset: 0; z-index: 3; display: flex; align-items: flex-end; background: color-mix(in srgb, var(--canvas) 60%, transparent); }
+.sheet-backdrop { position: fixed; inset: 0 0 auto; height: var(--app-height, 100dvh); z-index: 3; display: flex; align-items: flex-end; background: color-mix(in srgb, var(--canvas) 60%, transparent); }
 .sheet {
   display: flex;
   flex-direction: column;
@@ -399,6 +399,9 @@ a.icon-button { text-decoration: none; }
 .option.wraps { align-items: flex-start; padding-top: 10px; padding-bottom: 10px; }
 .option.wraps > .icon, .option.wraps > .option-check { margin-top: 2px; }
 .option.wraps .option-name, .option.wraps .option-name small { overflow: visible; white-space: normal; }
+.settings-heading { display: flex; align-items: center; justify-content: space-between; }
+.settings-heading h2 { font-size: 16px; font-weight: 600; }
+.settings-heading .icon-button { margin-right: -8px; }
 /* A sheet's own heading, outside its list, lines up with the rows under it. */
 .sheet > .sheet-label { padding-left: 0; padding-right: 0; }
 .sheet-note { margin: 0; color: var(--muted); font-size: 12px; }
@@ -484,7 +487,7 @@ a.icon-button { text-decoration: none; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 12px;
   padding: 16px max(24px, env(safe-area-inset-right)) 16px max(24px, env(safe-area-inset-left));
   overflow-y: auto;
@@ -591,15 +594,15 @@ a.icon-button { text-decoration: none; }
 
 /* Under the conversation */
 .dock {
-  flex: none;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
   width: 100%;
   max-width: 736px;
   margin: 0 auto;
-  padding: 8px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  padding: 4px max(12px, env(safe-area-inset-right)) max(2px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
 }
+.dock > :is(.card, .error) { margin-bottom: 8px; }
 .card { display: flex; flex-direction: column; gap: 4px; padding: 12px; border-radius: 12px; background: var(--quiet-fill); border: 1px solid var(--border); }
 .card h2 { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
 .card.approval h2 .icon { color: var(--warning); }
@@ -626,15 +629,22 @@ a.icon-button { text-decoration: none; }
 }
 
 .composer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: 5px;
+  padding: 3px 5px;
   border: 1px solid var(--composer-border);
-  border-radius: 16px;
+  border-radius: 21px;
   background: var(--composer);
 }
 .composer textarea {
   display: block;
   width: 100%;
-  min-height: 44px;
-  padding: 13px 13px 6px;
+  min-width: 0;
+  min-height: 38px;
+  margin: 0;
+  padding: 8px 0 7px;
   border: 0;
   outline: 0;
   background: none;
@@ -643,7 +653,7 @@ a.icon-button { text-decoration: none; }
 }
 .composer textarea::placeholder { color: var(--muted); }
 /* The files chosen for the message (ComposerAttachmentsView): 64pt picture tiles that wrap, then a row for each file. */
-.attachments { display: flex; flex-direction: column; gap: 8px; padding: 13px 13px 0; }
+.attachments { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; padding: 9px 7px 4px; }
 .tiles { display: flex; flex-wrap: wrap; gap: 8px; }
 .tile {
   position: relative;
@@ -685,30 +695,51 @@ a.icon-button { text-decoration: none; }
 .file-size { flex: none; color: var(--secondary); font-size: 12px; }
 .attachments .error { padding: 0; }
 .file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-button.ghost.attach { width: 32px; height: 32px; color: var(--muted); }
-.composer-row { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 9px 9px; }
-/* The strip under the composer: where a new thread runs, at the left, and the mode its tools run in, at the right. */
-.strip { display: flex; align-items: center; gap: 4px; min-height: 32px; margin-top: -4px; color: var(--muted); font-size: 12px; }
-.strip-chip { flex: 0 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: inherit; font-size: 12px; }
-.strip-chip > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-button.strip-chip:active { background: var(--quiet-fill); }
-@media (prefers-color-scheme: light) {
-  .strip { color: color-mix(in srgb, var(--foreground) 70%, transparent); }
-}
+button.ghost.attach { width: 38px; height: 38px; color: var(--muted); }
 .spacer { flex: 1; }
-.chip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; padding: 0 8px; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.chip b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 14px; font-weight: 500; color: color-mix(in srgb, var(--foreground) 80%, transparent); }
-.chip-context { font-weight: 500; }
-/* The model's name opens its picker: the Mac's button, with room around it for a finger. */
-button.chip { min-height: 0; height: 32px; border: 0; border-radius: 6px; background: none; }
-button.chip:active { background: var(--row-active); }
+.strip {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding-inline: 3px;
+  color: color-mix(in srgb, var(--foreground) 75%, var(--muted));
+  font-size: 13px;
+}
+.strip > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  white-space: nowrap;
+}
+.strip button:active { background: var(--quiet-fill); }
+.strip > * > :is(b, span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.strip-model { margin-inline-end: auto; }
+.strip-model b { font-size: 14px; font-weight: 550; }
+.strip-model .effort { flex: none; max-width: 55%; color: var(--link); font-weight: 500; }
+.strip .strip-settings { flex: none; position: relative; padding-inline-start: 11px; }
+.strip-settings::before { content: ""; position: absolute; inset-inline-start: 0; width: 1px; height: 14px; background: var(--border); }
+@media (max-width: 540px) {
+  .strip-workspace > span, button.strip-workspace > .icon:last-child { display: none; }
+}
+@media (max-width: 359px) {
+  .strip { gap: 2px; padding-inline: 0; }
+  .strip > * { gap: 3px; padding-inline: 4px; }
+  .strip :is(button.strip-model, button.strip-permission) > .icon:last-child { display: none; }
+}
 .primary-round {
-  flex: none;
+  margin: 0 1px 2px 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   min-height: 0;
   padding: 0;
   border: 0;
@@ -721,6 +752,11 @@ button.chip:active { background: var(--row-active); }
 .primary-round.stop { background: var(--stop); }
 .primary-round.stop:disabled { opacity: 0.6; background: var(--stop); }
 .primary-round.stop span { width: 8px; height: 8px; border-radius: 1.5px; background: #ffffff; }
+
+[data-keyboard-open] .hero { padding-block: 0; }
+[data-keyboard-open] .dock { padding-bottom: 2px; }
+[data-keyboard-open] .composer textarea { max-height: calc((var(--app-height) - env(safe-area-inset-top)) / 4); }
+[data-keyboard-open] .sheet { padding-bottom: 16px; }
 
 /* An agent's reply (ChatMarkdown.swift): 14 on a 22.75 line, blocks 10.4 apart. */
 .prose { color: var(--prose); line-height: 22.75px; }
