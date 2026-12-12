@@ -11,7 +11,9 @@ Install Xcode with Swift 6.2 or later and Node.js 22.19 or newer with npm. From 
 open "dist/tncode.app"
 ```
 
-The app bundles Node.js and Pi. Local builds use the current Mac's architecture and ad-hoc signing. GitHub Actions signs every release with the same self-signed certificate and the bundle ID `dev.tncode.app`. When the signed release first reads an existing Keychain item, macOS may ask you to allow access again. Later releases can reuse that permission. Gatekeeper may still warn when you first open a download.
+The app bundles Node.js and Pi. Local builds use the current Mac's architecture and ad-hoc signing. GitHub Actions signs each release with the same self-signed certificate and the bundle ID `dev.tncode.app`. Gatekeeper may still warn when you first open a download.
+
+Release builds use a signed helper, `tncode-keychain`, to read and update saved API keys, server passwords, and linked environment grants. The first time the helper accesses an existing item, macOS may ask for your login keychain password. Choose **Always Allow** to remember the decision for that item. macOS checks the helper's code hash, which stays the same when only the app changes. A change to the helper or the compiler can trigger another prompt. Local and Dev builds access Keychain directly and may prompt after each rebuild.
 
 The release workflow imports the base64-encoded PKCS#12 identity from the Actions secret `TNCODE_CERTIFICATE_P12` using the password in `TNCODE_CERTIFICATE_PASSWORD`. To restore the signing identity on a new runner or repository, reuse the backed-up PKCS#12 file and its password. Replacing the certificate changes the app's Keychain identity.
 
@@ -278,6 +280,12 @@ Run the headless suite while using your Mac. It exercises the Pi worker, saved c
 
 ```sh
 node scripts/verify-headless.mjs
+```
+
+To test Keychain access across releases, run the following check with `rcodesign` 0.29.0 and an unlocked login keychain. It signs two command-line clients with a temporary certificate, creates a disposable Keychain item, reads and updates it from the second build, and removes it. It also checks that each side rejects a peer with the wrong signature. The check disables Keychain prompts in the test processes.
+
+```sh
+bash scripts/verify-keychain-update.sh /path/to/rcodesign
 ```
 
 For the full native UI suite, use a separate macOS login session or virtual machine with Accessibility and keyboard input access for the test driver. Build the app and run the following commands inside that session.

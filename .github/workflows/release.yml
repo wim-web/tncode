@@ -52,18 +52,7 @@ jobs:
           printf '%s' "${TNCODE_CERTIFICATE_PASSWORD:?Missing certificate password}" > "$signing_dir/password"
           unset TNCODE_CERTIFICATE_P12 TNCODE_CERTIFICATE_PASSWORD
 
-          certificate='certificate leaf = H"BD4A065918A7C625960338A55969126B2D57E998"'
-          app_requirement="identifier \"dev.tncode.app\" and $certificate"
-          node_requirement="identifier \"dev.tncode.node\" and $certificate"
-          csreq -r "=$app_requirement" -b "$signing_dir/app.req"
-          csreq -r "=$node_requirement" -b "$signing_dir/node.req"
-          "$RUNNER_TEMP/rcodesign" --config-file /dev/null sign --timestamp-url none \
-            --p12-file "$signing_dir/identity.p12" --p12-password-file "$signing_dir/password" \
-            --code-requirements-file "$signing_dir/app.req" \
-            --binary-identifier 'Contents/Helpers/node:dev.tncode.node' \
-            --code-requirements-file "Contents/Helpers/node:$signing_dir/node.req" dist/tncode.app
-          codesign --verify --strict -R="$node_requirement" dist/tncode.app/Contents/Helpers/node
-          codesign --verify --deep --strict -R="$app_requirement" dist/tncode.app
+          bash scripts/sign-release.sh dist/tncode.app "$signing_dir" "$RUNNER_TEMP/rcodesign"
 
       - name: Publish the release
         env:

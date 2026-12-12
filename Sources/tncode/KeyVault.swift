@@ -11,12 +11,14 @@ struct KeyVault {
         return key
     }
 
-    private func query(_ account: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
+    private func perform(_ operation: KeychainOperation, account: String, value: Data? = nil) throws -> KeychainItem.Reply {
+        let item = KeychainItem(service: service, account: account)
+        if KeychainIPC.vaultServices.contains(service),
+           let marker = Bundle.main.object(forInfoDictionaryKey: KeychainIPC.infoKey) {
+            guard marker as? String == KeychainIPC.serviceName else { throw CocoaError(.xpcConnectionInvalid) }
+            return try KeychainClient(item: item, operation: operation, value: value).perform()
+        }
+        return item.perform(operation, value: value)
     }
 
     private func check(_ status: OSStatus) throws {
@@ -24,41 +26,28 @@ struct KeyVault {
     }
 
     func read(_ account: String) throws -> String? {
-        var request = query(account)
-        request[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        try check(status)
-        guard let data = result as? Data, let key = String(data: data, encoding: .utf8) else {
+        let result = try perform(.read, account: account)
+        if result.status == errSecItemNotFound { return nil }
+        try check(result.status)
+        guard let data = result.data, let key = String(data: data, encoding: .utf8) else {
             throw WorkspaceError("The saved API key is invalid.")
         }
         return key
     }
 
     func exists(_ account: String) throws -> Bool {
-        let status = SecItemCopyMatching(query(account) as CFDictionary, nil)
+        let status = KeychainItem(service: service, account: account).existenceStatus()
         if status == errSecItemNotFound { return false }
         try check(status)
         return true
     }
 
     func save(_ key: String, account: String) throws {
-        let request = query(account)
-        let changes = [kSecValueData as String: Data(key.utf8)]
-        let status = SecItemUpdate(request as CFDictionary, changes as CFDictionary)
-        if status == errSecItemNotFound {
-            var item = request
-            item[kSecValueData as String] = changes[kSecValueData as String]
-            try check(SecItemAdd(item as CFDictionary, nil))
-        } else {
-            try check(status)
-        }
+        try check(perform(.save, account: account, value: Data(key.utf8)).status)
     }
 
     func remove(_ account: String) throws {
-        let status = SecItemDelete(query(account) as CFDictionary)
-        if status != errSecItemNotFound { try check(status) }
+        try check(perform(.remove, account: account).status)
     }
 }
 
