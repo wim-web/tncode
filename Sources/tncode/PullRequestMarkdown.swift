@@ -16,7 +16,6 @@ struct PullRequestMarkdown: View {
         let blocks = document.blocks(for: .init(text: text, baseURL: baseURL, revision: revision, dark: colorScheme == .dark))
         let openLink = openWorkspaceContentLink
         rows(blocks)
-            .textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in
                 openLink(url)
                 return .handled
@@ -29,52 +28,74 @@ struct PullRequestMarkdown: View {
 
     private var palette: T3Palette { T3Palette(colorScheme, themes) }
 
+    private struct Row: Identifiable {
+        let id: Int
+        let spaceAbove: CGFloat
+        var prose: [PullRequestMarkdownProse.Paragraph]
+    }
+
     private func rows(_ blocks: [PullRequestMarkdownBlock]) -> some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(blocks.indices, id: \.self) { index in
-                let block = blocks[index]
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    if let task = block.task {
-                        Toggle(isOn: Binding(get: { task.isChecked }, set: { onTaskChange?(task, $0) })) {
-                            block.taskLabel
-                        }
-                        .toggleStyle(.checkbox)
-                        .labelsHidden()
-                        .disabled(onTaskChange == nil)
-                        .frame(minWidth: 20 * typography.scale, alignment: .leading)
-                    } else if let marker = block.marker {
-                        let bullet = marker == "•"
-                        Text(verbatim: bullet ? Self.bullet(at: block.listDepth) : marker)
-                            .t3Font(size: T3Type.body)
-                            .monospacedDigit()
-                            .fixedSize()
-                            .padding(.trailing, bullet ? 0 : 5 * typography.scale)
-                            .frame(minWidth: 20 * typography.scale, alignment: bullet ? .leading : .trailing)
-                    } else if block.listID != nil {
-                        Color.clear.frame(width: 20 * typography.scale, height: 0)
-                    }
-                    content(block.kind)
+        var rows: [Row] = []
+        for (index, block) in blocks.enumerated() {
+            let gap = spacing(before: index, in: blocks)
+            if let paragraph = PullRequestMarkdownProse.Paragraph(block, gap: gap) {
+                if let last = rows.indices.last, !rows[last].prose.isEmpty {
+                    rows[last].prose.append(paragraph)
+                } else {
+                    rows.append(Row(id: index, spaceAbove: gap, prose: [paragraph]))
+                }
+            } else {
+                rows.append(Row(id: index, spaceAbove: gap, prose: []))
+            }
+        }
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { row in
+                if let first = row.prose.first, let last = row.prose.last {
+                    PullRequestMarkdownProse(paragraphs: row.prose)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, (row.spaceAbove + first.inset) * typography.scale)
+                        .padding(.bottom, last.inset * typography.scale)
+                } else {
+                    blockRow(blocks[row.id], spaceAbove: row.spaceAbove)
+                        .textSelection(.enabled)
                 }
-                .padding(.leading, CGFloat(block.quoteDepth) * 13 * typography.scale)
-                .padding(.top, spacing(before: index, in: blocks) * typography.scale)
-                .overlay(alignment: .leading) {
-                    if block.quoteDepth > 0 {
-                        Rectangle().fill((block.alert?.color ?? palette.mutedForeground).opacity(0.45)).frame(width: 2)
-                    }
-                }
-                .padding(.leading, CGFloat(block.listDepth) * 20 * typography.scale)
             }
         }
         .foregroundStyle(palette.foreground)
     }
 
-    private static func bullet(at depth: Int) -> String {
-        switch depth {
-        case 0: "•"
-        case 1: "◦"
-        default: "▪"
+    private func blockRow(_ block: PullRequestMarkdownBlock, spaceAbove: CGFloat) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if let task = block.task {
+                Toggle(isOn: Binding(get: { task.isChecked }, set: { onTaskChange?(task, $0) })) {
+                    block.taskLabel
+                }
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .disabled(onTaskChange == nil)
+                .frame(minWidth: 20 * typography.scale, alignment: .leading)
+            } else if let marker = block.marker {
+                let bullet = marker == "•"
+                Text(verbatim: bullet ? ChatMarkdownBlock.bullet(depth: block.listDepth) : marker)
+                    .t3Font(size: T3Type.body)
+                    .monospacedDigit()
+                    .fixedSize()
+                    .padding(.trailing, bullet ? 0 : 5 * typography.scale)
+                    .frame(minWidth: 20 * typography.scale, alignment: bullet ? .leading : .trailing)
+            } else if block.listID != nil {
+                Color.clear.frame(width: 20 * typography.scale, height: 0)
+            }
+            content(block.kind)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.leading, CGFloat(block.quoteDepth) * 13 * typography.scale)
+        .padding(.top, spaceAbove * typography.scale)
+        .overlay(alignment: .leading) {
+            if block.quoteDepth > 0 {
+                Rectangle().fill((block.alert?.color ?? palette.mutedForeground).opacity(0.45)).frame(width: 2)
+            }
+        }
+        .padding(.leading, CGFloat(block.listDepth) * 20 * typography.scale)
     }
 
     private func spacing(before index: Int, in blocks: [PullRequestMarkdownBlock]) -> CGFloat {
@@ -95,7 +116,7 @@ struct PullRequestMarkdown: View {
                 .t3BodyText()
                 .fixedSize(horizontal: false, vertical: true)
         case .heading(let level, let text):
-            let size: CGFloat = level == 1 ? 20 : level == 2 ? 18 : level == 3 ? 16 : 14
+            let size = ChatMarkdownBlock.headingSize(level)
             PullRequestMarkdownInline(value: text, repository: repository, reader: reader)
                 .t3Font(size: size, weight: .semibold)
                 .foregroundStyle(level == 6 ? palette.mutedForeground : palette.foreground)

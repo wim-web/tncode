@@ -1,14 +1,10 @@
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { discardUpload } from "../api";
-import type { ModelName, Outcome, Upload } from "../shared/protocol";
+import type { Outcome, Upload } from "../shared/protocol";
 import { attachments, sizeLabel, type Attachment } from "./attachments";
-import { Icon, SpeedMark } from "./icons";
+import { Icon } from "./icons";
 import type { Text } from "./text";
-
-// The Mac composer on a phone: the files chosen for the message, the text, then the paperclip, the model the thread
-// runs on, which opens its picker, and Send. While a turn runs and nothing is typed, Send is Stop; with something
-// typed it queues the message.
 
 /** What was typed in each thread, kept while the page is open, so going back to the list does not lose it. */
 const drafts = new Map<string, string>();
@@ -53,9 +49,6 @@ export interface ComposerProps {
   draft: string;
   /** Where the message goes beyond that, when the draft does not say: a new thread's project. */
   target?: string;
-  model?: ModelName;
-  /** Opens the model picker. Without it the model is only named. */
-  chooseModel?: () => void;
   /** A turn runs: Send queues, and Stop shows while nothing is typed. */
   running?: boolean;
   stopping?: boolean;
@@ -69,10 +62,11 @@ export interface ComposerProps {
   t: Text;
 }
 
-export function Composer({ draft, target = "", model, chooseModel, running = false, stopping = false, send, stop, fail, t }: ComposerProps) {
+export function Composer({ draft, target = "", running = false, stopping = false, send, stop, fail, t }: ComposerProps) {
   const discard = useServerFn(discardUpload);
   const [text, setText] = useState(() => drafts.get(draft) ?? "");
   const [busy, setBusy] = useState(false);
+  const [fieldWidth, setFieldWidth] = useState(0);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const asked = useRef<{ key: string; message: string } | null>(null);
@@ -81,6 +75,13 @@ export function Composer({ draft, target = "", model, chooseModel, running = fal
   useEffect(() => {
     attachments.discard = (id) => void discard({ data: { id } }).catch(() => {});
   }, [discard]);
+  useEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setFieldWidth(element.clientWidth));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   useLayoutEffect(() => {
     const element = field.current;
     if (!element) return;
@@ -88,7 +89,7 @@ export function Composer({ draft, target = "", model, chooseModel, running = fal
     element.style.height = "auto";
     const line = parseFloat(getComputedStyle(element).lineHeight) || 22.75;
     element.style.height = `${Math.min(element.scrollHeight, line * maxComposerLines)}px`;
-  }, [text]);
+  }, [text, fieldWidth]);
 
   const typed = text.trim() !== "" || files.length > 0;
   const ready = attachments.ready(draft);
@@ -135,58 +136,27 @@ export function Composer({ draft, target = "", model, chooseModel, running = fal
       void submit();
     }}>
       {files.length > 0 ? <AttachmentList files={files} remove={(key) => attachments.remove(draft, key)} t={t} /> : null}
+      <input ref={picker} className="file-input" type="file" multiple tabIndex={-1} aria-hidden="true"
+        onChange={(event) => choose(event.target.files)} />
+      <button type="button" className="ghost attach" aria-label={t("Attach files", "ファイルを添付")} disabled={busy}
+        onClick={() => picker.current?.click()}>
+        <Icon name="paperclip" size={19} />
+      </button>
       <textarea ref={field} rows={1} value={text} placeholder={t("Ask anything...", "何でも聞いてください...")}
         aria-label={t("Message", "メッセージ")} onChange={(event) => change(event.target.value)} />
-      <div className="composer-row">
-        <input ref={picker} className="file-input" type="file" multiple tabIndex={-1} aria-hidden="true"
-          onChange={(event) => choose(event.target.files)} />
-        <button type="button" className="ghost attach" aria-label={t("Attach files", "ファイルを添付")} disabled={busy}
-          onClick={() => picker.current?.click()}>
-          <Icon name="paperclip" size={16} />
+      {running && !typed && stop ? (
+        <button type="button" className="primary-round stop" aria-label={t("Stop", "停止")}
+          disabled={busy || stopping} onClick={() => void halt()}>
+          <span />
         </button>
-        <span className="spacer" />
-        {model && chooseModel ? (
-          <button type="button" className="chip" aria-haspopup="dialog" onClick={chooseModel}
-            aria-label={t(`Model: ${modelLabel(model)}`, `モデル: ${modelLabel(model)}`)}>
-            <ModelChip model={model} />
-          </button>
-        ) : model ? <span className="chip"><ModelChip model={model} /></span> : null}
-        {running && !typed && stop ? (
-          <button type="button" className="primary-round stop" aria-label={t("Stop", "停止")}
-            disabled={busy || stopping} onClick={() => void halt()}>
-            <span />
-          </button>
-        ) : (
-          <button type="submit" className="primary-round" disabled={!typed || busy || !ready}
-            aria-label={running ? t("Queue", "キュー") : t("Send", "送信")}>
-            <Icon name={running ? "queue" : "up"} size={14} />
-          </button>
-        )}
-      </div>
+      ) : (
+        <button type="submit" className="primary-round" disabled={!typed || busy || !ready}
+          aria-label={running ? t("Queue", "キュー") : t("Send", "送信")}>
+          <Icon name={running ? "queue" : "up"} size={14} />
+        </button>
+      )}
     </form>
   );
-}
-
-/**
- * The Mac composer's model button: the short name and the level, then a lightning bolt for a faster speed,
- * Ultracode's mark while it is on, and the context window.
- */
-function ModelChip({ model }: { model: ModelName }) {
-  return (
-    <>
-      <b>{model.name}</b>
-      {model.effort ? <span>{model.effort}</span> : null}
-      {model.speed ? <SpeedMark mark={model.speed} /> : null}
-      {model.ultracode ? <Icon name="workflow" size={12} /> : null}
-      {model.context ? <span className="chip-context">{model.context}</span> : null}
-    </>
-  );
-}
-
-/** The model button read aloud: what its marks stand for is said in words, as the Mac's button says it. */
-function modelLabel(model: ModelName) {
-  const speed = model.speed === "ultrafast" ? "Ultrafast mode on" : model.speed === "fast" ? "Fast mode on" : undefined;
-  return [model.name, model.effort, speed, model.ultracode ? "Ultracode" : undefined, model.context].filter(Boolean).join(" ");
 }
 
 /** The Mac composer's attachments: pictures as tiles that wrap, then the other files a row each. */

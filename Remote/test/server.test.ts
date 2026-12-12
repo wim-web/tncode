@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -36,6 +37,7 @@ describe("the gate", () => {
     expect(nonce).toBeTruthy();
     expect(policy).toContain("default-src 'none'");
     expect(policy).toContain("frame-ancestors 'none'");
+    expect(policy).toContain("img-src 'self' data: blob: https:");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     // Every inline script the server wrote carries the response's nonce; nothing else may run.
     const html = await response.text();
@@ -64,6 +66,103 @@ describe("the gate", () => {
 
     const outside = await server.browser().request("/assets/..%2f..%2fpackage.json");
     expect(await outside.text()).not.toContain("tncode-remote");
+  });
+});
+
+describe("thread images", () => {
+  const messageID = "answer #1";
+  const attachmentID = "8f03ebd0-4f7a-4d00-b996-084570934c3f";
+  const imagePath = "/workspace/with space/cat+dog.png";
+  const pathImage = `/api/image?${new URLSearchParams({ threadID: threadID.toLowerCase(), messageID,
+    size: "thumb", path: imagePath })}`;
+  const attachmentImage = `/api/image?${new URLSearchParams({ threadID, messageID, size: "full", attachmentID })}`;
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=", "base64");
+
+  test("serves a PNG only to the paired device watching its message", async () => {
+    const server = await startHost();
+    const browser = server.browser();
+    expect((await browser.request(pathImage)).status).toBe(401);
+
+    try {
+      await pair(server, browser);
+      const stream = await browser.events(threadID);
+      server.hub.handle({ type: "thread", threadID, messages: [
+        { id: messageID, role: "assistant", text: "A photo" },
+      ] });
+
+      const outsider = server.browser();
+      await pair(server, outsider);
+      expect((await outsider.request(pathImage)).status).toBe(404);
+      expect((await browser.request(pathImage, { headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+      expect((await browser.request(pathImage, { method: "HEAD" })).status).toBe(405);
+      for (const bad of [
+        `${pathImage}&attachmentID=${attachmentID}`,
+        `${pathImage}&path=duplicate`,
+        pathImage.replace("thumb", "other"),
+        pathImage.replace("path=", "unknown="),
+        pathImage.replace(/path=.*/, "path=%FF"),
+        pathImage.replace(/path=.*/, "path=%00"),
+        attachmentImage.replace(attachmentID, "../image.png"),
+      ]) {
+        expect((await browser.request(bad)).status).toBe(400);
+      }
+      expect(server.heard("image")).toHaveLength(0);
+
+      const fetching = browser.request(pathImage);
+      const [request] = server.heard("image");
+      assert(request);
+      expect(request).toMatchObject({ threadID, messageID, size: "thumb", path: imagePath });
+      const staged = join(server.uploads, `image-${request.id}.png`);
+      writeFileSync(staged, png);
+      server.hub.handle({ type: "result", id: request.id });
+      const response = await fetching;
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(png);
+      expect(existsSync(staged)).toBe(false);
+
+      await stream.close();
+      expect((await browser.request(pathImage)).status).toBe(404);
+    } finally {
+      server.hub.close();
+      rmSync(server.uploads, { recursive: true, force: true });
+    }
+  });
+
+  test("cleans up a timed-out image and a completed image for a revoked device", async () => {
+    const server = await startHost({ requestTimeoutMs: 60 });
+    const browser = server.browser();
+    try {
+      const device = await pair(server, browser);
+      await browser.events(threadID);
+      server.hub.handle({ type: "thread", threadID, messages: [
+        { id: messageID, role: "user", text: "", attachments: ["photo.png"], imageAttachments: [{ index: 0, id: attachmentID }] },
+      ] });
+
+      const waiting = browser.request(attachmentImage);
+      const [timedOut] = server.heard("image");
+      assert(timedOut);
+      expect(timedOut).toMatchObject({ threadID, messageID, size: "full", attachmentID });
+      const late = join(server.uploads, `image-${timedOut.id}.png`);
+      expect(existsSync(late)).toBe(true);
+      expect((await waiting).status).toBe(504);
+      expect(existsSync(late)).toBe(false);
+      server.hub.handle({ type: "result", id: timedOut.id });
+
+      const fetching = browser.request(attachmentImage);
+      const [, revoked] = server.heard("image");
+      assert(revoked);
+      const staged = join(server.uploads, `image-${revoked.id}.png`);
+      writeFileSync(staged, png);
+      server.hub.handle({ type: "revoke", id: device.id });
+      server.hub.handle({ type: "result", id: revoked.id });
+      expect((await fetching).status).toBe(401);
+      expect(readdirSync(server.uploads)).toEqual([]);
+    } finally {
+      server.hub.close();
+      rmSync(server.uploads, { recursive: true, force: true });
+    }
   });
 });
 

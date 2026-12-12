@@ -176,6 +176,10 @@ Before the first use, install Tailscale on the Mac and the phone and sign in to 
 
 To attach files, tap the paperclip in the composer and choose photos or files. A message takes up to 10 files. As in the Mac’s composer, they are PNG or JPEG images and text files up to 64 KB. Tap the **×** on an attachment to take it back before you send.
 
+Tap a thumbnail in a message or table to enlarge it. Choose **Actual size** to pan across the image or **Fit to screen** to see it all. For sent attachments and images in the thread’s working folder, **Save image** downloads a PNG preview up to 4,096 pixels on its longest side. Files outside that folder and files reached through symbolic links are unavailable.
+
+For an image hosted on another site, tap **Show image from** followed by the site’s name. Your device contacts that site only when you ask to see the image. Choose **Open original** to open it on the site. Images served over plain HTTP appear as links.
+
 To start a thread, tap the pencil at the top of the list. Tap the project name to choose another project, or tap **or start without a project**. The thread starts on the Mac in the background, and the Mac keeps showing the thread it had open.
 
 Under the composer of a new thread, the left button names where the thread will run: **Current checkout** or **New worktree**, as the project’s Workspace setting says. Tap it to choose the other, or **Previous worktree** when another thread in the project used one. For a new worktree, tncode makes the worktree before the agent starts. A project without a Git repository has no choice here.

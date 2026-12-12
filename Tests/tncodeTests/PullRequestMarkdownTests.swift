@@ -6,6 +6,72 @@ import XCTest
 final class PullRequestMarkdownTests: XCTestCase {
     private let url = URL(string: "https://github.com/fixture/workspace/pull/21")!
 
+    @MainActor
+    func testSelectionSpansParagraphsHeadingsAndListItems() throws {
+        _ = NSApplication.shared
+        let markdown = PullRequestMarkdown(text: """
+        ## Why
+
+        スクリーンショットを比較します。
+
+        ## What changed
+
+        - `show_widget` を追加
+        - [説明](https://example.com/)を更新
+
+        ## Scope
+
+        ツールのみ
+
+        ## Verification
+
+        - テストが通りました。
+        """, baseURL: url)
+        let host = NSHostingView(rootView: markdown)
+        host.frame = NSRect(x: 0, y: 0, width: 480, height: 640)
+        host.layoutSubtreeIfNeeded()
+
+        let view = try XCTUnwrap(selectableText(in: host, containing: "リーンショット"))
+        let text = view.string as NSString
+        let start = text.range(of: "リーンショット")
+        let end = text.range(of: "テストが通り")
+        guard end.location != NSNotFound else { return XCTFail("Selection stopped at \(text)") }
+        view.setSelectedRange(NSUnionRange(start, end))
+        XCTAssertEqual(view.selectedRange(), NSUnionRange(start, end))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(view.writeSelection(to: board, types: view.writablePasteboardTypes))
+        let copied = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertEqual(copied.replacingOccurrences(of: "\t", with: " ").components(separatedBy: "\n"), [
+            "リーンショットを比較します。", "What changed", "• show_widget を追加", "• 説明を更新",
+            "Scope", "ツールのみ", "Verification", "• テストが通り"
+        ])
+    }
+
+    @MainActor
+    func testLinkInSelectableListOpensInWorkspace() throws {
+        _ = NSApplication.shared
+        var opened: URL?
+        let markdown = PullRequestMarkdown(text: "変更点\n\n1. [詳細](https://example.com/)を確認", baseURL: url)
+            .environment(\.openWorkspaceContentLink, { opened = $0 })
+        let host = NSHostingView(rootView: markdown)
+        host.frame = NSRect(x: 0, y: 0, width: 320, height: 200)
+        host.layoutSubtreeIfNeeded()
+
+        let view = try XCTUnwrap(selectableText(in: host, containing: "変更点"))
+        let label = try XCTUnwrap(view.string.range(of: "詳細"))
+        let index = NSRange(label, in: view.string).location
+        let link = try XCTUnwrap(view.textStorage?.attribute(.link, at: index, effectiveRange: nil) as? URL)
+        XCTAssertEqual(view.delegate?.textView?(view, clickedOnLink: link, at: index), true)
+        XCTAssertEqual(opened, URL(string: "https://example.com/"))
+    }
+
+    @MainActor
+    private func selectableText(in view: NSView, containing string: String) -> NSTextView? {
+        if let text = view as? NSTextView, text.isSelectable, text.string.contains(string) { return text }
+        return view.subviews.lazy.compactMap { self.selectableText(in: $0, containing: string) }.first
+    }
+
     func testGitHubMarkdownKeepsStructureAndFormatting() throws {
         let blocks = PullRequestMarkdownBlock.parse("""
         Overview

@@ -70,9 +70,14 @@ function Shell({ japanese, children }: { japanese: boolean; children: ReactNode 
     // The keyboard covers the bottom of the page without resizing it: the screen is sized to what stays visible.
     const viewport = window.visualViewport;
     if (!viewport) return;
+    const root = document.documentElement;
     const fit = () => {
-      document.documentElement.style.setProperty("--app-height", `${viewport.height}px`);
-      if (viewport.offsetTop > 0) window.scrollTo(0, 0);
+      const { height, scale, offsetTop } = viewport;
+      // Allow for browser toolbar changes when estimating whether the keyboard is open.
+      const keyboardOpen = scale === 1 && root.clientHeight - height > 120;
+      root.style.setProperty("--app-height", `${height}px`);
+      root.toggleAttribute("data-keyboard-open", keyboardOpen);
+      if (offsetTop > 0) window.scrollTo(0, 0);
     };
     fit();
     viewport.addEventListener("resize", fit);
@@ -80,6 +85,7 @@ function Shell({ japanese, children }: { japanese: boolean; children: ReactNode 
     return () => {
       viewport.removeEventListener("resize", fit);
       viewport.removeEventListener("scroll", fit);
+      root.removeAttribute("data-keyboard-open");
     };
   }, []);
   return (

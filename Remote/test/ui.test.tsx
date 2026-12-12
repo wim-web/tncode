@@ -1,9 +1,10 @@
-import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
+import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter, defaultParseSearch } from "@tanstack/react-router";
 import { readFileSync } from "node:fs";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import type { Session } from "../src/api";
+import { Route as NewThreadRoute } from "../src/routes/new";
 import { maxFilesPerMessage, type AccountLimits, type ModelPicker, type PermissionPicker, type ThreadList, type ThreadState,
   type WorkspacePicker } from "../src/shared/protocol";
 import { Attachments, attachments, refusal, sizeLabel } from "../src/ui/attachments";
@@ -108,6 +109,24 @@ describe("the thread list", () => {
     expect(html).toContain('<span class="age">2時間</span>');
     // A project without threads has no folder.
     expect(html).not.toContain(">empty<");
+  });
+
+  test("offers a new-thread link beside each folder toggle", async () => {
+    const sidebar = <ThreadListView session={session} list={wide} online now={now} />;
+    const html = await render(sidebar);
+    const links = [...html.matchAll(/<\/button><a(?=[^>]*aria-label="([^"]+)")[^>]*href="\/new(\?[^"]+)"/g)];
+    const { validateSearch } = NewThreadRoute.options;
+    expect.assert(typeof validateSearch === "function");
+    const destination = (query: string) => validateSearch(defaultParseSearch(query));
+    expect(links.map(([, label, query = ""]) => [label, destination(query)])).toEqual([
+      ["tncodeで新しいスレッドを作成", { project: "p1" }],
+      ["dotfilesで新しいスレッドを作成", { project: "p2" }],
+      ["プロジェクトなしで新しいスレッドを作成", { project: null }],
+    ]);
+    expect(destination("")).toEqual({});
+    const plain = await render(sidebar, false);
+    expect(plain).toContain('aria-label="New thread in tncode"');
+    expect(plain).toContain('aria-label="New thread without a project"');
   });
 
   test("keeps snoozed and settled threads in closed shelves with their counts", async () => {
@@ -278,6 +297,8 @@ describe("the list's header and footer", () => {
     const html = await render(<ThreadListView session={session} list={wide} online now={now} chosen={["p2", "gone"]} />);
     expect(html).toContain('<span class="folder-name">dotfiles</span>');
     expect(html).not.toContain('<span class="folder-name">tncode</span>');
+    expect(html).toContain('href="/new?project=p2"');
+    expect(html).not.toContain('href="/new?project=p1"');
     expect(html).toMatch(/aria-label="プロジェクト: dotfiles"[^>]*>(<[^>]*>)*<span class="monogram" aria-hidden="true">DF<\/span>/);
     expect(html).toMatch(/<span class="shelf-title">対応済み<\/span><span class="count">1<\/span>/);
     // A project that is gone no longer narrows the list.
@@ -357,10 +378,10 @@ describe("a new thread", () => {
     expect(html).toContain('<span class="bar-title">新しいスレッド</span>');
     expect(html).toMatch(/<h1><button[^>]*class="project-pick"[^>]*><span class="monogram" aria-hidden="true">TN<\/span><span class="project-pick-name">tncode<\/span>.*?<\/button> で何を作りますか？<\/h1>/);
     // Where it starts and the mode its tools run in are the Mac's to say: nothing stands in for them until it has.
-    expect(html).not.toContain('class="strip"');
+    expect(html).not.toContain('class="strip-workspace"');
+    expect(html).not.toContain('class="strip-permission"');
     expect(html).toContain("またはプロジェクトなしで開始");
-    // The composer names the model a thread there starts on.
-    expect(html).toContain('<span class="chip"><b>Fable 5.2</b><span>High</span></span>');
+    expect(html).toMatch(/<\/form><div class="strip"><span[^>]*aria-label="モデル: Fable 5.2 High"[^>]*><b>Fable 5.2<\/b><span class="effort">High<\/span>/);
     expect(html).toContain('aria-label="ファイルを添付"');
     const plain = await render(<NewThreadView list={wide} online start={start} project="p2" />, false);
     expect(plain).toMatch(/<h1>What should we build in <button.*?<\/button>\?<\/h1>/);
@@ -368,11 +389,13 @@ describe("a new thread", () => {
 
   test("names where the thread starts and the mode its tools run in, under the composer, as the Mac's draft does", async () => {
     const html = await render(<NewThreadView list={wide} online start={start} project="p1" shown={{ workspace, permission }} />);
-    expect(html).toMatch(/<div class="strip"><button type="button" class="strip-chip" aria-haspopup="dialog" aria-label="スレッドのワークスペース、新しいワークツリー"><svg.*?<\/svg><span>新しいワークツリー<\/span><\/button><span class="spacer"><\/span><span class="strip-chip"><svg.*?<\/svg><span>自動レビュー · プロジェクトの設定<\/span><\/span><\/div>/);
+    expect(html).toMatch(/<button[^>]*aria-label="スレッドのワークスペース、新しいワークツリー"[^>]*aria-haspopup="dialog"/);
+    expect(html).toMatch(/<span[^>]*aria-label="権限: 自動レビュー · プロジェクトの設定"[^>]*><svg.*?<\/svg><span>自動レビュー<\/span>/);
+    expect(html).toContain('aria-label="スレッド設定"');
     // A project without a repository has one place, which is named and not offered.
     const folder = await render(<NewThreadView list={wide} online start={start} project="p1"
       shown={{ workspace: { choices: [{ id: "local", label: "ローカル" }], selected: "local" } }} />);
-    expect(folder).toMatch(/<div class="strip"><span class="strip-chip"><svg.*?<\/svg><span>ローカル<\/span><\/span>/);
+    expect(folder).toMatch(/<span[^>]*aria-label="スレッドのワークスペース、ローカル"[^>]*><svg.*?<\/svg><span>ローカル<\/span>/);
     // A thread without a project has no place to choose.
     const none = await render(<NewThreadView list={wide} online start={start} project={null} shown={{ workspace, permission }} />);
     expect(none).not.toContain("新しいワークツリー");
@@ -397,7 +420,7 @@ describe("a new thread", () => {
     expect(html).toMatch(/role="radio" aria-checked="true"><svg.*?<\/svg><span class="option-name">自動レビュー<small>.*?<\/small><\/span><span class="option-check">/);
     expect(html.match(/class="option wraps"/g)).toHaveLength(5);
     // The strip's button opens it.
-    expect(html).toMatch(/<button type="button" class="strip-chip" aria-haspopup="dialog" aria-label="権限: 自動レビュー · プロジェクトの設定">/);
+    expect(html).toMatch(/<button[^>]*aria-label="権限: 自動レビュー · プロジェクトの設定"[^>]*aria-haspopup="dialog"/);
 
     const locked = await render(<NewThreadView list={wide} online start={start} project={null}
       shown={{ permission: { ...permission, scope: "thread", project: undefined, base: undefined, disabled: "実行中の操作が完了するまでお待ちください。" }, sheet: "permission" }} />);
@@ -420,7 +443,7 @@ describe("a new thread", () => {
     const html = await render(<NewThreadView list={wide} online start={start} project={null} />);
     expect(html).toContain("<h1>何に取り組みましょうか？</h1>");
     expect(html).toContain('<span class="project-pick-name">プロジェクトを選択</span>');
-    expect(html).toContain('<span class="chip"><b>Sonnet 5.5</b></span>');
+    expect(html).toContain('aria-label="モデル: Sonnet 5.5"><b>Sonnet 5.5</b>');
     expect(html).not.toContain("またはプロジェクトなしで開始");
   });
 
@@ -601,6 +624,40 @@ describe("a thread", () => {
     expect(html).toContain('placeholder="何でも聞いてください..."');
   });
 
+  test("shows image attachments beside ordinary files and uses the committed message for progress images", async () => {
+    const html = await render(<ThreadScreenView threadID={threadID} online list={null}
+      thread={thread({ phase: "running" }, {
+        messages: [
+          { id: "sent", role: "user", text: "Compare these", attachments: ["notes.txt", "Mac screenshot.png", "Phone photo.heic"],
+            imageAttachments: [{ index: 1, id: "a" }, { index: 2, id: "b" }] },
+          { id: "progress", role: "assistant", progress: true, text: "![Progress plot](progress.png)" },
+        ],
+        partial: "![Draft plot](draft.png)",
+      })} />);
+    const endpoint = `/api/image?threadID=${threadID}&amp;messageID=`;
+    expect(html).toContain('<span class="attachment">notes.txt</span>');
+    expect(html).toContain(`src="${endpoint}sent&amp;size=thumb&amp;attachmentID=a"`);
+    expect(html).toContain(`src="${endpoint}sent&amp;size=thumb&amp;attachmentID=b"`);
+    expect(html).toContain('alt="Mac screenshot.png"');
+    expect(html).toContain('alt="Phone photo.heic"');
+    expect(html).toContain(`src="${endpoint}progress&amp;size=thumb&amp;path=progress.png"`);
+    expect(html).toContain("Draft plot");
+    expect(html).not.toContain("draft.png");
+  });
+
+  test("keeps the model, effort, compact permission, and settings together below the input", async () => {
+    const html = await render(<ThreadScreenView threadID={threadID} online list={null} thread={thread({
+      model: { provider: "codex", name: "6.3 Astra", effort: "max", speed: "fast", context: "1M" },
+      permission: { mode: "auto", label: "Automatic review · Provider settings" },
+    })} />, false);
+    const [form, controls] = html.split("</form>");
+    expect(form).toMatch(/aria-label="Attach files".*?<textarea[^>]*aria-label="Message".*?aria-label="Send"/);
+    expect(form).not.toContain("6.3 Astra");
+    expect(controls).toMatch(/aria-label="Model: 6.3 Astra max Fast mode on 1M"[^>]*><b>6.3 Astra<\/b><span class="effort">max<\/span>/);
+    expect(controls).toMatch(/aria-label="Permissions: Automatic review · Provider settings"[^>]*><svg.*?<\/svg><span>Automatic review<\/span>/);
+    expect(controls).toMatch(/<button[^>]*aria-label="Thread settings"[^>]*><svg.*?<\/svg>Settings<\/button>/);
+  });
+
   test("shows a running turn: the reply so far, what the agent is doing, and Stop", async () => {
     const html = await render(<ThreadScreenView threadID={threadID} online list={null}
       thread={thread({ phase: "running", activity: "bash", model: { provider: "claude", name: "Fable 5.2", effort: "High" },
@@ -611,8 +668,7 @@ describe("a thread", () => {
     expect(html).toContain('<div class="reply"><div class="prose"><p>書いて<strong>います</strong></p></div></div>');
     expect(html).toContain('<div class="working-row" role="status"><span>作業中...</span><span class="activity">bash</span></div>');
     expect(html).toContain('<div class="queued">テストも足して</div>');
-    // The model's name opens its picker.
-    expect(html).toContain('<button type="button" class="chip" aria-haspopup="dialog" aria-label="モデル: Fable 5.2 High"><b>Fable 5.2</b><span>High</span></button>');
+    expect(html).toMatch(/<\/form><div class="strip"><button[^>]*aria-label="モデル: Fable 5.2 High"[^>]*aria-haspopup="dialog"/);
     expect(html).toMatch(/<button type="button" class="primary-round stop" aria-label="停止">/);
   });
 
@@ -851,14 +907,62 @@ describe("the model picker", () => {
 describe("an agent's text", () => {
   const html = (text: string) => renderToStaticMarkup(<Markdown text={text} />);
 
-  test("never becomes markup, a script or a remote image", () => {
-    const hostile = html('<script>alert(1)</script>\n\n<img src=x onerror="alert(1)">\n\n[x](javascript:alert(1)) ![pic](https://example.com/a.png)');
+  test("keeps HTML, scripts, and unsafe image destinations out of the rendered markup", () => {
+    const hostile = html('<script>alert(1)</script>\n\n<img src=x onerror="alert(1)">\n\n' +
+      '[x](javascript:alert(1)) ![data](data:image/svg+xml,bad) ![script](javascript:alert(1)) ' +
+      '![credentials](https://a:secret@example.com/pic.png) ![file host](file://other.example/pic.png)');
     expect(hostile).not.toContain("<script");
     expect(hostile).not.toContain("<img");
-    // What looked like markup is shown as the text it is.
     expect(hostile).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
-    expect(hostile).not.toContain("javascript:");
-    expect(hostile).toContain('<a href="https://example.com/a.png" target="_blank" rel="noreferrer noopener">pic</a>');
+    expect(hostile).not.toMatch(/(?:javascript:|data:image|secret|other\.example)/);
+  });
+
+  test("offers a host-labeled reveal button for HTTPS images and a link for HTTP images", () => {
+    const external = html("![Cloud plot](https://example.com/plot.png?q=1) ![Legacy plot](http://example.net/plot.png)");
+    expect(external).not.toMatch(/<img|https:\/\/example\.com|<link/);
+    expect(external).toMatch(/<button[^>]*>.*?Cloud plot.*?Show image from example\.com.*?<\/button>/);
+    expect(external).toContain('<a href="http://example.net/plot.png" target="_blank" rel="noreferrer noopener">Legacy plot</a>');
+  });
+
+  test("renders three local images in their table cells, decoding paths and discarding query strings and fragments", () => {
+    const table = renderToStaticMarkup(<Markdown imageMessage={{ threadID, messageID: "m1" }} text={
+      "| A | B | C |\n|---|---|---|\n| ![①](./plot%20one.png?ignored#fragment) | ![②](/tmp/plot%23two.png) | ![③](file:///tmp/plot%20three.png) |"
+    } />);
+    const images = [...table.matchAll(/<td>.*?<img([^>]+)>.*?<\/td>/g)].map((match) => match[1]);
+    expect(images).toHaveLength(3);
+    const endpoint = `src="/api/image?threadID=${threadID}&amp;messageID=m1&amp;size=thumb&amp;path=`;
+    expect(images[0]).toContain(`${endpoint}.%2Fplot+one.png"`);
+    expect(images[0]).toContain('alt="①"');
+    expect(images[1]).toContain(`${endpoint}%2Ftmp%2Fplot%23two.png"`);
+    expect(images[1]).toContain('alt="②"');
+    expect(images[2]).toContain(`${endpoint}%2Ftmp%2Fplot+three.png"`);
+    expect(images[2]).toContain('alt="③"');
+    expect(images.every((image) => image?.includes('loading="lazy"'))).toBe(true);
+    expect(table).not.toMatch(/size=full|ignored|fragment|<p>.*?<dialog/);
+  });
+
+  test("renders ordinary local image links as previews with the original link labels", () => {
+    const links = renderToStaticMarkup(<Markdown imageMessage={{ threadID, messageID: "m1" }}
+      text="[①](plot.PNG) [図](file:///tmp/drawing.svg) [PDF](draft.pdf) [Remote](https://example.com/pic.png)" />);
+    expect(links).toMatch(/<button[^>]*>.*?<img[^>]*path=plot.PNG".*?>.*?①.*?<\/button>/);
+    expect(links).toMatch(/<button[^>]*>.*?<img[^>]*path=%2Ftmp%2Fdrawing.svg".*?>.*?図.*?<\/button>/);
+    expect(links).toContain('<a href="draft.pdf" target="_blank" rel="noreferrer noopener">PDF</a>');
+    expect(links).toContain('<a href="https://example.com/pic.png" target="_blank" rel="noreferrer noopener">Remote</a>');
+    expect(links).not.toContain('href="file:');
+  });
+
+  test("keeps a linked image's destination available without wrapping its controls in a link", () => {
+    const local = renderToStaticMarkup(<Markdown imageMessage={{ threadID, messageID: "m1" }}
+      text="[![Thumbnail](thumb.png)](picture.png)" />);
+    expect(local.match(/<img\b/g)).toHaveLength(1);
+    expect(local).toContain("path=picture.png");
+    expect(local).not.toContain("thumb.png");
+    const linked = renderToStaticMarkup(<Markdown imageMessage={{ threadID, messageID: "m1" }}
+      text="[**![Plot](plot.png)**](https://example.com/) and [a text link](https://example.net/)" />);
+    expect(linked).toMatch(/<button[^>]*>.*?<img[^>]*alt="Plot".*?<\/button>/);
+    expect(linked).toContain('href="https://example.com/"');
+    expect(linked).toMatch(/<a[^>]*href="https:\/\/example\.net\/"[^>]*>a text link<\/a>/);
+    expect(linked.match(/<a\b[^>]*>.*?<\/a>/g)?.every((anchor) => !/<img|<button|<a\b.*?<a\b/.test(anchor))).toBe(true);
   });
 
   test("draws tables and task lists without inline styles", () => {

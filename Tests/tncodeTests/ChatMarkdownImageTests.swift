@@ -3,6 +3,23 @@ import XCTest
 @testable import tncode
 
 final class ChatMarkdownImageTests: XCTestCase {
+    func testImageLinksInComparisonTablesCanBePreviewedAlongsideEmbeddedImages() {
+        let markdown = #"""
+        | One | Two | Three |
+        | --- | --- | --- |
+        | [①](one%20picture.png) | ![②](two.jpg) | [③](file:///tmp/three.webp) |
+
+        [Download](all.zip) [Website](https://example.com/image.png) `[code](code.png)`
+
+        ```
+        [sample](hidden.jpg)
+        ```
+        """#
+        XCTAssertEqual(ChatMarkdownBlock.imageReferences(in: markdown).map(\.source), [.workspace(path: "two.jpg")])
+        XCTAssertEqual(ChatMarkdownBlock.imageReferences(in: markdown, includingLocalLinks: true).map(\.source),
+                       [.workspace(path: "one picture.png"), .workspace(path: "two.jpg"), .workspace(path: "/tmp/three.webp")])
+    }
+
     func testImagesArePlacedBetweenSelectableMarkdownRuns() throws {
         let markdown = "**前半** 👩🏽‍💻 ![Chart](plots/chart.png) [後半](https://example.com)"
         let parts = ChatMarkdownInlinePart.parts(in: markdown)
@@ -41,6 +58,8 @@ final class ChatMarkdownImageTests: XCTestCase {
         XCTAssertEqual(images.map(\.source), [.workspace(path: "plot.png"), .workspace(path: "icon.png")])
         XCTAssertEqual(images.map { $0.link?.relativeString }, ["https://example.com/full-size", "/tmp/icon.png"])
         XCTAssertEqual(images.map(\.label), ["Plot", "Icon"])
+        XCTAssertEqual(ChatMarkdownBlock.imageReferences(in: markdown, includingLocalLinks: true).map(\.source),
+                       [.workspace(path: "plot.png"), .workspace(path: "icon.png"), .workspace(path: "/tmp/icon.png")])
     }
 
     func testImagesInCodeAndEscapedSyntaxStayText() {

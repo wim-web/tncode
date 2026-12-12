@@ -101,7 +101,7 @@ struct ChatMarkdownImagePreview: View {
         return Image(image, scale: 1, label: Text(verbatim: reference.label))
             .resizable()
             .scaledToFit()
-            .frame(maxWidth: CGFloat(image.width) * scale)
+            .frame(maxWidth: CGFloat(image.width) * scale, maxHeight: CGFloat(image.height) * scale)
             .accessibilityIdentifier("chat-markdown-image")
     }
 

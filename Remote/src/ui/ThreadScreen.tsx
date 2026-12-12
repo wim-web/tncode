@@ -9,6 +9,7 @@ import { emptyLive, live, type ThreadView } from "./live";
 import { Markdown } from "./Markdown";
 import { ModelSheet, useModelSheet } from "./ModelSheet";
 import { useText, type Text } from "./text";
+import { ThreadImage } from "./ThreadImage";
 import { ContextStrip, PermissionSheet, usePermissionSheet } from "./ThreadOptions";
 import { elapsed, useNow } from "./time";
 
@@ -60,7 +61,7 @@ export function ThreadScreenView({ threadID, thread, list, online, now }: {
         <span className="bar-title">{title ?? ""}</span>
       </header>
       {online ? null : <div className="banner" role="status">{t("Reconnecting…", "再接続中…")}</div>}
-      {view ? <Conversation view={view} t={t} now={now} /> : <main className="transcript" />}
+      {view ? <Conversation key={view.id} view={view} t={t} now={now} /> : <main className="transcript" />}
       {view && state && view.loaded && !state.missing ? <Dock threadID={view.id} state={state} t={t} /> : null}
     </div>
   );
@@ -69,15 +70,24 @@ export function ThreadScreenView({ threadID, thread, list, online, now }: {
 function Conversation({ view, t, now }: { view: ThreadView; t: Text; now?: number }) {
   const { messages, partial, state } = view;
   const scroller = useRef<HTMLElement>(null);
+  const lane = useRef<HTMLDivElement>(null);
   /** Whether the newest message is in view, so the next one keeps it there. */
   const follows = useRef(true);
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element && follows.current) element.scrollTop = element.scrollHeight;
   }, [messages, partial, state, view.loaded]);
-  useEffect(() => {
-    follows.current = true;
-  }, [view.id]);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    const content = lane.current;
+    if (!element || !content) return;
+    const observer = new ResizeObserver(() => {
+      if (follows.current) element.scrollTop = element.scrollHeight;
+    });
+    observer.observe(content);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   const running = runningPhases.has(state.phase);
   const quiet = view.loaded && !state.missing && messages.length === 0 && partial === "" && !running;
@@ -86,12 +96,12 @@ function Conversation({ view, t, now }: { view: ThreadView; t: Text; now?: numbe
       const element = event.currentTarget;
       follows.current = element.scrollHeight - element.scrollTop - element.clientHeight < 160;
     }}>
-      <div className="lane">
+      <div className="lane" ref={lane}>
         {view.loaded ? null : <p className="notice">{t("Loading…", "読み込み中…")}</p>}
         {state.missing ? <p className="notice">{t("This thread is no longer available.", "このスレッドは利用できなくなりました。")}</p> : null}
         {quiet ? <p className="notice">{t("No messages yet.", "メッセージはまだありません。")}</p> : null}
         {messages.map((message, index) => (
-          <MessageRow key={`${message.id}:${index}`} message={message}
+          <MessageRow key={`${message.id}:${index}`} threadID={view.id} message={message}
             endsTurn={message.role === "user" || messages[index + 1]?.role === "user" || (index === messages.length - 1 && !running)} />
         ))}
         {partial ? <div className="reply"><Markdown text={partial} /></div> : null}
@@ -107,13 +117,18 @@ function Conversation({ view, t, now }: { view: ThreadView; t: Text; now?: numbe
   );
 }
 
-const MessageRow = memo(function MessageRow({ message, endsTurn }: { message: Message; endsTurn: boolean }) {
+const MessageRow = memo(function MessageRow({ threadID, message, endsTurn }: { threadID: string; message: Message; endsTurn: boolean }) {
   const t = useText();
   const spacing = endsTurn ? "row-gap-wide" : "row-gap";
+  const imageMessage = { threadID, messageID: message.id };
   if (message.role === "user") {
     return (
       <div className={`sent ${spacing}`}>
-        {(message.attachments ?? []).map((name, index) => <span key={index} className="attachment">{name}</span>)}
+        {(message.attachments ?? []).map((name, index) => {
+          const image = message.imageAttachments?.find((attachment) => attachment.index === index);
+          return image ? <ThreadImage key={index} message={imageMessage} source={{ attachmentID: image.id }} alt={name} />
+            : <span key={index} className="attachment">{name}</span>;
+        })}
         {message.text ? <UserBubble text={message.text} t={t} /> : null}
       </div>
     );
@@ -122,13 +137,13 @@ const MessageRow = memo(function MessageRow({ message, endsTurn }: { message: Me
     return (
       <details className={`progress ${spacing}`}>
         <summary><Icon name="right" size={11} />{t("Progress updates", "作業の経過")}</summary>
-        <Markdown text={message.text} />
+        <Markdown text={message.text} imageMessage={imageMessage} />
       </details>
     );
   }
   return (
     <div className={`reply ${spacing}`}>
-      <Markdown text={message.text} />
+      <Markdown text={message.text} imageMessage={imageMessage} />
       {message.incomplete ? (
         <span className="capsule">{message.incomplete === "interrupted" ? t("interrupted", "中断") : t("truncated", "切り詰め")}</span>
       ) : null}
@@ -240,10 +255,10 @@ function ThreadComposer({ threadID, state, t, fail }: { threadID: string; state:
   const modes = usePermissionSheet(threadID, (change) => permission({ data: { threadID, change } }), t);
   return (
     <>
-      <Composer draft={threadID} model={state.model} chooseModel={sheet.show} running={runningPhases.has(state.phase)}
+      <Composer draft={threadID} running={runningPhases.has(state.phase)}
         stopping={state.phase === "stopping"} send={(text, attachments, key) => send({ data: { threadID, text, attachments, key } })}
         stop={() => stop({ data: { threadID } })} fail={fail} t={t} />
-      <ContextStrip permission={state.permission} choosePermission={modes.show} t={t} />
+      <ContextStrip model={state.model} chooseModel={sheet.show} permission={state.permission} choosePermission={modes.show} t={t} />
       {sheet.open ? (
         <ModelSheet picker={sheet.picker} failure={sheet.failure} busy={sheet.busy} change={sheet.change} close={sheet.close} t={t} />
       ) : null}

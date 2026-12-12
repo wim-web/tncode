@@ -148,6 +148,7 @@ enum RemoteServerEvent: Decodable, Equatable {
     case clients(Int)
     case watch(UUID)
     case unwatch(UUID)
+    case image(RemoteImageRequest)
     /// A paired device asks for something in a thread; `id` names the request in the app's answer.
     case send(id: String, threadID: UUID, text: String, attachments: [RemoteUpload])
     case stop(id: String, threadID: UUID)
@@ -193,6 +194,7 @@ enum RemoteServerEvent: Decodable, Equatable {
         case "clients": self = .clients(try fields.decode(Int.self, forKey: .count))
         case "watch": self = .watch(try fields.decode(UUID.self, forKey: .threadID))
         case "unwatch": self = .unwatch(try fields.decode(UUID.self, forKey: .threadID))
+        case "image": self = .image(try RemoteImageRequest(from: decoder))
         case "send":
             self = .send(id: try fields.decode(String.self, forKey: .id), threadID: try fields.decode(UUID.self, forKey: .threadID),
                          text: try fields.decode(String.self, forKey: .text),
@@ -265,7 +267,6 @@ struct RemoteConfigure: Encodable {
     let devices: [Device]?
     let appName: String
     let dev: Bool
-    /// The folder the server keeps a device's files in until their message is sent.
     var uploads: String? = nil
 }
 
@@ -387,7 +388,7 @@ final class RemoteAccess: ObservableObject {
     static let maxRestarts = 5
     private var listeningSince: Date?
     private var restarts = 0
-    /// Where the running server keeps the files devices send: made for it, and removed with it.
+    private let imageLoader = RemoteImageLoader()
     private var uploads: URL?
 
     init(root: URL, model: WorkspaceModel?, appName: String = AboutInfo().name,
@@ -589,6 +590,8 @@ final class RemoteAccess: ObservableObject {
             feed?.watch(threadID)
         case .unwatch(let threadID):
             feed?.unwatch(threadID)
+        case .image(let request):
+            sendImage(request)
         case .send(let id, let threadID, let text, let files):
             guard !files.isEmpty else {
                 answer(id) { $0.sendRemoteMessage(text, to: threadID) }
@@ -641,6 +644,25 @@ final class RemoteAccess: ObservableObject {
             answer(id) { $0.stopRemoteThread(threadID) }
         case .approval(let id, let threadID, let approvalID, let approve):
             answer(id) { $0.answerRemoteApproval(approvalID, in: threadID, decision: approve ? .approve : .decline) }
+        }
+    }
+
+    private func sendImage(_ request: RemoteImageRequest) {
+        guard let server else { return }
+        let id = request.id.uuidString.lowercased()
+        let unavailable = RemoteResult(id: id, error: "image")
+        guard let uploads, let source = feed?.imageSource(for: request),
+              settings.devices.contains(where: { $0.id == request.device }) else {
+            try? server.send(unavailable)
+            return
+        }
+
+        Task { [weak self, weak server, imageLoader] in
+            let saved = await imageLoader.writeReservedFile(source, for: request, in: uploads)
+            guard let self, let server, self.server === server else { return }
+            let allowed = saved && self.settings.devices.contains(where: { $0.id == request.device })
+                && self.feed?.imageSource(for: request) == source
+            try? server.send(allowed ? RemoteResult(id: id, error: nil) : unavailable)
         }
     }
 
