@@ -1,12 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import type { Outcome, PermissionChange, PermissionMode, PermissionName, PermissionPicker, WorkspaceChoice, WorkspacePicker } from "../shared/protocol";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ModelName, Outcome, PermissionChange, PermissionMode, PermissionName, PermissionPicker, WorkspaceChoice, WorkspacePicker } from "../shared/protocol";
 import { attempt, problem } from "./Composer";
 import { Icon, type IconName } from "./icons";
 import { Sheet } from "./Sheet";
 import type { Text } from "./text";
-
-// The strip under the Mac's composer on a phone: where a thread about to start runs, at the left, and the mode its
-// tools run in, at the right. Each opens a sheet where the Mac opens a menu.
 
 /** The Mac's icons for a thread's place: the checkout, a new worktree, the worktree used before. */
 const workspaceIcons: Record<WorkspaceChoice, IconName> = { local: "folder", worktree: "folderGit", previous: "history" };
@@ -23,31 +20,86 @@ export interface StripWorkspace {
   choose?: () => void;
 }
 
-export function ContextStrip({ workspace, permission, choosePermission, t }: {
-  workspace?: StripWorkspace; permission?: PermissionName; choosePermission?: () => void; t: Text;
+interface ThreadOption {
+  key: "model" | "workspace" | "permission";
+  title: string;
+  value: string;
+  label: string;
+  compact: ReactNode;
+  choose?: () => void;
+}
+
+export function ContextStrip({ model, chooseModel, workspace, permission, choosePermission, t }: {
+  model?: ModelName; chooseModel?: () => void; workspace?: StripWorkspace;
+  permission?: PermissionName; choosePermission?: () => void; t: Text;
 }) {
+  const [settings, setSettings] = useState(false);
+  const options: ThreadOption[] = [];
+  if (model) {
+    const speed = model.speed === "ultrafast" ? t("Ultrafast mode on", "超高速モードオン")
+      : model.speed === "fast" ? t("Fast mode on", "高速モードオン") : undefined;
+    const value = [model.name, model.effort, speed, model.ultracode && "Ultracode", model.context].filter(Boolean).join(" ");
+    options.push({
+      key: "model", title: t("Model and effort", "モデルと effort"), value,
+      label: t(`Model: ${value}`, `モデル: ${value}`), choose: chooseModel,
+      compact: <><b>{model.name}</b>{model.effort ? <span className="effort">{model.effort}</span> : null}</>,
+    });
+  }
   const place = workspace?.picker.choices.find((choice) => choice.id === workspace.chosen) ?? workspace?.picker.choices[0];
-  if (!place && !permission) return null;
+  if (place) {
+    const value = place.detail ? `${place.label} · ${place.detail}` : place.label;
+    options.push({
+      key: "workspace", title: t("Workspace", "ワークスペース"), value,
+      label: t(`Thread workspace, ${value}`, `スレッドのワークスペース、${value}`), choose: workspace?.choose,
+      compact: <><Icon name={workspaceIcons[place.id]} size={15} /><span>{place.label}</span></>,
+    });
+  }
+  if (permission) {
+    const [modeTitle] = permission.label.split(" · ");
+    options.push({
+      key: "permission", title: t("Permissions", "権限"), value: permission.label,
+      label: t(`Permissions: ${permission.label}`, `権限: ${permission.label}`), choose: choosePermission,
+      compact: <><Icon name={permissionIcons[permission.mode]} size={15} /><span>{modeTitle}</span></>,
+    });
+  }
+  if (!options.length) return null;
+  const title = t("Thread settings", "スレッド設定");
   return (
-    <div className="strip">
-      {place && workspace?.choose ? (
-        <button type="button" className="strip-chip" aria-haspopup="dialog" onClick={workspace.choose}
-          aria-label={t(`Thread workspace, ${place.label}`, `スレッドのワークスペース、${place.label}`)}>
-          <Icon name={workspaceIcons[place.id]} size={12} /><span>{place.label}</span>
+    <>
+      <div className="strip">
+        {options.map((option) => option.choose ? (
+          <button key={option.key} type="button" className={`strip-${option.key}`} aria-label={option.label}
+            aria-haspopup="dialog" onClick={option.choose}>
+            {option.compact}<Icon name="down" size={12} />
+          </button>
+        ) : <span key={option.key} className={`strip-${option.key}`} role="group" aria-label={option.label}>{option.compact}</span>)}
+        <button type="button" className="strip-settings" aria-label={title} aria-haspopup="dialog" aria-expanded={settings}
+          onClick={() => setSettings(true)}>
+          <Icon name="settings" size={16} />{t("Settings", "設定")}
         </button>
-      ) : place ? (
-        <span className="strip-chip"><Icon name={workspaceIcons[place.id]} size={12} /><span>{place.label}</span></span>
+      </div>
+      {settings ? (
+        <Sheet label={title} close={() => setSettings(false)}>
+          <header className="settings-heading">
+            <h2>{title}</h2>
+            <button type="button" className="icon-button" aria-label={t("Close", "閉じる")} onClick={() => setSettings(false)}>
+              <Icon name="x" />
+            </button>
+          </header>
+          <div className="sheet-list">
+            {options.map(({ key, title, value, choose }) => {
+              const detail = <span className="option-name">{title}<small>{value}</small></span>;
+              return choose ? (
+                <button key={key} type="button" className="option wraps" aria-haspopup="dialog" onClick={() => {
+                  setSettings(false);
+                  choose();
+                }}>{detail}<Icon name="right" /></button>
+              ) : <div key={key} className="option wraps">{detail}</div>;
+            })}
+          </div>
+        </Sheet>
       ) : null}
-      <span className="spacer" />
-      {permission && choosePermission ? (
-        <button type="button" className="strip-chip" aria-haspopup="dialog" onClick={choosePermission}
-          aria-label={t(`Permissions: ${permission.label}`, `権限: ${permission.label}`)}>
-          <Icon name={permissionIcons[permission.mode]} size={12} /><span>{permission.label}</span>
-        </button>
-      ) : permission ? (
-        <span className="strip-chip"><Icon name={permissionIcons[permission.mode]} size={12} /><span>{permission.label}</span></span>
-      ) : null}
-    </div>
+    </>
   );
 }
 

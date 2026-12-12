@@ -199,9 +199,9 @@ export function NewThreadView({ list, online, start, models, workspaces, permiss
       {list !== null ? (
         <div className="dock">
           {failure ? <p className="error" role="alert">{failure}</p> : null}
-          <Composer draft={draft} target={`${picked ?? ""} ${choiceKey} ${startsIn ?? ""}`} model={model}
-            chooseModel={models ? sheet.show : undefined} send={send} fail={setFailure} t={t} />
-          <ContextStrip t={t} permission={permission ?? undefined} choosePermission={permissions ? permissionSheet.show : undefined}
+          <Composer draft={draft} target={`${picked ?? ""} ${choiceKey} ${startsIn ?? ""}`} send={send} fail={setFailure} t={t} />
+          <ContextStrip t={t} model={model} chooseModel={models ? sheet.show : undefined}
+            permission={permission ?? undefined} choosePermission={permissions ? permissionSheet.show : undefined}
             workspace={project && workspace && startsIn
               ? { picker: workspace, chosen: startsIn, choose: workspace.choices.length > 1 ? () => setPlacing(true) : undefined }
               : undefined} />
