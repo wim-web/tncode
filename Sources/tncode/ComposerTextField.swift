@@ -632,12 +632,18 @@ struct ComposerTextField: NSViewRepresentable {
             AttachmentDropDestination.types + [.string] + super.readablePasteboardTypes.filter { $0 != .string }
         }
 
+        /// A text view offers its selection as plain text under the pasteboard's older name, and writes nothing
+        /// when asked for `.string`.
+        private static let plainText: Set<NSPasteboard.PasteboardType> = [.string, .init("NSStringPboardType")]
+
+        /// Plain text alone: a mention is copied as the text that makes it and not as its picture. With no type
+        /// left, Copy would empty the clipboard and Cut would delete the selection without keeping it.
         override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
-            super.writablePasteboardTypes.filter { $0 == .string }
+            super.writablePasteboardTypes.filter(Self.plainText.contains)
         }
 
         override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-            guard type == .string, let textStorage, string.contains("\u{FFFC}") else {
+            guard Self.plainText.contains(type), let textStorage, string.contains("\u{FFFC}") else {
                 return super.writeSelection(to: pasteboard, type: type)
             }
             let text = selectedRanges.map { ComposerMentionText.source(from: textStorage, in: $0.rangeValue) }

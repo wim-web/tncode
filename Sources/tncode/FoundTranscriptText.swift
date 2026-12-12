@@ -80,6 +80,8 @@ struct FoundTranscriptText: NSViewRepresentable {
                 content.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
             }
         }
+        // As in `SelectableTranscriptText.styled`: an intent left in the storage costs inline code its fallback font.
+        content.removeAttribute(.inlinePresentationIntent, range: full)
         return content
     }
 

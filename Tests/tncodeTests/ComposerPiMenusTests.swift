@@ -168,6 +168,33 @@ final class ComposerPiMenusTests: XCTestCase {
         XCTAssertEqual(editor.draftText, "See  ")
     }
 
+    /// Copy and Cut write the types the editor offers for its selection. With none, Copy empties the clipboard.
+    func testComposerCopiesItsSelectionAsPlainTextAndAMentionAsItsSource() throws {
+        let link = ThreadLink(workspaceID: UUID(), root: FileManager.default.temporaryDirectory,
+                              projectID: UUID(), threadID: UUID())
+        let mention = ComposerThreadMention.text(title: "Login", link: link.text)
+        let field = ComposerTextField.Field()
+        field.font = T3Typography().promptNSFont
+        let editor = ComposerTextField.Editor()
+        editor.owner = field
+        editor.string = "コピーする文 and more"
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+
+        editor.setSelectedRange(NSRange(location: 0, length: 6))
+        XCTAssertFalse(editor.writablePasteboardTypes.isEmpty)
+        XCTAssertTrue(editor.writeSelection(to: board, types: editor.writablePasteboardTypes))
+        XCTAssertEqual(board.string(forType: .string), "コピーする文")
+
+        editor.string = "See @login"
+        XCTAssertTrue(editor.replaceCommand(in: NSRange(location: 4, length: 6), with: mention + " "))
+        editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+        XCTAssertTrue(editor.writeSelection(to: board, types: editor.writablePasteboardTypes))
+        XCTAssertEqual(board.string(forType: .string), "See \(mention) ")
+        XCTAssertNil(board.data(forType: .rtf))
+        XCTAssertNil(board.data(forType: .rtfd))
+    }
+
     func testTypingAfterThreadMentionKeepsComposerTextColor() throws {
         let link = ThreadLink(workspaceID: UUID(), root: FileManager.default.temporaryDirectory,
                               projectID: UUID(), threadID: UUID())
