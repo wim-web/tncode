@@ -87,7 +87,7 @@ struct ComposerTextField: NSViewRepresentable {
             (field.currentEditor() as? NSTextView)?.font = font
             field.invalidateIntrinsicContentSize()
         }
-        field.placeholderString = placeholder
+        field.updatePlaceholder(placeholder)
         if let cell = field.cell as? Cell {
             let color = NSColor(palette.mutedForeground)
             if cell.placeholderColor != color {
@@ -212,7 +212,7 @@ struct ComposerTextField: NSViewRepresentable {
         }
     }
 
-    final class Field: NSTextField {
+    class Field: NSTextField {
         var composerTarget: ComposerAttachmentTarget?
         var selectionOnFocus: (() -> NSRange?)?
         var pasteboardOverride: NSPasteboard?
@@ -228,6 +228,7 @@ struct ComposerTextField: NSViewRepresentable {
         /// Set while the binding's text replaces the field's, so the caret moves it causes open no menu.
         var replacingText = false
         private var pendingEnabled: Bool?
+        private var pendingPlaceholder: String?
         /// The heights SwiftUI was last given, by the width it asked about.
         private var fittedHeights: [CGFloat: CGFloat] = [:]
         private var measuredLine: (font: NSFont, height: CGFloat)?
@@ -354,6 +355,24 @@ struct ComposerTextField: NSViewRepresentable {
                                                  linkColor: pullRequestLinkColor)
         }
 
+        /// Changing AppKit's placeholder restarts the field editor. During a SwiftUI update that can
+        /// reenter the view graph through the input method, just like disabling the field below.
+        func updatePlaceholder(_ placeholder: String) {
+            pendingPlaceholder = placeholder == placeholderString ? nil : placeholder
+            applyPendingPlaceholder()
+        }
+
+        private func applyPendingPlaceholder() {
+            guard let placeholder = pendingPlaceholder, currentEditor() == nil else { return }
+            pendingPlaceholder = nil
+            placeholderString = placeholder
+        }
+
+        fileprivate func editorDidEnd() {
+            guard pendingPlaceholder != nil else { return }
+            DispatchQueue.main.async { [weak self] in self?.applyPendingPlaceholder() }
+        }
+
         /// SwiftUI disables the composer while a message is in flight, during its view update. Disabling a
         /// field that is being edited ends editing, and the input method's teardown spins the run loop; inside
         /// the update that re-enters the view graph, which then loops on an AttributeGraph cycle and hangs the
@@ -429,8 +448,10 @@ struct ComposerTextField: NSViewRepresentable {
         }
 
         override func endEditing(_ editor: NSText) {
-            (controlView as? Field)?.keepScroll(of: editor)
+            let field = controlView as? Field
+            field?.keepScroll(of: editor)
             super.endEditing(editor)
+            field?.editorDidEnd()
         }
 
         override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
