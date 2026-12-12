@@ -200,6 +200,8 @@ a.icon-button { text-decoration: none; }
   padding: 0 max(8px, env(safe-area-inset-right)) 8px max(8px, env(safe-area-inset-left));
 }
 .folder { margin-top: 8px; }
+.folder-header { display: flex; }
+.folder-head { flex: 1; min-width: 0; }
 .folder-head, .shelf-head {
   display: flex;
   align-items: center;

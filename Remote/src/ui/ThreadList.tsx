@@ -192,15 +192,23 @@ function Folder({ project, closed, toggle, multiline, rows }: {
 }) {
   // A closed folder shows its most urgent thread's color, as the Mac sidebar does.
   const urgent = closed ? urgency(project.threads) : null;
+  const { t } = rows;
+  const newThreadLabel = project.scratch ? t("New thread without a project", "プロジェクトなしで新しいスレッドを作成")
+    : t(`New thread in ${project.title}`, `${project.title}で新しいスレッドを作成`);
   return (
     <section className="folder">
-      <button type="button" className="folder-head" aria-expanded={!closed} onClick={toggle}>
-        <span className="monogram" aria-hidden="true">{project.monogram}</span>
-        <span className="folder-name">{project.title}</span>
-        {urgent ? <span className={`dot ${urgent}`} /> : null}
-        {closed ? <span className="count">{project.threads.length}</span> : null}
-        <span className={closed ? "chevron closed" : "chevron"}><Icon name="down" size={11} /></span>
-      </button>
+      <div className="folder-header">
+        <button type="button" className="folder-head" aria-expanded={!closed} onClick={toggle}>
+          <span className="monogram" aria-hidden="true">{project.monogram}</span>
+          <span className="folder-name">{project.title}</span>
+          {urgent ? <span className={`dot ${urgent}`} /> : null}
+          {closed ? <span className="count">{project.threads.length}</span> : null}
+          <span className={closed ? "chevron closed" : "chevron"}><Icon name="down" size={11} /></span>
+        </button>
+        <Link to="/new" search={{ project: project.scratch ? null : project.id }} className="icon-button" aria-label={newThreadLabel}>
+          <Icon name="squarePen" />
+        </Link>
+      </div>
       {closed ? null : (
         <ul>{project.threads.map((row) => <li key={row.id}><ThreadRowView row={row} kind="folder" multiline={multiline} {...rows} /></li>)}</ul>
       )}
