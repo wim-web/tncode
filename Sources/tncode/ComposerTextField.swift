@@ -87,7 +87,7 @@ struct ComposerTextField: NSViewRepresentable {
             (field.currentEditor() as? NSTextView)?.font = font
             field.invalidateIntrinsicContentSize()
         }
-        field.placeholderString = placeholder
+        field.updatePlaceholder(placeholder)
         if let cell = field.cell as? Cell {
             let color = NSColor(palette.mutedForeground)
             if cell.placeholderColor != color {
@@ -212,7 +212,7 @@ struct ComposerTextField: NSViewRepresentable {
         }
     }
 
-    final class Field: NSTextField {
+    class Field: NSTextField {
         var composerTarget: ComposerAttachmentTarget?
         var selectionOnFocus: (() -> NSRange?)?
         var pasteboardOverride: NSPasteboard?
@@ -352,6 +352,10 @@ struct ComposerTextField: NSViewRepresentable {
             guard let font else { return nil }
             return ComposerMentionText.formatted(text, font: font, textColor: textColor ?? .controlTextColor,
                                                  linkColor: pullRequestLinkColor)
+        }
+
+        func updatePlaceholder(_ placeholder: String) {
+            placeholderString = placeholder
         }
 
         /// SwiftUI disables the composer while a message is in flight, during its view update. Disabling a
