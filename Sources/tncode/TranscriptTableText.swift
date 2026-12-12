@@ -16,7 +16,10 @@ enum TranscriptTable {
 
     /// Whether the table's cells are text alone. A table with an image in a cell keeps the grid of its own views.
     static func merges(header: [String], rows: [[String]]) -> Bool {
-        !header.contains { $0.contains("![") } && !rows.contains { row in row.contains { $0.contains("![") } }
+        func hasImage(_ cell: String) -> Bool {
+            cell.contains("![") && ChatMarkdownInlinePart.parts(in: cell).contains { $0.image != nil }
+        }
+        return !header.contains(where: hasImage) && !rows.contains { $0.contains(where: hasImage) }
     }
 
     struct Layout {

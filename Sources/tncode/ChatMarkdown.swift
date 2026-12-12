@@ -588,6 +588,7 @@ private struct ChatMarkdownTableGrid: View {
                 ForEach(Array(header.enumerated()), id: \.offset) { index, cell in
                     ChatMarkdownInlineView(text: cell, color: palette.foreground.opacity(emphasis),
                                            weight: .semibold, cell: index)
+                        .fixedSize()
                         .padding(.leading, index == 0 ? 0 : 12)
                         .padding(.trailing, index == header.count - 1 ? 0 : 12)
                         .padding(.vertical, 8.8)
@@ -599,6 +600,7 @@ private struct ChatMarkdownTableGrid: View {
                     ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
                         ChatMarkdownInlineView(text: cell, color: palette.foreground.opacity(emphasis),
                                                line: rowIndex + 1, cell: index)
+                            .fixedSize()
                             .padding(.leading, index == 0 ? 0 : 12)
                             .padding(.trailing, index == row.count - 1 ? 0 : 12)
                             .padding(.vertical, 7.2)
