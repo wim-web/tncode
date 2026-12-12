@@ -366,10 +366,10 @@ export async function open(options, overrides = {}) {
     return policy;
   }
 
-  async function canUseTool(toolName, input, { signal, toolUseID, decisionReason, matchedAskRule, title, description }) {
+  async function canUseTool(toolName, input, { signal, toolUseID, agentID, decisionReason, matchedAskRule, title, description }) {
     const turn = current;
     const cancelled = { behavior: "deny", message: "User cancelled tool execution.", interrupt: true, toolUseID };
-    if (!turn || turn.done || !turn.live || (turn.waitingForShells && !hasFinishedShells(turn))) {
+    if (!turn || turn.done || !turn.live || (turn.waitingForTasks && !canRequestApproval(turn, agentID))) {
       return { behavior: "deny", message: "tncode has no active turn for this tool request.", toolUseID };
     }
     if (toolName === "AskUserQuestion") {
@@ -725,44 +725,50 @@ export async function open(options, overrides = {}) {
       if (typeof message.uuid === "string" && message.uuid) turn.cursor = message.uuid;
       const content = Array.isArray(message.message?.content) ? message.message.content : [];
       for (const block of content) {
-        if (block?.type === "tool_use" && block.name === "Bash") turn.bashCalls.add(block.id);
+        if (block?.type === "tool_use" && typeof block.id === "string" && ["Bash", "Agent", "Task"].includes(block.name)) {
+          turn.taskCalls.add(block.id);
+        }
       }
-      if (!turn.waitingForShells) assistantMessage(turn, message);
-    } else if (message.type === "stream_event" && !turn.waitingForShells) {
+      if (!turn.waitingForTasks) assistantMessage(turn, message);
+    } else if (message.type === "stream_event" && !turn.waitingForTasks) {
       streamEvent(turn, message.event);
     }
   }
 
   function receiveSystem(turn, message) {
     if (message.subtype === "status") return receiveStatus(turn, message);
-    if (message.subtype !== "api_retry") return receiveShellTask(turn, message);
+    if (message.subtype !== "api_retry") return receiveTask(turn, message);
     if (turn.retried) return;
     turn.retried = true;
     const name = String(message.error ?? "error").replaceAll("_", " ");
     host.notice("warning", `Claude API ${name}. Retrying (attempt ${message.attempt} of ${message.max_retries}).`);
   }
 
-  function receiveShellTask(turn, message) {
+  function receiveTask(turn, message) {
     const id = message.run_id;
     if (typeof id !== "string" || !id) return;
     if (message.subtype === "task_started") {
-      if (message.task_type !== "local_bash" || message.parent_task_id || message.ambient || message.skip_transcript ||
-          !turn.bashCalls.delete(message.tool_use_id)) return;
-      const shells = turn.waitingForShells ? turn.unattributedShells : turn.shells;
-      shells.set(id, message.is_backgrounded === true ? "background" : "foreground");
+      if (!["local_bash", "local_agent"].includes(message.task_type) || message.parent_task_id ||
+          message.ambient || message.skip_transcript || !turn.taskCalls.delete(message.tool_use_id)) return;
+      const tasks = turn.waitingForTasks ? turn.unattributedTasks : turn.tasks;
+      tasks.set(id, {
+        state: message.is_backgrounded === true ? "background" : "foreground",
+        agentId: message.task_type === "local_agent" ? message.task_id : undefined,
+      });
       return;
     }
-    const shells = turn.shells.has(id) ? turn.shells : turn.unattributedShells;
-    const state = shells.get(id);
-    if (!state) return;
-    if (message.subtype === "task_updated" && message.patch?.is_backgrounded === true && state === "foreground") {
-      shells.set(id, "background");
+    const tasks = turn.tasks.has(id) ? turn.tasks : turn.unattributedTasks;
+    const task = tasks.get(id);
+    if (!task) return;
+    if (message.subtype === "task_updated" && message.patch?.is_backgrounded === true && task.state === "foreground") {
+      task.state = "background";
     } else if (message.subtype === "task_notification") {
-      if (state !== "foreground" && !message.ambient && !message.skip_transcript && ["completed", "failed"].includes(message.status)) {
-        shells.set(id, "notified");
+      if (task.state !== "foreground" && !message.ambient && !message.skip_transcript &&
+          ["completed", "failed"].includes(message.status)) {
+        task.state = "notified";
       } else {
-        shells.delete(id);
-        if (turn.waitingForShells && !hasBackgroundShells(turn) && !turn.steers.size) turn.finish({});
+        tasks.delete(id);
+        if (turn.waitingForTasks && !hasBackgroundTasks(turn) && !turn.steers.size) turn.finish({});
       }
     }
   }
@@ -772,55 +778,62 @@ export async function open(options, overrides = {}) {
   // starts. A folded notification gets no result of its own, so waiting for one would keep the turn open for good.
   function receiveStatus(turn, message) {
     if (message.status !== "requesting") return;
-    for (const shells of [turn.shells, turn.unattributedShells]) {
-      for (const [id, state] of shells) if (state === "notified") shells.set(id, "delivered");
+    for (const tasks of [turn.tasks, turn.unattributedTasks]) {
+      for (const task of tasks.values()) if (task.state === "notified") task.state = "delivered";
     }
   }
 
-  function hasBackgroundShells(turn) {
-    return Array.from(turn.shells.values()).some((state) => state !== "foreground");
+  function hasBackgroundTasks(turn) {
+    return Array.from(turn.tasks.values()).some((task) => task.state !== "foreground");
   }
 
-  function hasFinishedShells(turn) {
-    return Array.from(turn.shells.values()).some(isFinishedShell);
+  function canRequestApproval(turn, agentID) {
+    const tasks = Array.from(turn.tasks.values());
+    if (agentID != null && tasks.some((task) => task.agentId === agentID && task.state === "background")) return true;
+    if (!tasks.some(isFinishedTask)) return false;
+    return agentID == null || Array.from(turn.unattributedTasks.values()).some((task) => task.agentId === agentID);
   }
 
-  function isFinishedShell(state) {
-    return state === "notified" || state === "delivered";
+  function isFinishedTask(task) {
+    return task?.state === "notified" || task?.state === "delivered";
   }
 
   function receiveResult(turn, message, echoed) {
     const notification = message.origin?.kind === "task-notification";
-    const shellReply = notification && isFinishedShell(turn.shells.get(message.origin.runId));
-    if (shellReply) turn.shells.delete(message.origin.runId);
-    if (shellReply || echoed.length) {
-      for (const [id, state] of turn.unattributedShells) turn.shells.set(id, state);
+    const completed = notification && isFinishedTask(turn.tasks.get(message.origin.runId));
+    const peer = message.origin?.kind === "peer";
+    const sender = message.origin?.senderTaskId;
+    const taskReply = completed || (peer && sender && Array.from(turn.tasks.values()).some(
+      (task) => task.state !== "foreground" && task.agentId === sender));
+    if (completed) turn.tasks.delete(message.origin.runId);
+    if (taskReply || echoed.length) {
+      for (const [id, task] of turn.unattributedTasks) turn.tasks.set(id, task);
     }
-    turn.unattributedShells.clear();
-    turn.bashCalls.clear();
+    turn.unattributedTasks.clear();
+    turn.taskCalls.clear();
     // The model read these with the request this result ends; Claude Code starts no turn for them.
-    for (const [id, state] of turn.shells) if (state === "delivered") turn.shells.delete(id);
-    if (!echoed.length && (turn.waitingForShells ? !shellReply : notification)) {
-      if (turn.waitingForShells && !hasBackgroundShells(turn) && !turn.steers.size) turn.finish({});
+    for (const [id, task] of turn.tasks) if (task.state === "delivered") turn.tasks.delete(id);
+    if (!echoed.length && (turn.waitingForTasks ? !taskReply : notification || peer)) {
+      if (turn.waitingForTasks && !hasBackgroundTasks(turn) && !turn.steers.size) turn.finish({});
       return;
     }
     const error = turn.live?.missing && turn.live.resumed ? conversationNotFound : resultError(message, turn.failureHint);
-    const pendingShells = hasBackgroundShells(turn);
-    // A notification's result identifies its shell; earlier unlabelled text may come from other tasks.
+    const pendingTasks = hasBackgroundTasks(turn);
+    // The result identifies the task Claude answered. Earlier unlabelled text may belong to other tasks.
     const hasReply = turn.segments.some((segment) => segment.trim());
     if (!error && !turn.compacts && typeof message.result === "string" && message.result.trim() &&
-        ((shellReply && turn.waitingForShells) || (pendingShells && !hasReply))) {
+        ((taskReply && turn.waitingForTasks) || (pendingTasks && !hasReply))) {
       turn.segments.push(message.result);
       turn.emitText();
     }
     turn.result = message;
-    if (!error && pendingShells) turn.waitingForShells = true;
+    if (!error && pendingTasks) turn.waitingForTasks = true;
     // Claude answers a steer it has not read yet as its next turn, whose result then ends this one.
-    if (!error && turn.steers.size && (echoed.length || shellReply)) {
+    if (!error && turn.steers.size && (echoed.length || taskReply)) {
       turn.held = message;
       return;
     }
-    if (error || !pendingShells) turn.finish(error ? { error } : {});
+    if (error || !pendingTasks) turn.finish(error ? { error } : {});
   }
 
   function acceptSteers(turn, message, echoed) {
@@ -831,13 +844,13 @@ export async function open(options, overrides = {}) {
     for (const uuid of accepted) {
       if (!turn.steers.delete(uuid)) continue;
       turn.held = undefined;
-      turn.waitingForShells = false;
+      turn.waitingForTasks = false;
     }
     if (lifecycle && ["cancelled", "discarded", "refused"].includes(lifecycle.state) && turn.steers.has(lifecycle.uuid)) {
       const text = turn.steers.get(lifecycle.uuid);
       turn.steers.delete(lifecycle.uuid);
       host.notice("warning", `Claude did not read your steer. Resend it if needed: "${text}"`);
-      if (!turn.steers.size && (turn.held || turn.waitingForShells) && !hasBackgroundShells(turn)) turn.finish({});
+      if (!turn.steers.size && (turn.held || turn.waitingForTasks) && !hasBackgroundTasks(turn)) turn.finish({});
     }
   }
 
@@ -901,7 +914,7 @@ export async function open(options, overrides = {}) {
     const lossKnown = lost;
     const run = {
       uuid: randomUUID(), prompts: new Set(), steers: new Map(), segments: [], blocks: new Map(), streamed: new Set(),
-      bashCalls: new Set(), shells: new Map(), unattributedShells: new Map(), waitingForShells: false,
+      taskCalls: new Set(), tasks: new Map(), unattributedTasks: new Map(), waitingForTasks: false,
       onActivity, done: false, stopping: false, retried: false,
       // `/compact` alone: the turn is the compaction, and Claude Code's echo of its local command is no reply.
       compacts: isCompactionCommand(text) && !images.length,

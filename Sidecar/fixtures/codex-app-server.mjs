@@ -49,7 +49,7 @@ const models = [
   },
 ];
 
-async function playTurn(threadId, turnId, prompt, cwd) {
+async function playTurn(threadId, turnId, prompt, cwd, params) {
   const at = { threadId, turnId };
   const say = (itemId, text, phase) => {
     notify("item/started", { ...at, item: { type: "agentMessage", id: itemId, text: "", phase } });
@@ -60,7 +60,59 @@ async function playTurn(threadId, turnId, prompt, cwd) {
     id: turnId, status, items: [], ...(error && { error }),
   } });
   notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
+  if (params.toolOutput) {
+    const reports = JSON.parse(params.toolOutput.output);
+    say("answer", reports.every(({ result }) => result === "Tests pass.") ? "The tests passed." : "Missing report.", "final_answer");
+    return complete();
+  }
   switch (prompt.split(/\s/, 1)[0]) {
+    case "during-answer":
+    case "during-wait":
+    case "late-subagent-v1":
+    case "late-subagent-v2":
+    case "recheck-subagent":
+    case "held-subagent":
+    case "failed-parent": {
+      const children = prompt === "late-subagent-v2" ? ["audit", "review"] : [prompt === "failed-parent" ? "orphan" : "audit"];
+      const v1 = prompt === "late-subagent-v1";
+      const activity = (name, kind) => ({ type: "subAgentActivity", agentThreadId: `thread-${name}`,
+        agentPath: `/root/${name}`, kind, id: `${name}-${kind}` });
+      for (const name of children) {
+        const child = `thread-${name}`;
+        if (v1) {
+          notify("item/completed", { ...at, item: { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent",
+            receiverThreadIds: [child], agentsStates: { [child]: { status: "pendingInit" } } } });
+        } else {
+          notify("item/started", { ...at, item: activity(name, prompt === "recheck-subagent" ? "interacted" : "started") });
+        }
+        notify("turn/started", { threadId: child, turn: { id: `${turnId}-${name}`, rootTurnId: turnId, status: "inProgress" } });
+      }
+      const finishFirst = !prompt.startsWith("during-");
+      if (finishFirst) {
+        say("waiting", "WAITING", "final_answer");
+        if (prompt === "failed-parent") return complete("failed", { message: "Parent failed." });
+        complete();
+      }
+      for (const name of children) {
+        const child = { threadId: `thread-${name}`, turnId: `${turnId}-${name}` };
+        if (prompt === "held-subagent") {
+          return notify("item/started", { ...child, item: { type: "commandExecution", id: "check", command: "npm test", cwd } });
+        }
+        notify("item/completed", { ...child, item: {
+          type: "agentMessage", id: `report-${name}`, text: "Tests pass.", phase: "final_answer",
+        } });
+        if (!v1) notify("item/started", { ...at, item: activity(name, "completed") });
+        notify("turn/completed", { threadId: child.threadId, turn: { id: child.turnId, status: "completed" } });
+        if (!v1) notify("item/completed", { ...at, item: activity(name, "completed") });
+      }
+      if (finishFirst) return;
+      if (prompt === "during-wait") {
+        notify("item/completed", { ...at, item: { type: "collabAgentToolCall", tool: "wait", status: "completed",
+          id: "wait", receiverThreadIds: [], agentsStates: {} } });
+        say("answer", "I read the report.", "final_answer");
+      } else say("waiting", "WAITING", "final_answer");
+      return complete();
+    }
     case "serve":
       terminals = [{ processId: "proc-1", itemId: "item-1", command: "/bin/zsh -lc 'npm run dev'", cwd, osPid: 4242 }];
       say("m1", "The dev server runs in the background.");
@@ -300,7 +352,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
       activeTurn = turnId;
       reply({ turn: { id: turnId, status: "inProgress", items: [] } });
       const prompt = params.input.find((part) => part.type === "text")?.text ?? "";
-      void playTurn(params.threadId, turnId, prompt, params.cwd).then(() => { activeTurn = undefined; });
+      void playTurn(params.threadId, turnId, prompt, params.cwd, params).then(() => { activeTurn = undefined; });
       return;
     }
     case "thread/backgroundTerminals/list":
@@ -310,6 +362,10 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
       terminals = [];
       return reply({});
     case "turn/interrupt":
+      if (params.threadId === "thread-audit") {
+        reply({});
+        return notify("turn/completed", { threadId: params.threadId, turn: { id: params.turnId, status: "interrupted" } });
+      }
     case "turn/steer":
       if (params.turnId !== activeTurn && params.expectedTurnId !== activeTurn) return fail(-32600, "no active turn");
       reply(method === "turn/steer" ? { turnId: activeTurn } : {});

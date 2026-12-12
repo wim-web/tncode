@@ -406,6 +406,98 @@ test("background builds keep the Claude turn open for completion replies and app
   assert.deepEqual(await turnOf(session, "continue now"), { text: "continue" });
 });
 
+test("Claude continues the parent reply when its background agents finish", async (t) => {
+  const started = (taskId, toolUseId, fields) => ({
+    type: "system", subtype: "task_started", task_type: "local_agent", task_id: taskId, run_id: taskId + "-run",
+    tool_use_id: toolUseId, is_backgrounded: true, ...fields,
+  });
+  const completed = (taskId) => ({
+    type: "system", subtype: "task_notification", task_id: taskId, run_id: taskId + "-run", status: "completed",
+    summary: "Child report.",
+  });
+  const requesting = { type: "system", subtype: "status", status: "requesting" };
+  const answered = (taskId, text) => result([], {
+    origin: { kind: "task-notification", producer: "session-task", runId: taskId + "-run" }, result: text,
+  });
+  const sdk = fakeClaudeSdk({
+    async onPrompt(record, message) {
+      const agent = ["Agent", { description: "Investigate" }];
+      record.emit(toolUse(message.uuid, agent, agent, agent, agent, agent),
+        started("first", "tool_0"), started("second", "tool_1"),
+        started("foreground", "tool_2", { is_backgrounded: false }),
+        started("nested", "tool_3", { parent_task_id: "first" }), started("ambient", "tool_4", { ambient: true }),
+        result(message.uuid, { result: "Waiting." }));
+      await new Promise(setImmediate);
+      record.emit(...reply(undefined, "First child's words.", { parent: "tool_0" }),
+        completed("unrelated"), requesting, ...reply(undefined, "Other reply."), answered("unrelated", "Other reply."),
+        completed("first"), requesting, toolUse(undefined, agent), started("follow-up", "tool_0"));
+      await new Promise(setImmediate);
+      record.followUp = await record.options.canUseTool("Read", { file_path: "/follow-up" }, {
+        agentID: "follow-up", signal: new AbortController().signal, toolUseID: "read-more",
+      });
+      record.emit(answered("first", "First checked."));
+      record.emit(completed("second"), requesting);
+      await new Promise(setImmediate);
+      record.decision = await record.options.canUseTool("Read", { file_path: "/result" }, {
+        signal: new AbortController().signal, toolUseID: "read-result",
+      });
+      record.emit(answered("second", "Second checked."), completed("follow-up"), requesting,
+        answered("follow-up", "All checked."));
+    },
+  });
+  const { session } = await openClaude(t, sdk);
+  t.after(() => session.close());
+  const updates = [];
+  assert.deepEqual(await turnOf(session, "delegate", { onText: (text) => updates.push(text) }), {
+    text: "Waiting.\n\nFirst checked.\n\nSecond checked.\n\nAll checked.",
+  });
+  assert.deepEqual(updates.map((text) => text.split("\n\n").at(-1)), ["Waiting.", "First checked.", "Second checked.", "All checked."]);
+  assert.equal(sdk.queries[0].decision.behavior, "allow");
+  assert.equal(sdk.queries[0].followUp.behavior, "allow");
+  assert.equal(sdk.queries[0].prompts.length, 1);
+});
+
+test("only the active background agent can request approval while the parent waits", async (t) => {
+  const sdk = fakeClaudeSdk({
+    async onPrompt(record, message) {
+      record.emit(toolUse(message.uuid, ["Agent", { description: "Edit" }]),
+        { type: "system", subtype: "task_started", task_type: "local_agent", task_id: "editor", run_id: "run",
+          tool_use_id: "tool_0", is_backgrounded: true }, result(message.uuid, { result: "Waiting." }));
+      await new Promise(setImmediate);
+      const ask = (agentID) => record.options.canUseTool("Write", { file_path: "/" + agentID }, {
+        agentID, toolUseID: "write-" + agentID, signal: new AbortController().signal,
+      });
+      record.unrelated = await ask("other");
+      record.editor = await ask("editor");
+      record.emit({ type: "system", subtype: "task_notification", task_id: "editor", run_id: "run", status: "completed" },
+        result([], { origin: { kind: "task-notification", runId: "run" }, result: "Done." }));
+    },
+  });
+  const { session, host } = await openClaude(t, sdk, { host: fakeHost({ approve: async () => false }) });
+  t.after(() => session.close());
+  await turnOf(session, "edit");
+  assert.equal(host.approvals.length, 1);
+  assert.equal(sdk.queries[0].unrelated.behavior, "deny");
+  assert.equal(sdk.queries[0].editor.decisionClassification, "user_reject");
+});
+
+test("Claude publishes the parent's response to a peer message from its background agent", async (t) => {
+  const sdk = fakeClaudeSdk({
+    onPrompt(record, message) {
+      const peer = (senderTaskId, text) => result([], { origin: { kind: "peer", senderTaskId }, result: text });
+      record.emit(toolUse(message.uuid, ["Agent", { description: "Investigate" }]),
+        { type: "system", subtype: "task_started", task_id: "child", run_id: "child-run", task_type: "local_agent",
+          tool_use_id: "tool_0", is_backgrounded: true },
+        result(message.uuid, { result: "Waiting." }), peer("other-child", "Other peer."), peer("child", "Update received."),
+        { type: "system", subtype: "task_notification", task_id: "child", run_id: "child-run", status: "completed" },
+        { type: "system", subtype: "status", status: "requesting" }, peer("child", "Report reviewed."));
+    },
+  });
+  const { session } = await openClaude(t, sdk, { permission: "auto" });
+  t.after(() => session.close());
+  assert.deepEqual(await turnOf(session, "delegate"), { text: "Waiting.\n\nUpdate received.\n\nReport reviewed." });
+});
+
 test("Claude's background shells and monitors reach the app while they run, as T3 Code's pending background tasks", async (t) => {
   const sdk = fakeClaudeSdk({
     async onPrompt(record, message) {

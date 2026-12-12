@@ -65,6 +65,13 @@ const mcpConfig = {
   web_search: "live",
 };
 
+function assertThreadParams(params, expected) {
+  const { developerInstructions, ...rest } = params;
+  assert.deepEqual(rest, expected);
+  assert.ok(developerInstructions.startsWith(chatInstructions + "\n\n"));
+  assert.match(developerInstructions, /wait_agent/);
+}
+
 test("Codex streams progress, then keeps it separate from the final answer", async (t) => {
   const { agent } = await session(t, fixture(t));
   const updates = [];
@@ -102,6 +109,69 @@ test("a spawned agent's thread becomes its child thread and stays out of the par
     ["prompt:0", "user", "Audit the tests"], ["message:child-m1", "assistant", "Tests pass."],
   ]);
   assert.deepEqual(activity, [{ nativeId: "thread-child", text: "npm test" }]);
+});
+
+for (const protocol of ["v1", "v2"]) {
+  test(`the parent continues with its late subagent's report on ${protocol}`, async (t) => {
+    const f = fixture(t);
+    const { agent } = await session(t, f, { interactionMode: "plan", effort: "high" });
+    assert.deepEqual(await agent.turn({ text: `late-subagent-${protocol}` }),
+      { text: "The tests passed.", progress: "WAITING", cursor: "turn-2" });
+    const turns = f.requests("turn/start").map(({ params }) => params);
+    assert.equal(turns.length, 2);
+    const { toolOutput, ...continuation } = turns[1];
+    assert.deepEqual(continuation, { ...turns[0], input: [] });
+    const names = protocol === "v2" ? ["audit", "review"] : ["audit"];
+    assert.deepEqual({ ...toolOutput, output: JSON.parse(toolOutput.output) },
+      { name: "subagent_results", namespace: null, retain: true, output:
+      names.map((name) => ({ nativeId: `thread-${name}`, ...(protocol === "v2" && { title: `/root/${name}` }),
+        status: "completed", result: "Tests pass." })) });
+  });
+}
+
+test("Codex picks up a report that arrived during the final answer, but never repeats a completed wait", async (t) => {
+  const f = fixture(t);
+  const { agent } = await session(t, f);
+  assert.deepEqual(await agent.turn({ text: "during-answer" }),
+    { text: "The tests passed.", progress: "WAITING", cursor: "turn-2" });
+  assert.deepEqual(await agent.turn({ text: "during-wait" }), { text: "I read the report.", cursor: "turn-3" });
+  assert.equal(f.requests("turn/start").length, 3);
+});
+
+for (const action of ["stop", "close"]) {
+  test(`${action} while waiting for a late subagent ends the parent turn`, { timeout: 5000 }, async (t) => {
+    const f = fixture(t);
+    const working = Promise.withResolvers();
+    const { agent } = await session(t, f, { host: { ...host(), subagentActivity: working.resolve } });
+    assert.equal((await agent.turn({ text: "failed-parent" })).error, "Parent failed.");
+    const controller = new AbortController();
+    const result = agent.turn({ text: "held-subagent", signal: controller.signal });
+    await working.promise;
+    assert.equal(await agent.steer({ text: "queued input" }), false);
+    if (action === "stop") controller.abort();
+    else await agent.close();
+    assert.deepEqual(await result, { text: "WAITING", cursor: "turn-2" });
+    assert.equal(f.requests("turn/start").length, 2);
+    if (action === "stop") {
+      assert.deepEqual(f.requests("turn/interrupt").map(({ params }) => params), [{ threadId: "thread-audit", turnId: "turn-2-audit" }]);
+      assert.deepEqual(await agent.turn({ text: "after" }), { text: "echo after", cursor: "turn-3" });
+    }
+  });
+}
+
+test("a later user turn continues after a follow-up to an existing subagent", async (t) => {
+  const f = fixture(t);
+  const { agent } = await session(t, f);
+  assert.equal((await agent.turn({ text: "late-subagent-v2" })).cursor, "turn-2");
+  assert.deepEqual(await agent.turn({ text: "recheck-subagent" }),
+    { text: "The tests passed.", progress: "WAITING", cursor: "turn-4" });
+});
+
+test("a failed parent ends while its subagent is still working", { timeout: 5000 }, async (t) => {
+  const f = fixture(t);
+  const { agent } = await session(t, f);
+  assert.deepEqual(await agent.turn({ text: "failed-parent" }), { text: "WAITING", error: "Parent failed.", cursor: "turn-1" });
+  assert.equal(f.requests("turn/start").length, 1);
 });
 
 test("the context window comes from thread/tokenUsage/updated: the last call's total against the model window", async (t) => {
@@ -272,8 +342,7 @@ test("a new thread starts on its first turn with tncode's MCP servers, live sear
   assert.deepEqual(fake.calls.sessions, ["thread-new"]);
 
   const [thread] = f.requests("thread/start");
-  assert.deepEqual(thread.params,
-    { cwd: f.cwd, model: "gpt-test", config: mcpConfig, developerInstructions: chatInstructions });
+  assertThreadParams(thread.params, { cwd: f.cwd, model: "gpt-test", config: mcpConfig });
   const [turn] = f.requests("turn/start");
   assert.deepEqual(turn.params, {
     threadId: "thread-new",
@@ -338,8 +407,9 @@ test("tncode's addition to the system prompt follows the user's developer_instru
     const f = fixture(t, { CODEX_FIXTURE_DEVELOPER_INSTRUCTIONS: "Answer in Japanese." });
     const { agent } = await session(t, f);
     await agent.turn({ text: "ping" });
-    assert.equal(f.requests("thread/start")[0].params.developerInstructions,
-      `Answer in Japanese.\n\n${chatInstructions}`);
+    const instructions = f.requests("thread/start")[0].params.developerInstructions;
+    assert.ok(instructions.startsWith(`Answer in Japanese.\n\n${chatInstructions}\n\n`));
+    assert.match(instructions, /wait_agent/);
 
     // Codex takes a thread's developer instructions in place of the user's, so unread ones are left to Codex.
     const unread = fixture(t, { CODEX_FIXTURE_CONFIG_UNREADABLE: "1" });
@@ -373,8 +443,8 @@ test("a saved thread resumes without its turns, unarchiving it first when Codex 
   assert.equal(agent.supportsImages, false);
   const resumes = f.requests("thread/resume").map(({ params }) => params);
   assert.equal(resumes.length, 2);
-  assert.deepEqual(resumes[1], { threadId: "thread-saved", excludeTurns: true, cwd: f.cwd, model: "text-only",
-    config: mcpConfig, developerInstructions: chatInstructions });
+  assertThreadParams(resumes[1], { threadId: "thread-saved", excludeTurns: true, cwd: f.cwd, model: "text-only",
+    config: mcpConfig });
   assert.deepEqual(f.requests("thread/unarchive").map(({ params }) => params), [{ threadId: "thread-saved" }]);
   assert.deepEqual(await agent.turn({ text: "next" }), { text: "echo next", cursor: "turn-1" });
   assert.equal(f.requests("thread/start").length, 0);
@@ -421,9 +491,8 @@ test("a fork's thread is Codex's copy of the source thread, cut after the fork's
   // Codex refuses to read a thread archived elsewhere until it is unarchived.
   const forks = f.requests("thread/fork").map(({ params }) => params);
   assert.equal(forks.length, 2);
-  assert.deepEqual(forks[1], {
+  assertThreadParams(forks[1], {
     threadId: "thread-saved", excludeTurns: true, lastTurnId: "turn-7", cwd: f.cwd, model: "gpt-test", config: mcpConfig,
-    developerInstructions: chatInstructions,
   });
   assert.deepEqual(f.requests("thread/unarchive").map(({ params }) => params), [{ threadId: "thread-saved" }]);
   assert.deepEqual(fake.calls.sessions, ["thread-saved-fork"]);
@@ -438,9 +507,10 @@ test("a fork's thread is Codex's copy of the source thread, cut after the fork's
   const whole = fixture(t);
   const latest = await session(t, whole);
   assert.equal(await latest.agent.fork({ session: "thread-saved", latest: true }), true);
-  assert.deepEqual(whole.requests("thread/fork").map(({ params }) => params),
-    [{ threadId: "thread-saved", excludeTurns: true, cwd: whole.cwd, model: "gpt-test", config: mcpConfig,
-      developerInstructions: chatInstructions }]);
+  const latestForks = whole.requests("thread/fork");
+  assert.equal(latestForks.length, 1);
+  assertThreadParams(latestForks[0].params,
+    { threadId: "thread-saved", excludeTurns: true, cwd: whole.cwd, model: "gpt-test", config: mcpConfig });
 
   // A thread Codex no longer has leaves the fork to start a new one, which the worker gives the history.
   const gone = fixture(t);
