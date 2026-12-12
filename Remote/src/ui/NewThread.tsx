@@ -43,7 +43,7 @@ export function startingPlace(picker: WorkspacePicker | null, picked: WorkspaceC
 /** What a request ends with when the Mac never judged it: no reason to think the model picked is gone. */
 const unanswered = new Set(["timeout", "network", "unpaired", "closed", "server", "pending", "project"]);
 
-export function NewThread() {
+export function NewThread({ project }: { project?: string | null }) {
   const { list, online } = useSyncExternalStore(live.subscribe, live.snapshot, () => emptyLive);
   const router = useRouter();
   const create = useServerFn(createThread);
@@ -64,15 +64,14 @@ export function NewThread() {
     return outcome;
   };
   return (
-    <NewThreadView list={list} online={online} start={start}
+    <NewThreadView list={list} online={online} start={start} project={project}
       models={(projectID, choice, change) => picker({ data: { projectID, choice, change } })}
       workspaces={(projectID) => places({ data: { projectID } })}
       permissions={(projectID, choice, change) => modes({ data: { projectID, choice, change } })} />
   );
 }
 
-/** The screen as it looks for what the Mac sent. `project` starts it in a project, or without one (null), for a preview or a test. */
-export function NewThreadView({ list, online, start, models, workspaces, permissions, project: fixed, picking = false, shown }: {
+export function NewThreadView({ list, online, start, models, workspaces, permissions, project: initialProject, picking = false, shown }: {
   list: ThreadList | null; online: boolean;
   start: (projectID: string | null, text: string, attachments: Upload[], key: string, model?: ModelChoice,
     workspace?: WorkspaceChoice) => Promise<Outcome>;
@@ -89,7 +88,7 @@ export function NewThreadView({ list, online, start, models, workspaces, permiss
   const t = useText();
   const router = useRouter();
   /** Undefined until the list arrived or a project was chosen; null for a thread without a project. */
-  const [picked, setPicked] = useState<string | null | undefined>(fixed);
+  const [picked, setPicked] = useState<string | null | undefined>(initialProject);
   const [choosing, setChoosing] = useState(picking);
   const [failure, setFailure] = useState("");
   const [creating, setCreating] = useState(false);

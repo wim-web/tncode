@@ -1,9 +1,10 @@
-import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
+import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter, defaultParseSearch } from "@tanstack/react-router";
 import { readFileSync } from "node:fs";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import type { Session } from "../src/api";
+import { Route as NewThreadRoute } from "../src/routes/new";
 import { maxFilesPerMessage, type AccountLimits, type ModelPicker, type PermissionPicker, type ThreadList, type ThreadState,
   type WorkspacePicker } from "../src/shared/protocol";
 import { Attachments, attachments, refusal, sizeLabel } from "../src/ui/attachments";
@@ -108,6 +109,24 @@ describe("the thread list", () => {
     expect(html).toContain('<span class="age">2時間</span>');
     // A project without threads has no folder.
     expect(html).not.toContain(">empty<");
+  });
+
+  test("offers a new-thread link beside each folder toggle", async () => {
+    const sidebar = <ThreadListView session={session} list={wide} online now={now} />;
+    const html = await render(sidebar);
+    const links = [...html.matchAll(/<\/button><a(?=[^>]*aria-label="([^"]+)")[^>]*href="\/new(\?[^"]+)"/g)];
+    const { validateSearch } = NewThreadRoute.options;
+    expect.assert(typeof validateSearch === "function");
+    const destination = (query: string) => validateSearch(defaultParseSearch(query));
+    expect(links.map(([, label, query = ""]) => [label, destination(query)])).toEqual([
+      ["tncodeで新しいスレッドを作成", { project: "p1" }],
+      ["dotfilesで新しいスレッドを作成", { project: "p2" }],
+      ["プロジェクトなしで新しいスレッドを作成", { project: null }],
+    ]);
+    expect(destination("")).toEqual({});
+    const plain = await render(sidebar, false);
+    expect(plain).toContain('aria-label="New thread in tncode"');
+    expect(plain).toContain('aria-label="New thread without a project"');
   });
 
   test("keeps snoozed and settled threads in closed shelves with their counts", async () => {
@@ -278,6 +297,8 @@ describe("the list's header and footer", () => {
     const html = await render(<ThreadListView session={session} list={wide} online now={now} chosen={["p2", "gone"]} />);
     expect(html).toContain('<span class="folder-name">dotfiles</span>');
     expect(html).not.toContain('<span class="folder-name">tncode</span>');
+    expect(html).toContain('href="/new?project=p2"');
+    expect(html).not.toContain('href="/new?project=p1"');
     expect(html).toMatch(/aria-label="プロジェクト: dotfiles"[^>]*>(<[^>]*>)*<span class="monogram" aria-hidden="true">DF<\/span>/);
     expect(html).toMatch(/<span class="shelf-title">対応済み<\/span><span class="count">1<\/span>/);
     // A project that is gone no longer narrows the list.
