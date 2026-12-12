@@ -370,7 +370,23 @@ final class TypingLayoutTests: XCTestCase {
             editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
             workspace.settle()
         }
+        func compose(_ text: String) {
+            editor.setMarkedText(text, selectedRange: NSRange(location: text.utf16.count, length: 0),
+                                 replacementRange: NSRange(location: NSNotFound, length: 0))
+            workspace.settle()
+        }
         let empty = field.frame.height
+        compose("長い")
+        let japanese = String(repeating: "長い文章を入力しています。", count: 20)
+        compose(japanese)
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertEqual(workspace.model.draft, "")
+        XCTAssertGreaterThan(field.frame.height, empty, "The composer should grow before conversion is committed.")
+        compose("短い")
+        XCTAssertEqual(field.frame.height, empty, "Shortening the marked text should shrink the composer.")
+        compose("")
+        editor.unmarkText()
+
         type("Rename the helper")
         XCTAssertEqual(field.frame.height, empty, "One line fits the empty composer's height.")
         for _ in 0..<5 {
