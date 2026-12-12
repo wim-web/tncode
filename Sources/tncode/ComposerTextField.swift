@@ -480,6 +480,11 @@ struct ComposerTextField: NSViewRepresentable {
             return owner?.pullRequestActions
         }
 
+        override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+            owner?.invalidateIntrinsicContentSize()
+        }
+
         override func didChangeText() {
             super.didChangeText()
             refreshPullRequestLinks()
