@@ -28,6 +28,42 @@ final class TranscriptTableTextTests: XCTestCase {
         """)
     }
 
+    func testImageTableSizesToThePreviewsBeforeTheNextParagraph() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let square = ImageRenderer(content: Color.blue.frame(width: 1254, height: 1254))
+        let png = NSBitmapImageRep(cgImage: try XCTUnwrap(square.cgImage))
+        try XCTUnwrap(png.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("tile.png"))
+
+        let text = """
+        | A | B | C |
+        |---|---|---|
+        | ![Tile](tile.png) | ![Tile](tile.png) | ![Tile](tile.png) |
+
+        After
+        """
+        let host = host(ChatMarkdownView(text: text)
+            .environment(\.chatVisualizationDirectory, folder.path)
+            .fixedSize(horizontal: false, vertical: true), width: 728)
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            let runs = textRuns(in: host)
+            if !runs.contains(where: { $0.string == "Tile" }) {
+                let header = try XCTUnwrap(runs.first { $0.string == "A" })
+                let after = try XCTUnwrap(runs.first { $0.string == "After" })
+                let distance = after.convert(after.bounds, to: host).minY - header.convert(header.bounds, to: host).maxY
+                let previewHeight: CGFloat = 480
+                XCTAssertGreaterThan(distance, previewHeight)
+                XCTAssertLessThan(distance, previewHeight + 60)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("The table images never loaded.")
+    }
+
     func testATableWithAnImageKeepsAViewForEachCell() {
         _ = NSApplication.shared
         let text = "| 図 | 説明 |\n| --- | --- |\n| ![図](https://example.org/a.png) | 本文 |"
