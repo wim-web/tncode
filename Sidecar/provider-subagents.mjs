@@ -295,21 +295,24 @@ const codexTurnStatuses = { completed: "completed", failed: "failed", interrupte
  */
 export function createCodexSubagents(host, { activityLabel, now } = {}) {
   const registry = createSubagentRegistry(host, { now });
+  const parentTurns = new Map();
   // Turns of a child thread that started before its spawnAgent call completed.
   const pendingTurns = new Map();
   const turns = new Map();
   const messages = new Map();
   const answered = new Set();
 
-  function register(threadId, fields) {
+  function register(threadId, parentTurnId, fields) {
     if (typeof threadId !== "string" || !threadId) return;
+    parentTurns.set(threadId, parentTurnId);
     const known = registry.get(threadId);
     if (known) {
       registry.update(threadId, { model: fields.model, effort: fields.effort });
       return;
     }
     registry.update(threadId, { status: "running", ...fields });
-    if (pendingTurns.delete(threadId)) turnStarted(threadId);
+    const pending = pendingTurns.get(threadId);
+    if (pendingTurns.delete(threadId)) turnStarted(threadId, pending);
   }
 
   function updateStates(states) {
@@ -324,22 +327,23 @@ export function createCodexSubagents(host, { activityLabel, now } = {}) {
     }
   }
 
-  function turnStarted(threadId) {
-    const count = (turns.get(threadId) ?? 0) + 1;
-    turns.set(threadId, count);
-    registry.update(threadId, { status: "running", reopen: count > 1 });
+  function turnStarted(threadId, turn) {
+    const reopen = turns.has(threadId);
+    turns.set(threadId, turn?.id);
+    if (turn?.rootTurnId) parentTurns.set(threadId, turn.rootTurnId);
+    registry.update(threadId, { status: "running", reopen });
   }
 
-  function parentItem(method, item) {
+  function parentItem(method, item, parentTurnId) {
     if (item.type === "subAgentActivity") {
-      if (item.kind === "started") register(item.agentThreadId, { title: item.agentPath });
+      if (item.kind === "started") register(item.agentThreadId, parentTurnId, { title: item.agentPath });
       else if (item.kind === "interrupted" || item.kind === "completed") {
         if (registry.get(item.agentThreadId)) registry.update(item.agentThreadId, { status: item.kind });
       }
     } else if (item.type === "collabAgentToolCall" && method === "item/completed") {
       if (item.tool === "spawnAgent") {
         for (const threadId of Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : []) {
-          register(threadId, { prompt: item.prompt ?? undefined, model: item.model ?? undefined,
+          register(threadId, parentTurnId, { prompt: item.prompt ?? undefined, model: item.model ?? undefined,
             effort: item.reasoningEffort ?? undefined });
         }
       }
@@ -368,20 +372,23 @@ export function createCodexSubagents(host, { activityLabel, now } = {}) {
   }
 
   return {
+    get: registry.get,
     working: registry.working,
+    workingFor: (parentTurnId) => registry.working().filter(({ nativeId }) => parentTurns.get(nativeId) === parentTurnId)
+      .map(({ nativeId }) => ({ threadId: nativeId, turnId: turns.get(nativeId) })),
     settleWorking: registry.settleWorking,
     /** Reads one app-server notification; true when it belonged to a subagent's thread. */
     notification(method, params, parentThreadId) {
       if (!record(params) || typeof params.threadId !== "string") return false;
       const item = record(params.item);
       if (params.threadId === parentThreadId) {
-        if (item && (method === "item/started" || method === "item/completed")) parentItem(method, item);
+        if (item && (method === "item/started" || method === "item/completed")) parentItem(method, item, params.turnId);
         return false;
       }
       const threadId = params.threadId;
       if (method === "turn/started") {
-        if (registry.get(threadId)) turnStarted(threadId);
-        else pendingTurns.set(threadId, true);
+        if (registry.get(threadId)) turnStarted(threadId, params.turn);
+        else pendingTurns.set(threadId, params.turn);
         if (pendingTurns.size > 64) pendingTurns.delete(pendingTurns.keys().next().value);
         return true;
       }

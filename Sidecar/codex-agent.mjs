@@ -5,7 +5,7 @@ import { AgentError, agentEnvironment, expandHome, findAgent, launchArguments, p
 import { withChatInstructions } from "./chat-instructions.mjs";
 import { tokenCount } from "./context-usage.mjs";
 import { JsonRpcProcess } from "./json-rpc.mjs";
-import { createCodexSubagents } from "./provider-subagents.mjs";
+import { createCodexSubagents, isWorkingSubagent } from "./provider-subagents.mjs";
 import { mentionRange, skillMentionPattern } from "./skill-mentions.mjs";
 
 // Codex through `codex app-server`, as T3 Code's CodexAdapterV2 runs it: one app-server per tncode thread, the
@@ -13,6 +13,8 @@ import { mentionRange, skillMentionPattern } from "./skill-mentions.mjs";
 
 const clientInfo = { name: "tncode", title: "tncode", version: "1.0.0" };
 const label = "Codex CLI";
+const subagentInstructions = "When your answer depends on a subagent that is still working, use wait_agent and " +
+  "read its report before sending your final answer.";
 const initializeTimeout = 30_000;
 // Session setup and turn start answer promptly; silence this long means a wedged app-server.
 const requestTimeout = 120_000;
@@ -701,6 +703,10 @@ export async function open(options) {
     return messages;
   }
 
+  function progressSoFar(run) {
+    return [run.priorProgress, ...remainingMessages(run).map(([, value]) => value)].filter(Boolean).join("\n\n");
+  }
+
   function notifyText(run, ended = false) {
     const messages = remainingMessages(run);
     const hasAnswer = messages.some(([id]) => {
@@ -712,7 +718,7 @@ export async function open(options) {
       if (hasAnswer && run.items.get(id)?.phase === "commentary") progress.push(value);
       else answer.push(value);
     }
-    run.progress = progress.join("\n\n");
+    run.progress = [run.priorProgress, ...progress].filter(Boolean).join("\n\n");
     const reply = answer.join("\n\n");
     if (reply === run.text) return;
     run.text = reply;
@@ -755,6 +761,7 @@ export async function open(options) {
   }
 
   function endTurn(run, turn) {
+    if (run.ended || run.waitingFor) return;
     for (const item of list(turn?.items)) trackItem(run, item, true);
     if (turn?.status === "failed") {
       const error = text(turn.error?.additionalDetails) ?? text(turn.error?.message);
@@ -762,6 +769,17 @@ export async function open(options) {
     } else if (turn?.status === "interrupted" && !run.signal?.aborted) {
       finish(run, run.failure ?? "Codex stopped the turn.");
     } else {
+      if (turn?.status === "completed" && !run.signal?.aborted) {
+        const children = subagents.workingFor(run.turnId);
+        for (const child of children) run.pendingReports.add(child.threadId);
+        if (run.pendingReports.size) {
+          run.waitingFor = [...run.pendingReports];
+          if (children.length) {
+            endedTurns.add(run.turnId);
+            return;
+          }
+        }
+      }
       finish(run);
     }
   }
@@ -779,7 +797,11 @@ export async function open(options) {
       running()?.items.set(params.item.id, params.item);
     }
     // A subagent's own thread goes to its child thread, never into the parent's reply.
-    if (subagents.notification(method, params, threadId)) return;
+    const child = subagents.notification(method, params, threadId);
+    const waiting = running();
+    if (waiting?.interruptedChildren && method === "turn/started") interruptChildren(waiting);
+    if (waiting?.waitingFor?.every((id) => !isWorkingSubagent(subagents.get(id).status))) finish(waiting);
+    if (child) return;
     const run = runFor(params);
     if (!run) return;
     switch (method) {
@@ -790,6 +812,12 @@ export async function open(options) {
         return;
       case "item/started":
       case "item/completed":
+        if (params.item?.type === "subAgentActivity" && params.item.kind === "completed") {
+          if (subagents.get(params.item.agentThreadId)) run.pendingReports.add(params.item.agentThreadId);
+        } else if (method === "item/completed" && ["collabAgentToolCall", "commandExecution", "fileChange",
+          "mcpToolCall", "dynamicToolCall", "webSearch"].includes(params.item?.type)) {
+          run.pendingReports.clear();
+        }
         trackItem(run, params.item, method === "item/completed");
         // A finished compaction: Codex does not count what it left, so the context is unknown until the next usage.
         if (method === "item/completed" && params.item?.type === "contextCompaction") host.contextCompaction?.();
@@ -877,12 +905,25 @@ export async function open(options) {
     subagents.settleWorking(closed ? "cancelled" : "failed");
   }
 
+  function interruptChildren(run) {
+    for (const target of subagents.workingFor(run.turnId)) {
+      if (!target.turnId || run.interruptedChildren.has(target.turnId)) continue;
+      run.interruptedChildren.add(target.turnId);
+      void rpc.call("turn/interrupt", target, { timeoutMs: interruptGrace }).catch(() => {});
+    }
+  }
+
   async function interrupt(run) {
     if (!run.turnId || run.interrupting || run.ended) return;
     run.interrupting = true;
     // Wait briefly for Codex to confirm, so the next turn does not race the old one.
     const grace = setTimeout(() => finish(run), interruptGrace);
     void run.done.then(() => clearTimeout(grace));
+    if (run.waitingFor) {
+      run.interruptedChildren = new Set();
+      interruptChildren(run);
+      return;
+    }
     try {
       await rpc.call("turn/interrupt", { threadId, turnId: run.turnId }, { timeoutMs: interruptGrace });
     } catch {
@@ -935,7 +976,9 @@ export async function open(options) {
     // after theirs. When Codex could not read the user's config, the thread goes without it rather than drop theirs.
     threadParams = {
       cwd, model, config: threadConfig,
-      ...(userConfig && { developerInstructions: withChatInstructions(userConfig.developer_instructions) }),
+      ...(userConfig && {
+        developerInstructions: withChatInstructions(userConfig.developer_instructions) + "\n\n" + subagentInstructions,
+      }),
     };
     if (threadId) {
       try {
@@ -985,27 +1028,33 @@ export async function open(options) {
 
     async turn({ text: prompt, images = [], mentions, onText, onActivity, signal }) {
       if (closed) throw new AgentError("closed", "The Codex connection was closed.");
-      if (running()) throw new AgentError("busy", "Codex is still working on the previous message.");
-      const run = { signal, onText, onActivity, text: "", messages: new Map(), items: new Map(), activities: new Map() };
+      if (active) throw new AgentError("busy", "Codex is still working on the previous message.");
+      function begin(priorProgress = "") {
+        const run = { signal, onText, onActivity, text: "", priorProgress, pendingReports: new Set(),
+          messages: new Map(), items: new Map(), activities: new Map() };
+        run.done = new Promise((resolve) => { run.resolve = resolve; });
+        run.started = new Promise((resolve) => { run.bound = resolve; });
+        active = run;
+        return run;
+      }
+      let run = begin();
+      let previousCursor;
       const result = (error) => {
         notifyText(run, true);
+        const cursor = run.turnId ?? previousCursor;
         return {
           text: run.text, ...(run.progress && { progress: run.progress }),
           // Codex's id for the turn, where a fork cuts the thread.
-          ...(run.turnId && { cursor: run.turnId }), ...(error && { error }),
+          ...(cursor && { cursor }), ...(error && { error }),
         };
       };
-      run.done = new Promise((resolve) => { run.resolve = resolve; });
-      run.started = new Promise((resolve) => { run.bound = resolve; });
-      active = run;
       const abort = () => void interrupt(run);
       signal?.addEventListener("abort", abort, { once: true });
       try {
         if (!threadId) await (starting ??= startThread().finally(() => { starting = undefined; }));
         if (signal?.aborted) return { text: "" };
-        const response = await rpc.call("turn/start", {
+        const params = {
           threadId,
-          input: userInput(codexSkillMentionText(prompt, mentions), images),
           cwd,
           model,
           ...(codexEffort && { effort: codexEffort }),
@@ -1018,15 +1067,27 @@ export async function open(options) {
           }),
           summary,
           ...policy,
-        }, { timeoutMs: requestTimeout });
-        const turn = response?.turn;
-        if (typeof turn?.id === "string" && !run.turnId && !run.ended) bind(run, turn.id);
-        if (["completed", "failed", "interrupted"].includes(turn?.status)) endTurn(run, turn);
-        await run.done;
-        return result(run.error);
+        };
+        let input = { input: userInput(codexSkillMentionText(prompt, mentions), images) };
+        for (;;) {
+          const response = await rpc.call("turn/start", { ...params, ...input }, { timeoutMs: requestTimeout });
+          const turn = response?.turn;
+          if (typeof turn?.id === "string" && !run.turnId && !run.ended) bind(run, turn.id);
+          if (["completed", "failed", "interrupted"].includes(turn?.status)) endTurn(run, turn);
+          await run.done;
+          if (!run.waitingFor || run.error || closed || signal?.aborted) return result(run.error);
+          const reports = run.waitingFor.map((id) => {
+            const { nativeId, title, status, result } = subagents.get(id);
+            return { nativeId, title, status, result };
+          });
+          input = { input: [], toolOutput: { name: "subagent_results", namespace: null,
+            output: JSON.stringify(reports), retain: true } };
+          previousCursor = run.turnId;
+          run = begin(progressSoFar(run));
+        }
       } catch (error) {
         if (signal?.aborted) return result();
-        if (run.text) return result(error.message);
+        if (run.text || previousCursor) return result(error.message);
         throw error;
       } finally {
         finish(run);
@@ -1040,7 +1101,7 @@ export async function open(options) {
       const run = running();
       if (!run) return false;
       await run.started;
-      if (!run.turnId || run.ended) return false;
+      if (!run.turnId || run.ended || run.waitingFor) return false;
       try {
         const input = userInput(codexSkillMentionText(prompt, mentions), images);
         let accepted = !onAccepted;
@@ -1048,10 +1109,10 @@ export async function open(options) {
           timeoutMs: 30_000,
           onResult: () => {
             if (!onAccepted || run.ended) return;
-            const precedingText = remainingMessages(run).map(([, value]) => value).join("\n\n");
-            accepted = onAccepted(precedingText);
+            accepted = onAccepted(progressSoFar(run));
             if (!accepted) return;
             run.beforeSteer = new Map(run.messages);
+            run.priorProgress = "";
             run.progress = "";
             run.text = "";
           },
