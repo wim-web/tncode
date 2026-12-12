@@ -219,7 +219,8 @@ test("Codex's background terminals reach the app after the turn, and Stop on bac
   assert.ok(server.startedAt > 0);
   assert.deepEqual({ ...server, startedAt: 0 },
     { id: "proc-1", kind: "command", label: "npm run dev", startedAt: 0, command: "npm run dev" });
-  assert.deepEqual(f.requests("thread/backgroundTerminals/list").at(-1).params, { threadId: "thread-new", limit: 50 });
+  assert.deepEqual(f.requests("thread/backgroundTerminals/list").map((request) => request.params),
+    [{ threadId: "thread-new", limit: 50 }]);
 
   assert.equal(await agent.stopBackgroundWork(), true);
   assert.deepEqual(f.requests("thread/backgroundTerminals/clean").map((request) => request.params), [{ threadId: "thread-new" }]);
@@ -279,18 +280,27 @@ test("a Codex without the background terminals API shows none and is not asked a
   assert.equal(await agent.stopBackgroundWork(), false);
 });
 
-test("Codex's background terminals are read again while any runs, and each keeps when it was first seen", async () => {
+test("Codex polls an empty list during a turn, and keeps tracking its terminals until they exit", async () => {
   const timers = [];
   const reports = [];
-  let listed = [{ processId: "a", command: "npm run dev" }];
+  let active = true;
+  let listed = [];
   let clock = 1_000;
   const terminals = codexBackgroundTerminals({
     read: async () => listed, report: (tasks) => reports.push(tasks), clock: () => clock,
-    schedule: (run) => timers.push(run), cancel: () => {},
+    isTurnActive: () => active, schedule: (run) => timers.push(run), cancel: () => {},
   });
-  await terminals.refresh();
+  terminals.schedulePoll();
+  timers.shift()();
+  await new Promise(setImmediate);
+  assert.deepEqual(reports, []);
+  assert.equal(timers.length, 1, "an empty list can gain a terminal later in the same turn");
+  listed = [{ processId: "a", command: "npm run dev" }];
+  timers.shift()();
+  await new Promise(setImmediate);
   assert.deepEqual(reports, [[{ id: "a", kind: "command", label: "npm run dev", startedAt: 1_000, command: "npm run dev" }]]);
   assert.equal(timers.length, 1);
+  active = false;
   clock = 2_000;
   listed = [{ processId: "a", command: "npm run dev" }, { processId: "b", command: "" }, { processId: "" }];
   timers.shift()();
@@ -304,6 +314,25 @@ test("Codex's background terminals are read again while any runs, and each keeps
   await new Promise(setImmediate);
   assert.deepEqual(reports.at(-1), []);
   assert.equal(timers.length, 0, "with none running, nothing is read until the next turn");
+});
+
+test("a refresh after Stop observes the clean even if a poll started earlier", async (t) => {
+  const server = [{ processId: "a", command: "npm run dev" }];
+  let listed = server;
+  let tasks;
+  const terminals = codexBackgroundTerminals({ read: () => listed, report: (value) => { tasks = value; } });
+  t.after(() => terminals.stop());
+  await terminals.refresh();
+  assert.deepEqual(tasks.map((task) => task.id), ["a"]);
+
+  const pending = Promise.withResolvers();
+  listed = pending.promise;
+  const poll = terminals.refresh();
+  listed = [];
+  const cleaned = terminals.refresh();
+  pending.resolve(server);
+  await Promise.all([poll, cleaned]);
+  assert.deepEqual(tasks, []);
 });
 
 test("permission modes map to Codex's approval policy, reviewer and sandbox", () => {
