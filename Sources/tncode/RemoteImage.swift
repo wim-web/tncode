@@ -1,5 +1,4 @@
 import CoreGraphics
-import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -70,19 +69,8 @@ enum RemoteImageSource: Equatable, Sendable {
 
 actor RemoteImageLoader {
     func writeReservedFile(_ source: RemoteImageSource, for request: RemoteImageRequest, in folder: URL) -> Bool {
-        let path = folder.appendingPathComponent(request.stagedName).path
-        let descriptor = Darwin.open(path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { return false }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        defer { try? file.close() }
-        var metadata = stat()
-        guard fstat(descriptor, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG, metadata.st_size == 0,
-              let data = try? png(source, maximumEdge: request.size.maximumEdge) else { return false }
-        do {
-            try file.write(contentsOf: data)
-            return true
-        } catch {
-            return false
+        RemoteStagedFile.write(in: folder, name: request.stagedName) {
+            try png(source, maximumEdge: request.size.maximumEdge)
         }
     }
 

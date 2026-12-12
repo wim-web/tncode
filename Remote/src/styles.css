@@ -762,7 +762,8 @@ button.ghost.attach { width: 38px; height: 38px; color: var(--muted); }
 .prose { color: var(--prose); line-height: 22.75px; }
 .prose > :first-child { margin-top: 0; }
 .prose > :last-child { margin-bottom: 0; }
-.prose p, .prose ul, .prose ol, .prose blockquote, .prose .table, .prose .code-block { margin: 0 0 10.4px; }
+.prose p, .prose ul, .prose ol, .prose blockquote, .prose .table, .prose .code-block, .prose .thread-preview { margin: 0 0 10.4px; }
+.thread-preview { display: block; width: 100%; max-height: 70dvh; border: 0; }
 .prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { margin: 20px 0 8px; font-size: 14px; font-weight: 600; line-height: 1.35; color: var(--foreground); }
 .prose h1 { font-size: 20px; }
 .prose h2 { font-size: 18px; }
