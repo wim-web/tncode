@@ -254,6 +254,49 @@ final class TranscriptProseTextTests: XCTestCase {
         XCTAssertEqual(boxes[4].rect.minX, 0, accuracy: 0.01)
     }
 
+    /// Inline code is set in the code family from Settings, and the characters that family lacks in the font the
+    /// text storage finds for them. A Markdown intent left in the storage would put Menlo over both, and Menlo has
+    /// no Japanese: the characters would take no room and draw nothing.
+    func testJapaneseInInlineCodeIsDrawnInTheCodeFamily() throws {
+        _ = NSApplication.shared
+        var typography = T3Typography()
+        typography.code = "Courier"
+        let reply = """
+        - `NinjaLock 施錠失敗監視`
+        - **太字の `コード code`** と *斜体の `値`*
+        """
+        let host = self.host(ChatMarkdownView(text: reply).t3Typography(typography), width: 480)
+        let view = try XCTUnwrap(textRuns(in: host).first)
+        let storage = try XCTUnwrap(view.textStorage)
+        let layout = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        let whole = NSRange(location: 0, length: storage.length)
+        layout.ensureLayout(for: container)
+        storage.enumerateAttribute(.inlinePresentationIntent, in: whole) { value, _, _ in XCTAssertNil(value) }
+
+        let string = storage.string as NSString
+        func x(_ index: Int) -> CGFloat { layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: index)).x }
+        for index in 0..<string.length {
+            let character = string.substring(with: NSRange(location: index, length: 1))
+            guard character != "\t", character != "\n" else { continue }
+            XCTAssertNotEqual(layout.cgGlyph(at: layout.glyphIndexForCharacter(at: index)), 0, character)
+        }
+        let code = string.range(of: "NinjaLock 施錠失敗監視")
+        let font = try XCTUnwrap(storage.attribute(.font, at: code.location, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(font.familyName, "Courier")
+        XCTAssertEqual(font.pointSize, typography.monospacedNSFont(size: 12).pointSize)
+        // Each Japanese character takes room of its own, and the box runs to the end of the last one.
+        let first = string.range(of: "施").location
+        for index in first..<NSMaxRange(code) - 1 { XCTAssertGreaterThan(x(index + 1), x(index) + 5) }
+        let box = try XCTUnwrap(TranscriptInlineCode.boxes(in: layout, container: container, characters: code).first)
+        XCTAssertGreaterThan(box.rect.maxX, x(NSMaxRange(code) - 1) + 5)
+
+        let bold = string.range(of: "code")
+        let boldFont = try XCTUnwrap(storage.attribute(.font, at: bold.location, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(boldFont.familyName, "Courier")
+        XCTAssertTrue(NSFontManager.shared.traits(of: boldFont).contains(.boldFontMask))
+    }
+
     func testAStreamedReplyRewritesOnlyWhatChanged() throws {
         _ = NSApplication.shared
         let first = "## 見出し\n\n最初の段落です。\n\n- 項目\n\n伸びていく段落"

@@ -89,7 +89,7 @@ struct SelectableTranscriptText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: View, context: Context) {
-        // TextKit resolves fonts and Markdown intents in its storage after assignment.
+        // TextKit resolves fonts in its storage after assignment.
         let input = RenderInput(characters: String(text.characters[...]) as NSString, runs: text.runs, color: color,
                                 size: size, weight: weight, spacing: spacing, code: code, monospaced: monospaced,
                                 linkifiesPullRequests: row != nil && !code, directory: directory, typography: typography,
@@ -152,6 +152,10 @@ struct SelectableTranscriptText: NSViewRepresentable {
             content.addAttribute(.font, value: font, range: range)
         }
         TranscriptInlineCode.mark(codeRanges, in: content, palette: palette)
+        // The fonts above stand for the intents. A text storage resolves an intent left in it into a font of its
+        // own, Menlo for code, and sets it over the fallback font it has just found for the characters the font
+        // lacks: Japanese in inline code would then have no glyphs and no width.
+        content.removeAttribute(.inlinePresentationIntent, range: full)
         return content
     }
 
