@@ -339,8 +339,15 @@ test("Pi discovers a widget tool and shows its result above the reply in Supervi
   const { messages } = await worker.receive("finished");
 
   const [initial, loaded, completed] = requests.get("widget");
-  assert.match(declaredTools(initial).get("tool_search").description, /mcp__tncode_visualize__: read_me, show_widget/);
-  assert.match(declaredTools(initial).get("tool_search").description, /interactive widgets inline/);
+  const systemPrompt = initial.messages.find(({ role }) => role === "system").content;
+  assert.match(systemPrompt, /screenshots.*!\[alt\]\(path\)/i);
+  assert.match(systemPrompt, /workspace.*relative paths/);
+  assert.doesNotMatch(systemPrompt, /show_widget/);
+  const searchDescription = declaredTools(initial).get("tool_search").description;
+  assert.match(searchDescription, /mcp__tncode_visualize__: read_me, show_widget/);
+  assert.match(searchDescription, /interactive widgets inline/);
+  assert.match(searchDescription, /show_widget.*HTML previews.*before-and-after/);
+  assert.match(searchDescription, /Avoid local HTML file links/);
   for (const { name } of followUpCalls.widget) {
     assert(!declaredTools(initial).has(name));
     assert(declaredTools(loaded).has(name));

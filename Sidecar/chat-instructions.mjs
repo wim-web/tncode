@@ -5,7 +5,9 @@ export const chatInstructions = "When you give the user a shell command they mig
   "code block tagged `sh`. tncode adds a Run button to single-line shell-tagged blocks. Several commands meant to " +
   "run one after another each get their own block, so each can be copied on its own; a single command that spans " +
   "lines (heredoc, `\\` continuation, pipeline) stays one block. No leading `$` prompt and no interleaved output " +
-  "inside the fence.";
+  "inside the fence.\n\n" +
+  "Show screenshots and other images inline with Markdown `![alt](path)`. Save local previews inside the thread's " +
+  "workspace and use relative paths. Avoid plain file links and paths outside the workspace.";
 
 /** The user's own addition to the system prompt, such as Claude's --append-system-prompt, followed by tncode's. */
 export function withChatInstructions(own) {
