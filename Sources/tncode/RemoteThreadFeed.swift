@@ -179,6 +179,11 @@ struct RemoteMessage: Encodable, Equatable {
         let id: UUID
     }
 
+    struct Visualization: Encodable, Equatable {
+        let line: Int
+        let title: String
+    }
+
     let id: String
     let role: String
     let text: String
@@ -186,11 +191,14 @@ struct RemoteMessage: Encodable, Equatable {
     let incomplete: String?
     let attachments: [String]?
     let imageAttachments: [ImageAttachment]?
+    let widget: Bool?
+    let visualizations: [Visualization]?
 
     /// Nil for what the transcript shows as something other than a message: a compaction the app ran on its own.
     init?(_ message: ChatMessage) {
         let names = message.attachments?.map(\.name) ?? []
-        guard message.idleCompaction == nil, !message.text.isEmpty || !names.isEmpty else { return nil }
+        let showsWidget = message.role == .assistant && message.widget != nil
+        guard message.idleCompaction == nil, !message.text.isEmpty || !names.isEmpty || showsWidget else { return nil }
         id = message.id
         role = message.role.rawValue
         text = message.text
@@ -201,6 +209,9 @@ struct RemoteMessage: Encodable, Equatable {
             $0.element.hasImage == true ? ImageAttachment(index: $0.offset, id: $0.element.id) : nil
         } : []
         imageAttachments = images.isEmpty ? nil : images
+        widget = showsWidget ? true : nil
+        let references = message.role == .assistant && !showsWidget ? ChatVisualization.references(in: message.text) : []
+        visualizations = references.isEmpty ? nil : references.map { .init(line: $0.line, title: $0.reference.label) }
     }
 }
 
@@ -405,6 +416,7 @@ final class RemoteThreadFeed {
         let session: ThreadPanelSession?
         var changes: AnyCancellable?
         var sent: RemoteThreadUpdate?
+        var transcript: [ChatMessage] = []
         var sentMessages: [RemoteMessage] = []
         var sentPartial = ""
     }
@@ -514,6 +526,25 @@ final class RemoteThreadFeed {
         }
     }
 
+    func previewSource(for request: RemotePreviewRequest) -> RemotePreviewSource? {
+        let threadID = request.threadID
+        guard let model, let watch = watched[threadID], let (project, thread) = model.panelThread(threadID),
+              !thread.archived, let sent = watch.sentMessages.first(where: { $0.id == request.messageID }),
+              let message = watch.session?.messages.first(where: { $0.id == request.messageID }),
+              message.role == .assistant, message.idleCompaction == nil else { return nil }
+        switch request.selection {
+        case .widget:
+            guard sent.widget == true, let widget = message.widget,
+                  let history = model.historyDirectory(project: project.id, thread: threadID) else { return nil }
+            return .widget(history: history, widget: widget)
+        case .visualization(let line):
+            guard message.widget == nil, sent.visualizations?.contains(where: { $0.line == line }) == true,
+                  sent.text == message.text,
+                  let location = WorkspaceFilesLocation(thread: thread, project: project) else { return nil }
+            return .visualization(directory: location.directory, markdown: message.text, line: line)
+        }
+    }
+
     func unwatch(_ threadID: UUID) {
         watched[threadID] = nil
         pending.remove(threadID)
@@ -617,7 +648,9 @@ final class RemoteThreadFeed {
         var messages: [RemoteMessage] = []
         var partial = ""
         if let session = watch.session, let (project, thread) = model.panelThread(threadID) {
-            messages = session.messages.compactMap(RemoteMessage.init)
+            let transcript = session.messages
+            messages = watch.transcript == transcript ? watch.sentMessages : transcript.compactMap(RemoteMessage.init)
+            watch.transcript = transcript
             partial = session.stream.partial
             update.title = thread.displayTitle
             update.project = project.displayTitle
@@ -646,6 +679,7 @@ final class RemoteThreadFeed {
             update.permission = model.remotePermission(for: thread, in: project)
             update.readOnly = thread.providerSubagent == nil ? nil : String(localized: "Runs on its own")
         } else {
+            watch.transcript = []
             update.missing = true
         }
         // Only what the server does not hold yet: the messages after the common start, and the reply's new end.

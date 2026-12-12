@@ -1,13 +1,16 @@
 import { createContext, memo, useContext, useState, type ComponentProps, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { VisualizationReference } from "../shared/protocol";
 import { Icon } from "./icons";
 import { useText } from "./text";
 import { ExternalImage, ImageFallback, ThreadImage, type ImageMessage } from "./ThreadImage";
+import { ThreadPreview } from "./ThreadPreview";
 
 const plugins = [remarkGfm];
 const MessageContext = createContext<ImageMessage | undefined>(undefined);
 const LinkedImagePath = createContext<string | undefined>(undefined);
+const PreviewPositions = createContext<Map<number, VisualizationReference> | undefined>(undefined);
 const fileScheme = /^file:/i;
 const imageExtension = /\.(avif|bmp|gif|ico|heic|heif|jpeg|jpg|png|tif|tiff|webp|svg)$/i;
 const urlTransform: UrlTransform = (url, key, node) => {
@@ -21,11 +24,19 @@ const components: Components = {
   code: Code,
   a: MarkdownLink,
   img: MarkdownImage,
+  p: MarkdownParagraph,
   table: ({ children }) => <div className="table"><table>{children}</table></div>,
   th: ({ children, style }) => <th className={alignment(style)}>{children}</th>,
   td: ({ children, style }) => <td className={alignment(style)}>{children}</td>,
   input: ({ checked }) => <span className="task" data-checked={checked ? "true" : undefined} aria-hidden="true" />,
 };
+
+function MarkdownParagraph({ children, node }: ComponentProps<"p"> & ExtraProps) {
+  const message = useContext(MessageContext);
+  const preview = useContext(PreviewPositions)?.get(node?.position?.start.line ?? 0);
+  return message && preview ? <ThreadPreview {...message} source={{ kind: "visualization", line: preview.line }} title={preview.title} />
+    : <p>{children}</p>;
+}
 
 function MarkdownLink({ href, children, node }: ComponentProps<"a"> & ExtraProps) {
   const t = useText();
@@ -134,10 +145,30 @@ function CodeBlock({ language, text }: { language: string; text: string }) {
   );
 }
 
-export const Markdown = memo(function Markdown({ text, imageMessage }: { text: string; imageMessage?: ImageMessage }) {
+export const Markdown = memo(function Markdown({ text, imageMessage, visualizations }: {
+  text: string; imageMessage?: ImageMessage; visualizations?: VisualizationReference[];
+}) {
+  const positions = new Map<number, VisualizationReference>();
+  if (imageMessage && visualizations?.length) {
+    const references = new Map(visualizations.map((reference) => [reference.line, reference]));
+    const lines: string[] = [];
+    for (const [index, line] of text.split(/\r\n|\r|\n/).entries()) {
+      const reference = references.get(index);
+      if (reference) {
+        // Keep one Markdown parse so links can still use definitions on either side of a preview.
+        positions.set(lines.length + 2, reference);
+        lines.push("", ".", "");
+      } else {
+        lines.push(line);
+      }
+    }
+    text = lines.join("\n");
+  }
   return (
     <MessageContext.Provider value={imageMessage}>
-      <div className="prose"><ReactMarkdown remarkPlugins={plugins} components={components} urlTransform={urlTransform}>{text}</ReactMarkdown></div>
+      <PreviewPositions.Provider value={positions}>
+        <div className="prose"><ReactMarkdown remarkPlugins={plugins} components={components} urlTransform={urlTransform}>{text}</ReactMarkdown></div>
+      </PreviewPositions.Provider>
     </MessageContext.Provider>
   );
 });

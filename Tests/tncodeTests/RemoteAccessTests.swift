@@ -1138,6 +1138,106 @@ final class RemoteAccessTests: XCTestCase {
         XCTAssertEqual(bytes, Data())
     }
 
+    func testADeviceReceivesHTMLPreviewsFromTheWatchedThread() async throws {
+        let fixture = try ThreadPanelTests.Fixture(status: .completed)
+        defer { fixture.close() }
+        let model = fixture.open()
+        let harness = Harness(root: root, model: model)
+        try await harness.turnOn()
+        defer { harness.access.setEnabled(false) }
+
+        let checkout = URL(fileURLWithPath: try XCTUnwrap(model.panelThread(fixture.childID)?.project.path))
+        let history = try XCTUnwrap(model.historyDirectory(project: fixture.projectID, thread: fixture.childID))
+        let widget = ChatWidget(id: UUID(), title: "Status")
+        let folder = history.appendingPathComponent(ChatWidget.folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let widgetHTML = "<button>状態</button>\n<script>document.title = 'Status'</script>"
+        try Data(widgetHTML.utf8).write(to: folder.appendingPathComponent("\(widget.id.uuidString).html"))
+        let legacyHTML = "<section>作業</section>"
+        try Data(legacyHTML.utf8).write(to: checkout.appendingPathComponent("report.html"))
+        let outside = fixture.root.appendingPathComponent("outside.html")
+        try Data(legacyHTML.utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("alias.html"), withDestinationURL: outside)
+
+        func directive(_ path: String, _ title: String) -> String {
+            #"visualize{"path":"\#(path)","title":"\#(title)"}"#
+        }
+        let markdown = ["Results", "", directive("report.html", "Flow"), "", "```md", directive("report.html", "Example"), "```", "",
+                        directive("../outside.html", "Outside"), "", directive("alias.html", "Alias")].joined(separator: "\r\n")
+        TranscriptSnapshot.save([
+            .init(id: "user", role: .user, text: directive("report.html", "User example")),
+            .init(id: "widget", role: .assistant, text: widget.title, widget: widget),
+            .init(id: "answer", role: .assistant, text: markdown),
+            .init(id: "missing", role: .assistant, text: "Missing", widget: .init(id: UUID(), title: "Missing")),
+        ], threadID: fixture.childID, in: history)
+
+        let server = harness.server
+        let device = UUID().uuidString
+        server.emit(.paired(.init(id: device, tokenHash: "hash", login: "me@example.com", name: "Phone")))
+        let uploads = URL(fileURLWithPath: try XCTUnwrap(server.configures.last?.uploads))
+        func request(_ kind: String, messageID: String, line: Int? = nil, deviceID: String? = nil,
+                     reserve: Bool = true) async throws -> (RemoteResult, Data?) {
+            let id = UUID().uuidString.lowercased()
+            let file = uploads.appendingPathComponent("preview-\(id).html")
+            if reserve { try Data().write(to: file) }
+            var fields: [String: Any] = ["id": id, "type": "preview", "device": deviceID ?? device,
+                                         "threadID": fixture.childID.uuidString, "messageID": messageID, "kind": kind]
+            fields["line"] = line
+            let data = try JSONSerialization.data(withJSONObject: fields)
+            server.emit(try JSONDecoder().decode(RemoteServerEvent.self, from: data))
+            var reply: RemoteResult?
+            try await until {
+                reply = server.commands.compactMap { $0 as? RemoteResult }.last { $0.id == id }
+                return reply != nil
+            }
+            return (try XCTUnwrap(reply), try? Data(contentsOf: file))
+        }
+
+        var (result, bytes) = try await request("widget", messageID: "widget")
+        XCTAssertEqual(result.error, "preview")
+        XCTAssertEqual(bytes, Data())
+
+        server.emit(.watch(fixture.childID))
+        let transcript = try XCTUnwrap(server.commands.compactMap { $0 as? RemoteThreadUpdate }.last)
+        XCTAssertNil(transcript.messages.first?.visualizations)
+        XCTAssertEqual(transcript.messages[1].widget, true)
+        XCTAssertEqual(transcript.messages[1].text, widget.title)
+        XCTAssertEqual(transcript.messages[2].visualizations, [
+            .init(line: 2, title: "Flow"), .init(line: 8, title: "Outside"), .init(line: 10, title: "Alias"),
+        ])
+        XCTAssertNil(transcript.messages[2].widget)
+
+        (result, bytes) = try await request("widget", messageID: "widget")
+        XCTAssertNil(result.error)
+        XCTAssertEqual(bytes, Data(widgetHTML.utf8))
+        (result, bytes) = try await request("visualization", messageID: "answer", line: 2)
+        XCTAssertNil(result.error)
+        XCTAssertEqual(bytes, Data(legacyHTML.utf8))
+
+        for line in [0, 5, 8, 10, 99] {
+            (result, bytes) = try await request("visualization", messageID: "answer", line: line)
+            XCTAssertEqual(result.error, "preview", "Line \(line)")
+            XCTAssertEqual(bytes, Data())
+        }
+        (result, bytes) = try await request("visualization", messageID: "user", line: 0)
+        XCTAssertEqual(result.error, "preview")
+        XCTAssertEqual(bytes, Data())
+        (result, bytes) = try await request("widget", messageID: "missing")
+        XCTAssertEqual(result.error, "preview")
+        XCTAssertEqual(bytes, Data())
+        (result, bytes) = try await request("widget", messageID: "widget", deviceID: "unpaired")
+        XCTAssertEqual(result.error, "preview")
+        XCTAssertEqual(bytes, Data())
+        (result, bytes) = try await request("widget", messageID: "widget", reserve: false)
+        XCTAssertEqual(result.error, "preview")
+        XCTAssertNil(bytes)
+
+        try model.archiveConversation(fixture.childID, in: fixture.projectID, archived: true)
+        (result, bytes) = try await request("widget", messageID: "widget")
+        XCTAssertEqual(result.error, "preview")
+        XCTAssertEqual(bytes, Data())
+    }
+
     func testADeviceStartsAThreadWithItsFirstMessageWhileTheMacKeepsItsOwn() async throws {
         let fixture = try ThreadPanelTests.Fixture(status: .completed)
         defer { fixture.close() }

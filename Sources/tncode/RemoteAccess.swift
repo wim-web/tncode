@@ -149,6 +149,7 @@ enum RemoteServerEvent: Decodable, Equatable {
     case watch(UUID)
     case unwatch(UUID)
     case image(RemoteImageRequest)
+    case preview(RemotePreviewRequest)
     /// A paired device asks for something in a thread; `id` names the request in the app's answer.
     case send(id: String, threadID: UUID, text: String, attachments: [RemoteUpload])
     case stop(id: String, threadID: UUID)
@@ -195,6 +196,7 @@ enum RemoteServerEvent: Decodable, Equatable {
         case "watch": self = .watch(try fields.decode(UUID.self, forKey: .threadID))
         case "unwatch": self = .unwatch(try fields.decode(UUID.self, forKey: .threadID))
         case "image": self = .image(try RemoteImageRequest(from: decoder))
+        case "preview": self = .preview(try RemotePreviewRequest(from: decoder))
         case "send":
             self = .send(id: try fields.decode(String.self, forKey: .id), threadID: try fields.decode(UUID.self, forKey: .threadID),
                          text: try fields.decode(String.self, forKey: .text),
@@ -389,6 +391,7 @@ final class RemoteAccess: ObservableObject {
     private var listeningSince: Date?
     private var restarts = 0
     private let imageLoader = RemoteImageLoader()
+    private let previewLoader = RemotePreviewLoader()
     private var uploads: URL?
 
     init(root: URL, model: WorkspaceModel?, appName: String = AboutInfo().name,
@@ -591,7 +594,15 @@ final class RemoteAccess: ObservableObject {
         case .unwatch(let threadID):
             feed?.unwatch(threadID)
         case .image(let request):
-            sendImage(request)
+            sendFile(request.id, device: request.device, error: "image", source: { $0.imageSource(for: request) }) {
+                [imageLoader] source, folder in
+                await imageLoader.writeReservedFile(source, for: request, in: folder)
+            }
+        case .preview(let request):
+            sendFile(request.id, device: request.device, error: "preview", source: { $0.previewSource(for: request) }) {
+                [previewLoader] source, folder in
+                await previewLoader.writeReservedFile(source, for: request, in: folder)
+            }
         case .send(let id, let threadID, let text, let files):
             guard !files.isEmpty else {
                 answer(id) { $0.sendRemoteMessage(text, to: threadID) }
@@ -647,21 +658,25 @@ final class RemoteAccess: ObservableObject {
         }
     }
 
-    private func sendImage(_ request: RemoteImageRequest) {
+    private func sendFile<Source: Equatable & Sendable>(
+        _ requestID: UUID, device: String, error: String,
+        source: @escaping (RemoteThreadFeed) -> Source?,
+        write: @escaping (Source, URL) async -> Bool
+    ) {
         guard let server else { return }
-        let id = request.id.uuidString.lowercased()
-        let unavailable = RemoteResult(id: id, error: "image")
-        guard let uploads, let source = feed?.imageSource(for: request),
-              settings.devices.contains(where: { $0.id == request.device }) else {
+        let id = requestID.uuidString.lowercased()
+        let unavailable = RemoteResult(id: id, error: error)
+        guard let uploads, settings.devices.contains(where: { $0.id == device }),
+              let file = feed.flatMap(source) else {
             try? server.send(unavailable)
             return
         }
 
-        Task { [weak self, weak server, imageLoader] in
-            let saved = await imageLoader.writeReservedFile(source, for: request, in: uploads)
+        Task { [weak self, weak server] in
+            let saved = await write(file, uploads)
             guard let self, let server, self.server === server else { return }
-            let allowed = saved && self.settings.devices.contains(where: { $0.id == request.device })
-                && self.feed?.imageSource(for: request) == source
+            let allowed = saved && self.settings.devices.contains(where: { $0.id == device })
+                && self.feed.flatMap(source) == file
             try? server.send(allowed ? RemoteResult(id: id, error: nil) : unavailable)
         }
     }

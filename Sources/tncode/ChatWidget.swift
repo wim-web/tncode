@@ -4,22 +4,12 @@ import SwiftUI
 extension ChatWidget {
     /// The folder of a thread's history that keeps its widgets (visualize-tools.mjs's widgetFolder).
     static let folder = "visualizations"
-    /// show_widget takes 400,000 characters, which UTF-8 keeps within this.
-    static let maxBytes = 1_600_000
+    static let maxBytes = 8 * 1024 * 1024
 
     /// The widget's HTML, from the thread's history folder `history`.
     func html(in history: URL) throws -> String {
-        let file = history.appendingPathComponent(Self.folder, isDirectory: true)
-            .appendingPathComponent("\(id.uuidString).html", isDirectory: false)
-        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true,
-              let size = values.fileSize, size <= Self.maxBytes else {
-            throw CocoaError(.fileReadUnknown)
-        }
-        guard let html = String(data: try Data(contentsOf: file), encoding: .utf8) else {
-            throw CocoaError(.fileReadInapplicableStringEncoding)
-        }
-        return html
+        try WorkspaceFiles(directory: history.path)
+            .previewHTML("\(Self.folder)/\(id.uuidString).html", limit: Self.maxBytes)
     }
 }
 

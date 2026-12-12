@@ -40,12 +40,7 @@ struct ChatVisualization: Decodable, Equatable, Sendable {
         } else {
             relative = path
         }
-        let files = WorkspaceFiles(directory: directory)
-        var budget = WorkspaceFiles.textLimit
-        switch try files.searchText(relative, checkout: files.directoryIdentity(), budget: &budget) {
-        case .text(let html): return html
-        case .skipped, .tooLarge: throw WorkspaceFileError.unsupportedPath
-        }
+        return try WorkspaceFiles(directory: directory).previewHTML(relative)
     }
 }
 

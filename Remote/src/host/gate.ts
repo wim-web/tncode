@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, sep } from "node:path";
-import { threadIDPattern, type ImageRequest } from "../shared/protocol";
+import { threadIDPattern, type ImageRequest, type PreviewRequest } from "../shared/protocol";
 import type { Hub } from "./hub";
 import { icon } from "./icon";
+import { previewDocument, previewPolicy } from "./preview";
 import { runInScope } from "./scope";
 import { maxUploadBytes } from "./uploads";
 
@@ -126,11 +127,31 @@ export function createGate({ hub, app, clientDir }: GateOptions) {
       if (!device) return json(401, { error: "unpaired" });
       const wanted = imageRequest(url);
       if (!wanted) return json(400, { error: "image" });
-      const image = await hub.requestImage(device, wanted);
+      const image = await hub.requestFile(device, wanted);
       if (!image.ok) return json(image.status, { error: "image" });
       return secure(new Response(image.body, {
         headers: { "content-type": "image/png", "content-length": String(image.length), "cache-control": "no-store" },
       }));
+    }
+
+    if (path === "/api/preview") {
+      if (request.method !== "GET") return json(405, { error: "method" });
+      if (!device) return json(401, { error: "unpaired" });
+      if (headers.get("sec-fetch-site") !== "same-origin" || headers.get("sec-fetch-dest") !== "iframe")
+        return json(403, { error: "frame" });
+      const wanted = previewRequest(url);
+      if (!wanted) return json(400, { error: "preview" });
+      const preview = await hub.requestFile(device, wanted);
+      if (!preview.ok && preview.status === 401) return json(401, { error: "unpaired" });
+      return secure(new Response(previewDocument(preview.ok ? preview.body : null, japanese), {
+        status: preview.ok ? 200 : preview.status,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cross-origin-resource-policy": "same-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=(), display-capture=(), fullscreen=()",
+          "x-dns-prefetch-control": "off",
+        },
+      }), undefined, true);
     }
 
     if (path === uploadPath) {
@@ -163,14 +184,29 @@ function imageRequest(url: URL): ImageRequest | null {
   const size = query.get("size");
   const path = query.get("path");
   const attachmentID = query.get("attachmentID");
-  if (!threadID || !threadIDPattern.test(threadID) || !validImageParameter(messageID, 1024)
+  if (!threadID || !threadIDPattern.test(threadID) || !validFileParameter(messageID, 1024)
       || (size !== "thumb" && size !== "full") || (path === null) === (attachmentID === null)) return null;
   const common = { type: "image", threadID, messageID, size } as const;
-  if (path !== null) return validImageParameter(path, 4096) ? { ...common, path } : null;
+  if (path !== null) return validFileParameter(path, 4096) ? { ...common, path } : null;
   return attachmentID && threadIDPattern.test(attachmentID) ? { ...common, attachmentID } : null;
 }
 
-function validImageParameter(value: string | null, limit: number): value is string {
+function previewRequest(url: URL): PreviewRequest | null {
+  const query = url.searchParams;
+  const threadID = query.get("threadID");
+  const messageID = query.get("messageID");
+  const kind = query.get("kind");
+  if (decodeURIComponentSafe(url.search) === null || !threadID || !threadIDPattern.test(threadID)
+      || !validFileParameter(messageID, 1024)) return null;
+  const common = { type: "preview", threadID, messageID } as const;
+  if (kind === "widget" && query.size === 3) return { ...common, kind };
+  const line = query.get("line");
+  if (kind !== "visualization" || query.size !== 4 || line === null || !/^\d+$/.test(line)) return null;
+  const index = Number(line);
+  return Number.isSafeInteger(index) ? { ...common, kind, line: index } : null;
+}
+
+function validFileParameter(value: string | null, limit: number): value is string {
   return value !== null && value.length > 0 && Buffer.byteLength(value) <= limit && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
@@ -224,14 +260,14 @@ function notThroughTailscale(japanese: boolean) {
   return new Response(page, { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
-function secure(response: Response, nonce?: string) {
+function secure(response: Response, nonce?: string, preview = false) {
   const headers = new Headers(response.headers);
   const scripts = nonce ? `'self' 'nonce-${nonce}'` : "'self'";
-  headers.set("content-security-policy", `default-src 'none'; script-src ${scripts}; style-src 'self'; ` +
-    "img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; " +
+  headers.set("content-security-policy", preview ? previewPolicy : `default-src 'none'; script-src ${scripts}; style-src 'self'; ` +
+    "img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; frame-src 'self'; manifest-src 'self'; base-uri 'none'; " +
     "form-action 'none'; frame-ancestors 'none'");
   headers.set("x-content-type-options", "nosniff");
-  headers.set("x-frame-options", "DENY");
+  headers.set("x-frame-options", preview ? "SAMEORIGIN" : "DENY");
   headers.set("referrer-policy", "no-referrer");
   headers.set("cross-origin-opener-policy", "same-origin");
   if (!headers.has("cache-control")) headers.set("cache-control", "no-store");

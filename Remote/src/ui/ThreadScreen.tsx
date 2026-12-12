@@ -10,6 +10,7 @@ import { Markdown } from "./Markdown";
 import { ModelSheet, useModelSheet } from "./ModelSheet";
 import { useText, type Text } from "./text";
 import { ThreadImage } from "./ThreadImage";
+import { ThreadPreview } from "./ThreadPreview";
 import { ContextStrip, PermissionSheet, usePermissionSheet } from "./ThreadOptions";
 import { elapsed, useNow } from "./time";
 
@@ -133,17 +134,20 @@ const MessageRow = memo(function MessageRow({ threadID, message, endsTurn }: { t
       </div>
     );
   }
+  const content = message.widget
+    ? <ThreadPreview {...imageMessage} source={{ kind: "widget" }} title={message.text} />
+    : <Markdown text={message.text} imageMessage={imageMessage} visualizations={message.visualizations} />;
   if (message.progress) {
     return (
       <details className={`progress ${spacing}`}>
         <summary><Icon name="right" size={11} />{t("Progress updates", "作業の経過")}</summary>
-        <Markdown text={message.text} imageMessage={imageMessage} />
+        {content}
       </details>
     );
   }
   return (
     <div className={`reply ${spacing}`}>
-      <Markdown text={message.text} imageMessage={imageMessage} />
+      {content}
       {message.incomplete ? (
         <span className="capsule">{message.incomplete === "interrupted" ? t("interrupted", "中断") : t("truncated", "切り詰め")}</span>
       ) : null}

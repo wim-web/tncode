@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { toolError, toolJSON } from "./mcp-server.mjs";
+import { maxWidgetCharacters, widgetHTML } from "./widget-html.mjs";
 
 // `tncode_visualize` serves Claude Desktop's `read_me` and `show_widget` tools to each agent. Widget HTML stays in
 // the thread's history folder (`visualizations/<id>.html`). The agent's transcript keeps a `visualization`
@@ -12,8 +13,6 @@ export const widgetFolder = "visualizations";
 /** The name Pi gives show_widget, through mcp-bridge.mjs. */
 export const piShowWidget = `mcp__${visualizeServerName}__show_widget`;
 const piWidgetResultTools = new Set([piShowWidget, "mcp__visualize__show_widget"]);
-// The MCP server reads at most 1 MiB of a request, and JSON can double what it escapes.
-const maxWidgetCharacters = 400_000;
 const maxTitle = 200;
 const modules = ["diagram", "mockup", "interactive", "chart", "data_viz", "art"];
 
@@ -25,12 +24,15 @@ const shownNote = "Shown to the user inline in this conversation, above your rep
 
 const coreRules = `# Widgets in tncode
 
-show_widget renders widget_code inline in the conversation, in a sandboxed frame as wide as the reply column (about
-700px, narrower in a small window). The frame grows with the content up to 720px tall and scrolls inside beyond that.
+show_widget renders HTML inline in the conversation. The sandboxed frame fills the reply column. Make it fit a
+phone as well as a desktop. The frame grows up to 720px tall and scrolls inside beyond that.
 The user sees it above your reply, and it stays in the conversation.
 
-- widget_code is an HTML fragment (no DOCTYPE, <html>, <head> or <body>) or one <svg> element. Put <style> and
-  <script> inline in it.
+- Pass title and either widget_code (HTML or SVG) or path (an .html or .htm file). Put <style> and <script> inline.
+- Keep the source within 400,000 characters and the saved HTML with embedded images within 8 MiB.
+- In Full access, path reads an HTML file inside the thread workspace. Local PNG, JPEG, WebP and GIF <img src>
+  files are embedded. Relative image paths start at the HTML file's folder for path and the workspace for widget_code.
+  In other modes, use widget_code with inline SVG or data: URLs for images.
 - Nothing loads from the network: external scripts, stylesheets, fonts, images, fetch and XHR are blocked. Use inline
   SVG and data: URLs, and draw charts yourself with SVG or canvas instead of a CDN library.
 - Scripts run once the widget is shown. Links, form submissions, new windows, dialogs, the clipboard and storage that
@@ -76,7 +78,7 @@ const shownTitle = (title) => title.trim().slice(0, maxTitle);
  * read_me and show_widget for one thread. `sessionDir` is the thread's history folder; `currentTurn()` is the turn
  * in progress, if any; `onShown({ id, title })` hears of each widget once its HTML is saved.
  */
-export function createVisualizeTools({ sessionDir, currentTurn, onShown = () => {} }) {
+export function createVisualizeTools({ cwd, toolPermission, sessionDir, currentTurn, onShown = () => {} }) {
   const readMe = {
     name: "read_me",
     title: "Widget guidelines",
@@ -87,7 +89,7 @@ export function createVisualizeTools({ sessionDir, currentTurn, onShown = () => 
       type: "object",
       properties: {
         modules: { type: "array", items: { type: "string", enum: modules }, description: "Which module(s) to load. Pick all that fit." },
-        platform: { type: "string", enum: ["mobile", "desktop", "unknown"], description: "Ignored: tncode runs on the desktop." },
+        platform: { type: "string", enum: ["mobile", "desktop", "unknown"], description: "The same rules apply on all devices." },
       },
       additionalProperties: false,
     },
@@ -102,7 +104,7 @@ export function createVisualizeTools({ sessionDir, currentTurn, onShown = () => 
     name: "show_widget",
     title: "Show widget",
     description: "Shows an SVG or HTML widget (a diagram, chart, UI mockup, small tool or illustration) inline in " +
-      "the conversation, above your reply. widget_code that starts with <svg is drawn as SVG, anything else as HTML. " +
+      "the conversation, above your reply. Provide exactly one of widget_code or path. Local file reads require Full access. " +
       "Call read_me before your first widget.",
     inputSchema: {
       type: "object",
@@ -118,24 +120,29 @@ export function createVisualizeTools({ sessionDir, currentTurn, onShown = () => 
         },
         widget_code: {
           type: "string", minLength: 1, maxLength: maxWidgetCharacters,
-          description: "The widget: an HTML fragment without DOCTYPE, <html>, <head> or <body>, or one <svg> " +
-            "element. Color it with the CSS variables from read_me, keep its background transparent and give it no " +
-            "outer padding. Inline scripts run.",
+          description: "The widget's inline HTML or SVG. Color it with the CSS variables from read_me, keep its " +
+            "background transparent and give it no outer padding. Inline scripts run.",
+        },
+        path: {
+          type: "string", minLength: 1,
+          description: "Full access only. An absolute or workspace-relative path to an .html or .htm file inside the " +
+            "thread workspace.",
         },
       },
-      required: ["title", "widget_code"],
+      required: ["title"],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true },
-    async call({ title, widget_code: code }) {
+    async call({ title, widget_code: code, path }) {
       if (!currentTurn()) return toolError("tncode shows a widget only while a turn runs.");
       const shown = shownTitle(title);
       if (!shown) return toolError("Give the widget a title.");
-      if (!code.trim()) return toolError("widget_code is empty.");
+      if ((code === undefined) === (path === undefined)) return toolError("Provide exactly one of widget_code or path.");
+      const html = widgetHTML({ cwd, toolPermission, code, path });
       const id = randomUUID().toUpperCase();
       const folder = join(sessionDir, widgetFolder);
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      writeFileSync(join(folder, `${id}.html`), code, { mode: 0o600, flag: "wx", flush: true });
+      writeFileSync(join(folder, `${id}.html`), html, { mode: 0o600, flag: "wx", flush: true });
       onShown({ id, title: shown });
       return toolJSON({ status: "shown", widget: id, title: shown, note: shownNote });
     },

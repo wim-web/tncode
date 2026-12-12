@@ -37,6 +37,7 @@ describe("the gate", () => {
     expect(nonce).toBeTruthy();
     expect(policy).toContain("default-src 'none'");
     expect(policy).toContain("frame-ancestors 'none'");
+    expect(policy).toContain("frame-src 'self'");
     expect(policy).toContain("img-src 'self' data: blob: https:");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     // Every inline script the server wrote carries the response's nonce; nothing else may run.
@@ -66,6 +67,108 @@ describe("the gate", () => {
 
     const outside = await server.browser().request("/assets/..%2f..%2fpackage.json");
     expect(await outside.text()).not.toContain("tncode-remote");
+  });
+});
+
+describe("HTML previews", () => {
+  const widget = `/api/preview?threadID=${threadID.toLowerCase()}&messageID=widget+%231&kind=widget`;
+  const visualization = `/api/preview?threadID=${threadID}&messageID=answer&kind=visualization&line=2`;
+  const frame = { headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": "iframe" } };
+
+  test("serves HTML to a paired device framing a preview from a message it watches", async () => {
+    const server = await startHost();
+    const browser = server.browser();
+    try {
+      expect((await browser.request(widget, frame)).status).toBe(401);
+      await pair(server, browser);
+      const stream = await browser.events(threadID);
+      server.hub.handle({ type: "thread", threadID, messages: [
+        { id: "widget #1", role: "assistant", text: "Plot", widget: true },
+        { id: "answer", role: "assistant", text: "A diagram", visualizations: [{ line: 2, title: "Diagram" }] },
+        { id: "user", role: "user", text: "A prompt", widget: true },
+      ] });
+
+      const outsider = server.browser();
+      await pair(server, outsider);
+      expect((await outsider.request(widget, frame)).status).toBe(404);
+      expect((await browser.request(widget, { headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": "document" } })).status).toBe(403);
+      expect((await browser.request(widget, { headers: { "sec-fetch-site": "same-site", "sec-fetch-dest": "iframe" } })).status).toBe(403);
+      expect((await browser.request(widget, { headers: { "sec-fetch-dest": "iframe" } })).status).toBe(403);
+      expect((await browser.request(widget, { ...frame, method: "HEAD" })).status).toBe(405);
+      for (const bad of [`${widget}&path=local.html`, `${widget}&line=1`, visualization.replace("line=2", "line=2.5")]) {
+        expect((await browser.request(bad, frame)).status).toBe(400);
+      }
+      for (const absent of [widget.replace("widget+%231", "user"), widget.replace("widget+%231", "answer"),
+        visualization.replace("line=2", "line=1")]) {
+        expect((await browser.request(absent, frame)).status).toBe(404);
+      }
+      expect(server.heard("preview")).toHaveLength(0);
+
+      for (const [path, wanted] of [
+        [widget, { messageID: "widget #1", kind: "widget" }],
+        [visualization, { messageID: "answer", kind: "visualization", line: 2 }],
+      ] as const) {
+        const fetching = browser.request(path, frame);
+        const request = server.heard("preview").at(-1);
+        assert(request);
+        expect(request).toMatchObject({ threadID, ...wanted });
+        const staged = join(server.uploads, `preview-${request.id}.html`);
+        expect(existsSync(staged)).toBe(true);
+        const content = '<button onclick="this.textContent = \'Done\'">Plot</button>';
+        writeFileSync(staged, content);
+        server.hub.handle({ type: "result", id: request.id });
+        const response = await fetching;
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(response.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+        expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+        expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+        const directives = response.headers.get("content-security-policy")?.split("; ");
+        for (const directive of ["sandbox allow-scripts", "default-src 'none'", "script-src 'unsafe-inline'", "connect-src 'none'",
+          "form-action 'none'", "base-uri 'none'", "frame-src 'none'", "frame-ancestors 'self'"]) {
+          expect(directives).toContain(directive);
+        }
+        const html = await response.text();
+        expect(html).toContain(content);
+        expect(html).toContain('name="viewport"');
+        expect(html).toContain("--color-accent:");
+        expect(existsSync(staged)).toBe(false);
+      }
+
+      await stream.close();
+      expect((await browser.request(widget, frame)).status).toBe(404);
+    } finally {
+      server.hub.close();
+      rmSync(server.uploads, { recursive: true, force: true });
+    }
+  });
+
+  test("discards a preview if its device is revoked during loading", async () => {
+    const server = await startHost();
+    const browser = server.browser();
+    try {
+      const device = await pair(server, browser);
+      const stream = await browser.events(threadID);
+      server.hub.handle({ type: "thread", threadID, messages: [
+        { id: "widget #1", role: "assistant", text: "Plot", widget: true },
+      ] });
+      const fetching = browser.request(widget, frame);
+      const [request] = server.heard("preview");
+      assert(request);
+      const staged = join(server.uploads, `preview-${request.id}.html`);
+      writeFileSync(staged, "<p>Private plot</p>");
+      server.hub.handle({ type: "revoke", id: device.id });
+      server.hub.handle({ type: "result", id: request.id });
+      const response = await fetching;
+      expect(response.status).toBe(401);
+      expect(await response.text()).not.toContain("Private plot");
+      expect(existsSync(staged)).toBe(false);
+      await stream.close();
+    } finally {
+      server.hub.close();
+      rmSync(server.uploads, { recursive: true, force: true });
+    }
   });
 });
 

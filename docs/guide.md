@@ -180,6 +180,8 @@ Tap a thumbnail in a message or table to enlarge it. Choose **Actual size** to p
 
 For an image hosted on another site, tap **Show image from** followed by the site’s name. Your device contacts that site only when you ask to see the image. Choose **Open original** to open it on the site. Images served over plain HTTP appear as links.
 
+HTML previews appear in the conversation. Your device requests each preview from the Mac as you scroll to it. The preview runs in a separate frame and cannot read the conversation.
+
 To start a thread, tap the pencil at the top of the list. Tap the project name to choose another project, or tap **or start without a project**. The thread starts on the Mac in the background, and the Mac keeps showing the thread it had open.
 
 Under the composer of a new thread, the left button names where the thread will run: **Current checkout** or **New worktree**, as the project’s Workspace setting says. Tap it to choose the other, or **Previous worktree** when another thread in the project used one. For a new worktree, tncode makes the worktree before the agent starts. A project without a Git repository has no choice here.
@@ -239,6 +241,10 @@ An unfinished custom search URL stays editable after you save it. Until the URL 
 Select **Pull requests** at the bottom of the sidebar to browse PRs across your registered GitHub.com projects. Filter by project, people, labels, review or check status, and save a view to reuse its filters. Each PR opens in its own tab. **Issues** lists issues for the current checkout. **Back** returns to the conversation.
 
 A file a reply names opens from the chat, as in T3 Code: a Markdown link to it, a path in inline code such as `Sources/Foo.swift:42`, or an absolute path in the text is a link when the file exists. Click it to open the file in **Files** at that line; ⌘-click, a file outside the thread's checkout, or an app opens in its default app. Code blocks in replies are syntax-highlighted for common languages, and `diff` blocks colour added and removed lines.
+
+Ask the agent to show a screenshot in its reply or compare two designs side by side. For a single screenshot, tncode asks the agent to use a Markdown image in the thread’s working folder. Keep that image in place so the reply can still display it later.
+
+For an HTML comparison, the agent can call `show_widget` with HTML or SVG. With **Full access**, it can also pass an HTML file from the working folder. tncode saves a copy in the thread history and embeds local PNG, JPEG, WebP and GIF images referenced by `<img src>`. Those files must also be in the working folder. The saved preview can still display them after the original files move.
 
 A reply's one-line shell command (a `sh`, `bash`, `zsh` or `fish` code block) has a **Run in terminal** button, as in T3 Code. tncode adds a note to each agent's system prompt that asks it to put a command you might run in its own `sh` code block, as the Claude desktop app does for Claude Code. A command in a `text` block or an untagged one gets no button. The button opens the thread's terminal and types the command at the prompt, in a new terminal when the selected one is busy. When the command ends, tncode sends the thread its exit code and output as the next message, so the agent carries on by itself; during a turn the report waits in the queue. This needs zsh or fish as your shell: tncode starts them with hooks that mark each command's start and end. In another shell the command runs without a report.
 

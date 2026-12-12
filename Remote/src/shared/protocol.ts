@@ -302,6 +302,13 @@ export interface Message {
   incomplete?: "interrupted" | "truncated";
   attachments?: string[];
   imageAttachments?: { index: number; id: string }[];
+  widget?: boolean;
+  visualizations?: VisualizationReference[];
+}
+
+export interface VisualizationReference {
+  line: number;
+  title: string;
 }
 
 export type Phase = "closed" | "connecting" | "ready" | "running" | "stopping" | "stopTimedOut";
@@ -353,6 +360,10 @@ export type ImageRequest = {
   size: "thumb" | "full";
 } & ({ path: string; attachmentID?: never } | { attachmentID: string; path?: never });
 
+export type PreviewSource = { kind: "widget"; line?: never } | { kind: "visualization"; line: number };
+
+export type PreviewRequest = { type: "preview"; threadID: string; messageID: string } & PreviewSource;
+
 /**
  * What the page asks the app to do: in a thread, or to start one (`projectID` null for one without a project).
  * `model` asks for a thread's model picker, after `change` if there is one; `draftModel` for the picker of a thread
@@ -362,6 +373,7 @@ export type ImageRequest = {
  */
 export type AppRequest =
   | ImageRequest
+  | PreviewRequest
   | { type: "send"; threadID: string; text: string; attachments?: Upload[] }
   | { type: "stop"; threadID: string }
   | { type: "approval"; threadID: string; approvalID: string; approve: boolean }

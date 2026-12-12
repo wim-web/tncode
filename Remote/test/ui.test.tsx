@@ -645,6 +645,29 @@ describe("a thread", () => {
     expect(html).not.toContain("draft.png");
   });
 
+  test("frames widgets and legacy visualizations at their positions in the transcript", async () => {
+    const code = 'visualize{"path":"sample.html"}';
+    const html = await render(<ThreadScreenView threadID={threadID} online list={null}
+      thread={thread({ phase: "running" }, { messages: [
+        { id: "widget #1", role: "assistant", text: 'Widget <plot>', widget: true },
+        { id: "answer", role: "assistant", text: `[Before][ref]\r\nvisualize{"path":"private.html"}\r\nAfter\r\n\r\n` +
+          `\`\`\`\r\n${code}\r\n\`\`\`\r\n\r\n[ref]: https://example.com`,
+          visualizations: [{ line: 1, title: "Diagram" }] },
+      ], partial: code })} />);
+    const frames = [...html.matchAll(/<iframe([^>]+)>/g)].map((entry) => entry[1] ?? "");
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toContain(`title="Widget &lt;plot&gt;" src="/api/preview?threadID=${threadID}&amp;messageID=widget+%231&amp;kind=widget"`);
+    expect(frames[1]).toContain(`title="Diagram" src="/api/preview?threadID=${threadID}&amp;messageID=answer&amp;kind=visualization&amp;line=1"`);
+    for (const frame of frames) {
+      expect(frame).toContain('sandbox="allow-scripts"');
+      expect(frame).toContain('loading="lazy"');
+      expect(frame).toContain('referrerPolicy="no-referrer"');
+    }
+    expect(html).toMatch(/<a href="https:\/\/example\.com"[^>]*>Before<\/a><\/p>\s*<iframe[^>]*title="Diagram"[^>]*><\/iframe>\s*<p>After<\/p>/);
+    expect(html).toContain('sample.html');
+    expect(html).not.toContain('private.html');
+  });
+
   test("keeps the model, effort, compact permission, and settings together below the input", async () => {
     const html = await render(<ThreadScreenView threadID={threadID} online list={null} thread={thread({
       model: { provider: "codex", name: "6.3 Astra", effort: "max", speed: "fast", context: "1M" },

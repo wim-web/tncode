@@ -8,12 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { chatInstructions } from "./chat-instructions.mjs";
+import { chatInstructions, visualizationInstructions } from "./chat-instructions.mjs";
 
 const edit = { name: "edit", args: { path: "edit.txt", edits: [{ oldText: "before", newText: "after" }] } };
 const write = (path) => ({ name: "write", args: { path, content: "approved\n" } });
 const search = (query, limit = 1) => ({ name: "tool_search", args: { query, limit } });
 const showWidget = { name: "mcp__tncode_visualize__show_widget", args: { title: "launch_states", widget_code: "<p>Preparing</p>" } };
+const showWidgetFile = { name: showWidget.name, args: { title: "preview", path: "preview.html" } };
 const workspaceCalls = [
   { server: "tncode_pull_requests", name: "pull_request_read", args: { number: 42 }, event: "pullRequestTool" },
   { server: "tncode_issues", name: "read_issue", args: { key: "#42" }, event: "pullRequestTool" },
@@ -39,6 +40,8 @@ const calls = {
     { name: "mcp__tncode_threads__read_thread", args: { threadId: "00000000-0000-4000-8000-000000000000" } },
   ],
   "widget": [search("mcp__tncode_visualize__read_me mcp__tncode_visualize__show_widget", 2)],
+  "widget path fullAccess": [showWidgetFile],
+  "widget path supervised": [showWidgetFile],
   "workspace tools": workspaceCalls.map((tool) => search(workspaceToolName(tool))),
   "automation event": [search(readAutomationEvent)],
   "filtered search": [search("mcp__tncode_visualize__show_widget", 8)],
@@ -293,6 +296,10 @@ test("Every mode gets Pi's own tools, local tools stay opt-in, and unknown modes
     worker.prompt(name);
     await worker.receive("finished");
     assert.deepEqual([...declaredTools(requests.get(name)[0]).keys()].sort(), expected);
+    if (!localTools) {
+      const system = requests.get(name)[0].messages.find(({ role }) => role === "system").content;
+      assert.match(system, /If show_widget is available, use it/);
+    }
     worker.child.stdin.end();
     assert.deepEqual(await worker.exit, [0, null]);
   }
@@ -339,8 +346,13 @@ test("Pi discovers a widget tool and shows its result above the reply in Supervi
   const { messages } = await worker.receive("finished");
 
   const [initial, loaded, completed] = requests.get("widget");
-  assert.match(declaredTools(initial).get("tool_search").description, /mcp__tncode_visualize__: read_me, show_widget/);
-  assert.match(declaredTools(initial).get("tool_search").description, /interactive widgets inline/);
+  const systemPrompt = initial.messages.find(({ role }) => role === "system").content;
+  assert.match(systemPrompt, /screenshots.*!\[alt\]\(path\)/i);
+  assert.match(systemPrompt, /workspace.*relative paths/);
+  assert.ok(systemPrompt.includes(visualizationInstructions));
+  const searchDescription = declaredTools(initial).get("tool_search").description;
+  assert.match(searchDescription, /mcp__tncode_visualize__: read_me, show_widget/);
+  assert.ok(searchDescription.includes(visualizationInstructions));
   for (const { name } of followUpCalls.widget) {
     assert(!declaredTools(initial).has(name));
     assert(declaredTools(loaded).has(name));
@@ -360,6 +372,32 @@ test("Pi discovers a widget tool and shows its result above the reply in Supervi
   assert.equal(readFileSync(join(project, "session", "visualizations", shown.widget + ".html"), "utf8"), "<p>Preparing</p>");
   worker.child.stdin.end();
   assert.deepEqual(await worker.exit, [0, null]);
+});
+
+test("Pi gives show_widget file access only in Full access", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-widget-files-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { server, requests, endpoint } = await fixture();
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  for (const permission of ["fullAccess", "supervised"]) {
+    const project = join(directory, permission);
+    const worker = await openWorker(t, project, endpoint, permission, true, { launchArgs: ["--tools", showWidget.name] });
+    writeFileSync(join(project, "preview.html"), "<p>Preview</p>");
+    const prompt = `widget path ${permission}`;
+    worker.prompt(prompt);
+    const { messages } = await worker.receive("finished");
+    const widgets = messages.flatMap(({ widget }) => widget ? [widget] : []);
+    if (permission === "fullAccess") {
+      assert.equal(widgets.length, 1);
+      assert.equal(readFileSync(join(project, "session", "visualizations", widgets[0].id + ".html"), "utf8"), "<p>Preview</p>");
+    } else {
+      assert.deepEqual(widgets, []);
+      assert.match(toolResults(requests.get(prompt).at(-1))[0], /require Full access/);
+      assert.equal(existsSync(join(project, "session", "visualizations")), false);
+    }
+    worker.child.stdin.end();
+    assert.deepEqual(await worker.exit, [0, null]);
+  }
 });
 
 test("Pi discovers and runs the offered GitHub, delegation, and automation tools with extensions off", { timeout: 20_000 }, async (t) => {
